@@ -33,6 +33,9 @@ pub(super) fn record_plan_coverage(
             .filter(|row| row.class != ClassKind::Unreachable)
         {
             let key = lane.lane.to_lowercase();
+            if facts.assignment_unread.contains(&key) {
+                continue;
+            }
             let remaining = assignments.get(&key).map_or(0, Vec::len);
             if remaining < MINIMUM_QUEUE {
                 short.insert(lane.lane.clone(), remaining);
@@ -75,7 +78,9 @@ pub(super) fn record_plan_coverage(
         drop(open);
 
         for (gap_id, subject) in open_rows {
-            if !short.contains_key(&subject) {
+            if !short.contains_key(&subject)
+                && !facts.assignment_unread.contains(&subject.to_lowercase())
+            {
                 tx.execute(
                     "UPDATE plan_coverage_gap SET closed_tick=?1,closed_at=?2
                      WHERE gap_id=?3 AND closed_at IS NULL",
@@ -156,11 +161,13 @@ pub(super) fn record_drift_findings(
                 normalized.clone(),
             ));
         }
+        // With a scope unread, the ticket may be reserved there: not-in-plan cannot be told.
         let can_evaluate_not_in_plan = all_have
-            || facts
-                .ready
-                .as_ref()
-                .is_some_and(|ready| ready.unassigned == 0);
+            || facts.assignment_unread.is_empty()
+                && facts
+                    .ready
+                    .as_ref()
+                    .is_some_and(|ready| ready.unassigned == 0);
         if !all_have && can_evaluate_not_in_plan {
             present.insert((
                 lane.lane.clone(),
@@ -520,5 +527,45 @@ mod tests {
             .collect::<Result<_, _>>()
             .unwrap();
         assert_eq!(rows, vec!["not_assigned", "not_in_plan"]);
+    }
+
+    /// An unread scope is neither a short queue nor grounds to close one.
+    #[trace("FR-036-AC-9", "FR-034-AC-54")]
+    #[test]
+    fn a_lane_with_an_unread_scope_opens_and_closes_no_short_queue_gap() {
+        let mut connection = schema();
+        let snapshot = report(
+            10,
+            &[("lane-a", ClassKind::Idle), ("lane-b", ClassKind::Idle)],
+        );
+        let mut facts = TickFacts {
+            assignments: Some(BTreeMap::from([(
+                "lane-a".to_owned(),
+                vec!["SWM-1".to_owned()],
+            )])),
+            assignment_unread: std::collections::BTreeSet::from(["lane-b".to_owned()]),
+            ..TickFacts::default()
+        };
+        let mut record = |tick: i64, facts: &TickFacts| {
+            let tx = connection.transaction().unwrap();
+            record_plan_coverage(&tx, tick, tick * 10, &snapshot, facts).unwrap();
+            tx.commit().unwrap();
+            connection
+                .prepare(
+                    "SELECT subject FROM plan_coverage_gap
+                     WHERE kind='short_queue' AND closed_at IS NULL",
+                )
+                .unwrap()
+                .query_map([], |row| row.get::<_, String>(0))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        assert_eq!(record(1, &facts), ["lane-a"]);
+        facts.assignments = Some(BTreeMap::new());
+        facts.assignment_unread = std::collections::BTreeSet::from(["lane-a".to_owned()]);
+        let mut open = record(2, &facts);
+        open.sort();
+        assert_eq!(open, ["lane-a", "lane-b"]);
     }
 }

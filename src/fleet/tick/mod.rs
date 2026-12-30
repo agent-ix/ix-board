@@ -343,6 +343,24 @@ pub struct ReadyWork {
     pub lanes: BTreeSet<String>,
 }
 
+/// The assignment lists of one read of the lane scopes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AssignmentRead {
+    /// Each lane's reserved tickets, keyed by lower-case lane address.
+    pub lists: BTreeMap<String, Vec<String>>,
+    /// Lanes whose scope this read could not decode, with why. Their queue is unknown.
+    pub unread: BTreeMap<String, String>,
+}
+
+impl From<BTreeMap<String, Vec<String>>> for AssignmentRead {
+    fn from(lists: BTreeMap<String, Vec<String>>) -> Self {
+        Self {
+            lists,
+            unread: BTreeMap::new(),
+        }
+    }
+}
+
 /// The sources the tick reads besides `fleet status`.
 pub trait TickSources {
     /// Per lane (lower case), the original tickets of its FR-072 list in order.
@@ -350,7 +368,7 @@ pub trait TickSources {
     /// # Errors
     ///
     /// Why the lists could not be read.
-    fn assignments(&self) -> Result<BTreeMap<String, Vec<String>>, Unread>;
+    fn assignments(&self) -> Result<AssignmentRead, Unread>;
     /// Per host (lower case), the busy ratio from the watcher series.
     ///
     /// # Errors
@@ -407,6 +425,9 @@ pub struct AssignmentProgress {
 /// What the tick read from [`TickSources`]; `None` is an unavailable source.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TickFacts {
+    /// Lanes (lower case) whose assignment record could not be read. Their queue is unknown,
+    /// never empty.
+    pub assignment_unread: std::collections::BTreeSet<String>,
     /// FR-072 lists by lane.
     pub assignments: Option<BTreeMap<String, Vec<String>>>,
     /// A missing lane in a supplied map means unresolved evidence.
@@ -444,6 +465,9 @@ impl TickFacts {
     /// Index and identifier of the next actionable ticket, retaining the raw reservation list.
     #[implements("FR-038-AC-26", "FR-038-AC-30")]
     pub(crate) fn next_assigned(&self, lane: &str) -> Option<(usize, &str)> {
+        if self.assignment_unread.contains(lane) {
+            return None;
+        }
         let tickets = self.assignments.as_ref()?.get(lane)?;
         let position = match &self.assignment_progress {
             Some(progress) => progress.get(lane)?.next_position?,
@@ -455,6 +479,9 @@ impl TickFacts {
     /// Unknown evidence never establishes an empty queue.
     #[implements("FR-038-AC-20", "FR-039-AC-11", "FR-038-AC-30")]
     pub(crate) fn remaining_count(&self, lane: &str) -> Option<usize> {
+        if self.assignment_unread.contains(lane) {
+            return None;
+        }
         let tickets = self.assignments.as_ref()?;
         if tickets.get(lane).is_none_or(Vec::is_empty) {
             return Some(0);
@@ -463,6 +490,21 @@ impl TickFacts {
             Some(progress) => progress.get(lane).map(|lane| lane.remaining),
             None => tickets.get(lane).map(Vec::len),
         }
+    }
+
+    /// Keeps one read's lists, and every lane it could not read as a lane with an unknown
+    /// queue.
+    #[implements("FR-034-AC-54", "FR-038-AC-20")]
+    pub(crate) fn take_assignments(&mut self, read: AssignmentRead) {
+        for (lane, reason) in read.unread {
+            self.unavailable.push(Unavailable {
+                source: "relay.lane_scope".to_owned(),
+                reason: format!("lane={lane}: {reason}"),
+                unwired: false,
+            });
+            self.assignment_unread.insert(lane);
+        }
+        self.assignments = Some(read.lists);
     }
 
     /// Reads every source once; a failure is recorded, never silently an empty value.
@@ -531,7 +573,9 @@ impl TickFacts {
                 None
             }
         };
-        facts.assignments = a;
+        if let Some(read) = a {
+            facts.take_assignments(read);
+        }
         facts.host_busy = b;
         facts.prs = p;
         facts.ready = r;
@@ -607,11 +651,73 @@ pub struct TickOutput {
     pub actions: Vec<Action>,
     /// Actions not emitted, with the reason.
     pub suppressed: Vec<Suppressed>,
+    /// Sources whose evidence this tick lost: unreadable or stale.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lost_sources: Vec<LostSource>,
     /// Sources the tick could not read.
     pub unavailable: Vec<Unavailable>,
     /// Read time of each source that finished before the deadline, in milliseconds.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub source_elapsed_ms: BTreeMap<String, u64>,
+}
+
+/// One source a tick lost, named with how long it has been lost and what depends on it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct LostSource {
+    /// The defect's source.
+    pub source: String,
+    /// The host the source belongs to, for a host source.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// Seconds since the ledger first saw this loss; 0 for one seen first on this tick.
+    pub age_secs: u64,
+    /// What the loss leaves incomplete: `all_lanes`, `host:<host>`, `lane:<lane>`, or `none`
+    /// when no lane or host row is read from the source.
+    pub affects: String,
+    /// Why the source was lost.
+    pub reason: String,
+}
+
+impl LostSource {
+    /// The lost sources among `defects`, aged from the ledger's `first_seen` of each.
+    #[must_use]
+    #[implements("FR-038-AC-36")]
+    pub fn from_defects(
+        defects: &[super::Defect],
+        first_seen: &[Option<i64>],
+        run_ms: i64,
+    ) -> Vec<Self> {
+        defects
+            .iter()
+            .enumerate()
+            .filter(|(_, defect)| {
+                matches!(
+                    defect.kind,
+                    super::DefectKind::UnreadableSource | super::DefectKind::StaleSource
+                )
+            })
+            .map(|(index, defect)| {
+                let since = first_seen
+                    .get(index)
+                    .copied()
+                    .flatten()
+                    .or(defect.first_seen_ms)
+                    .unwrap_or(run_ms);
+                Self {
+                    source: defect.source.clone(),
+                    host: defect.host.clone(),
+                    age_secs: u64::try_from(run_ms.saturating_sub(since) / 1000).unwrap_or(0),
+                    affects: match defect.scope() {
+                        super::DefectScope::Fleet => "all_lanes".to_owned(),
+                        super::DefectScope::Host(host) => format!("host:{host}"),
+                        super::DefectScope::Lane(lane) => format!("lane:{lane}"),
+                        super::DefectScope::NotLaneEvidence => "none".to_owned(),
+                    },
+                    reason: defect.reason.clone(),
+                }
+            })
+            .collect()
+    }
 }
 
 impl TickOutput {
@@ -658,6 +764,19 @@ impl TickOutput {
                 s.reason
             );
         }
+        for lost in &self.lost_sources {
+            let _ = writeln!(
+                out,
+                "lost source {}{} age={}s affects={}: {}",
+                lost.source,
+                lost.host
+                    .as_ref()
+                    .map_or_else(String::new, |host| format!(" host={host}")),
+                lost.age_secs,
+                lost.affects,
+                lost.reason
+            );
+        }
         for u in &self.unavailable {
             let _ = writeln!(out, "unavailable {}: {}", u.source, u.reason);
         }
@@ -691,5 +810,28 @@ impl TickFacts {
                 )
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod unread_assignment_tests {
+    use super::*;
+    use ix_trace_rs::trace;
+
+    #[trace("FR-034-AC-54")]
+    #[test]
+    fn a_lane_with_an_unread_scope_has_an_unknown_queue_never_an_empty_one() {
+        let facts = TickFacts {
+            assignments: Some(BTreeMap::from([(
+                "host-a:w:1".to_owned(),
+                vec!["SWM-1".to_owned()],
+            )])),
+            assignment_unread: std::collections::BTreeSet::from(["host-a:w:3".to_owned()]),
+            ..TickFacts::default()
+        };
+        assert_eq!(facts.remaining_count("host-a:w:3"), None);
+        assert_eq!(facts.next_assigned("host-a:w:3"), None);
+        assert_eq!(facts.remaining_count("host-a:w:1"), Some(1));
+        assert_eq!(facts.remaining_count("host-a:w:2"), Some(0));
     }
 }

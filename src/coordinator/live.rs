@@ -204,6 +204,7 @@ pub(super) fn collect(
     let pauses = relay_snapshot
         .as_ref()
         .map_or_else(|_| BTreeMap::new(), |snapshot| snapshot.lane_pauses.clone());
+    let unread_scopes = unread_scopes(relay_snapshot.as_ref().ok());
     // Ownership comes only from the explicit ticket references of the lane scopes (FR-055).
     let scopes: Result<BTreeMap<String, crate::work_scope::Scope>, String> =
         match relay_snapshot.as_ref() {
@@ -276,7 +277,7 @@ pub(super) fn collect(
             let stage = Instant::now();
             let result = inventory(
                 scope,
-                assignments.as_ref(),
+                complete_ownership(assignments.as_ref(), &unread_scopes),
                 source_timeout(started, timeout, config.host_timeout)?,
             );
             timing("inventory", stage.elapsed());
@@ -348,6 +349,7 @@ pub(super) fn collect(
         (&pauses, &scopes),
         &mut faults,
     );
+    mark_unread_scopes(&mut lanes, &unread_scopes, &mut faults);
     let inventory = match inventory_result {
         Ok((inventory, snapshot)) => {
             mark_out_of_scope(&mut lanes, &snapshot, local_now);
@@ -599,6 +601,46 @@ fn lane_observations(
             }
         })
         .collect()
+}
+
+/// The lanes whose scope record the relay read could not decode, with why.
+#[implements("FR-054-AC-4", "FR-034-AC-54")]
+fn unread_scopes(snapshot: Option<&crate::fleet::RelaySnapshot>) -> BTreeMap<String, String> {
+    snapshot
+        .into_iter()
+        .flat_map(|snapshot| &snapshot.lane_errors)
+        .filter(|((_, source), _)| source == "relay.lane_scope")
+        .map(|((lane, _), error)| (lane.clone(), error.clone()))
+        .collect()
+}
+
+/// The assignment lists as the whole of who owns what: with any scope unread a ticket may be
+/// held by that lane, so ownership is not known and no ticket is unowned.
+#[implements("FR-054-AC-4", "FR-034-AC-54")]
+fn complete_ownership<'a>(
+    assignments: Option<&'a BTreeMap<String, Vec<String>>>,
+    unread: &BTreeMap<String, String>,
+) -> Option<&'a BTreeMap<String, Vec<String>>> {
+    assignments.filter(|_| unread.is_empty())
+}
+
+/// A lane with an unread scope holds an unknown queue, never an empty one. It is named as a
+/// fault whether or not it is paused or on the roster.
+#[implements("FR-054-AC-4", "FR-034-AC-54")]
+fn mark_unread_scopes(
+    lanes: &mut [LaneObservation],
+    unread: &BTreeMap<String, String>,
+    faults: &mut BTreeMap<String, String>,
+) {
+    for lane in lanes
+        .iter_mut()
+        .filter(|lane| unread.contains_key(&lane.lane))
+    {
+        lane.assignments = None;
+    }
+    for (lane, error) in unread {
+        faults.insert(format!("relay.lane_scope:{lane}"), bounded(error, 1000));
+    }
 }
 
 pub(super) fn connect(timeout: Duration) -> Result<Relay, GuardError> {
@@ -1084,6 +1126,65 @@ mod tests {
             },
             BTreeMap::new(),
         )
+    }
+
+    #[test]
+    #[trace("FR-054-AC-4", "FR-034-AC-54")]
+    fn one_unread_scope_of_eleven_leaves_no_ticket_unowned_and_no_queue_empty() {
+        let (scope, snapshot, _) = fixture();
+        let names: BTreeSet<String> = (1..=11).map(|n| format!("draco:qsl:{n}")).collect();
+        let held: BTreeMap<String, Vec<String>> = names
+            .iter()
+            .filter(|name| *name != "draco:qsl:3")
+            .map(|name| (name.clone(), Vec::new()))
+            .collect();
+        let relay = crate::fleet::RelaySnapshot {
+            lane_errors: ["draco:qsl:3", "draco:other:paused"]
+                .into_iter()
+                .map(|lane| {
+                    (
+                        (lane.to_owned(), "relay.lane_scope".to_owned()),
+                        "did not decode".to_owned(),
+                    )
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let unread = unread_scopes(Some(&relay));
+        let ready = |assignments| {
+            let inventory = evaluate_inventory(
+                &scope,
+                &snapshot,
+                assignments,
+                Ok(&ReconcileEvidence::default()),
+                1_000_000,
+            )
+            .expect("inventory");
+            (inventory.ready, inventory.evidence_complete)
+        };
+        assert_eq!(ready(Some(&held)), (vec!["SWM-101".to_owned()], true));
+        assert_eq!(
+            ready(complete_ownership(Some(&held), &unread)),
+            (Vec::new(), false)
+        );
+        let mut faults = BTreeMap::new();
+        let mut lanes = lane_observations(
+            &lane_report(ClassKind::Idle, 1_000),
+            &names,
+            Some(&held),
+            &BTreeMap::new(),
+            (&BTreeMap::new(), &BTreeMap::new()),
+            &mut faults,
+        );
+        mark_unread_scopes(&mut lanes, &unread, &mut faults);
+        let unknown: Vec<&str> = lanes
+            .iter()
+            .filter(|lane| lane.assignments.is_none())
+            .map(|lane| lane.lane.as_str())
+            .collect();
+        assert_eq!(unknown, ["draco:qsl:3"]);
+        assert!(faults.contains_key("relay.lane_scope:draco:qsl:3"));
+        assert!(faults.contains_key("relay.lane_scope:draco:other:paused"));
     }
 
     #[test]

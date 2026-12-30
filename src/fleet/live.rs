@@ -5,6 +5,7 @@
 //! receipt reader.
 
 use super::SourceError;
+use super::lane_scope::ScopeStore;
 use super::ledger::{Ledger, resolve_path};
 use super::report::{
     HostSeries, ProbeReading, RegInfo, RelayConfig, RelaySnapshot, SeriesSource, parse_event,
@@ -17,7 +18,7 @@ use relay_core::receipts::{
     RECEIPT_EVENT_CAP, RECEIPT_PAGE_CAP, ReceiptCoverageReason, ReceiptEvent, ReceiptExport,
 };
 use relay_core::{ACTIVITY_MAX_EVENTS, Address, Relay};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Maximum number of relay activity stream entries consumed by one session-turn ledger pass.
 pub const SESSION_TURN_PAGE_SIZE: usize = 500;
@@ -172,23 +173,24 @@ pub(super) fn read_selected(
     timeout: Duration,
     selected: Option<&[String]>,
 ) -> Result<RelaySnapshot, SourceError> {
-    let connected = load_core(CoreFlags::default())
-        .map_err(|e| SourceError(e.to_string()))
-        .and_then(|settings| {
-            Ok(Relay::connect(&settings.url.value, timeout)
-                .map_err(|e| SourceError(format!("relay connect: {e}")))?
-                .with_prefix(settings.prefix.value.clone()))
-        });
-    let mut relay = connected?;
-    let mut snapshot = read_snapshot(&mut relay, timeout, selected)?;
+    let settings = load_core(CoreFlags::default()).map_err(|e| SourceError(e.to_string()))?;
+    let store = ScopeStore::new(settings.url.value.clone(), settings.prefix.value.clone());
+    let mut relay = Relay::connect(&settings.url.value, timeout)
+        .map_err(|e| SourceError(format!("relay connect: {e}")))?
+        .with_prefix(settings.prefix.value.clone());
+    let mut snapshot = read_snapshot(&mut relay, &store, timeout, selected)?;
     read_metrics_health(&mut relay, timeout, &mut snapshot);
     Ok(snapshot)
 }
 
-/// [`read_relay`] over a connection the caller made.
+/// [`read_relay`] over a connection the caller made to the relay `store` names.
 #[implements("FR-034-AC-17", "FR-034-AC-42", "FR-034-AC-43")]
-pub fn read_relay_on(relay: &mut Relay, timeout: Duration) -> Result<RelaySnapshot, SourceError> {
-    let mut snapshot = read_snapshot(relay, timeout, None)?;
+pub fn read_relay_on(
+    relay: &mut Relay,
+    store: &ScopeStore,
+    timeout: Duration,
+) -> Result<RelaySnapshot, SourceError> {
+    let mut snapshot = read_snapshot(relay, store, timeout, None)?;
     read_metrics_health(relay, timeout, &mut snapshot);
     Ok(snapshot)
 }
@@ -196,7 +198,12 @@ pub fn read_relay_on(relay: &mut Relay, timeout: Duration) -> Result<RelaySnapsh
 /// Reads the operator pauses in force at relay time and the lane scopes (FR-055). A failed read is a named source error, never an empty map
 /// treated as known. Returns whether a timeout made the connection unsafe to reuse.
 #[implements("FR-034-AC-45", "FR-037-AC-9", "FR-055-AC-6")]
-fn read_lane_records(relay: &mut Relay, snapshot: &mut RelaySnapshot) -> bool {
+fn read_lane_records(
+    relay: &mut Relay,
+    store: &ScopeStore,
+    timeout: Duration,
+    snapshot: &mut RelaySnapshot,
+) -> bool {
     match relay.lane_pauses(snapshot.now_ms) {
         Ok(pauses) => {
             snapshot.lane_pauses = pauses
@@ -220,9 +227,14 @@ fn read_lane_records(relay: &mut Relay, snapshot: &mut RelaySnapshot) -> bool {
             }
         }
     }
-    match super::lane_scope::read_all(relay) {
-        Ok(scopes) => {
-            snapshot.lane_scopes = scopes;
+    match super::lane_scope::read_isolated(relay, store, timeout) {
+        Ok(read) => {
+            snapshot.lane_scopes = read.scopes;
+            for (lane, error) in read.unread {
+                snapshot
+                    .lane_errors
+                    .insert((lane, "relay.lane_scope".into()), error);
+            }
             false
         }
         Err(error) => {
@@ -243,6 +255,7 @@ fn read_lane_records(relay: &mut Relay, snapshot: &mut RelaySnapshot) -> bool {
 )]
 fn read_snapshot(
     relay: &mut Relay,
+    store: &ScopeStore,
     timeout: Duration,
     selected: Option<&[String]>,
 ) -> Result<RelaySnapshot, SourceError> {
@@ -328,7 +341,7 @@ fn read_snapshot(
     };
     snapshot.registrations = registrations;
     if !connection_untrusted {
-        connection_untrusted = read_lane_records(relay, &mut snapshot);
+        connection_untrusted = read_lane_records(relay, store, timeout, &mut snapshot);
     }
     let activity_len = if connection_untrusted {
         snapshot.source_errors.insert(
@@ -369,7 +382,7 @@ fn read_snapshot(
                     }
                     match parse_event(line) {
                         Some(raw) => snapshot.events.push(raw),
-                        None => snapshot.unreadable_events += 1,
+                        None => snapshot.record_unreadable_event(event_lane(line)),
                     }
                 }
             }
@@ -405,12 +418,14 @@ fn read_snapshot(
     } else {
         match relay.activity_last_many(&parsed, timeout) {
             Ok(lasts) => {
-                for last in lasts {
+                for (lane, last) in parsed.iter().zip(lasts) {
                     for (field, json) in last {
                         if field.starts_with("kind:") || field == "any" {
                             match parse_event(&json) {
                                 Some(raw) => snapshot.events.push(raw),
-                                None => snapshot.unreadable_events += 1,
+                                None => {
+                                    snapshot.record_unreadable_event(Some(lane.to_string()));
+                                }
                             }
                         }
                     }
@@ -426,6 +441,12 @@ fn read_snapshot(
         }
     }
     Ok(snapshot)
+}
+
+/// The lane an event that does not decode still names.
+fn event_lane(line: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(line).ok()?;
+    Some(value.get("addr")?.as_str()?.to_owned())
 }
 
 #[implements("FR-034-AC-19", "FR-034-AC-42")]
@@ -509,6 +530,22 @@ fn retry_heartbeat_scan(
             reconnect()
         }
         result => result,
+    }
+}
+
+#[cfg(test)]
+mod event_lane_tests {
+    use super::event_lane;
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-034-AC-54")]
+    fn an_event_that_does_not_decode_still_names_its_lane() {
+        assert_eq!(
+            event_lane(r#"{"addr":"h:w:3","kind":7}"#).as_deref(),
+            Some("h:w:3")
+        );
+        assert_eq!(event_lane("{broken"), None);
     }
 }
 
@@ -748,6 +785,20 @@ pub trait PromQuery: Send + Sync {
     /// The transport or HTTP failure.
     fn query(&self, expr: &str) -> Result<String, SourceError>;
 
+    /// The longest one request may take, when the implementation bounds its requests.
+    fn budget(&self) -> Option<Duration> {
+        None
+    }
+
+    /// [`Self::query`] that also gives up after `limit`, when the implementation can.
+    ///
+    /// # Errors
+    ///
+    /// The transport or HTTP failure.
+    fn query_within(&self, expr: &str, _limit: Duration) -> Result<String, SourceError> {
+        self.query(expr)
+    }
+
     /// Evaluates `expr` at the requested Unix timestamp in milliseconds.
     ///
     /// Implementations that cannot preserve historical evaluation refuse the request instead
@@ -819,6 +870,19 @@ impl PromHttp {
 impl PromQuery for PromHttp {
     fn query(&self, expr: &str) -> Result<String, SourceError> {
         self.get(&[("query", expr)])
+    }
+
+    fn budget(&self) -> Option<Duration> {
+        Some(self.timeout)
+    }
+
+    #[implements("FR-034-AC-54")]
+    fn query_within(&self, expr: &str, limit: Duration) -> Result<String, SourceError> {
+        Self {
+            base: self.base.clone(),
+            timeout: self.timeout.min(limit),
+        }
+        .query(expr)
     }
 
     #[implements("FR-041-AC-10")]
@@ -918,38 +982,82 @@ impl<Q: PromQuery> SeriesSource for PrometheusSeries<Q> {
     #[implements("FR-034-AC-6", "FR-034-AC-9")]
     fn host_series(&self, host: &str) -> Result<HostSeries, SourceError> {
         let host = escape(host);
+        // The host read as a whole has one request's budget. The queries share three quarters
+        // of it and no query takes more than a quarter, so a stalled one costs its own fact
+        // and leaves time to return the others.
+        let budget = self.query.budget();
+        let started = Instant::now();
         let read = |expr: String| -> Result<Vec<Sample>, SourceError> {
-            samples(&self.query.query(&expr)?)
+            let Some(budget) = budget else {
+                return samples(&self.query.query(&expr)?);
+            };
+            let left = (budget * 3 / 4).saturating_sub(started.elapsed());
+            if left.is_zero() {
+                return Err(SourceError(
+                    "prometheus: host read deadline reached".to_owned(),
+                ));
+            }
+            samples(&self.query.query_within(&expr, left.min(budget / 4))?)
         };
         let mut series = HostSeries::default();
-        let busy = read(format!("{}{{host=\"{host}\"}}", series::HOST_BUSY_RATIO))?;
-        match busy.as_slice() {
-            [] => series.absent.push(series::HOST_BUSY_RATIO.to_owned()),
-            [(_, value)] if value.is_finite() && (0.0..=1.0).contains(value) => {
+        let mut first_error = None;
+        let mut answered = false;
+        let mut read = |expr: String, lost: &mut Option<String>| match read(expr) {
+            Ok(samples) => {
+                answered = true;
+                Some(samples)
+            }
+            Err(error) => {
+                first_error.get_or_insert_with(|| error.clone());
+                lost.get_or_insert(error.0);
+                None
+            }
+        };
+        let mut busy_lost = None;
+        match read(
+            format!("{}{{host=\"{host}\"}}", series::HOST_BUSY_RATIO),
+            &mut busy_lost,
+        )
+        .as_deref()
+        {
+            None => {}
+            Some([]) => series.absent.push(series::HOST_BUSY_RATIO.to_owned()),
+            Some([(_, value)]) if value.is_finite() && (0.0..=1.0).contains(value) => {
                 series.busy_ratio = Some(*value);
             }
-            [_] => {
+            Some([_]) => {
                 series.busy_ratio_error =
                     Some("host busy ratio must be finite and between 0 and 1".to_owned());
             }
-            _ => {
+            Some(_) => {
                 series.busy_ratio_error =
                     Some("multiple host busy ratio samples for one host".to_owned());
             }
         }
-        let busy_ages = read(format!(
-            "time() - timestamp({}{{host=\"{host}\"}})",
-            series::HOST_BUSY_RATIO
-        ))?;
+        let busy_ages = read(
+            format!(
+                "time() - timestamp({}{{host=\"{host}\"}})",
+                series::HOST_BUSY_RATIO
+            ),
+            &mut busy_lost,
+        );
         series.busy_sample_age = busy_ages
             .into_iter()
+            .flatten()
             .filter_map(|(_, value)| secs(value))
             .max();
-        let probes = read(format!("{}{{host=\"{host}\"}}", series::PROBE_OK))?;
-        if probes.is_empty() {
+        if busy_lost.is_some() {
+            series.busy_ratio_error = busy_lost;
+        }
+        let mut probes_lost = None;
+        let probes = read(
+            format!("{}{{host=\"{host}\"}}", series::PROBE_OK),
+            &mut probes_lost,
+        );
+        if probes.as_ref().is_some_and(Vec::is_empty) {
             series.absent.push(series::PROBE_OK.to_owned());
         }
-        for (labels, value) in probes {
+        for (labels, value) in probes.into_iter().flatten() {
             if let Some(source) = labels.get("source") {
                 series.probes.push(ProbeReading {
                     source: source.clone(),
@@ -961,7 +1069,10 @@ impl<Q: PromQuery> SeriesSource for PrometheusSeries<Q> {
         if series.probes.iter().any(|p| !p.ok) {
             // Optional diagnostics never make a healthy source fail. Old watchers
             // return an empty vector; query failures leave the original defect visible.
-            if let Ok(failures) = read(format!("{}{{host=\"{host}\"}}", series::PROBE_FAILURE)) {
+            if let Some(failures) = read(
+                format!("{}{{host=\"{host}\"}}", series::PROBE_FAILURE),
+                &mut None,
+            ) {
                 for (labels, value) in failures {
                     if !value.is_finite() || value < 1.0 {
                         continue;
@@ -996,11 +1107,15 @@ impl<Q: PromQuery> SeriesSource for PrometheusSeries<Q> {
         }
         series.probes.sort_by(|a, b| a.source.cmp(&b.source));
         let mut config = RelayConfig::default();
-        let configs = read(format!("{}{{host=\"{host}\"}}", series::CONFIG))?;
-        if configs.is_empty() {
+        let mut config_lost = None;
+        let configs = read(
+            format!("{}{{host=\"{host}\"}}", series::CONFIG),
+            &mut config_lost,
+        );
+        if configs.as_ref().is_some_and(Vec::is_empty) {
             series.absent.push(series::CONFIG.to_owned());
         }
-        for (labels, value) in configs {
+        for (labels, value) in configs.into_iter().flatten() {
             match labels.get("name").map(String::as_str) {
                 Some("working_window") => config.working_window = secs(value),
                 Some("max_tool_runtime") => config.max_tool_runtime = secs(value),
@@ -1009,20 +1124,42 @@ impl<Q: PromQuery> SeriesSource for PrometheusSeries<Q> {
             }
         }
         series.config = config;
-        let compiles = read(format!("{}{{host=\"{host}\"}}", series::COMPILE_SECONDS))?;
-        if compiles.is_empty() {
+        let mut compiles_lost = None;
+        let compiles = read(
+            format!("{}{{host=\"{host}\"}}", series::COMPILE_SECONDS),
+            &mut compiles_lost,
+        );
+        if compiles.as_ref().is_some_and(Vec::is_empty) {
             series.absent.push(series::COMPILE_SECONDS.to_owned());
         }
-        for (labels, value) in compiles {
+        for (labels, value) in compiles.into_iter().flatten() {
             if let Some(lane) = labels.get("lane") {
                 series.compile_seconds.insert(lane.to_lowercase(), value);
             }
         }
-        let ages = read(format!(
-            "time() - timestamp({}{{host=\"{host}\"}})",
-            series::CONFIG
-        ))?;
-        series.sample_age = ages.into_iter().filter_map(|(_, value)| secs(value)).max();
+        let mut age_lost = None;
+        let ages = read(
+            format!("time() - timestamp({}{{host=\"{host}\"}})", series::CONFIG),
+            &mut age_lost,
+        );
+        series.sample_age = ages
+            .into_iter()
+            .flatten()
+            .filter_map(|(_, value)| secs(value))
+            .max();
+        if !answered && let Some(error) = first_error {
+            return Err(error);
+        }
+        for (fact, error) in [
+            ("prometheus.probes", probes_lost),
+            ("prometheus.config", config_lost),
+            ("prometheus.compile_seconds", compiles_lost),
+            ("prometheus.sample_age", age_lost),
+        ] {
+            if let Some(error) = error {
+                series.lost.insert(fact.to_owned(), error);
+            }
+        }
         Ok(series)
     }
 }
@@ -1043,6 +1180,21 @@ pub fn is_retention_gap(gap: &str) -> bool {
     gap.strip_prefix(RETENTION_GAP)
         .is_some_and(|rest| rest.starts_with(':'))
 }
+
+/// The `(start_ms, end_ms)` of a recording gap, a text of [`collect_receipts`]: the interval in
+/// which the relay may hold no receipt for something it did. `None` for any other text.
+#[must_use]
+pub fn recording_gap_bounds(gap: &str) -> Option<(i64, i64)> {
+    let rest = gap.strip_prefix(RECORDING_GAP)?.strip_prefix(':')?;
+    let bound = |name: &str| {
+        let (_, tail) = rest.split_once(name)?;
+        tail.split_once(')')?.0.parse::<i64>().ok()
+    };
+    Some((bound("start_ms=Some(")?, bound("end_ms=Some(")?))
+}
+
+/// Leads the text of a gap for receipts the relay failed to record.
+const RECORDING_GAP: &str = "recording_gap";
 
 /// Whether `gap` leaves every recorded receipt readable and only withholds receipts that do not
 /// exist yet or never existed: a delivery still unsettled, or an interval before the relay
@@ -1103,7 +1255,7 @@ pub fn collect_receipts(
                     retention_gap_text(page.requested_since_ms, page.retention_boundary_ms)
                 }
                 ReceiptCoverageReason::RecordingGap => format!(
-                    "recording_gap: start_ms={:?}, end_ms={:?}; inspect interrupted receipt writes; do not mark missing observations complete",
+                    "{RECORDING_GAP}: start_ms={:?}, end_ms={:?}; inspect interrupted receipt writes; do not mark missing observations complete",
                     page.recording_gap_start_ms, page.recording_gap_end_ms
                 ),
                 ReceiptCoverageReason::ObservationPending => format!(
