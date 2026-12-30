@@ -293,7 +293,7 @@ fn sole_open_pr(issue: &Issue, pulls: &Pulls, now: i64) -> Result<LinkedPrResult
             subject,
         }));
     }
-    let Some((pr, fact)) = open.first().copied() else {
+    let Some((pr, _)) = open.first().copied() else {
         return Ok(LinkedPrResult::NoDuty);
     };
     if pr.draft {
