@@ -5,8 +5,9 @@
 
 use std::{
     env, fs,
+    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Child, Command, Output, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -34,6 +35,8 @@ pub(super) struct PrivateQueue {
     lane: String,
     sentinel_owner: String,
     sentinel: Option<String>,
+    supervisor: Option<Child>,
+    cleaned: bool,
 }
 
 pub(super) fn private_paths(run: &Path) -> (PathBuf, PathBuf) {
@@ -48,16 +51,21 @@ impl PrivateQueue {
             .canonicalize()
             .map_err(|error| format!("resolve private run: {error}"))?;
         let root = run.join(PRIVATE_NAME);
-        fs::create_dir(&root)
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&root)
             .map_err(|error| format!("create private build directory: {error}"))?;
         let (state, config) = private_paths(&run);
-        fs::create_dir(&state)
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&state)
             .map_err(|error| format!("create private state directory: {error}"))?;
         write_once(
             &config,
             &serde_json::to_vec_pretty(&json!({
                 "host":parts[0], "capacity_units":SLOT_UNITS, "maximum_units":SLOT_UNITS,
                 "memory_admission":"live_available", "max_request_memory":8000000000_u64,
+                "memory_per_unit_bytes":1000000000_u64,
                 "memory_available_floor_bytes":8000000000_u64, "memory_reserve_bytes":8000000000_u64,
                 "memory_budget_bytes":16000000000_u64, "memory_expected_peak_percent":20,
                 "disk_path":root, "disk_reserve_bytes":100000000000_u64, "maximum_load":32.0,
@@ -75,6 +83,8 @@ impl PrivateQueue {
             lane: lane.into(),
             sentinel_owner: format!("{}:{}:admission-slot", parts[0], parts[1]),
             sentinel: None,
+            supervisor: None,
+            cleaned: false,
         };
         let status = queue.status()?;
         if status["requests"]
@@ -173,8 +183,10 @@ impl PrivateQueue {
     pub(super) fn occupy(&mut self) -> Result<(), String> {
         let evaluator =
             env::current_exe().map_err(|error| format!("resolve slot sentinel: {error}"))?;
-        let mut submit = self.command("submit");
-        submit
+        // A foreground ix-build supervisor supports a private store with no
+        // installed host PID namespace for detached submission.
+        let mut command = self.command("run");
+        command
             .args([
                 "--owner",
                 &self.sentinel_owner,
@@ -191,19 +203,50 @@ impl PrivateQueue {
             .arg(evaluator)
             .arg("fixture-hold-slot")
             .arg(self.root.join("release"));
-        let output = self.output(submit)?;
-        super::require_success("submit private slot sentinel", &output)?;
-        let stdout = String::from_utf8(output.stdout)
-            .map_err(|_| "private sentinel receipt is not UTF-8")?;
-        let id = stdout
-            .lines()
-            .find_map(|line| line.strip_prefix("request="))
-            .ok_or("private slot sentinel has no ix-build receipt")?;
-        self.sentinel = Some(id.into());
+        let receipt = self.root.join("sentinel.stdout");
+        let errors = self.root.join("sentinel.stderr");
+        let open = |file: &Path| {
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(file)
+                .map_err(|error| format!("create private sentinel log: {error}"))
+        };
+        command
+            .stdout(Stdio::from(open(&receipt)?))
+            .stderr(Stdio::from(open(&errors)?));
+        self.supervisor = Some(
+            command
+                .spawn()
+                .map_err(|error| format!("start private ix-build supervisor: {error}"))?,
+        );
         let deadline = Instant::now() + Duration::from_secs(60);
         while Instant::now() < deadline {
+            if let Some(exit) = self
+                .supervisor
+                .as_mut()
+                .expect("sentinel supervisor started")
+                .try_wait()
+                .map_err(|error| format!("inspect private slot supervisor: {error}"))?
+            {
+                let reason = read_text(&errors, "private sentinel diagnostics")?;
+                return Err(format!(
+                    "private slot supervisor exited before acquiring its lease ({exit}) {reason}"
+                ));
+            }
+            if self.sentinel.is_none() {
+                let stdout = read_text(&receipt, "private sentinel receipt")?;
+                self.sentinel = wait_driver::whole_lines(&stdout)
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("request="))
+                    .find_map(|line| line.split_ascii_whitespace().next())
+                    .map(str::to_owned);
+            }
             let status = self.status()?;
-            if self.sentinel_running(&status)? && self.root.join("sentinel-ready").is_file() {
+            if self.sentinel.is_some()
+                && self.sentinel_running(&status)?
+                && self.root.join("sentinel-ready").is_file()
+            {
                 write_once(
                     &self.root.join("sentinel-running.json"),
                     status.to_string().as_bytes(),
@@ -234,25 +277,70 @@ impl PrivateQueue {
         write_once(&self.root.join("release"), at.to_string().as_bytes())?;
         Ok(at)
     }
+
+    pub(super) fn cleanup(&mut self) -> Result<(), String> {
+        let result = self.cancel_owned();
+        if let Some(mut supervisor) = self.supervisor.take() {
+            if supervisor.try_wait().ok().flatten().is_none() {
+                let _ = supervisor.kill();
+                let _ = supervisor.wait();
+            }
+        }
+        self.cleaned = true;
+        result
+    }
+
+    fn cancel_owned(&self) -> Result<(), String> {
+        let status = self.status()?;
+        for id in self.active_requests(&status) {
+            let mut command = self.command("cancel");
+            command.arg(id);
+            // A request might also finish between the status read and cancellation.
+            let _ = self.output(command);
+        }
+        let deadline = Instant::now() + Duration::from_secs(12);
+        loop {
+            let status = self.status()?;
+            if self.active_requests(&status).is_empty() {
+                return retain(&self.root, "cleanup-status.json", &status);
+            }
+            if Instant::now() >= deadline {
+                return Err(
+                    "private ix-build still has an owned lease after bounded cleanup".into(),
+                );
+            }
+            thread::sleep(Duration::from_millis(250));
+        }
+    }
+
+    fn active_requests<'a>(&self, status: &'a Value) -> Vec<&'a str> {
+        let mut rows: Vec<_> = status["requests"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|row| {
+                row["ticket"] == FIXTURE_TICKET
+                    && (row["owner"] == self.lane || row["owner"] == self.sentinel_owner)
+                    && matches!(
+                        row["lifecycle_state"].as_str(),
+                        Some("queued" | "admitted" | "running")
+                    )
+            })
+            .collect();
+        rows.sort_by_key(|row| row["owner"] == self.sentinel_owner);
+        rows.into_iter()
+            .filter_map(|row| row["request_id"].as_str())
+            .collect()
+    }
 }
 
 impl Drop for PrivateQueue {
     fn drop(&mut self) {
-        // Cancel only owned in-flight records after the disposable Herdr server shuts down.
-        let Ok(status) = self.status() else { return };
-        for row in status["requests"].as_array().into_iter().flatten() {
-            if row["ticket"] == FIXTURE_TICKET
-                && (row["owner"] == self.lane || row["owner"] == self.sentinel_owner)
-                && matches!(
-                    row["lifecycle_state"].as_str(),
-                    Some("queued" | "admitted" | "running")
-                )
-                && let Some(id) = row["request_id"].as_str()
-            {
-                let mut command = self.command("cancel");
-                command.arg(id);
-                let _ = self.output(command);
-            }
+        // Cover early setup failures before the normal cleanup call.
+        if !self.cleaned
+            && let Err(reason) = self.cleanup()
+        {
+            let _ = write_once(&self.root.join("cleanup-error.txt"), reason.as_bytes());
         }
     }
 }
@@ -405,7 +493,16 @@ pub(super) fn observe(
                     .into(),
             );
         }
-        let Some(submission) = submitted(rollout, session, since, &status, args)? else {
+        let Some(submission) = submitted(
+            rollout,
+            session,
+            since,
+            &status,
+            &args.lane,
+            &args.ticket,
+            None,
+        )?
+        else {
             wait_driver::native_board_probe(rollout, session, since, None, &expected)?;
             thread::sleep(poll);
             continue;
@@ -503,7 +600,9 @@ pub(super) fn observe(
         session,
         since,
         &status,
-        args,
+        &args.lane,
+        &args.ticket,
+        Some(&submission_turn),
     )?
     .filter(|run| run.request_id == request && run.turn_id == submission_turn)
     .ok_or("exact native submission turn did not survive delayed admission")?;
@@ -526,7 +625,7 @@ pub(super) fn observe(
         wait_driver::retain_table(run, "delayed-native", table(&request))
     } else {
         Err(if accepted.is_none() {
-            "no authenticated waiting Stop and closed native turn were observed while the exact request was queued (SWM-1389 queued wait authorization)".into()
+            "no authenticated waiting Stop and closed native turn were observed while the exact request was queued".into()
         } else {
             "the private build did not reach a verified terminal result in bounds".into()
         })
@@ -573,14 +672,18 @@ fn submitted(
     session: &str,
     since: i64,
     status: &Value,
-    args: &LiveArgs,
+    lane: &str,
+    ticket: &str,
+    original_turn: Option<&str>,
 ) -> Result<Option<c1::SubmissionRun>, String> {
     let mut first = None;
     for run in c1::submitted_wait_runs(rollout, session)?
         .into_iter()
-        .filter(|run| run.started_at_ms >= since)
+        .filter(|run| {
+            run.started_at_ms >= since && original_turn.is_none_or(|turn| run.turn_id == turn)
+        })
     {
-        if c1::attributed_build(status, &run.request_id, &args.lane, &args.ticket)?.is_none() {
+        if c1::attributed_build(status, &run.request_id, lane, ticket)?.is_none() {
             continue;
         }
         if first.replace(run).is_some() {
@@ -710,5 +813,54 @@ mod tests {
         assert!(verify_status(&status, state, "titan").is_ok());
         status["state_path"] = json!("/home/user/.ix/ix-build/state");
         assert!(verify_status(&status, state, "titan").is_err());
+    }
+
+    #[test]
+    fn original_turn_lookup_ignores_a_later_native_readback_of_the_same_request() {
+        let request = "private:r2";
+        let lane = "titan:swm1500-fixture:lead";
+        let mut records = vec![json!({"type":"session_meta","payload":{"id":"thread"}})];
+        for (turn, start, returned, end) in [
+            (
+                "original",
+                "2026-12-30T09:00:00Z",
+                "2026-12-30T09:00:01Z",
+                "2026-12-30T09:00:10Z",
+            ),
+            (
+                "wake",
+                "2026-12-30T09:04:00Z",
+                "2026-12-30T09:04:01Z",
+                "2026-12-30T09:04:10Z",
+            ),
+        ] {
+            records.extend([
+                json!({"timestamp":start,"type":"event_msg","payload":{"type":"task_started","turn_id":turn}}),
+                json!({"type":"response_item","payload":{"type":"function_call","call_id":turn}}),
+                json!({"timestamp":returned,"type":"response_item","payload":{"type":"function_call_output","call_id":turn,"output":format!("request={request}")}}),
+                json!({"timestamp":end,"type":"event_msg","payload":{"type":"task_complete","turn_id":turn}}),
+            ]);
+        }
+        let rollout = records
+            .into_iter()
+            .map(|row| row.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let status =
+            json!({"requests":[{"request_id":request,"ticket":FIXTURE_TICKET,"owner":lane}]});
+        assert!(submitted(&rollout, "thread", 0, &status, lane, FIXTURE_TICKET, None).is_err());
+        let original = submitted(
+            &rollout,
+            "thread",
+            0,
+            &status,
+            lane,
+            FIXTURE_TICKET,
+            Some("original"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(original.turn_id, "original");
+        assert_eq!(original.request_id, request);
     }
 }

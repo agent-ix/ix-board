@@ -878,6 +878,7 @@ fn run(cli: Cli) -> ExitCode {
                 &receipts,
                 &wake_message,
                 wait,
+                code_lead_eval::c2::RegistrationPhase::Running,
             )?;
             let c3_result = if selected("C3") {
                 let rendered = wake_message.1.render_from("unverified");

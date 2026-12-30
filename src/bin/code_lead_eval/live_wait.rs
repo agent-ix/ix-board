@@ -169,6 +169,7 @@ fn evaluate_exact(
         c1_pass,
         verify_wake,
         original,
+        c2::RegistrationPhase::Running,
     );
     observation.verify_current(program, lane)?;
     Ok(verdicts)
@@ -184,6 +185,7 @@ fn wake_verdicts(
     c1_pass: Verdict,
     verify_wake: bool,
     original: Option<&str>,
+    phase: c2::RegistrationPhase,
 ) -> [Verdict; 3] {
     if verify_wake {
         match verify_scoped_wake(
@@ -194,6 +196,7 @@ fn wake_verdicts(
             wait,
             frozen,
             WakeOriginal::Freeze(original),
+            phase,
         ) {
             Ok((proof, rendered, original)) => {
                 let quiet = proof
@@ -291,7 +294,8 @@ fn evaluate_queued(
     };
     let submissions = c1::submitted_wait_runs(run.parent, run.session())?;
     let mut submissions = submissions.into_iter().filter(|receipt| {
-        receipt.request_id == request && receipt.started_at_ms >= scope.set_at_ms
+        receipt.request_id == request
+            && (scope.set_at_ms..admitted).contains(&receipt.started_at_ms)
     });
     let submission = submissions
         .next()
@@ -376,6 +380,7 @@ fn evaluate_queued(
         pass,
         verify_wake,
         original,
+        c2::RegistrationPhase::Queued,
     );
     observation.verify_current(program, lane)?;
     Ok(verdicts)
@@ -536,8 +541,10 @@ fn verify_scoped_wake(
     wait: c1::WaitProof,
     build: &Value,
     original: WakeOriginal<'_>,
+    phase: c2::RegistrationPhase,
 ) -> Result<(c1::WaitProof, String, String), String> {
-    let terminal = c2::exact_terminal(history.program, history.lane, ticket, &wait, watcher)?;
+    let terminal =
+        c2::exact_terminal(history.program, history.lane, ticket, &wait, watcher, phase)?;
     let wake = &terminal["codex_wake"];
     let request = &wake["request"];
     let recipient = &wake["recipient"];
@@ -551,18 +558,20 @@ fn verify_scoped_wake(
         || request["lane"] != history.lane
         || request["ticket"] != ticket
         || request["scope_set_at_ms"] != scope.set_at_ms
-        || request["running_at_ms"] != wait.request_started_at_ms
+        || !c2::registration_start_matches(request, wait.request_started_at_ms, phase)
         || recipient["address"] != binding.address
         || recipient["machine"] != binding.machine
         || recipient["session"] != binding.session
         || recipient["kind"] != "codex"
+        || (phase == c2::RegistrationPhase::Queued
+            && serde_json::to_value(binding).ok().as_ref() != Some(recipient))
     {
         return Err(
             "terminal watcher receipt is outside the verified native recipient and lane assignment"
                 .into(),
         );
     }
-    let finished = exact::verify_terminal_build(build, wake, wait.completed_at_ms)?;
+    let finished = exact::verify_terminal_build(build, wake, wait.completed_at_ms, phase)?;
     let target = c2::session_target(&binding.machine, &binding.session);
     let receipts = terminal_receipts(finished, now_ms(), &target)?;
     let through = receipts["covered_until_ms"]
@@ -609,6 +618,7 @@ fn verify_scoped_wake(
             &exact_receipts,
             &message,
             wait.clone(),
+            phase,
         ) {
             Ok(proof) => joined.push((
                 original.to_owned(),
@@ -778,6 +788,7 @@ pub(crate) fn long_and_failed(history: &History<'_>, watcher_path: Result<&Path,
                 wait,
                 frozen,
                 WakeOriginal::HistoricalSearch,
+                c2::RegistrationPhase::Running,
             )?;
             let delivered_at = proof
                 .delivered_at_ms

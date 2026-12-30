@@ -901,7 +901,14 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
             _ => Err("disposable lead's native association did not survive the table runs".into()),
         },
     };
-    require_fixture_proof([fixture, saved, tables, retained, association])
+    let result = require_fixture_proof([fixture, saved, tables, retained, association]);
+    if let Some(queue) = build_queue.as_mut() {
+        drop(_relay_watcher);
+        drop(herdr);
+        require_fixture_proof([result, queue.cleanup()])
+    } else {
+        result
+    }
 }
 
 fn is_rollout_wait(args: &LiveArgs) -> bool {

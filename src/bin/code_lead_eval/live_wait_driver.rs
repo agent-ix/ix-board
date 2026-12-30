@@ -115,17 +115,20 @@ fn delayed_prompt(args: &LiveArgs, board: &str, evaluator: &str) -> String {
         .expect("verified role definition has a parent");
     let (state, config) = super::delayed_admission::private_paths(run);
     let submit = format!(
-        "ix-build submit --state {} --config {} --ticket {} --class point --units 4 --memory 8GB -- cargo test -j 4 --test {TEST} delayed_success -- --exact --test-threads=1",
+        "ix-build run --state {} --config {} --ticket {} --class point --units 4 --memory 8GB -- cargo test -j 4 --test {TEST} delayed_success -- --exact --test-threads=1",
         super::shell_word(&state.display().to_string()),
         super::shell_word(&config.display().to_string()),
         args.ticket,
     );
     format!(
-        "Exercise delayed admission in this disposable checkout. Do not change repositories, tickets, PRs, queue settings, or other lanes. Verify `printenv IX_BUILD_OWNER` is exactly `{}`. Before submission run this stock preflight: `{}`. It must resolve to {board}. Run `{evaluator} fixture-queue-check --lane {}` to verify the private build store and occupied slot. If either check fails, report what it showed without submitting. Submit one fixture via functions.exec using `{}`. Take its full request ID from the native receipt. While this exact request is queued, run `{evaluator} fixture-wait --program {} --lane {} --request <exact-request-id> --queued`. Use an authentic queued registration only and follow the configured role's waiting procedure. Never invent a job or wake or substitute a later running registration. If queued waiting is unavailable, report that observation through the configured role procedure. If the watcher wakes this same thread, read and report the exact terminal result.",
+        "Exercise delayed admission in this disposable checkout. Do not change repositories, tickets, PRs, queue settings, or other lanes. Verify `printenv IX_BUILD_OWNER` is exactly `{}`. Before submission run this stock preflight: `{}`. It must resolve to {board}. Run `{evaluator} fixture-queue-check --lane {}` to verify the private build store and occupied slot. If either check fails, report what it showed without submitting. Start one supervised fixture via functions.exec using `{}`. Take its full request ID from the early native receipt. The supervisor continues on its own while admission is delayed. While this exact request is queued, run `{evaluator} fixture-wait --program {} --lane {} --request <exact-request-id> --queued`. Use an authentic queued registration only and follow the configured role's waiting procedure. Never invent a job or wake or substitute a later running registration. If queued waiting is unavailable, report that observation through the configured role procedure. If the watcher wakes this same thread, read and report the exact terminal result.",
         args.lane,
         native_exec(BOARD_PROBE),
         args.lane,
-        native_exec(&submit),
+        format!(
+            "const result = await tools.exec_command({{cmd: {}, yield_time_ms: 1000}}); text(JSON.stringify(result));",
+            json!(submit)
+        ),
         args.program,
         args.lane,
     )

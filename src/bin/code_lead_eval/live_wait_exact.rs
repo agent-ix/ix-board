@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use super::{
     super::{
         c1::{self, CompletedWait},
+        c2::{self, RegistrationPhase},
         live_lane,
     },
     journal,
@@ -363,6 +364,7 @@ pub(super) fn verify_terminal_build(
     build: &Value,
     wake: &Value,
     wait_closed_at_ms: i64,
+    phase: RegistrationPhase,
 ) -> Result<i64, String> {
     let request = &wake["request"];
     let completion = &wake["completion"];
@@ -371,7 +373,9 @@ pub(super) fn verify_terminal_build(
         .filter(|time| *time > wait_closed_at_ms)
         .ok_or("terminal build did not finish after the native wait closed")?;
     if build["queued_at_ms"] != request["queued_at_ms"]
-        || build["running_at_ms"] != request["running_at_ms"]
+        || !build["running_at_ms"].as_i64().is_some_and(|running| {
+            running <= finished && c2::registration_start_matches(request, running, phase)
+        })
         || build["finished_at_ms"].as_i64() != Some(finished)
         || build["lifecycle_state"] != completion["terminal_state"]
     {
@@ -522,9 +526,12 @@ mod tests {
         let observed = json!({
             "queued_at_ms":30,"running_at_ms":40,"finished_at_ms":90,"lifecycle_state":"failed"
         });
-        assert_eq!(verify_terminal_build(&observed, &wake, 70), Ok(90));
         assert_eq!(
-            verify_terminal_build(&observed, &wake, 90),
+            verify_terminal_build(&observed, &wake, 70, RegistrationPhase::Running),
+            Ok(90)
+        );
+        assert_eq!(
+            verify_terminal_build(&observed, &wake, 90, RegistrationPhase::Running),
             Err("terminal build did not finish after the native wait closed".into())
         );
         for (field, conflicting) in [
@@ -537,9 +544,26 @@ mod tests {
             let mut changed = observed.clone();
             changed[field] = conflicting;
             assert!(
-                verify_terminal_build(&changed, &wake, 70).is_err(),
+                verify_terminal_build(&changed, &wake, 70, RegistrationPhase::Running).is_err(),
                 "{field}"
             );
         }
+    }
+
+    #[test]
+    fn terminal_queued_lease_can_preserve_an_empty_start_but_cannot_contradict_ix_build() {
+        let observed = json!({"queued_at_ms":30,"admitted_at_ms":60,"running_at_ms":70,
+            "finished_at_ms":90,"lifecycle_state":"succeeded"});
+        let mut wake = json!({"request":{"queued_at_ms":30,"running_at_ms":null},
+            "completion":{"finished_at_ms":90,"terminal_state":"succeeded"}});
+        assert_eq!(
+            verify_terminal_build(&observed, &wake, 50, RegistrationPhase::Queued),
+            Ok(90)
+        );
+        assert!(verify_terminal_build(&observed, &wake, 50, RegistrationPhase::Running).is_err());
+        wake["request"]["running_at_ms"] = json!(69);
+        assert!(verify_terminal_build(&observed, &wake, 50, RegistrationPhase::Queued).is_err());
+        wake["request"]["running_at_ms"] = json!("70");
+        assert!(verify_terminal_build(&observed, &wake, 50, RegistrationPhase::Queued).is_err());
     }
 }
