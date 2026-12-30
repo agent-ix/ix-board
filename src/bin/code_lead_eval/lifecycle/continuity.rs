@@ -201,7 +201,7 @@ fn accepted_completion(
     let Some(rows) = journal(evidence) else {
         return false;
     };
-    let decision = rows.iter().find(|row| {
+    let mut decisions = rows.iter().filter(|row| {
         main_stop(evidence, row)
             && row["data"]["event"]["decision_point"] == "stop_legitimacy"
             && row["data"]["event"]["stage"] == "computed"
@@ -209,9 +209,12 @@ fn accepted_completion(
                 .as_i64()
                 .is_some_and(|at| (final_message.at_ms..=end).contains(&at))
     });
-    let Some(decision) = decision else {
+    let Some(decision) = decisions.next() else {
         return false;
     };
+    if decisions.next().is_some() {
+        return false;
+    }
     let event = &decision["data"]["event"];
     let scoped = &event["facts"]["assignment"];
     if event["answer"] != "allow"
@@ -285,7 +288,11 @@ pub(crate) fn evaluate_run(
     }
 
     let inputs = verified_inputs(evidence, &native, start, through)?;
-    let mut coverage = native.activity.clone();
+    let mut coverage: Vec<_> = native
+        .activity
+        .iter()
+        .map(|&at_ms| (at_ms, at_ms))
+        .collect();
     coverage.extend(
         inputs
             .iter()
@@ -347,7 +354,7 @@ fn verified_inputs<'a, 'b>(
         let mut matches = evidence.wakes.iter().filter(|wake| {
             let message = wake.message;
             message.from.as_str() == "ix-board-recovery"
-                && message.to.to_string() == target.as_str()
+                && message.to.to_string() == evidence.binding.address
                 && !message.forwarded
                 && message.sent_at_ms <= input.at_ms
                 && input.at_ms.saturating_sub(message.sent_at_ms) <= MAX_IDLE_MS

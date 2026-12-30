@@ -284,7 +284,7 @@ fn restart_retains_the_original_request_and_reestablishes_its_supervision() {
         ix_build: &builds,
         at_ms: 300,
     };
-    let watcher = json!({"program":PROGRAM,"recovery":[{"lane":LANE,"ticket":ticket,
+    let watcher = json!({"program":PROGRAM,"complete":true,"recovery":[{"lane":LANE,"ticket":ticket,
         "outcome":"WAIT_REGISTERED","codex_wake":{"attempt_sha256":digest,"recipient":new,
             "expires_at_ms":450,"request":{"version":1,"program":PROGRAM,"program_revision":1,
                 "lane":LANE,"scope_set_at_ms":90,"ticket":ticket,"ticket_epoch_ms":90,
@@ -292,6 +292,23 @@ fn restart_retains_the_original_request_and_reestablishes_its_supervision() {
     assert_eq!(
         evaluate_restart(PROGRAM, ticket, request, &active, &fresh, 250, &watcher),
         Ok(())
+    );
+    let mut incomplete = watcher.clone();
+    incomplete["complete"] = json!(false);
+    assert!(
+        evaluate_restart(PROGRAM, ticket, request, &active, &fresh, 250, &incomplete)
+            .unwrap_err()
+            .contains("frame is incomplete or out of scope")
+    );
+    let mut competing = watcher.clone();
+    competing["recovery"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"lane":LANE,"ticket":ticket,"outcome":"UNKNOWN"}));
+    assert!(
+        evaluate_restart(PROGRAM, ticket, request, &active, &fresh, 250, &competing)
+            .unwrap_err()
+            .contains("competing observations for the lane")
     );
     let lost = RestartSample {
         binding: None,
@@ -319,11 +336,9 @@ fn restart_retains_the_original_request_and_reestablishes_its_supervision() {
 }
 
 fn recovery_message(ticket: &str, time: i64) -> Message {
-    let machine = MachineName::new("titan").unwrap();
-    let session: SessionId = SESSION.parse().unwrap();
     Message {
         from: "ix-board-recovery".parse().unwrap(),
-        to: Target::Agent(AgentName::for_session(&machine, &session)),
+        to: Target::Agent(LANE.parse().unwrap()),
         text: format!("Recheck {PROGRAM} {ticket}"),
         sent_at_ms: time,
         forwarded: false,
@@ -331,9 +346,12 @@ fn recovery_message(ticket: &str, time: i64) -> Message {
 }
 
 fn receipts(message: &Message, since: i64, through: i64) -> Value {
+    let machine = MachineName::new("titan").unwrap();
+    let session: SessionId = SESSION.parse().unwrap();
+    let target = AgentName::for_session(&machine, &session);
     let receipt = |outcome, at| {
         json!({"event":{
-        "original_id":"1-0/1","attempt_id":"native-injection","target":message.to.to_string(),
+        "original_id":"1-0/1","attempt_id":"native-injection","target":target.as_str(),
         "sender":"ix-board-recovery","outcome":outcome,"evidence":"codex_queued","observed_at_ms":at}})
     };
     json!({"complete":true,"has_more":false,"covered_since_ms":since,"covered_until_ms":through,
@@ -428,7 +446,7 @@ fn handoff_requires_accepted_completion_then_native_next_work_without_operator_s
         events.extend(work_rows("next", path, branch));
         rollout(events)
     };
-    let run = |native: &str, worktree: &Path| {
+    let run = |native: &str, worktree: &Path, journal: &Value, deliveries: &Value| {
         let progress = Progress {
             next_worktree: worktree,
             ..progress
@@ -438,26 +456,51 @@ fn handoff_requires_accepted_completion_then_native_next_work_without_operator_s
                 program: PROGRAM,
                 binding: &binding,
                 rollout: native,
-                board: &result,
-                receipts: &receipts,
+                board: journal,
+                receipts: deliveries,
                 wakes: &wakes,
             },
             &progress,
         )
     };
     let recovery = message.render_from("unverified");
+    let correct = build(&recovery, WORKTREE, "swm-101-next");
     assert_eq!(
-        run(
-            &build(&recovery, WORKTREE, "swm-101-next"),
-            Path::new(WORKTREE)
-        ),
+        run(&correct, Path::new(WORKTREE), &result, &receipts),
         Ok(())
+    );
+    let mut competing = result.clone();
+    let mut refused = stop(
+        "371-0",
+        371,
+        json!({"decision_point":"stop_legitimacy","stage":"computed","answer":"refuse"}),
+    );
+    refused["data"]["attempt"] = json!("competing-stop");
+    competing["halt_declarations"]
+        .as_array_mut()
+        .unwrap()
+        .push(refused);
+    assert!(
+        run(&correct, Path::new(WORKTREE), &competing, &receipts)
+            .unwrap_err()
+            .contains("no recorded completion")
+    );
+    let mut wrong_receipts = receipts.clone();
+    for row in wrong_receipts["events"].as_array_mut().unwrap() {
+        row["event"]["target"] = json!(LANE);
+    }
+    assert!(
+        run(&correct, Path::new(WORKTREE), &result, &wrong_receipts)
+            .unwrap_err()
+            .contains("operator input or unverified recovery")
     );
     let wrong_checkout = "/fixture/swm-999";
     assert!(
         run(
             &build(&recovery, wrong_checkout, "swm-999-unrelated"),
-            Path::new(wrong_checkout)
+            Path::new(wrong_checkout),
+            &result,
+            &receipts,
         )
         .unwrap_err()
         .contains("no native work in a verified ticket and candidate checkout")
@@ -465,7 +508,9 @@ fn handoff_requires_accepted_completion_then_native_next_work_without_operator_s
     assert!(
         run(
             &build("Operator: start the next ticket", WORKTREE, "swm-101-next"),
-            Path::new(WORKTREE)
+            Path::new(WORKTREE),
+            &result,
+            &receipts,
         )
         .unwrap_err()
         .contains("operator input")
@@ -574,6 +619,41 @@ fn four_hour_run_credits_only_an_authenticated_wait_and_a_complete_idle_window()
         verify(&[])
             .unwrap_err()
             .contains("operator input or unverified recovery")
+    );
+}
+
+#[test]
+#[trace("FR-053-AC-6", "FR-058-AC-2", "FR-062-AC-2")]
+fn four_hour_run_does_not_count_a_sleep_as_work() {
+    let binding = binding(12);
+    let start = 1_000;
+    let through = start + 14_400_000;
+    let (kind, at, mut command) = item(
+        "idle",
+        through - 1,
+        json!({"type":"CommandExecution","status":"completed","exit_code":0,
+            "command":["sleep","14400"],"cwd":WORKTREE,"aggregated_output":""}),
+    );
+    command["started_at_ms"] = json!(start);
+    let native = rollout(vec![
+        task("task_started", "idle", start),
+        output("idle", start + 1, "commentary", "starting"),
+        (kind, at, command),
+        output("idle", through, "final_answer", "finished"),
+    ]);
+    let evidence = Continuity {
+        program: PROGRAM,
+        binding: &binding,
+        rollout: &native,
+        board: &board(vec![]),
+        receipts: &json!({"complete":true,"has_more":false,"covered_since_ms":start,
+            "covered_until_ms":through,"events":[]}),
+        wakes: &[],
+    };
+    assert!(
+        evaluate_run(&evidence, start, through)
+            .unwrap_err()
+            .contains("unexplained idle gap")
     );
 }
 

@@ -149,7 +149,10 @@ native checkout and scoped work proof as B3, or the exact merged PR and
 ticket readbacks for CHECK_CLEANUP. E1 and E2 also take `--rollout`,
 `--board-capture` and `--receipt-capture`.
 For a window containing automated wakes, provide a `wakes` array with
-each receipt's `original_id`, its saved original relay `message`, and the
-`terminal_frame` when claiming time covered by a build wait. Missing
+each receipt's `original_id`, its saved original relay `message` addressed
+to the lane, and the `terminal_frame` when claiming time covered by a build
+wait. Delivery and acknowledgement must bind to the native session. E2
+credits observed activity and verified build waits. Command duration alone
+provides no activity coverage. Missing
 effective hooks, restart observations, or full unattended-run records leave
 the respective check open.

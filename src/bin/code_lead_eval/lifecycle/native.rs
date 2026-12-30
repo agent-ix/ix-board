@@ -16,7 +16,7 @@ pub(super) struct Native {
     pub(super) hooks: Vec<Text>,
     pub(super) inputs: Vec<Text>,
     pub(super) turns: Vec<Turn>,
-    pub(super) activity: Vec<(i64, i64)>,
+    pub(super) activity: Vec<i64>,
 }
 
 pub(super) struct Setting {
@@ -82,7 +82,7 @@ impl Native {
                 Some("token_usage_record")
                     if payload["thread_id"] == session && cursor.is_some() =>
                 {
-                    result.activity.push((at_ms, at_ms));
+                    result.activity.push(at_ms);
                 }
                 _ => {}
             }
@@ -154,12 +154,7 @@ impl Native {
                 if let Some(index) = *cursor
                     && self.turns[index].id == payload["turn_id"]
                 {
-                    self.item(
-                        index,
-                        &payload["item"],
-                        payload["started_at_ms"].as_i64(),
-                        at_ms,
-                    )?;
+                    self.item(index, &payload["item"], at_ms)?;
                 }
             }
             _ => {}
@@ -167,13 +162,7 @@ impl Native {
         Ok(())
     }
 
-    fn item(
-        &mut self,
-        index: usize,
-        item: &Value,
-        started: Option<i64>,
-        at_ms: i64,
-    ) -> Result<(), String> {
+    fn item(&mut self, index: usize, item: &Value, at_ms: i64) -> Result<(), String> {
         match item["type"].as_str() {
             Some("UserMessage") => self.inputs.push(Text {
                 at_ms,
@@ -204,18 +193,24 @@ impl Native {
             }
             Some("AgentMessage") => {
                 let text = text(item)?;
-                self.activity.push((at_ms, at_ms));
+                self.activity.push(at_ms);
                 if item["phase"] == "final_answer" {
                     self.turns[index].final_message = Some(Text { at_ms, value: text });
                 }
             }
             Some("CommandExecution" | "FileChange") => {
-                let turn = &self.turns[index];
-                let start = started
-                    .filter(|start| (turn.start..=at_ms).contains(start))
-                    .unwrap_or(at_ms);
-                self.activity.push((start, at_ms));
                 if item["status"] == "completed" {
+                    if item["type"] == "FileChange"
+                        && item["changes"].as_object().is_some_and(|changes| {
+                            changes.values().any(|change| {
+                                ["unified_diff", "content"].iter().any(|key| {
+                                    change[key].as_str().is_some_and(|text| !text.is_empty())
+                                })
+                            })
+                        })
+                    {
+                        self.activity.push(at_ms);
+                    }
                     self.turns[index].work.push(Work {
                         at_ms,
                         item: item.clone(),

@@ -358,31 +358,39 @@ pub(crate) fn evaluate_restart(
     }
     let digest = format!("{:x}", Sha256::digest(request));
     let recipient = serde_json::to_value(new).map_err(|_| "post-restart binding is unavailable")?;
-    if watcher["program"] != program
-        || !watcher["recovery"].as_array().is_some_and(|rows| {
-            rows.iter().any(|row| {
-                let wake = &row["codex_wake"];
-                let registered =
-                    serde_json::from_value::<CodexWakeRequest>(wake["request"].clone());
-                row["outcome"] == "WAIT_REGISTERED"
-                    && row["ticket"] == ticket
-                    && row["lane"] == new.address
-                    && wake["recipient"] == recipient
-                    && wake["attempt_sha256"] == digest
-                    && registered.is_ok_and(|r| {
-                        r.version == 1
-                            && r.program == program
-                            && r.lane == new.address
-                            && r.ticket == ticket
-                            && r.attempt_sha256 == digest
-                            && r.running_at_ms == new_running
-                            && (resumed_ms..=after.at_ms).contains(&r.observed_at_ms)
-                    })
-                    && wake["expires_at_ms"]
-                        .as_i64()
-                        .is_some_and(|expires| expires > after.at_ms)
-            })
+    let rows = watcher["recovery"]
+        .as_array()
+        .filter(|_| watcher["program"] == program && watcher["complete"] == true)
+        .ok_or_else(|| {
+            format!("{ticket}: post-restart watcher frame is incomplete or out of scope")
+        })?;
+    let mut matching = rows.iter().filter(|row| row["lane"] == new.address);
+    let row = matching
+        .next()
+        .ok_or_else(|| format!("{ticket}: post-restart watcher has no observation for the lane"))?;
+    if matching.next().is_some() {
+        return Err(format!(
+            "{ticket}: post-restart watcher has competing observations for the lane"
+        ));
+    }
+    let wake = &row["codex_wake"];
+    let registered = serde_json::from_value::<CodexWakeRequest>(wake["request"].clone());
+    if row["outcome"] != "WAIT_REGISTERED"
+        || row["ticket"] != ticket
+        || wake["recipient"] != recipient
+        || wake["attempt_sha256"] != digest
+        || !registered.is_ok_and(|r| {
+            r.version == 1
+                && r.program == program
+                && r.lane == new.address
+                && r.ticket == ticket
+                && r.attempt_sha256 == digest
+                && r.running_at_ms == new_running
+                && (resumed_ms..=after.at_ms).contains(&r.observed_at_ms)
         })
+        || wake["expires_at_ms"]
+            .as_i64()
+            .is_none_or(|expires| expires <= after.at_ms)
     {
         return Err(format!(
             "{ticket}: post-restart watcher did not supervise the original running request"
