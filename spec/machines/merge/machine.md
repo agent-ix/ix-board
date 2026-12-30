@@ -5,8 +5,6 @@ type: state_machine
 object: state_machine
 relationships:
   - type: consumes
-    target: ix://agent-ix/dev-team/E001
-  - type: consumes
     target: ix://agent-ix/dev-team/E004
   - type: consumes
     target: ix://agent-ix/dev-team/E005
@@ -20,14 +18,6 @@ relationships:
     target: ix://agent-ix/ix-board/E041
   - type: consumes
     target: ix://agent-ix/ix-board/E043
-  - type: consumes
-    target: ix://agent-ix/ix-board/E045
-  - type: consumes
-    target: ix://agent-ix/ix-board/E048
-  - type: consumes
-    target: ix://agent-ix/ix-runtime/E149
-  - type: consumes
-    target: ix://agent-ix/ix-runtime/E162
   - type: consumes
     target: ix://agent-ix/ix-build/E165
   - type: consumes
@@ -60,8 +50,6 @@ relationships:
     target: ix://agent-ix/ix-board/E423
   - type: consumes
     target: ix://agent-ix/ix-board/E424
-  - type: references
-    target: ix://agent-ix/ix-board/E085
   - type: raises
     target: ix://agent-ix/ix-board/E197
   - type: raises
@@ -74,6 +62,18 @@ relationships:
     target: ix://agent-ix/ix-board/E423
   - type: raises
     target: ix://agent-ix/ix-board/E424
+  - type: consumes
+    target: ix://agent-ix/ix-board/M47-MergeSourceReadback
+  - type: consumes
+    target: ix://agent-ix/ix-board/M47-IntentExpiryElapsed
+  - type: raises
+    target: ix://agent-ix/ix-board/M47-AuthorizationClockArmed
+  - type: raises
+    target: ix://agent-ix/ix-board/M47-MergeDutyArmed
+  - type: raises
+    target: ix://agent-ix/ix-board/M47-ReconciliationArmed
+  - type: raises
+    target: ix://agent-ix/ix-board/M47-MergeClockSettled
 operating_contract:
   owner: ix://agent-ix/ix-board/M47
   subject: ix://agent-ix/ix-board/M47
@@ -85,6 +85,8 @@ operating_contract:
     - id: request_authority
       authority: ix://agent-ix/ix-board/M47
     - id: merge_controller
+      authority: ix://agent-ix/ix-board/M47
+    - id: authorization_clock
       authority: ix://agent-ix/ix-board/M47
     - id: effect_store
       authority: ix://agent-ix/ix-board/M31
@@ -116,7 +118,7 @@ operating_contract:
       actor: merge_controller
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M47-AuthorizationClockArmed, ix://agent-ix/ix-board/M47-MergeDutyArmed]
     - id: M47-T003
       operation: m47_t003
       event: ix://agent-ix/ix-board/E422
@@ -150,7 +152,7 @@ operating_contract:
       event: ix://agent-ix/ix-board/E199
       actor: provider_adapter
       guard_mode: clause
-      permitted_effects: [ix://agent-ix/ix-board/M47-conditional-merge-effect]
+      permitted_effects: [ix://agent-ix/ix-board/M47-ConditionalMergeEffect]
       emitted_events: []
     - id: M47-T017
       operation: m47_t017
@@ -165,49 +167,49 @@ operating_contract:
       actor: provider_adapter
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
     - id: M47-T020
       operation: m47_t020
       event: ix://agent-ix/ix-board/E201
       actor: github_observer
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
     - id: M47-T021
       operation: m47_t021
       event: ix://agent-ix/dev-team/E006
       actor: result_reconciler
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
     - id: M47-T022
       operation: m47_t022
       event: ix://agent-ix/dev-team/E008
       actor: provider_adapter
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M47-ReconciliationArmed]
     - id: M47-T024
       operation: m47_t024
       event: ix://agent-ix/ix-board/E201
       actor: github_observer
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
     - id: M47-T025
       operation: m47_t025
       event: ix://agent-ix/dev-team/E009
       actor: result_reconciler
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
     - id: M47-T026
       operation: m47_t026
       event: ix://agent-ix/dev-team/E009
       actor: result_reconciler
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
     - id: M47-T027
       operation: m47_t027
       event: ix://agent-ix/dev-team/E009
@@ -256,24 +258,24 @@ operating_contract:
       actor: github_observer
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/E424]
+      emitted_events: [ix://agent-ix/ix-board/E424, ix://agent-ix/ix-board/M47-MergeClockSettled]
     - id: M47-T034
       operation: m47_t034
       event: ix://agent-ix/ix-board/E187
       actor: github_observer
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/E424]
+      emitted_events: [ix://agent-ix/ix-board/E424, ix://agent-ix/ix-board/M47-MergeClockSettled]
     - id: M47-T061
       operation: m47_t061
-      event: ix://agent-ix/dev-team/E001
+      event: ix://agent-ix/ix-board/M47-MergeSourceReadback
       actor: merge_controller
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: M47-T063
       operation: m47_t063
-      event: ix://agent-ix/ix-board/E045
+      event: ix://agent-ix/ix-board/M47-MergeSourceReadback
       actor: case_authority
       guard_mode: clause
       permitted_effects: []
@@ -312,14 +314,14 @@ operating_contract:
       actor: merge_controller
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
     - id: M47-T071
       operation: m47_t071
       event: ix://agent-ix/ix-board/E423
       actor: merge_controller
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
     - id: M47-T072
       operation: m47_t072
       event: ix://agent-ix/ix-board/E187
@@ -333,7 +335,7 @@ operating_contract:
       actor: result_reconciler
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M47-ReconciliationArmed]
     - id: M47-T074
       operation: m47_t074
       event: ix://agent-ix/ix-board/E201
@@ -343,7 +345,7 @@ operating_contract:
       emitted_events: []
     - id: M47-T075
       operation: m47_t075
-      event: ix://agent-ix/ix-board/E048
+      event: ix://agent-ix/ix-board/M47-MergeSourceReadback
       actor: case_authority
       guard_mode: clause
       permitted_effects: []
@@ -368,7 +370,7 @@ operating_contract:
       actor: result_reconciler
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M47-ReconciliationArmed]
     - id: M47-T079
       operation: m47_t079
       event: ix://agent-ix/ix-board/E201
@@ -378,7 +380,7 @@ operating_contract:
       emitted_events: []
     - id: M47-T080
       operation: m47_t080
-      event: ix://agent-ix/ix-board/E048
+      event: ix://agent-ix/ix-board/M47-MergeSourceReadback
       actor: case_authority
       guard_mode: clause
       permitted_effects: []
@@ -403,7 +405,7 @@ operating_contract:
       actor: result_reconciler
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M47-ReconciliationArmed]
     - id: M47-T084
       operation: m47_t084
       event: ix://agent-ix/ix-board/E201
@@ -413,7 +415,7 @@ operating_contract:
       emitted_events: []
     - id: M47-T085
       operation: m47_t085
-      event: ix://agent-ix/ix-board/E048
+      event: ix://agent-ix/ix-board/M47-MergeSourceReadback
       actor: case_authority
       guard_mode: clause
       permitted_effects: []
@@ -438,7 +440,7 @@ operating_contract:
       actor: result_reconciler
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M47-ReconciliationArmed]
     - id: M47-T089
       operation: m47_t089
       event: ix://agent-ix/ix-board/E201
@@ -448,18 +450,18 @@ operating_contract:
       emitted_events: []
     - id: M47-T090
       operation: m47_t090
-      event: ix://agent-ix/ix-board/E048
+      event: ix://agent-ix/ix-board/M47-MergeSourceReadback
       actor: case_authority
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
     - id: M47-T091
       operation: m47_t091
       event: ix://agent-ix/ix-board/E196
       actor: merge_controller
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
     - id: M47-T092
       operation: m47_t092
       event: ix://agent-ix/ix-board/E187
@@ -473,7 +475,7 @@ operating_contract:
       actor: result_reconciler
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M47-ReconciliationArmed]
     - id: M47-T094
       operation: m47_t094
       event: ix://agent-ix/ix-board/E201
@@ -483,35 +485,35 @@ operating_contract:
       emitted_events: []
     - id: M47-T095
       operation: m47_t095
-      event: ix://agent-ix/ix-board/E048
+      event: ix://agent-ix/ix-board/M47-MergeSourceReadback
       actor: case_authority
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
     - id: M47-T096
       operation: m47_t096
       event: ix://agent-ix/ix-board/E196
       actor: merge_controller
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
     - id: M47-T097
       operation: m47_t097
       event: ix://agent-ix/ix-board/E200
       actor: github_observer
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
     - id: M47-T098
       operation: m47_t098
       event: ix://agent-ix/ix-board/E200
       actor: github_observer
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M47-ReconciliationArmed]
     - id: M47-T099
       operation: m47_t099
-      event: ix://agent-ix/ix-board/E048
+      event: ix://agent-ix/ix-board/M47-MergeSourceReadback
       actor: case_authority
       guard_mode: clause
       permitted_effects: []
@@ -522,7 +524,7 @@ operating_contract:
       actor: github_observer
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
     - id: M47-T101
       operation: m47_t101
       event: ix://agent-ix/ix-board/E200
@@ -532,7 +534,7 @@ operating_contract:
       emitted_events: []
     - id: M47-T102
       operation: m47_t102
-      event: ix://agent-ix/ix-board/E048
+      event: ix://agent-ix/ix-board/M47-MergeSourceReadback
       actor: case_authority
       guard_mode: clause
       permitted_effects: []
@@ -543,42 +545,42 @@ operating_contract:
       actor: github_observer
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M47-ReconciliationArmed]
     - id: M47-T104
       operation: m47_t104
       event: ix://agent-ix/dev-team/E006
       actor: result_reconciler
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M47-ReconciliationArmed]
     - id: M47-T105
       operation: m47_t105
-      event: ix://agent-ix/ix-runtime/E149
+      event: ix://agent-ix/ix-board/M47-MergeSourceReadback
       actor: runtime_owner
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: M47-T106
       operation: m47_t106
-      event: ix://agent-ix/ix-runtime/E149
+      event: ix://agent-ix/ix-board/M47-MergeSourceReadback
       actor: runtime_owner
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M47-ReconciliationArmed]
     - id: M47-T107
       operation: m47_t107
-      event: ix://agent-ix/ix-runtime/E162
+      event: ix://agent-ix/ix-board/M47-MergeSourceReadback
       actor: runtime_owner
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: M47-T108
       operation: m47_t108
-      event: ix://agent-ix/ix-runtime/E162
+      event: ix://agent-ix/ix-board/M47-MergeSourceReadback
       actor: runtime_owner
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M47-ReconciliationArmed]
     - id: M47-T130
       operation: m47_t130
       event: ix://agent-ix/ix-board/E187
@@ -606,539 +608,877 @@ operating_contract:
       actor: github_observer
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
     - id: M47-T134
       operation: m47_t134
       event: ix://agent-ix/ix-board/E187
       actor: github_observer
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
     - id: M47-T150
       operation: m47_t150
       event: ix://agent-ix/dev-team/E006
       actor: result_reconciler
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
     - id: M47-T151
       operation: m47_t151
       event: ix://agent-ix/dev-team/E009
       actor: result_reconciler
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
     - id: M47-T152
       operation: m47_t152
       event: ix://agent-ix/dev-team/E009
       actor: result_reconciler
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
     - id: M47-T153
       operation: m47_t153
       event: ix://agent-ix/dev-team/E009
       actor: result_reconciler
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M47-ReconciliationArmed]
     - id: M47-T154
       operation: m47_t154
       event: ix://agent-ix/dev-team/E008
       actor: provider_adapter
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M47-ReconciliationArmed]
+    - id: M47-T155
+      operation: m47_t155
+      event: ix://agent-ix/ix-board/M47-IntentExpiryElapsed
+      actor: authorization_clock
+      guard_mode: clause
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/E423, ix://agent-ix/ix-board/M47-MergeClockSettled]
+    - id: M47-T156
+      operation: m47_t156
+      event: ix://agent-ix/ix-board/M47-IntentExpiryElapsed
+      actor: authorization_clock
+      guard_mode: clause
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/E423, ix://agent-ix/ix-board/M47-MergeClockSettled]
+    - id: M47-T157
+      operation: m47_t157
+      event: ix://agent-ix/ix-board/M47-IntentExpiryElapsed
+      actor: authorization_clock
+      guard_mode: clause
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/M47-ReconciliationArmed]
+    - id: M47-T158
+      operation: m47_t158
+      event: ix://agent-ix/ix-board/M47-IntentExpiryElapsed
+      actor: authorization_clock
+      guard_mode: clause
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/M47-ReconciliationArmed]
+    - id: M47-T160
+      operation: m47_t160
+      event: ix://agent-ix/ix-board/E201
+      actor: github_observer
+      guard_mode: clause
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
+    - id: M47-T161
+      operation: m47_t161
+      event: ix://agent-ix/ix-board/E201
+      actor: github_observer
+      guard_mode: clause
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/M47-ReconciliationArmed]
+    - id: M47-T162
+      operation: m47_t162
+      event: ix://agent-ix/ix-board/E200
+      actor: github_observer
+      guard_mode: clause
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
+    - id: M47-T163
+      operation: m47_t163
+      event: ix://agent-ix/ix-board/E200
+      actor: github_observer
+      guard_mode: clause
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/M47-ReconciliationArmed]
+    - id: M47-T164
+      operation: m47_t164
+      event: ix://agent-ix/dev-team/E009
+      actor: result_reconciler
+      guard_mode: clause
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
+    - id: M47-T165
+      operation: m47_t165
+      event: ix://agent-ix/dev-team/E009
+      actor: result_reconciler
+      guard_mode: clause
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
+    - id: M47-T166
+      operation: m47_t166
+      event: ix://agent-ix/dev-team/E009
+      actor: result_reconciler
+      guard_mode: clause
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/M47-ReconciliationArmed]
   guards:
     - clause: GateT001
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T001-fact-1
+        - fact: ix://agent-ix/ix-board/E197
+          authority: ix://agent-ix/ix-board/M47
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M47
       on_unknown: wait-for-evidence
     - clause: GateT002
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T002-fact-1
+        - fact: ix://agent-ix/ix-board/E198
           authority: ix://agent-ix/ix-board/M47
-        - fact: ix://agent-ix/ix-board/M47-T002-fact-2
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
+          authority: ix://agent-ix/ix-board/M47
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M04
-        - fact: ix://agent-ix/ix-board/M47-T002-fact-3
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M12
-        - fact: ix://agent-ix/ix-board/M47-T002-fact-4
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M31
-        - fact: ix://agent-ix/ix-board/M47-T002-fact-5
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M43
-        - fact: ix://agent-ix/ix-board/M47-T002-fact-6
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M44
-        - fact: ix://agent-ix/ix-board/M47-T002-fact-7
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M45
-        - fact: ix://agent-ix/ix-board/M47-T002-fact-8
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M46
-        - fact: ix://agent-ix/ix-board/M47-T002-fact-9
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-build/M36
-        - fact: ix://agent-ix/ix-board/M47-T002-fact-10
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/quoin/M70
-        - fact: ix://agent-ix/ix-board/M47-T002-fact-11
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/quoin/M76
       on_unknown: wait-for-evidence
     - clause: GateT003
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T003-fact-1
+        - fact: ix://agent-ix/ix-board/E422
+          authority: ix://agent-ix/ix-board/M47
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M47
       on_unknown: wait-for-evidence
     - clause: GateT004
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T004-fact-1
+        - fact: ix://agent-ix/ix-board/E422
+          authority: ix://agent-ix/ix-board/M47
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M47
       on_unknown: wait-for-evidence
     - clause: GateT005
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T005-fact-1
+        - fact: ix://agent-ix/ix-board/E197
+          authority: ix://agent-ix/ix-board/M47
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M47
       on_unknown: wait-for-evidence
     - clause: GateT013
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T013-fact-1
+        - fact: ix://agent-ix/dev-team/E004
+          authority: ix://agent-ix/ix-board/M31
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M31
       on_unknown: wait-for-evidence
     - clause: GateT016
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T016-fact-1
+        - fact: ix://agent-ix/ix-board/E199
           authority: ix://agent-ix/ix-board/M31
-        - fact: ix://agent-ix/ix-board/M47-T016-fact-2
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
+          authority: ix://agent-ix/ix-board/M31
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M04
-        - fact: ix://agent-ix/ix-board/M47-T016-fact-3
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M12
-        - fact: ix://agent-ix/ix-board/M47-T016-fact-4
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M43
-        - fact: ix://agent-ix/ix-board/M47-T016-fact-5
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M44
-        - fact: ix://agent-ix/ix-board/M47-T016-fact-6
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M45
-        - fact: ix://agent-ix/ix-board/M47-T016-fact-7
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M46
-        - fact: ix://agent-ix/ix-board/M47-T016-fact-8
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-build/M36
-        - fact: ix://agent-ix/ix-board/M47-T016-fact-9
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/quoin/M70
-        - fact: ix://agent-ix/ix-board/M47-T016-fact-10
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/quoin/M76
+        - fact: ix://agent-ix/ix-board/M47-ConditionalMergeEffect
+          authority: ix://agent-ix/ix-board/M31
       on_unknown: wait-for-evidence
     - clause: GateT017
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T017-fact-1
+        - fact: ix://agent-ix/ix-board/E199
+          authority: ix://agent-ix/ix-board/M31
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M31
       on_unknown: wait-for-evidence
     - clause: GateT018
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T018-fact-1
+        - fact: ix://agent-ix/dev-team/E005
+          authority: ix://agent-ix/ix-board/M31
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M31
       on_unknown: wait-for-evidence
     - clause: GateT020
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T020-fact-1
+        - fact: ix://agent-ix/ix-board/E201
           authority: ix://agent-ix/ix-board/M43
-        - fact: ix://agent-ix/ix-board/M47-T020-fact-2
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
+          authority: ix://agent-ix/ix-board/M43
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M31
       on_unknown: wait-for-evidence
     - clause: GateT021
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T021-fact-1
+        - fact: ix://agent-ix/dev-team/E006
           authority: ix://agent-ix/ix-board/M31
-        - fact: ix://agent-ix/ix-board/M47-T021-fact-2
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
+          authority: ix://agent-ix/ix-board/M31
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M43
       on_unknown: wait-for-evidence
     - clause: GateT022
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T022-fact-1
+        - fact: ix://agent-ix/dev-team/E008
+          authority: ix://agent-ix/ix-board/M31
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M31
       on_unknown: wait-for-evidence
     - clause: GateT024
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T024-fact-1
+        - fact: ix://agent-ix/ix-board/E201
           authority: ix://agent-ix/ix-board/M43
-        - fact: ix://agent-ix/ix-board/M47-T024-fact-2
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
+          authority: ix://agent-ix/ix-board/M43
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M31
       on_unknown: wait-for-evidence
     - clause: GateT025
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T025-fact-1
+        - fact: ix://agent-ix/dev-team/E009
           authority: ix://agent-ix/ix-board/M31
-        - fact: ix://agent-ix/ix-board/M47-T025-fact-2
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
+          authority: ix://agent-ix/ix-board/M31
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M43
       on_unknown: wait-for-evidence
     - clause: GateT026
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T026-fact-1
+        - fact: ix://agent-ix/dev-team/E009
           authority: ix://agent-ix/ix-board/M31
-        - fact: ix://agent-ix/ix-board/M47-T026-fact-2
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
+          authority: ix://agent-ix/ix-board/M31
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M43
       on_unknown: wait-for-evidence
     - clause: GateT027
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T027-fact-1
+        - fact: ix://agent-ix/dev-team/E009
           authority: ix://agent-ix/ix-board/M31
-        - fact: ix://agent-ix/ix-board/M47-T027-fact-2
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
+          authority: ix://agent-ix/ix-board/M31
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M43
       on_unknown: wait-for-evidence
     - clause: GateT028
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T028-fact-1
+        - fact: ix://agent-ix/ix-board/E187
+          authority: ix://agent-ix/ix-board/M43
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M43
       on_unknown: wait-for-evidence
     - clause: GateT029
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T029-fact-1
+        - fact: ix://agent-ix/ix-board/E187
+          authority: ix://agent-ix/ix-board/M43
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M43
       on_unknown: wait-for-evidence
     - clause: GateT030
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T030-fact-1
+        - fact: ix://agent-ix/ix-board/E187
+          authority: ix://agent-ix/ix-board/M43
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M43
       on_unknown: wait-for-evidence
     - clause: GateT031
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T031-fact-1
+        - fact: ix://agent-ix/ix-board/E187
+          authority: ix://agent-ix/ix-board/M43
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M43
       on_unknown: wait-for-evidence
     - clause: GateT032
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T032-fact-1
+        - fact: ix://agent-ix/ix-board/E187
+          authority: ix://agent-ix/ix-board/M43
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M43
       on_unknown: wait-for-evidence
     - clause: GateT033
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T033-fact-1
+        - fact: ix://agent-ix/ix-board/E187
+          authority: ix://agent-ix/ix-board/M43
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M43
       on_unknown: wait-for-evidence
     - clause: GateT034
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T034-fact-1
+        - fact: ix://agent-ix/ix-board/E187
+          authority: ix://agent-ix/ix-board/M43
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M43
       on_unknown: wait-for-evidence
     - clause: GateT061
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T061-fact-1
+        - fact: ix://agent-ix/ix-board/M47-MergeSourceReadback
+          authority: ix://agent-ix/ix-board/M47
+        - fact: ix://agent-ix/dev-team/E001
+          authority: ix://agent-ix/ix-board/M47
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M47
       on_unknown: wait-for-evidence
     - clause: GateT063
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T063-fact-1
+        - fact: ix://agent-ix/ix-board/M47-MergeSourceReadback
+          authority: ix://agent-ix/ix-board/M06
+        - fact: ix://agent-ix/ix-board/E045
+          authority: ix://agent-ix/ix-board/M06
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M06
       on_unknown: wait-for-evidence
     - clause: GateT064
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T064-fact-1
+        - fact: ix://agent-ix/ix-build/E165
+          authority: ix://agent-ix/ix-build/M36
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-build/M36
       on_unknown: wait-for-evidence
     - clause: GateT065
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T065-fact-1
+        - fact: ix://agent-ix/ix-board/E188
+          authority: ix://agent-ix/ix-board/M43
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M43
       on_unknown: wait-for-evidence
     - clause: GateT066
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T066-fact-1
+        - fact: ix://agent-ix/ix-board/E191
+          authority: ix://agent-ix/ix-board/M47
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M47
       on_unknown: wait-for-evidence
     - clause: GateT067
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T067-fact-1
+        - fact: ix://agent-ix/ix-board/E195
+          authority: ix://agent-ix/ix-board/M47
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M47
       on_unknown: wait-for-evidence
     - clause: GateT070
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T070-fact-1
+        - fact: ix://agent-ix/ix-board/E423
+          authority: ix://agent-ix/ix-board/M47
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M47
       on_unknown: wait-for-evidence
     - clause: GateT071
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T071-fact-1
+        - fact: ix://agent-ix/ix-board/E423
+          authority: ix://agent-ix/ix-board/M47
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M47
       on_unknown: wait-for-evidence
     - clause: GateT072
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T072-fact-1
+        - fact: ix://agent-ix/ix-board/E187
+          authority: ix://agent-ix/ix-board/M43
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M43
       on_unknown: wait-for-evidence
     - clause: GateT073
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T073-fact-1
+        - fact: ix://agent-ix/ix-board/E187
+          authority: ix://agent-ix/ix-board/M31
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M31
       on_unknown: wait-for-evidence
     - clause: GateT074
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T074-fact-1
+        - fact: ix://agent-ix/ix-board/E201
           authority: ix://agent-ix/ix-board/M43
-        - fact: ix://agent-ix/ix-board/M47-T074-fact-2
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
+          authority: ix://agent-ix/ix-board/M43
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M31
       on_unknown: wait-for-evidence
     - clause: GateT075
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T075-fact-1
+        - fact: ix://agent-ix/ix-board/M47-MergeSourceReadback
+          authority: ix://agent-ix/ix-board/M06
+        - fact: ix://agent-ix/ix-board/E048
+          authority: ix://agent-ix/ix-board/M06
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M06
       on_unknown: wait-for-evidence
     - clause: GateT076
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T076-fact-1
+        - fact: ix://agent-ix/ix-board/E196
+          authority: ix://agent-ix/ix-board/M47
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M47
       on_unknown: wait-for-evidence
     - clause: GateT077
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T077-fact-1
+        - fact: ix://agent-ix/ix-board/E187
+          authority: ix://agent-ix/ix-board/M43
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M43
       on_unknown: wait-for-evidence
     - clause: GateT078
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T078-fact-1
+        - fact: ix://agent-ix/ix-board/E187
+          authority: ix://agent-ix/ix-board/M31
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M31
       on_unknown: wait-for-evidence
     - clause: GateT079
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T079-fact-1
+        - fact: ix://agent-ix/ix-board/E201
           authority: ix://agent-ix/ix-board/M43
-        - fact: ix://agent-ix/ix-board/M47-T079-fact-2
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
+          authority: ix://agent-ix/ix-board/M43
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M31
       on_unknown: wait-for-evidence
     - clause: GateT080
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T080-fact-1
+        - fact: ix://agent-ix/ix-board/M47-MergeSourceReadback
+          authority: ix://agent-ix/ix-board/M06
+        - fact: ix://agent-ix/ix-board/E048
+          authority: ix://agent-ix/ix-board/M06
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M06
       on_unknown: wait-for-evidence
     - clause: GateT081
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T081-fact-1
+        - fact: ix://agent-ix/ix-board/E196
+          authority: ix://agent-ix/ix-board/M47
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M47
       on_unknown: wait-for-evidence
     - clause: GateT082
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T082-fact-1
+        - fact: ix://agent-ix/ix-board/E187
+          authority: ix://agent-ix/ix-board/M43
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M43
       on_unknown: wait-for-evidence
     - clause: GateT083
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T083-fact-1
+        - fact: ix://agent-ix/ix-board/E187
+          authority: ix://agent-ix/ix-board/M31
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M31
       on_unknown: wait-for-evidence
     - clause: GateT084
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T084-fact-1
+        - fact: ix://agent-ix/ix-board/E201
           authority: ix://agent-ix/ix-board/M43
-        - fact: ix://agent-ix/ix-board/M47-T084-fact-2
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
+          authority: ix://agent-ix/ix-board/M43
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M31
       on_unknown: wait-for-evidence
     - clause: GateT085
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T085-fact-1
+        - fact: ix://agent-ix/ix-board/M47-MergeSourceReadback
+          authority: ix://agent-ix/ix-board/M06
+        - fact: ix://agent-ix/ix-board/E048
+          authority: ix://agent-ix/ix-board/M06
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M06
       on_unknown: wait-for-evidence
     - clause: GateT086
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T086-fact-1
+        - fact: ix://agent-ix/ix-board/E196
+          authority: ix://agent-ix/ix-board/M47
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M47
       on_unknown: wait-for-evidence
     - clause: GateT087
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T087-fact-1
+        - fact: ix://agent-ix/ix-board/E187
+          authority: ix://agent-ix/ix-board/M43
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M43
       on_unknown: wait-for-evidence
     - clause: GateT088
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T088-fact-1
+        - fact: ix://agent-ix/ix-board/E187
+          authority: ix://agent-ix/ix-board/M31
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M31
       on_unknown: wait-for-evidence
     - clause: GateT089
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T089-fact-1
+        - fact: ix://agent-ix/ix-board/E201
           authority: ix://agent-ix/ix-board/M43
-        - fact: ix://agent-ix/ix-board/M47-T089-fact-2
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
+          authority: ix://agent-ix/ix-board/M43
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M31
       on_unknown: wait-for-evidence
     - clause: GateT090
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T090-fact-1
+        - fact: ix://agent-ix/ix-board/M47-MergeSourceReadback
+          authority: ix://agent-ix/ix-board/M06
+        - fact: ix://agent-ix/ix-board/E048
+          authority: ix://agent-ix/ix-board/M06
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M06
       on_unknown: wait-for-evidence
     - clause: GateT091
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T091-fact-1
+        - fact: ix://agent-ix/ix-board/E196
+          authority: ix://agent-ix/ix-board/M47
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M47
       on_unknown: wait-for-evidence
     - clause: GateT092
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T092-fact-1
+        - fact: ix://agent-ix/ix-board/E187
+          authority: ix://agent-ix/ix-board/M43
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M43
       on_unknown: wait-for-evidence
     - clause: GateT093
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T093-fact-1
+        - fact: ix://agent-ix/ix-board/E187
+          authority: ix://agent-ix/ix-board/M31
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M31
       on_unknown: wait-for-evidence
     - clause: GateT094
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T094-fact-1
+        - fact: ix://agent-ix/ix-board/E201
           authority: ix://agent-ix/ix-board/M43
-        - fact: ix://agent-ix/ix-board/M47-T094-fact-2
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
+          authority: ix://agent-ix/ix-board/M43
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M31
       on_unknown: wait-for-evidence
     - clause: GateT095
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T095-fact-1
+        - fact: ix://agent-ix/ix-board/M47-MergeSourceReadback
+          authority: ix://agent-ix/ix-board/M06
+        - fact: ix://agent-ix/ix-board/E048
+          authority: ix://agent-ix/ix-board/M06
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M06
       on_unknown: wait-for-evidence
     - clause: GateT096
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T096-fact-1
+        - fact: ix://agent-ix/ix-board/E196
+          authority: ix://agent-ix/ix-board/M47
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M47
       on_unknown: wait-for-evidence
     - clause: GateT097
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T097-fact-1
+        - fact: ix://agent-ix/ix-board/E200
           authority: ix://agent-ix/ix-board/M43
-        - fact: ix://agent-ix/ix-board/M47-T097-fact-2
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
+          authority: ix://agent-ix/ix-board/M43
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M31
       on_unknown: wait-for-evidence
     - clause: GateT098
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T098-fact-1
+        - fact: ix://agent-ix/ix-board/E200
           authority: ix://agent-ix/ix-board/M43
-        - fact: ix://agent-ix/ix-board/M47-T098-fact-2
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
+          authority: ix://agent-ix/ix-board/M43
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M31
       on_unknown: wait-for-evidence
     - clause: GateT099
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T099-fact-1
+        - fact: ix://agent-ix/ix-board/M47-MergeSourceReadback
+          authority: ix://agent-ix/ix-board/M06
+        - fact: ix://agent-ix/ix-board/E048
+          authority: ix://agent-ix/ix-board/M06
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M06
       on_unknown: wait-for-evidence
     - clause: GateT100
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T100-fact-1
+        - fact: ix://agent-ix/ix-board/E200
           authority: ix://agent-ix/ix-board/M43
-        - fact: ix://agent-ix/ix-board/M47-T100-fact-2
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
+          authority: ix://agent-ix/ix-board/M43
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M31
       on_unknown: wait-for-evidence
     - clause: GateT101
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T101-fact-1
+        - fact: ix://agent-ix/ix-board/E200
           authority: ix://agent-ix/ix-board/M43
-        - fact: ix://agent-ix/ix-board/M47-T101-fact-2
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
+          authority: ix://agent-ix/ix-board/M43
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M31
       on_unknown: wait-for-evidence
     - clause: GateT102
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T102-fact-1
+        - fact: ix://agent-ix/ix-board/M47-MergeSourceReadback
+          authority: ix://agent-ix/ix-board/M06
+        - fact: ix://agent-ix/ix-board/E048
+          authority: ix://agent-ix/ix-board/M06
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M06
       on_unknown: wait-for-evidence
     - clause: GateT103
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T103-fact-1
+        - fact: ix://agent-ix/ix-board/E201
           authority: ix://agent-ix/ix-board/M43
-        - fact: ix://agent-ix/ix-board/M47-T103-fact-2
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
+          authority: ix://agent-ix/ix-board/M43
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M31
       on_unknown: wait-for-evidence
     - clause: GateT104
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T104-fact-1
+        - fact: ix://agent-ix/dev-team/E006
           authority: ix://agent-ix/ix-board/M31
-        - fact: ix://agent-ix/ix-board/M47-T104-fact-2
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
+          authority: ix://agent-ix/ix-board/M31
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M43
       on_unknown: wait-for-evidence
     - clause: GateT105
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T105-fact-1
+        - fact: ix://agent-ix/ix-board/M47-MergeSourceReadback
+          authority: ix://agent-ix/ix-runtime/M26
+        - fact: ix://agent-ix/ix-runtime/E149
+          authority: ix://agent-ix/ix-runtime/M26
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-runtime/M26
       on_unknown: wait-for-evidence
     - clause: GateT106
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T106-fact-1
+        - fact: ix://agent-ix/ix-board/M47-MergeSourceReadback
+          authority: ix://agent-ix/ix-runtime/M26
+        - fact: ix://agent-ix/ix-runtime/E149
+          authority: ix://agent-ix/ix-runtime/M26
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-runtime/M26
       on_unknown: wait-for-evidence
     - clause: GateT107
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T107-fact-1
+        - fact: ix://agent-ix/ix-board/M47-MergeSourceReadback
+          authority: ix://agent-ix/ix-runtime/M26
+        - fact: ix://agent-ix/ix-runtime/E162
+          authority: ix://agent-ix/ix-runtime/M26
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-runtime/M26
       on_unknown: wait-for-evidence
     - clause: GateT108
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T108-fact-1
+        - fact: ix://agent-ix/ix-board/M47-MergeSourceReadback
+          authority: ix://agent-ix/ix-runtime/M26
+        - fact: ix://agent-ix/ix-runtime/E162
+          authority: ix://agent-ix/ix-runtime/M26
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-runtime/M26
       on_unknown: wait-for-evidence
     - clause: GateT130
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T130-fact-1
+        - fact: ix://agent-ix/ix-board/E187
+          authority: ix://agent-ix/ix-board/M43
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M43
       on_unknown: wait-for-evidence
     - clause: GateT131
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T131-fact-1
+        - fact: ix://agent-ix/ix-board/E187
+          authority: ix://agent-ix/ix-board/M43
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M43
       on_unknown: wait-for-evidence
     - clause: GateT132
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T132-fact-1
+        - fact: ix://agent-ix/ix-board/E187
+          authority: ix://agent-ix/ix-board/M43
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M43
       on_unknown: wait-for-evidence
     - clause: GateT133
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T133-fact-1
+        - fact: ix://agent-ix/ix-board/E187
+          authority: ix://agent-ix/ix-board/M43
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M43
       on_unknown: wait-for-evidence
     - clause: GateT134
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T134-fact-1
+        - fact: ix://agent-ix/ix-board/E187
+          authority: ix://agent-ix/ix-board/M43
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M43
       on_unknown: wait-for-evidence
     - clause: GateT150
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T150-fact-1
+        - fact: ix://agent-ix/dev-team/E006
           authority: ix://agent-ix/ix-board/M31
-        - fact: ix://agent-ix/ix-board/M47-T150-fact-2
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
+          authority: ix://agent-ix/ix-board/M31
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M43
       on_unknown: wait-for-evidence
     - clause: GateT151
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T151-fact-1
+        - fact: ix://agent-ix/dev-team/E009
           authority: ix://agent-ix/ix-board/M31
-        - fact: ix://agent-ix/ix-board/M47-T151-fact-2
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
+          authority: ix://agent-ix/ix-board/M31
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M43
       on_unknown: wait-for-evidence
     - clause: GateT152
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T152-fact-1
+        - fact: ix://agent-ix/dev-team/E009
           authority: ix://agent-ix/ix-board/M31
-        - fact: ix://agent-ix/ix-board/M47-T152-fact-2
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
+          authority: ix://agent-ix/ix-board/M31
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M43
       on_unknown: wait-for-evidence
     - clause: GateT153
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T153-fact-1
+        - fact: ix://agent-ix/dev-team/E009
           authority: ix://agent-ix/ix-board/M31
-        - fact: ix://agent-ix/ix-board/M47-T153-fact-2
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
+          authority: ix://agent-ix/ix-board/M31
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M43
       on_unknown: wait-for-evidence
     - clause: GateT154
       evidence:
-        - fact: ix://agent-ix/ix-board/M47-T154-fact-1
+        - fact: ix://agent-ix/dev-team/E008
+          authority: ix://agent-ix/ix-board/M31
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
+          authority: ix://agent-ix/ix-board/M31
+      on_unknown: wait-for-evidence
+    - clause: GateT155
+      evidence:
+        - fact: ix://agent-ix/ix-board/M47-IntentExpiryElapsed
+          authority: ix://agent-ix/ix-board/M47
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
+          authority: ix://agent-ix/ix-board/M31
+      on_unknown: wait-for-evidence
+    - clause: GateT156
+      evidence:
+        - fact: ix://agent-ix/ix-board/M47-IntentExpiryElapsed
+          authority: ix://agent-ix/ix-board/M47
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
+          authority: ix://agent-ix/ix-board/M31
+      on_unknown: wait-for-evidence
+    - clause: GateT157
+      evidence:
+        - fact: ix://agent-ix/ix-board/M47-IntentExpiryElapsed
+          authority: ix://agent-ix/ix-board/M47
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
+          authority: ix://agent-ix/ix-board/M31
+      on_unknown: wait-for-evidence
+    - clause: GateT158
+      evidence:
+        - fact: ix://agent-ix/ix-board/M47-IntentExpiryElapsed
+          authority: ix://agent-ix/ix-board/M47
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
+          authority: ix://agent-ix/ix-board/M31
+      on_unknown: wait-for-evidence
+    - clause: GateT160
+      evidence:
+        - fact: ix://agent-ix/ix-board/E201
+          authority: ix://agent-ix/ix-board/M43
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
+          authority: ix://agent-ix/ix-board/M31
+      on_unknown: wait-for-evidence
+    - clause: GateT161
+      evidence:
+        - fact: ix://agent-ix/ix-board/E201
+          authority: ix://agent-ix/ix-board/M43
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
+          authority: ix://agent-ix/ix-board/M31
+      on_unknown: wait-for-evidence
+    - clause: GateT162
+      evidence:
+        - fact: ix://agent-ix/ix-board/E200
+          authority: ix://agent-ix/ix-board/M43
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
+          authority: ix://agent-ix/ix-board/M31
+      on_unknown: wait-for-evidence
+    - clause: GateT163
+      evidence:
+        - fact: ix://agent-ix/ix-board/E200
+          authority: ix://agent-ix/ix-board/M43
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
+          authority: ix://agent-ix/ix-board/M31
+      on_unknown: wait-for-evidence
+    - clause: GateT164
+      evidence:
+        - fact: ix://agent-ix/dev-team/E009
+          authority: ix://agent-ix/ix-board/M31
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
+          authority: ix://agent-ix/ix-board/M31
+      on_unknown: wait-for-evidence
+    - clause: GateT165
+      evidence:
+        - fact: ix://agent-ix/dev-team/E009
+          authority: ix://agent-ix/ix-board/M31
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
+          authority: ix://agent-ix/ix-board/M31
+      on_unknown: wait-for-evidence
+    - clause: GateT166
+      evidence:
+        - fact: ix://agent-ix/dev-team/E009
+          authority: ix://agent-ix/ix-board/M31
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M31
       on_unknown: wait-for-evidence
   clocks:
     - id: merge_intent_expiry
       authority: ix://agent-ix/ix-board/M47
-      starts_on: ix://agent-ix/ix-board/E198
-      expires_as: ix://agent-ix/ix-board/E423
-      duration_rule: ix://agent-ix/ix-board/M47-intent-expiry-policy
-      cancel_on: [ix://agent-ix/dev-team/E005, ix://agent-ix/ix-board/E200, ix://agent-ix/ix-board/E201]
+      starts_on: ix://agent-ix/ix-board/M47-AuthorizationClockArmed
+      expires_as: ix://agent-ix/ix-board/M47-IntentExpiryElapsed
+      duration_rule: ix://agent-ix/ix-board/M47-MergeClockPolicy
+      cancel_on: [ix://agent-ix/ix-board/M47-MergeClockSettled]
     - id: merge_duty_due
       authority: ix://agent-ix/ix-board/M14
-      starts_on: ix://agent-ix/ix-board/E198
+      starts_on: ix://agent-ix/ix-board/M47-MergeDutyArmed
       expires_as: ix://agent-ix/ix-board/E085
-      duration_rule: ix://agent-ix/ix-board/M47-merge-duty-policy
-      cancel_on: [ix://agent-ix/dev-team/E005, ix://agent-ix/ix-board/E423, ix://agent-ix/ix-board/E424]
+      duration_rule: ix://agent-ix/ix-board/M47-MergeClockPolicy
+      cancel_on: [ix://agent-ix/ix-board/M47-MergeClockSettled]
     - id: merge_custody_due
       authority: ix://agent-ix/ix-board/M31
-      starts_on: ix://agent-ix/dev-team/E008
+      starts_on: ix://agent-ix/ix-board/M47-ReconciliationArmed
       expires_as: ix://agent-ix/ix-board/E085
-      duration_rule: ix://agent-ix/ix-board/M31-original-effect-policy
-      cancel_on: [ix://agent-ix/ix-board/E200, ix://agent-ix/ix-board/E201, ix://agent-ix/dev-team/E009]
+      duration_rule: ix://agent-ix/ix-board/M47-MergeClockPolicy
+      cancel_on: [ix://agent-ix/ix-board/M47-MergeClockSettled]
 ---
 # [M47] Merge authorization and execution
 
@@ -1226,6 +1566,17 @@ Design ticket SWM-1613. This state machine applies FR-020 to one immutable subje
 | fact_t152 | Boolean | 1..1 | |
 | fact_t153 | Boolean | 1..1 | |
 | fact_t154 | Boolean | 1..1 | |
+| fact_t155 | Boolean | 1..1 | |
+| fact_t156 | Boolean | 1..1 | |
+| fact_t157 | Boolean | 1..1 | |
+| fact_t158 | Boolean | 1..1 | |
+| fact_t160 | Boolean | 1..1 | |
+| fact_t161 | Boolean | 1..1 | |
+| fact_t162 | Boolean | 1..1 | |
+| fact_t163 | Boolean | 1..1 | |
+| fact_t164 | Boolean | 1..1 | |
+| fact_t165 | Boolean | 1..1 | |
+| fact_t166 | Boolean | 1..1 | |
 
 ## Invariants
 
@@ -1697,6 +2048,72 @@ self.fact_t153 = true
 self.fact_t154 = true
 ```
 
+### GateT155
+
+```filament
+self.fact_t155 = true
+```
+
+### GateT156
+
+```filament
+self.fact_t156 = true
+```
+
+### GateT157
+
+```filament
+self.fact_t157 = true
+```
+
+### GateT158
+
+```filament
+self.fact_t158 = true
+```
+
+### GateT160
+
+```filament
+self.fact_t160 = true
+```
+
+### GateT161
+
+```filament
+self.fact_t161 = true
+```
+
+### GateT162
+
+```filament
+self.fact_t162 = true
+```
+
+### GateT163
+
+```filament
+self.fact_t163 = true
+```
+
+### GateT164
+
+```filament
+self.fact_t164 = true
+```
+
+### GateT165
+
+```filament
+self.fact_t165 = true
+```
+
+### GateT166
+
+```filament
+self.fact_t166 = true
+```
+
 ## Operations
 
 ### m47_t001
@@ -1841,13 +2258,13 @@ Source M47-T20. Actor `github_observer`. The required fact is established only w
 
 Pre: GateT061
 
-Source M47-T06. Actor `merge_controller`. The required fact is established only with current qualified source readback changes an unmet or unknown guard and frozen head remains exact. Capture immutable replacement snapshot.
+Source M47-T06. Actor `merge_controller`. The required fact is established only with current qualified source readback changes an unmet or unknown guard and frozen head remains exact. Capture immutable replacement snapshot. Compare the authenticated local readback with `original_kind=E001` and `classification=qualified_guard_change`; other classes are false for this row.
 
 ### m47_t063
 
 Pre: GateT063
 
-Source M47-T06. Actor `case_authority`. The required fact is established only with current qualified source readback changes an unmet or unknown guard and frozen head remains exact. Capture immutable replacement snapshot.
+Source M47-T06. Actor `case_authority`. The required fact is established only with current qualified source readback changes an unmet or unknown guard and frozen head remains exact. Capture immutable replacement snapshot. Compare the authenticated local readback with `original_kind=E045` and `classification=qualified_case_trigger`; other classes are false for this row.
 
 ### m47_t064
 
@@ -1877,13 +2294,13 @@ Source M47-T06. Actor `merge_controller`. The required fact is established only 
 
 Pre: GateT070
 
-Source M47-T08. Actor `merge_controller`. The required fact is established only with same original current intent, durable no-dispatch M31 readback and exact expired, revoked or evidence_changed cause. Project one protected lapse record and retain original authority.
+Source M47-T08. Actor `merge_controller`. The required fact is established only with same original current still-unused intent and durable M31 close-and-fence compare proves original dispatch never occurred and cannot subsequently occur; exact revoked/evidence_changed cause, or expired cause citing verified original elapsed arm and independent M31 final nonapplication. The original E423 is a committed business result, never raw elapsed evidence. Project one protected lapse record and retain original authority.
 
 ### m47_t071
 
 Pre: GateT071
 
-Source M47-T08. Actor `merge_controller`. The required fact is established only with same original current intent, durable no-dispatch M31 readback and exact expired, revoked or evidence_changed cause. Project one protected lapse record and retain original authority.
+Source M47-T08. Actor `merge_controller`. The required fact is established only with same original current still-unused intent and durable M31 close-and-fence compare proves original dispatch never occurred and cannot subsequently occur; exact revoked/evidence_changed cause, or expired cause citing verified original elapsed arm and independent M31 final nonapplication. The original E423 is a committed business result, never raw elapsed evidence. Project one protected lapse record and retain original authority.
 
 ### m47_t072
 
@@ -1901,13 +2318,13 @@ Source M47-T20. Actor `result_reconciler`. The required fact is established only
 
 Pre: GateT074
 
-Source M47-T21. Actor `github_observer`. The required fact is established only with original authenticated actual merge for exact tracked repository, PR and target with merge commit; M31 proves no authorized or unresolved effect could have caused it. Record outside intent, route original receipt and refer divergence to M32.
+Source M47-T21. Actor `github_observer`. The required fact is established only with original authenticated actual merge for exact tracked repository, PR and target with merge commit; M31 independently proves no authorized or unresolved effect, including any still-allocated Reserved attempt, could have caused it. Record outside intent, route original receipt and refer divergence to M32.
 
 ### m47_t075
 
 Pre: GateT075
 
-Source M47-T22. Actor `case_authority`. The required fact is established only with exact case cancellation or governing assessment withdrawal, no original effect or confirmed no dispatch. Revoke unused intent with M31 and retain evidence.
+Source M47-T22. Actor `case_authority`. The required fact is established only with exact case cancellation or governing assessment withdrawal, no original effect or confirmed no dispatch. Revoke unused intent with M31 and retain evidence. Compare the authenticated local readback with `original_kind=E048` and `classification=qualified_case_cancellation`; other classes are false for this row.
 
 ### m47_t076
 
@@ -1931,13 +2348,13 @@ Source M47-T20. Actor `result_reconciler`. The required fact is established only
 
 Pre: GateT079
 
-Source M47-T21. Actor `github_observer`. The required fact is established only with original authenticated actual merge for exact tracked repository, PR and target with merge commit; M31 proves no authorized or unresolved effect could have caused it. Record outside intent, route original receipt and refer divergence to M32.
+Source M47-T21. Actor `github_observer`. The required fact is established only with original authenticated actual merge for exact tracked repository, PR and target with merge commit; M31 independently proves no authorized or unresolved effect, including any still-allocated Reserved attempt, could have caused it. Record outside intent, route original receipt and refer divergence to M32.
 
 ### m47_t080
 
 Pre: GateT080
 
-Source M47-T22. Actor `case_authority`. The required fact is established only with exact case cancellation or governing assessment withdrawal, no original effect or confirmed no dispatch. Revoke unused intent with M31 and retain evidence.
+Source M47-T22. Actor `case_authority`. The required fact is established only with exact case cancellation or governing assessment withdrawal, no original effect or confirmed no dispatch. Revoke unused intent with M31 and retain evidence. Compare the authenticated local readback with `original_kind=E048` and `classification=qualified_case_cancellation`; other classes are false for this row.
 
 ### m47_t081
 
@@ -1961,13 +2378,13 @@ Source M47-T20. Actor `result_reconciler`. The required fact is established only
 
 Pre: GateT084
 
-Source M47-T21. Actor `github_observer`. The required fact is established only with original authenticated actual merge for exact tracked repository, PR and target with merge commit; M31 proves no authorized or unresolved effect could have caused it. Record outside intent, route original receipt and refer divergence to M32.
+Source M47-T21. Actor `github_observer`. The required fact is established only with original authenticated actual merge for exact tracked repository, PR and target with merge commit; M31 independently proves no authorized or unresolved effect, including any still-allocated Reserved attempt, could have caused it. Record outside intent, route original receipt and refer divergence to M32.
 
 ### m47_t085
 
 Pre: GateT085
 
-Source M47-T22. Actor `case_authority`. The required fact is established only with exact case cancellation or governing assessment withdrawal, no original effect or confirmed no dispatch. Revoke unused intent with M31 and retain evidence.
+Source M47-T22. Actor `case_authority`. The required fact is established only with exact case cancellation or governing assessment withdrawal, no original effect or confirmed no dispatch. Revoke unused intent with M31 and retain evidence. Compare the authenticated local readback with `original_kind=E048` and `classification=qualified_case_cancellation`; other classes are false for this row.
 
 ### m47_t086
 
@@ -1991,13 +2408,13 @@ Source M47-T20. Actor `result_reconciler`. The required fact is established only
 
 Pre: GateT089
 
-Source M47-T21. Actor `github_observer`. The required fact is established only with original authenticated actual merge for exact tracked repository, PR and target with merge commit; M31 proves no authorized or unresolved effect could have caused it. Record outside intent, route original receipt and refer divergence to M32.
+Source M47-T21. Actor `github_observer`. The required fact is established only with original authenticated actual merge for exact tracked repository, PR and target with merge commit; M31 independently proves no authorized or unresolved effect, including any still-allocated Reserved attempt, could have caused it. Record outside intent, route original receipt and refer divergence to M32.
 
 ### m47_t090
 
 Pre: GateT090
 
-Source M47-T22. Actor `case_authority`. The required fact is established only with exact case cancellation or governing assessment withdrawal, no original effect or confirmed no dispatch. Revoke unused intent with M31 and retain evidence.
+Source M47-T22. Actor `case_authority`. The required fact is established only with exact case cancellation or governing assessment withdrawal, no original effect or confirmed no dispatch. Revoke unused intent with M31 and retain evidence. Compare the authenticated local readback with `original_kind=E048` and `classification=qualified_case_cancellation`; other classes are false for this row.
 
 ### m47_t091
 
@@ -2021,13 +2438,13 @@ Source M47-T20. Actor `result_reconciler`. The required fact is established only
 
 Pre: GateT094
 
-Source M47-T21. Actor `github_observer`. The required fact is established only with original authenticated actual merge for exact tracked repository, PR and target with merge commit; M31 proves no authorized or unresolved effect could have caused it. Record outside intent, route original receipt and refer divergence to M32.
+Source M47-T21. Actor `github_observer`. The required fact is established only with original authenticated actual merge for exact tracked repository, PR and target with merge commit; M31 independently proves no authorized or unresolved effect, including any still-allocated Reserved attempt, could have caused it. Record outside intent, route original receipt and refer divergence to M32.
 
 ### m47_t095
 
 Pre: GateT095
 
-Source M47-T22. Actor `case_authority`. The required fact is established only with exact case cancellation or governing assessment withdrawal, no original effect or confirmed no dispatch. Revoke unused intent with M31 and retain evidence.
+Source M47-T22. Actor `case_authority`. The required fact is established only with exact case cancellation or governing assessment withdrawal, no original effect or confirmed no dispatch. Revoke unused intent with M31 and retain evidence. Compare the authenticated local readback with `original_kind=E048` and `classification=qualified_case_cancellation`; other classes are false for this row.
 
 ### m47_t096
 
@@ -2051,7 +2468,7 @@ Source M47-T12. Actor `github_observer`. The required fact is established only w
 
 Pre: GateT099
 
-Source M47-T24. Actor `case_authority`. The required fact is established only with same authorized cancellation while original possibly dispatched custody is unsettled. Record cancellation pending original settlement.
+Source M47-T24. Actor `case_authority`. The required fact is established only with same authorized cancellation while original possibly dispatched custody is unsettled. Record cancellation pending original settlement. Compare the authenticated local readback with `original_kind=E048` and `classification=qualified_case_cancellation`; other classes are false for this row.
 
 ### m47_t100
 
@@ -2069,7 +2486,7 @@ Source M47-T12. Actor `github_observer`. The required fact is established only w
 
 Pre: GateT102
 
-Source M47-T24. Actor `case_authority`. The required fact is established only with same authorized cancellation while original possibly dispatched custody is unsettled. Record cancellation pending original settlement.
+Source M47-T24. Actor `case_authority`. The required fact is established only with same authorized cancellation while original possibly dispatched custody is unsettled. Record cancellation pending original settlement. Compare the authenticated local readback with `original_kind=E048` and `classification=qualified_case_cancellation`; other classes are false for this row.
 
 ### m47_t103
 
@@ -2087,25 +2504,25 @@ Source M47-T13. Actor `result_reconciler`. The required fact is established only
 
 Pre: GateT105
 
-Source M47-T25. Actor `runtime_owner`. The required fact is established only with same session fenced/interrupted, exclusive reservation released before any dispatch and exact intent still fresh. Release reservation; retain original authorization.
+Source M47-T25. Actor `runtime_owner`. The required fact is established only with same session fenced/interrupted, exclusive reservation released before any dispatch and exact intent still fresh. Release reservation; retain original authorization. Compare the authenticated local readback with `original_kind=E149` and `classification=fresh_undispatched`; other classes are false for this row.
 
 ### m47_t106
 
 Pre: GateT106
 
-Source M47-T26. Actor `runtime_owner`. The required fact is established only with same session fenced/interrupted and the original allocated attempt may have dispatched. Retain original attempt and reconcile.
+Source M47-T26. Actor `runtime_owner`. The required fact is established only with same session fenced/interrupted and the original allocated attempt may have dispatched. Retain original attempt and reconcile. Compare the authenticated local readback with `original_kind=E149` and `classification=original_custody_unsettled`; other classes are false for this row.
 
 ### m47_t107
 
 Pre: GateT107
 
-Source M47-T25. Actor `runtime_owner`. The required fact is established only with same session fenced/interrupted, exclusive reservation released before any dispatch and exact intent still fresh. Release reservation; retain original authorization.
+Source M47-T25. Actor `runtime_owner`. The required fact is established only with same session fenced/interrupted, exclusive reservation released before any dispatch and exact intent still fresh. Release reservation; retain original authorization. Compare the authenticated local readback with `original_kind=E162` and `classification=fresh_undispatched`; other classes are false for this row.
 
 ### m47_t108
 
 Pre: GateT108
 
-Source M47-T26. Actor `runtime_owner`. The required fact is established only with same session fenced/interrupted and the original allocated attempt may have dispatched. Retain original attempt and reconcile.
+Source M47-T26. Actor `runtime_owner`. The required fact is established only with same session fenced/interrupted and the original allocated attempt may have dispatched. Retain original attempt and reconcile. Compare the authenticated local readback with `original_kind=E162` and `classification=original_custody_unsettled`; other classes are false for this row.
 
 ### m47_t130
 
@@ -2166,6 +2583,72 @@ Source M47-T17. Actor `result_reconciler`. The required fact is established only
 Pre: GateT154
 
 Source M47-T09. Actor `provider_adapter`. The required fact is established only with same allocated exact attempt; dispatch is attributable but its boundary or result remains uncertain before E005 projection arrives. Retain original custody and reconciliation deadline.
+
+### m47_t155
+
+Pre: GateT155
+
+Actor `authorization_clock`. The original authenticated clock elapsed for this exact current intent and arm. M31 independently proves the original unused authorization is finally nonapplicable, that no allocation dispatched or can still dispatch, and wins the atomic close-and-fence compare before publishing the original E423 expired. Project Held with the committed exact lapse.
+
+### m47_t156
+
+Pre: GateT156
+
+Actor `authorization_clock`. The original authenticated clock elapsed for this exact current intent and arm. M31 independently proves the original authorization is unspent, that its original allocation never dispatched and cannot subsequently dispatch, and wins the atomic close-and-fence compare before publishing original E423 expired. Project Held with the committed exact lapse.
+
+### m47_t157
+
+Pre: GateT157
+
+Actor `authorization_clock`. The original authenticated clock elapsed for this exact intent. M31 has the exact allocated unsettled attempt in its positively classified active custody, including possibly dispatched or dispatched with unresolved outcome. The classification excludes a committed final nonapplication. Retain original attempt and de-duplicated reconciliation deadline; issue no E423 and do not send.
+
+### m47_t158
+
+Pre: GateT158
+
+Actor `authorization_clock`. The original authenticated clock elapsed for this exact intent. M31 has the exact allocated unsettled attempt in its positively classified active custody, including possibly dispatched or dispatched with unresolved outcome. The classification excludes a committed final nonapplication. Retain original attempt and de-duplicated reconciliation deadline; issue no E423 and do not send.
+
+### m47_t160
+
+Pre: GateT160
+
+Actor `github_observer`. Independent original GitHub E201 for the same allocated E199/M31 intent and attempt proves exact repository, PR, pinned merged head, target, provider receipt and commit. M31 commits final merged result despite absent E005 observation. Route the original receipt without a second call.
+
+### m47_t161
+
+Pre: GateT161
+
+Actor `github_observer`. Credible source readback attaches the reported result to the original allocated attempt, but no authenticated coordinate-complete exact provider merge or terminal no-effect is established. This excludes proved outside-intent merge and independently final original evidence. Retain original M31 custody and reconciliation without another call.
+
+### m47_t162
+
+Pre: GateT162
+
+Actor `github_observer`. Authenticated original GitHub refusal binds the same exact allocated E199/M31 attempt, repository, PR, pin and target. M31 and independently verified provider finality commit exact final no-effect despite absent E005 observation. Optional observed head is independently read. Preserve original refusal receipt.
+
+### m47_t163
+
+Pre: GateT163
+
+Actor `github_observer`. Authentic refusal readback pertains to the same allocated original attempt, with no independently verified final no-effect. Hold original custody and case clock without another call. An unrelated refusal supplies no transition.
+
+### m47_t164
+
+Pre: GateT164
+
+Actor `result_reconciler`. Same allocated E199/M31 attempt, no E005 observation required. Independently fetched authenticated original E201 exactly proves the original repository, PR, pinned merged head, target, commit and provider record; M31 commits verified original merged outcome and routes original E201.
+
+### m47_t165
+
+Pre: GateT165
+
+Actor `result_reconciler`. Same allocated E199/M31 attempt, independent final no-effect readback with exact coordinates, durable M31 settlement and no conflicting qualifying merge evidence. Missing E005 is not evidence of no dispatch; retain verified original final receipt.
+
+### m47_t166
+
+Pre: GateT166
+
+Actor `result_reconciler`. Same allocated E199/M31 attempt with evidence incomplete, unfinalized or contradictory. Neither exact final merged nor exact final no-effect is proved. Maintain original custody and reconciliation; no fresh call.
 
 ## States
 
@@ -2265,6 +2748,17 @@ Source M47-T09. Actor `provider_adapter`. The required fact is established only 
 | Requested | Reconciled | m47_t152 | GateT152 |  |
 | Requested | CommitUnknown | m47_t153 | GateT153 |  |
 | Reserved | CommitUnknown | m47_t154 | GateT154 |  |
+| Authorized | Held | m47_t155 | GateT155 |  |
+| Reserved | Held | m47_t156 | GateT156 |  |
+| Authorized | CommitUnknown | m47_t157 | GateT157 |  |
+| Reserved | CommitUnknown | m47_t158 | GateT158 |  |
+| Reserved | Confirmed | m47_t160 | GateT160 |  |
+| Reserved | CommitUnknown | m47_t161 | GateT161 |  |
+| Reserved | Refused | m47_t162 | GateT162 |  |
+| Reserved | CommitUnknown | m47_t163 | GateT163 |  |
+| Reserved | Reconciled | m47_t164 | GateT164 |  |
+| Reserved | Reconciled | m47_t165 | GateT165 |  |
+| Reserved | CommitUnknown | m47_t166 | GateT166 |  |
 
 ## Operating Rules
 
@@ -2279,11 +2773,11 @@ All required guards must establish these facts together:
 - M04 verifies blockers and holds. GitHub verifies repository, PR/current head, intended target and mergeability. Read current scoped merge authority and declared capability, plus exact M12 Assignment/epoch and current Runtime generation for the actor. Applicable tests are declared policy values. No additional CI condition is assumed.
 - M31 confirms there is no unresolved competing same-PR effect. Require exact guard snapshot revision, usable deadline and approved provider boundary. Unknown or false evidence does not authorize.
 
-The protected Board decision creates its canonical E198 or E422 once, before projection. Its original receipts carry exact guard evidence. False and unknown guard findings are distinguished. E422 requires an existing named duty and qualified owner; unknown evidence belongs to its owning source and grants no lead duty. When no qualified owner exists, retain the guarded Checking hold and missing evidence instead of manufacturing one. E197–E199 and E422/E423/E424 are original protected local records, consumed after durable issue. A foreign owner event remains original when routed. M04 E030 and Quoin E282/E283 remain evidence, with authenticated E001 as the admitted recheck trigger. The guard independently reads the exact original approved M04 or Quoin evidence and its current revision, subject and authority. These source observations grant no merge authority or new direct consumer binding.
+The protected Board decision creates its canonical E198 or E422 once, before projection. Its original receipts carry exact guard evidence. False and unknown guard findings are distinguished. E422 requires an existing named duty and qualified owner; unknown evidence belongs to its owning source and grants no lead duty. When no qualified owner exists, retain the guarded Checking hold and missing evidence instead of manufacturing one. E197–E199 and E422/E423/E424 are original protected local records, consumed after durable issue. A foreign owner event remains original when routed. M04 E030 and Quoin E282/E283 remain evidence. An authorized M47-MergeSourceReadback of original E001 or E045 is the local recheck trigger. M06 cancellation and Runtime fence/interruption also enter through that scoped readback after verified original source retrieval. The guard independently reads the exact original approved M04 or Quoin evidence and its current revision, subject and authority. These source observations grant no merge authority or new direct consumer binding.
 
 ### Reservation, dispatch and invalidation
 
-M31 owns exclusion and custody. An exact E004 reserves a current unspent E198 for one declared merge capability and active Assignment/epoch/generation. E199 admits an original conditional pinned operation only with present, refreshed guard evidence and M31 first allocation. The allocated attempt and idempotency key are reused on replay. It does not establish dispatch or merge. Original E005 is provider dispatch evidence and cannot invoke the provider again. An unpinned or stale request sends nothing. Fencing releases only independently verified undispatched custody and a still-fresh intent. Otherwise retain the original possibly dispatched attempt.
+M31 owns exclusion and custody. An exact E004 reserves a current unspent E198 for one declared merge capability and active Assignment/epoch/generation. E199 admits an original conditional pinned operation only with present, refreshed guard evidence and M31 first allocation. The allocated attempt and idempotency key are reused on replay. It does not establish dispatch or merge. Original E005 is provider dispatch evidence and cannot invoke the provider again. If E005 is lost after E199 was admitted, Reserved can settle from exact authenticated original allocated-attempt E201, final E200, or qualified E009. Missing E005 never proves no dispatch. Known original custody with unconfirmed or conflicting provider finality goes to CommitUnknown under the same attempt. The outside-intent E201 arm requires independent proof that no original allocated or in-flight effect caused the observed merge, and is therefore disjoint. An unpinned or stale request sends nothing. Fencing releases only independently verified undispatched custody and a still-fresh intent. Otherwise retain the original possibly dispatched attempt.
 
 D-010 preserves single-change authorization on a base-only move with unchanged PR head. Recheck the applicable target, conflict and authority guards from current evidence. Exact PR head change invalidates an undispatched candidate. A landing-group tested-base change lapses unused authorization, requires M44 reform/retest and preserves the old evidence. E424 requires both distinct actual candidate heads; a group base-only invalidation with no new candidate head uses original M44 readback and E423 when an intent exists, and never fabricates a head. The E187 source event uses the actual moved ref and its current/prior heads. Any prior or possible dispatch is reconciled against the original attempt, regardless of later ref movement, clock expiry, cancellation or generation loss.
 
@@ -2295,11 +2789,11 @@ Original E200 proves final refusal only when GitHub authenticates the same attem
 
 ### Clocks and T3 §9 dispositions
 
-D-009 sets merge_authorization_lifetime to 10 minutes by default, owner-overridable in the governing issuer policy. E198 commits absolute authenticated issuer expiry; compare at reserve and first dispatch. Expire only through current exact still-unused/no-dispatch M31 comparison. A spent or possibly sent effect retains custody and its original reconciliation deadline. M14 merge-due/Held policy durations are declared unset, no default. M31 owns original uncertainty deadline; M14 reads back E085 ReconcileProviderEffect. Clock cancellation is qualified per exact duty; an unknown E009 cannot cancel custody.
+D-009 and M47-MergeClockPolicy define the original M47 issuer clock and 10-minute default with governing owner override. E198 commits its authenticated absolute expiry. The local M47-AuthorizationClockArmed, M47-MergeDutyArmed and M47-ReconciliationArmed projections bind distinct owner records and exact scopes. The M47-IntentExpiryElapsed observation must come from the original issuer/clock and attests elapsed time only. For Authorized or Reserved, the M31 evidence classifier selects either committed final nonapplication with an atomic close-and-fence (issue E423 expired once), or exact still-active original custody (hold in CommitUnknown without an E423), never both. Missing or disputed custody can select neither; expired authorization is unusable for new dispatch while original custody and its deadline remain intact. M14-owned merge duty and Held durations remain unset unless declared by their owners. M31 retains the exact original uncertainty clock; the M14 E085 ReconcileProviderEffect duty is found by qualified readback, without a new subscription. Only matching M47-MergeClockSettled committed outcome cancels a clock. Dispatch may settle the authorization interval without settling reconciliation, and a merge duty additionally requires its M14 disposition. Raw refusal, reconciliation, dispatch or repo observations cannot stop a clock. An armed instance that does not exist produces no projected clock event.
 
 Keep Board review merge-ready guards and Runtime pin, generation and uncertainty contracts. Adapt the existing conditional provider merge to one protected M31 intent and original provider readback. Drop outside-direct and final-fix/rebase merge authority. D-009, D-010 and D-125 above govern, no new event wire fields. M06 owns case/freeze; M31 custody; M36 scoped tests; M42 receipt provenance; M43 batch and GitHub observation; M44 tested group; M45 review; M46 findings; M48 delivery. E211, E007, E008 remain owned by their declared issuers. SWM-1613's bounded proof covers exact pin and authority, one dispatch, expiry, uncertain and final refusal, exact provider result identity and base-only policy.
 
-M47-conditional-merge-effect is the sole external write permission in this machine. Its `m47_t016` operation admits only the original M31-allocated conditional provider write and its exact attempt key. It permits no blind replay.
+M47-ConditionalMergeEffect is the sole external write permission in this machine. Its `m47_t016` operation admits only the original M31-allocated conditional provider write and its exact attempt key. It permits no blind replay.
 
 M47-T01 qualified ingress, T02–T26 typed transitions including typed E200, T27–T29 common classification.
 
