@@ -366,9 +366,10 @@ pub fn compare(
     (seed, runs): (u64, u32),
     question: &Question,
     operations: bool,
+    earlier: &[Issued],
 ) -> Result<Comparison, FactoryError> {
     let asker = Asker {
-        base: Base::new(input, lanes, events, as_of),
+        base: Base::new(input, lanes, events, as_of, earlier),
         about: question.about.as_ref(),
         seed,
         runs,

@@ -15,12 +15,13 @@ use super::{
 };
 use crate::{
     factory::{
-        fold::{FoldKind, FoldRules, ReplayReport},
+        fold::{FoldKind, FoldRules, ItemReport, ReplayReport},
         model::{ForecastId, ItemId, Timestamp},
     },
     plan::{
         delivery::{Gap, On, Progress, Report},
         document::Plan,
+        rules::KindRules,
     },
 };
 
@@ -80,6 +81,9 @@ pub struct DeliveryForecast {
     /// The targets.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub targets: Vec<TargetForecast>,
+    /// How earlier forecasts held for each lead time (FR-103).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub track: Vec<super::Track>,
 }
 
 /// The plan with what the log saw of its tickets. A landing or a cancellation can precede its
@@ -106,21 +110,22 @@ pub(super) fn observed(plan: &Plan, report: &ReplayReport, rules: &FoldRules) ->
             status.since_ms = entered.millis();
         }
         status.ended = ended;
-        let cancelled = ended
-            && report
-                .moves
-                .iter()
-                .rev()
-                .find(|step| step.item.kind == FoldKind::Change && step.item.id == item.id)
-                .and_then(|step| rules.pack.operations.get(&step.operation))
-                .is_some_and(|operation| operation.cancels);
-        if cancelled {
+        if ended && cancelled(report, rules, item) {
             for entry in &mut plan.delivery.delivers {
                 entry.dropped |= entry.ticket == item.id;
             }
         }
     }
     plan
+}
+
+/// Whether the last step of an ended item cancelled it.
+pub(super) fn cancelled(report: &ReplayReport, rules: &KindRules, item: &ItemReport) -> bool {
+    let mut steps = report.moves.iter().rev();
+    steps
+        .find(|step| step.item.kind == item.kind && step.item.id == item.id)
+        .and_then(|step| rules.pack.operations.get(&step.operation))
+        .is_some_and(|operation| operation.cancels)
 }
 
 /// What still has to happen before a goal is there.
@@ -338,7 +343,7 @@ fn finish(
         Finish::Range {
             range,
             samples,
-            chain: middle.chain.list(),
+            chain: replays.correction.told(middle.chain.list()),
         },
         waits
             .into_iter()

@@ -45,8 +45,21 @@ pub enum ScoreStatus {
 }
 
 impl LeadTimeBand {
+    /// In increasing order.
+    pub(super) const ALL: [Self; 3] =
+        [Self::UnderOneDay, Self::OneToSevenDays, Self::OverSevenDays];
+
+    /// The longest lead time in it.
+    pub(super) fn end(self) -> Option<i64> {
+        match self {
+            Self::UnderOneDay => Some(DAY_MS - 1),
+            Self::OneToSevenDays => Some(WEEK_MS),
+            Self::OverSevenDays => None,
+        }
+    }
+
     #[implements("FR-091-AC-9")]
-    fn of(lead_time_ms: i64) -> Self {
+    pub(super) fn of(lead_time_ms: i64) -> Self {
         if lead_time_ms < DAY_MS {
             Self::UnderOneDay
         } else if lead_time_ms <= WEEK_MS {
@@ -73,6 +86,9 @@ pub struct LeadTimeSummary {
     pub nominal_interval_coverage_basis_points: u16,
     /// Median absolute error in milliseconds, absent below [`MIN_SCORED`].
     pub median_absolute_error_ms: Option<u64>,
+    /// The same without the correction, absent when no forecast in the band was corrected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncorrected_median_absolute_error_ms: Option<u64>,
     /// Interval coverage in basis points (80% is 8000), absent below [`MIN_SCORED`].
     pub interval_coverage_basis_points: Option<u16>,
 }
@@ -102,6 +118,9 @@ pub struct ForecastScore {
     pub cutoff: Timestamp,
     /// The range copied unchanged from the issued forecast.
     pub range: Span,
+    /// The range before the correction, of a forecast that was corrected (FR-103).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncorrected: Option<Span>,
     /// Recorded finish time in Unix milliseconds.
     pub actual_ms: i64,
     /// Signed error in milliseconds (`actual - median`).
@@ -147,6 +166,7 @@ pub fn score(
         item: item.clone(),
         cutoff: issued.cutoff,
         range: *range,
+        uncorrected: issued.uncorrected.get(item).copied(),
         actual_ms: actual.millis(),
         error_ms,
         absolute_error_ms: error_ms.unsigned_abs(),
@@ -183,49 +203,58 @@ pub fn scoreboard(scores: impl IntoIterator<Item = ForecastScore>) -> Scoreboard
             .or_default()
             .push(score);
     }
-    let bands = [
-        LeadTimeBand::UnderOneDay,
-        LeadTimeBand::OneToSevenDays,
-        LeadTimeBand::OverSevenDays,
-    ]
-    .into_iter()
-    .map(|band| {
-        let items = grouped.remove(&band).unwrap_or_default();
-        let enough_scored = items.len() >= MIN_SCORED;
-        let (median_absolute_error_ms, interval_coverage_basis_points) = if enough_scored {
-            let mut absolute = items
-                .iter()
-                .map(|score| score.absolute_error_ms)
-                .collect::<Vec<_>>();
-            absolute.sort_unstable();
-            let median = median_u64(&absolute);
-            let covered = items.iter().filter(|score| score.within_range).count();
-            let basis_points =
-                ((covered as u128 * 10_000 + items.len() as u128 / 2) / items.len() as u128) as u16;
-            (Some(median), Some(basis_points))
-        } else {
-            (None, None)
-        };
-        LeadTimeSummary {
-            band,
-            sample_count: items.len(),
-            enough_scored,
-            status: if enough_scored {
-                ScoreStatus::Scored
+    let bands = LeadTimeBand::ALL
+        .into_iter()
+        .map(|band| {
+            let items = grouped.remove(&band).unwrap_or_default();
+            let enough_scored = items.len() >= MIN_SCORED;
+            let corrected = items.iter().any(|score| score.uncorrected.is_some());
+            let uncorrected_median_absolute_error_ms = (enough_scored && corrected).then(|| {
+                let mut errors: Vec<_> = items
+                    .iter()
+                    .map(|score| {
+                        let range = score.uncorrected.unwrap_or(score.range);
+                        score.actual_ms.abs_diff(range.median_ms)
+                    })
+                    .collect();
+                errors.sort_unstable();
+                median_u64(&errors)
+            });
+            let (median_absolute_error_ms, interval_coverage_basis_points) = if enough_scored {
+                let mut absolute = items
+                    .iter()
+                    .map(|score| score.absolute_error_ms)
+                    .collect::<Vec<_>>();
+                absolute.sort_unstable();
+                let median = median_u64(&absolute);
+                let covered = items.iter().filter(|score| score.within_range).count();
+                let basis_points = ((covered as u128 * 10_000 + items.len() as u128 / 2)
+                    / items.len() as u128) as u16;
+                (Some(median), Some(basis_points))
             } else {
-                ScoreStatus::NotEnoughScored
-            },
-            nominal_interval_coverage_basis_points: NOMINAL_INTERVAL_COVERAGE_BASIS_POINTS,
-            median_absolute_error_ms,
-            interval_coverage_basis_points,
-        }
-    })
-    .collect();
+                (None, None)
+            };
+            LeadTimeSummary {
+                band,
+                sample_count: items.len(),
+                enough_scored,
+                status: if enough_scored {
+                    ScoreStatus::Scored
+                } else {
+                    ScoreStatus::NotEnoughScored
+                },
+                nominal_interval_coverage_basis_points: NOMINAL_INTERVAL_COVERAGE_BASIS_POINTS,
+                median_absolute_error_ms,
+                uncorrected_median_absolute_error_ms,
+                interval_coverage_basis_points,
+            }
+        })
+        .collect();
     Scoreboard { scores, bands }
 }
 
 #[implements("FR-091-AC-9")]
-fn median_u64(sorted: &[u64]) -> u64 {
+pub(super) fn median_u64(sorted: &[u64]) -> u64 {
     let middle = sorted.len() / 2;
     if sorted.len().is_multiple_of(2) {
         ((u128::from(sorted[middle - 1]) + u128::from(sorted[middle])) / 2) as u64
@@ -280,6 +309,9 @@ mod tests {
             )]),
             chain: vec![],
             operations: vec![],
+            uncorrected: Default::default(),
+            pace_ms: None,
+            track: Vec::new(),
             starts: BTreeMap::new(),
             workers: None,
             build_times: Vec::new(),
@@ -380,7 +412,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-091-AC-9", "FR-091-AC-10")]
+    #[trace("FR-091-AC-9", "FR-091-AC-10", "FR-103-AC-7")]
     fn scoreboard_groups_by_lead_time_and_hides_thin_bands() {
         let issued = issued();
         let item = ItemId::new("ticket-a").unwrap();
@@ -405,7 +437,19 @@ mod tests {
         );
         scores.push(scores[0].clone());
 
+        let mut corrected = scores.clone();
+        for score in &mut corrected {
+            score.uncorrected = Some(Span {
+                median_ms: 20_000,
+                ..score.range
+            });
+        }
+        let band = &scoreboard(corrected).bands[0];
+        assert_eq!(band.median_absolute_error_ms, Some(5_000));
+        assert_eq!(band.uncorrected_median_absolute_error_ms, Some(15_000));
+
         let board = scoreboard(scores);
+        assert_eq!(board.bands[0].uncorrected_median_absolute_error_ms, None);
         assert_eq!(board.scores.len(), MIN_SCORED + 1);
         let under_day = &board.bands[0];
         assert_eq!(under_day.sample_count, MIN_SCORED);

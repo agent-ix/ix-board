@@ -791,7 +791,7 @@ fn json_file<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Result<T
 #[implements("FR-091-AC-8", "FR-091-AC-12", "FR-091-AC-13")]
 fn forecast_command(args: &ForecastArgs, json: bool) -> Result<u8, Failure> {
     use super::{
-        forecast::{ForecastModel, forecast, forecast_for_model, issue},
+        forecast::{ForecastModel, archive_store, forecast_for_model, issue},
         model::ItemId,
     };
     let rules = rules_of(&args.packs, &args.more, true)?;
@@ -820,6 +820,12 @@ fn forecast_command(args: &ForecastArgs, json: bool) -> Result<u8, Failure> {
         .max()
         .unwrap_or(Timestamp::EPOCH);
     let now = Timestamp::from_millis(now_ms())?;
+    let archive = if args.operation_model {
+        archive_store::operation_path()
+    } else {
+        archive_store::default_path()
+    };
+    let (earlier, archive) = earlier_forecasts(archive, args.issue)?;
     if let Some(path) = &args.compare {
         let comparison = super::forecast::compare(
             &input,
@@ -829,6 +835,7 @@ fn forecast_command(args: &ForecastArgs, json: bool) -> Result<u8, Failure> {
             (args.seed, args.runs),
             &json_file(path)?,
             args.operation_model,
+            &earlier,
         )?;
         if json {
             let text = serde_json::to_string_pretty(&comparison);
@@ -855,40 +862,23 @@ fn forecast_command(args: &ForecastArgs, json: bool) -> Result<u8, Failure> {
     }
     let mut records = Vec::new();
     for order in orders {
-        let record = if args.operation_model {
-            forecast_for_model(
-                &input,
-                &program.scope().lanes,
-                &events,
-                as_of,
-                args.seed,
-                args.runs,
-                ForecastModel {
-                    order: &order,
-                    scenario: scenario.as_ref(),
-                    operations: true,
-                    added: None,
-                },
-            )?
-        } else {
-            forecast(
-                &input,
-                &program.scope().lanes,
-                &events,
-                as_of,
-                args.seed,
-                args.runs,
-                (&order, None),
-            )?
-        };
-        if args.issue {
-            let path = if args.operation_model {
-                crate::factory::forecast::archive_store::operation_path()
-            } else {
-                crate::factory::forecast::archive_store::default_path()
-            }
-            .map_err(|err| FactoryError::store(err.to_string()))?;
-            issue(&mut log, &path, &record, now)?;
+        let record = forecast_for_model(
+            &input,
+            &program.scope().lanes,
+            &events,
+            as_of,
+            args.seed,
+            args.runs,
+            ForecastModel {
+                order: &order,
+                scenario: scenario.as_ref().filter(|_| args.operation_model),
+                operations: args.operation_model,
+                added: None,
+            },
+            &earlier,
+        )?;
+        if let Some(archive) = archive.as_ref().filter(|_| args.issue) {
+            issue(&mut log, archive, &record, now)?;
         }
         records.push(record);
     }
@@ -901,6 +891,26 @@ fn forecast_command(args: &ForecastArgs, json: bool) -> Result<u8, Failure> {
         output.map_err(|err| FactoryError::store(err.to_string()))?
     );
     Ok(0)
+}
+
+/// The issued forecasts and where they are. Only issuing needs them: a preview goes on without.
+#[implements("FR-103-AC-9")]
+fn earlier_forecasts(
+    archive: Result<PathBuf, super::forecast::archive_store::ForecastError>,
+    issue: bool,
+) -> Result<(Vec<super::forecast::Issued>, Option<PathBuf>), FactoryError> {
+    let read = archive.and_then(|path| {
+        let earlier = super::forecast::archive_store::issued(&path)?;
+        Ok((earlier, Some(path)))
+    });
+    match read {
+        Err(error) if issue => Err(FactoryError::store(error.to_string())),
+        Err(error) => {
+            eprintln!("not corrected by earlier forecasts: {error}");
+            Ok((Vec::new(), None))
+        }
+        Ok(read) => Ok(read),
+    }
 }
 
 fn replay_command(args: &ReplayArgs) -> Result<u8, Failure> {
@@ -940,7 +950,7 @@ fn view_history(
     operations: impl FnOnce() -> Result<PathBuf, super::forecast::archive_store::ForecastError>,
 ) -> Result<Vec<super::forecast::Issued>, String> {
     use super::forecast::ArchiveVersion;
-    use super::forecast::archive_store::{Entry, read};
+    use super::forecast::archive_store::issued;
     use super::view::Section;
     let version = ArchiveVersion::requested(args.operation_model);
     if !events.iter().any(|event| {
@@ -970,16 +980,9 @@ fn view_history(
         ArchiveVersion::Legacy => legacy(),
         ArchiveVersion::Operations => operations(),
     };
-    let records = archive
-        .and_then(|path| read(&path))
-        .map_err(|error| error.to_string())?;
-    Ok(records
-        .into_iter()
-        .filter_map(|entry| match entry {
-            Entry::Issued { forecast } => Some(*forecast),
-            Entry::Forecast { .. } | Entry::Score { .. } => None,
-        })
-        .collect())
+    archive
+        .and_then(|path| issued(&path))
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -1041,6 +1044,9 @@ mod operation_view_tests {
             .into(),
             chain: vec![],
             operations: vec![],
+            uncorrected: Default::default(),
+            pace_ms: None,
+            track: Vec::new(),
             starts: Default::default(),
             workers: None,
             build_times: Vec::new(),
@@ -1262,6 +1268,9 @@ mod operation_view_tests {
             order: vec![],
             items: Default::default(),
             chain: vec![],
+            uncorrected: Default::default(),
+            pace_ms: None,
+            track: Vec::new(),
             starts: Default::default(),
             workers: None,
             build_times: Vec::new(),
@@ -1509,7 +1518,7 @@ fn view_command(args: &ViewArgs, json: bool) -> Result<u8, Failure> {
 mod source_tests {
     use ix_trace_rs::trace;
 
-    use super::{Source, ingest_sources};
+    use super::{Source, earlier_forecasts, ingest_sources};
 
     #[test]
     #[trace("FR-090-AC-1", "FR-090-AC-12")]
@@ -1548,6 +1557,19 @@ mod source_tests {
                     .unwrap();
             assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
         }
+    }
+
+    #[test]
+    #[trace("FR-103-AC-9")]
+    fn only_issuing_needs_a_readable_forecast_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("forecasts.jsonl");
+        let none = earlier_forecasts(Ok(path.clone()), true).unwrap();
+        assert!(none.0.is_empty() && none.1.as_ref() == Some(&path));
+        std::fs::write(&path, "not a record\n").unwrap();
+        assert!(earlier_forecasts(Ok(path.clone()), true).is_err());
+        let (earlier, archive) = earlier_forecasts(Ok(path), false).unwrap();
+        assert!(earlier.is_empty() && archive.is_none());
     }
 
     #[test]
