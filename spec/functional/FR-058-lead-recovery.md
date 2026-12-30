@@ -105,6 +105,14 @@ ends its authority, as does a change to the program revision, assignment revisio
 ticket epoch, case, native thread, or build attempt. A spent claim ends reminder
 eligibility while the valid lease still permits the authenticated readback.
 
+Before rebinding a still-running accepted build wait, verify that the replacement
+is quiescent on the exact attached thread and assignment. Verify a closed native
+turn, complete native worker history, no open tool call or live child, and no
+pending Relay input. The lane's fresh build snapshot must account for exactly
+the leased running build, with no other running or queued request and no
+foreground build client. Rebinding only updates the recipient PID. Terminal
+reminder delivery retains its independent idle-lane check.
+
 Board integration verifies that its persisted first accepted Stop survives a
 later refusal and is selected only for its exact live lease and terminal
 attempt. Against the pinned Relay implementation, verify that rebinding

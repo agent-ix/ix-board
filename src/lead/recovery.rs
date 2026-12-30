@@ -353,6 +353,10 @@ fn candidate(row: &LaneRow) -> Result<Candidate<'_>, &'static str> {
     {
         return Err("turn, pause or input state does not permit a reminder");
     }
+    candidate_identity(row)
+}
+
+fn candidate_identity(row: &LaneRow) -> Result<Candidate<'_>, &'static str> {
     Ok(Candidate {
         lane: &row.lane,
         session: row.session_id.as_deref().ok_or("missing session")?,
@@ -375,6 +379,10 @@ fn same_candidate(candidate: &Candidate<'_>, report: &Report) -> bool {
 #[implements("FR-058-AC-2")]
 pub(super) fn eligible_row(row: &LaneRow, report: &Report) -> bool {
     candidate(row).is_ok_and(|candidate| same_candidate(&candidate, report))
+}
+
+pub(super) fn observed_assignment_matches(row: &LaneRow, report: &Report) -> bool {
+    candidate_identity(row).is_ok_and(|candidate| same_candidate(&candidate, report))
 }
 
 #[implements("FR-058-AC-1", "FR-058-AC-2")]

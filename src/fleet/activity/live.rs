@@ -524,25 +524,27 @@ fn read_build_clients(read: &HostRead<'_>) -> Result<BTreeMap<String, u32>, Stri
 
 /// Adds the lane's process-attributed build clients to its owner-attributed builds. Process
 /// evidence alone establishes a known build fact when the status read failed.
-#[implements("FR-034-AC-44", "FR-058-AC-2", "FR-062-AC-2")]
+#[implements("FR-034-AC-44", "FR-058-AC-2", "FR-058-AC-5", "FR-062-AC-2")]
 fn with_build_clients(
     builds: Result<Builds, String>,
     clients: &Result<BTreeMap<String, u32>, String>,
     tab_id: &str,
     exact_lane: bool,
 ) -> Result<Builds, String> {
-    let count = clients
+    let observed_client_count = clients
         .as_ref()
         .ok()
-        .and_then(|map| map.get(tab_id).copied())
-        .unwrap_or(0);
+        .map(|map| map.get(tab_id).copied().unwrap_or(0));
+    let count = observed_client_count.unwrap_or_default();
     match builds {
         Ok(mut builds) => {
             builds.processes = count;
+            builds.observed_client_count = observed_client_count;
             Ok(builds)
         }
         Err(_) if count > 0 && !exact_lane => Ok(Builds {
             processes: count,
+            observed_client_count,
             ..Builds::default()
         }),
         Err(error) => Err(error),
@@ -1760,6 +1762,44 @@ mod tests {
         assert_eq!(
             with_build_clients(Ok(owned.clone()), &failed, "w1F:t29", false).unwrap(),
             owned
+        );
+    }
+
+    #[test]
+    #[trace("FR-058-AC-5")]
+    fn exact_lane_keeps_owner_facts_but_cannot_prove_zero_clients_when_ps_fails() {
+        struct ClientReader(Result<String, String>);
+        impl Reader for ClientReader {
+            fn read(&self, _: Option<&str>, argv: &[&str], _: Duration) -> Result<String, String> {
+                if argv == ["ps", "axww", "-o", "pid=,command="] {
+                    return Ok("123 ix-build run -- cargo test".into());
+                }
+                assert_eq!(argv, ["ps", "eww", "-o", "pid=,command=", "-p", "123"]);
+                self.0.clone()
+            }
+        }
+        let owned = || Builds {
+            running: 1,
+            ..Builds::default()
+        };
+        let collect = |environment| {
+            let host = HostRead {
+                reader: &ClientReader(environment),
+                target: None,
+                deadline: Instant::now() + Duration::from_secs(1),
+            };
+            with_build_clients(Ok(owned()), &read_build_clients(&host), "w1F:t29", true).unwrap()
+        };
+        let missed = collect(Err("foreground client lookup failed".into()));
+        let known = collect(Ok(
+            "123 ix-build run -- cargo test HERDR_TAB_ID=w1F:t2A".into()
+        ));
+        assert_eq!(missed.running, 1);
+        assert_eq!(missed.observed_client_count, None);
+        assert_eq!(known.observed_client_count, Some(0));
+        assert_eq!(
+            serde_json::to_value(&missed).unwrap(),
+            serde_json::to_value(&known).unwrap()
         );
     }
 
