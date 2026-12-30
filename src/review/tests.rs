@@ -1675,6 +1675,67 @@ fn review_post_attributes_verified_and_explicit_program_and_lane_without_guessin
 }
 
 #[test]
+#[trace("FR-066-AC-13")]
+fn review_post_explicit_lane_preserves_label_spaces_and_refuses_invalid_addresses() {
+    let head = head('a');
+    let args = post_args("review.md", &head, "EX-7");
+    let parse = |lane: &str| {
+        Cli::try_parse_from(
+            std::iter::once("review")
+                .chain(args.iter().copied())
+                .chain(["--program", "NAMED", "--lane", lane]),
+        )
+    };
+    let longest = format!("draco:{}:review", "w".repeat(147));
+    assert_eq!(longest.len(), 160);
+    for lane in [
+        "draco:my workspace:review",
+        "draco:workspace:review tab",
+        "draco:my workspace:review tab",
+        longest.as_str(),
+    ] {
+        let Command::Post(args) = parse(lane).expect("valid full lane must parse").command else {
+            panic!("post command expected")
+        };
+        let caller = super::post_caller(
+            &args,
+            crate::quota::RequestCaller {
+                command: "review.post".into(),
+                program: None,
+                lane: None,
+            },
+            Err("identity unavailable".into()),
+            Err("registry unavailable".into()),
+        );
+        assert_eq!(
+            caller.lane.as_deref(),
+            Some(lane),
+            "retain the exact lane label spaces"
+        );
+        assert_eq!(caller.program.as_deref(), Some("NAMED"));
+    }
+    let too_long = format!("draco:{}:review", "w".repeat(148));
+    for lane in [
+        "",
+        "alias",
+        "draco:workspace",
+        "draco:workspace:review:extra",
+        "draco::review",
+        "draco: :review",
+        "draco:workspace:review\n",
+        "draco:workspace:review\t",
+        "draco:workspace:review\0",
+        too_long.as_str(),
+    ] {
+        assert!(
+            parse(lane).is_err(),
+            "malformed or unbounded lane parsed: {lane:?}"
+        );
+    }
+    assert!(super::request_label("program name").is_err());
+}
+
+#[test]
 #[trace("FR-066-AC-7", "FR-066-AC-10", "FR-067-AC-5")]
 fn exit_statuses_follow_the_table() {
     let dir = tempfile::tempdir().unwrap();

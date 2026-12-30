@@ -408,12 +408,15 @@ fn request_label(value: &str) -> Result<String, String> {
     }
 }
 
+#[implements("FR-066-AC-13")]
 fn request_lane(value: &str) -> Result<String, String> {
-    let value = request_label(value)?;
-    if crate::relay_address::is_valid(&value) {
-        Ok(value)
+    if value.len() <= 160
+        && !value.chars().any(char::is_control)
+        && crate::relay_address::is_valid(value)
+    {
+        Ok(value.to_owned())
     } else {
-        Err("lane must be a full server:workspace:tab address".into())
+        Err("lane must be a full server:workspace:tab address of at most 160 bytes without control characters".into())
     }
 }
 
