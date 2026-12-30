@@ -442,6 +442,12 @@ fn validate_rules(
             .values()
             .flat_map(|binding| binding.requires.iter().map(String::as_str)),
     );
+    used_facts.extend(
+        policy
+            .case_transition_producers
+            .values()
+            .flat_map(|source| source.requires.iter().map(String::as_str)),
+    );
     if !used_facts
         .iter()
         .copied()
