@@ -4,7 +4,7 @@
 //! The no-ticket native main Stop, before tracker-dependent scoped evaluation.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     os::unix::fs::MetadataExt,
     path::Path,
     time::{Duration, Instant},
@@ -82,12 +82,13 @@ pub(super) fn response(target: &Target, event: &Event, deadline: Instant) -> Opt
     if !policy.rule_ids().any(|rule| rule == RULE) {
         return None;
     }
-    respond_with_work(super::read_work(target, Some(event)), |work| {
+    respond_with_work(target, super::read_work(target, Some(event)), |work| {
         verify_and_commit(target, event, work, deadline, policy)
     })
 }
 
 fn respond_with_work(
+    target: &Target,
     work: Result<Snapshot, &'static str>,
     on_empty: impl FnOnce(&Snapshot) -> Result<(), &'static str>,
 ) -> Option<Value> {
@@ -95,7 +96,13 @@ fn respond_with_work(
         Ok(work) => work,
         Err(reason) => return Some(refusal(reason)),
     };
-    if work.scope.is_some() {
+    if let Err(reason) = verify_work_identity(target, &work) {
+        return Some(refusal(reason));
+    }
+    if let Some(scope) = &work.scope {
+        if relay_core::scope::validate_lane_scope(scope).is_err() {
+            return Some(refusal("protected Relay lane assignment is malformed"));
+        }
         return None;
     }
     Some(match on_empty(&work) {
@@ -113,14 +120,23 @@ fn respond_with_work(
     })
 }
 
-fn exact_empty_work(target: &Target, work: &Snapshot) -> Result<(), &'static str> {
+fn verify_work_identity(target: &Target, work: &Snapshot) -> Result<(), &'static str> {
     if work.version != relay_work_wire::SNAPSHOT_VERSION
         || !super::fresh_ms(crate::coordinator::now_ms(), work.observed_at_ms, 10_000)
         || work.binding.address != target.lane
         || work.binding.kind != "codex"
-        || work.scope.is_some()
     {
-        return Err("protected Relay lane and assignment evidence is unavailable or changed");
+        return Err(
+            "protected Relay work snapshot version, freshness or native lane binding is unverified",
+        );
+    }
+    Ok(())
+}
+
+fn exact_empty_work(target: &Target, work: &Snapshot) -> Result<(), &'static str> {
+    verify_work_identity(target, work)?;
+    if work.scope.is_some() {
+        return Err("protected Relay lane assignment is present");
     }
     use relay_work_wire::AssignmentStatus::{Running, Waiting};
     if work
@@ -269,7 +285,7 @@ fn commit(
     let program = target.program.to_ascii_lowercase();
     let lane = target.lane.to_ascii_lowercase();
     let session = &proof.origin.binding.session;
-    // Exact source keys from Relay's work_snapshot, including both pause producers.
+    // Relay's exact native work record and the lane's managed wake registration.
     let incarnation = proof.origin.binding.key();
     let work = format!("{prefix}work:{incarnation}");
     let wake = format!("{prefix}codex-wake:{}", target.lane.to_lowercase());
@@ -294,48 +310,44 @@ fn commit(
         ])
         .exec(conn)
         .map_err(unavailable)?;
-    let (
-        actual_revision,
-        (epoch_revision, epoch),
-        child_exists,
-        wake_exists,
-        initial,
-        prior,
-        stream_type,
-    ): (
-        Option<u64>,
-        (Option<String>, Option<String>),
-        bool,
-        bool,
-        Option<String>,
-        Option<String>,
-        String,
-    ) = redis::pipe()
-        .hget(&program_key, "revision")
-        .cmd("HMGET")
-        .arg(&scope_versions)
-        .arg(target.lane.to_lowercase())
-        .arg(format!("epoch:{}", target.lane.to_lowercase()))
-        .exists(&child)
-        .exists(&wake)
+    let compare_protected = |conn: &mut redis::Connection| -> Result<(), &'static str> {
+        let (actual_revision, epoch, child_exists, wake_exists): (
+            Option<u64>,
+            (Option<String>, Option<String>),
+            bool,
+            bool,
+        ) = redis::pipe()
+            .hget(&program_key, "revision")
+            .cmd("HMGET")
+            .arg(&scope_versions)
+            .arg(target.lane.to_lowercase())
+            .arg(format!("epoch:{}", target.lane.to_lowercase()))
+            .exists(&child)
+            .exists(&wake)
+            .query(conn)
+            .map_err(|_| "protected Relay assignment and managed operation read unavailable")?;
+        if actual_revision != Some(revision) {
+            return Err("protected Relay program revision changed before Stop commit");
+        }
+        if epoch != (None, None) {
+            return Err("protected Relay lane assignment changed before Stop commit");
+        }
+        if child_exists {
+            return Err("protected structured child journal requires its governed reader");
+        }
+        if wake_exists {
+            return Err("protected Relay managed build-wait source is occupied");
+        }
+        Ok(())
+    };
+    compare_protected(conn)?;
+    let (initial, prior, stream_type): (Option<String>, Option<String>, String) = redis::pipe()
         .get(&initial_key)
         .get(&turn_key)
         .cmd("TYPE")
         .arg(&stream)
         .query(conn)
         .map_err(unavailable)?;
-    if actual_revision != Some(revision) {
-        return Err("protected Relay program revision changed before Stop commit");
-    }
-    if epoch_revision.is_some() || epoch.is_some() {
-        return Err("protected Relay lane assignment changed before Stop commit");
-    }
-    if child_exists {
-        return Err("protected structured child journal requires its governed reader");
-    }
-    if wake_exists {
-        return Err("protected Relay managed build-wait source is occupied");
-    }
     if !matches!(stream_type.as_str(), "none" | "stream") {
         return Err("protected Stop journal has an unexpected type");
     }
@@ -396,6 +408,7 @@ fn commit(
     }
     // A WATCH conflict always refuses. Read the protected sources again only
     // to name a changed source the fresh evidence can independently establish.
+    compare_protected(conn)?;
     recheck()?;
     Err("protected Relay evidence changed during Stop commit")
 }
@@ -608,6 +621,7 @@ fn verified_turn(
     let mut model = false;
     let mut user_input = false;
     let mut last = None;
+    let mut invoked = BTreeSet::new();
     let mut assistant = None;
     for record in &records[1..] {
         let payload = &record["payload"];
@@ -650,7 +664,7 @@ fn verified_turn(
                 let turn = &payload["internal_chat_message_metadata_passthrough"]["turn_id"];
                 let call_id = payload["call_id"]
                     .as_str()
-                    .filter(|id| !id.is_empty() && id.len() <= 256);
+                    .filter(|id| !id.is_empty() && id.len() <= 256 && invoked.insert(*id));
                 last = Some(match call_id {
                     Some(call_id)
                         if model
@@ -704,6 +718,9 @@ fn verified_turn(
                     | "image_generation_call",
                 ),
             ) => {
+                if let Some(call_id) = payload["call_id"].as_str() {
+                    invoked.insert(call_id);
+                }
                 last = Some(LastInvocation::Unverified);
                 assistant = None;
             }
@@ -773,10 +790,66 @@ mod tests {
     #[test]
     #[trace("FR-057-AC-25")]
     fn unavailable_first_work_snapshot_returns_a_pre_tracker_refusal() {
-        let outcome = respond_with_work(Err("work snapshot unavailable"), |_| {
+        let target = Target {
+            program: "TST".into(),
+            lane: "test:workspace:lead".into(),
+        };
+        let outcome = respond_with_work(&target, Err("work snapshot unavailable"), |_| {
             panic!("an unavailable work snapshot cannot reach the Stop commit");
         });
         assert_eq!(outcome, Some(refusal("work snapshot unavailable")));
+    }
+
+    #[test]
+    #[trace("FR-057-AC-25")]
+    fn only_a_fresh_exact_assigned_snapshot_can_enter_the_scoped_route() {
+        let target = Target {
+            program: "TST".into(),
+            lane: "test:workspace:lead".into(),
+        };
+        let observed = crate::coordinator::now_ms();
+        let mut work = Snapshot {
+            version: relay_work_wire::SNAPSHOT_VERSION,
+            observed_at_ms: observed,
+            binding: native_proof(&target.lane, "first").origin.binding,
+            assignments: Vec::new(),
+            scope: Some(
+                serde_json::from_value(json!({
+                    "refs":[{"kind":"ticket","id":"TST-1"}],
+                    "set_by":"test:workspace:coord","set_at_ms":observed
+                }))
+                .unwrap(),
+            ),
+            paused: None,
+        };
+        let should_not_commit = |_: &Snapshot| -> Result<(), &'static str> {
+            panic!("assigned or unverified work cannot use empty Stop");
+        };
+        assert_eq!(
+            respond_with_work(&target, Ok(work.clone()), should_not_commit),
+            None
+        );
+        let unverified = Some(refusal(
+            "protected Relay work snapshot version, freshness or native lane binding is unverified",
+        ));
+
+        work.binding.address = "test:workspace:foreign".into();
+        assert_eq!(
+            respond_with_work(&target, Ok(work.clone()), should_not_commit),
+            unverified
+        );
+        work.binding.address = target.lane.clone();
+        work.observed_at_ms = observed - 60_000;
+        assert_eq!(
+            respond_with_work(&target, Ok(work.clone()), should_not_commit),
+            unverified
+        );
+        work.observed_at_ms = observed;
+        work.version += 1;
+        assert_eq!(
+            respond_with_work(&target, Ok(work), should_not_commit),
+            unverified
+        );
     }
 
     #[cfg(feature = "declared-lead-policy")]
@@ -980,6 +1053,12 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("internal_chat_message_metadata_passthrough");
+        records.insert(7, records[7].clone());
+        assert_eq!(
+            verified_turn(&records, "root", "model", "Awaiting assignment"),
+            None
+        );
+        records.remove(7);
         records.insert(
             7,
             r(
@@ -1084,7 +1163,7 @@ mod tests {
         });
         assert_eq!(
             rejected,
-            Err("Relay lane assignment is present or its empty generation is no longer initial")
+            Err("protected Relay lane assignment changed before Stop commit")
         );
         assert_eq!(length(&mut writer), 0);
         assert!(exact_unassigned(&mut assignment_source, &target.lane).is_err());
@@ -1138,6 +1217,88 @@ mod tests {
         let recheck = || exact_unassigned(&mut assignment_source, &target.lane);
         commit(&mut conn, prefix, &target, 2, &proof, &result, recheck).unwrap();
         assert_eq!(length(&mut writer), 1);
+    }
+
+    #[cfg(feature = "declared-lead-policy")]
+    #[test]
+    #[trace("FR-057-AC-25")]
+    fn managed_publication_and_program_races_name_the_changed_protected_source() {
+        let policy = declared_policy::embedded().unwrap();
+        if !policy.rule_ids().any(|id| id == RULE) {
+            return;
+        }
+        let selected = decision(policy).unwrap();
+        let fixture = test_relay::TestRelay::isolated([]);
+        let prefix = &fixture.prefix;
+        let client = redis::Client::open(fixture.url.as_str()).unwrap();
+        let mut writer = client.get_connection().unwrap();
+        let target = Target {
+            program: "TST".into(),
+            lane: "test:workspace:lead".into(),
+        };
+        let program_key = format!("{prefix}program:TST");
+        redis::cmd("HSET")
+            .arg(&program_key)
+            .arg("revision")
+            .arg(2)
+            .exec(&mut writer)
+            .unwrap();
+        let proof = native_proof(&target.lane, "first");
+        let session = &proof.origin.binding.session;
+        for (key, reason) in [
+            (
+                format!(
+                    "{prefix}board:declared-child:v2:tst:{}:{session}",
+                    target.lane
+                ),
+                "protected structured child journal requires its governed reader",
+            ),
+            (
+                format!("{prefix}codex-wake:{}", target.lane),
+                "protected Relay managed build-wait source is occupied",
+            ),
+        ] {
+            let mut conn = client.get_connection().unwrap();
+            let result = commit(&mut conn, prefix, &target, 2, &proof, &selected, || {
+                redis::cmd("SET")
+                    .arg(&key)
+                    .arg("{}")
+                    .exec(&mut writer)
+                    .unwrap();
+                Ok(())
+            });
+            assert_eq!(result, Err(reason));
+            redis::cmd("DEL").arg(&key).exec(&mut writer).unwrap();
+        }
+        let mut conn = client.get_connection().unwrap();
+        assert_eq!(
+            commit(&mut conn, prefix, &target, 2, &proof, &selected, || {
+                redis::cmd("HSET")
+                    .arg(&program_key)
+                    .arg("revision")
+                    .arg(3)
+                    .exec(&mut writer)
+                    .unwrap();
+                Ok(())
+            }),
+            Err("protected Relay program revision changed before Stop commit")
+        );
+        assert_eq!(
+            redis::cmd("XLEN")
+                .arg(format!("{prefix}board:halt:events:v1:tst"))
+                .query::<u32>(&mut writer)
+                .unwrap(),
+            0
+        );
+        assert!(
+            !redis::cmd("EXISTS")
+                .arg(format!(
+                    "{prefix}board:halt:awaiting-assignment:v1:tst:{}:{session}:first",
+                    target.lane
+                ))
+                .query::<bool>(&mut writer)
+                .unwrap()
+        );
     }
 
     #[cfg(feature = "declared-lead-policy")]
