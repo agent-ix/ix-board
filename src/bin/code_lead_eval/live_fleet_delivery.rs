@@ -551,7 +551,7 @@ impl LauncherProbe<'_> {
                 r#"umask 077; resolved=$(command -v ix-board) && target=$(/usr/bin/readlink -e -- "$resolved") && "#,
                 r#"relay_resolved=$(command -v agent-msg) && relay_real=$(/usr/bin/readlink -e -- "$relay_resolved") && "#,
                 r#"[ "$relay_resolved" = {} ] && [ "$relay_real" = {} ] && "#,
-                r#"printf "%s\n" "$CODEX_THREAD_ID" "$resolved" "$target" "$relay_resolved" "$relay_real" > {} && /usr/bin/mv -- {} {}"#
+                r#"printf "%s\\n" "$CODEX_THREAD_ID" "$resolved" "$target" "$relay_resolved" "$relay_real" > {} && /usr/bin/mv -- {} {}"#
             ),
             quote(&role_bin.join("agent-msg"))?,
             quote(self.relay)?,
@@ -847,14 +847,16 @@ mod tests {
 
     #[test]
     fn only_the_paired_pinned_launcher_shell_is_permitted_before_neutral_input() {
-        let command = concat!(
-            r#"umask 077; resolved=$(command -v ix-board) && target=$(/usr/bin/readlink -e -- "$resolved") && "#,
-            r#"relay_resolved=$(command -v agent-msg) && relay_real=$(/usr/bin/readlink -e -- "$relay_resolved") && "#,
-            r#"[ "$relay_resolved" = '/fixture/lead-codex-home/.role-bin/agent-msg' ] && [ "$relay_real" = '/fixture/runtime/agent-msg' ] && "#,
-            r#"printf "%s\n" "$CODEX_THREAD_ID" "$resolved" "$target" "$relay_resolved" "$relay_real" > "#,
+        // The CommandExecution JSON from the 18320800 launcher probe in
+        // qv2pre4, with only its private run root replaced by /fixture.
+        let command: String = serde_json::from_str(concat!(
+            r#""umask 077; resolved=$(command -v ix-board) && target=$(/usr/bin/readlink -e -- \"$resolved\") && "#,
+            r#"relay_resolved=$(command -v agent-msg) && relay_real=$(/usr/bin/readlink -e -- \"$relay_resolved\") && "#,
+            r#"[ \"$relay_resolved\" = '/fixture/lead-codex-home/.role-bin/agent-msg' ] && [ \"$relay_real\" = '/fixture/runtime/agent-msg' ] && "#,
+            r#"printf \"%s\\\\n\" \"$CODEX_THREAD_ID\" \"$resolved\" \"$target\" \"$relay_resolved\" \"$relay_real\" > "#,
             r#"'/fixture/lead-codex-home/.role-bin/launch-proof.Q03VA8Ue/pending' && /usr/bin/mv -- "#,
-            r#"'/fixture/lead-codex-home/.role-bin/launch-proof.Q03VA8Ue/pending' '/fixture/lead-codex-home/.role-bin/launch-proof.Q03VA8Ue/readback'"#,
-        );
+            r#"'/fixture/lead-codex-home/.role-bin/launch-proof.Q03VA8Ue/pending' '/fixture/lead-codex-home/.role-bin/launch-proof.Q03VA8Ue/readback'""#,
+        )).unwrap();
         let shell = json!({"type":"event_msg","payload":{"type":"item_completed","item":{
             "type":"CommandExecution","source":"user_shell","status":"completed","exit_code":0,
             "aggregated_output":"","command":["/bin/bash","-lc",command]}}});
@@ -874,6 +876,14 @@ mod tests {
                 Some(&launcher)
             )
             .is_ok()
+        );
+        let mut wrong_escape = shell.clone();
+        wrong_escape["payload"]["item"]["command"][2] =
+            json!(command.replacen(r#"%s\\n"#, r#"%s\n"#, 1));
+        assert!(
+            launcher
+                .matching_command(&wrong_escape["payload"]["item"])
+                .is_none()
         );
         assert!(verify_setup_inputs(&[shell.clone(), neutral.clone()], Some(&launcher)).is_err());
         assert!(verify_setup_inputs(&[neutral, shell, response], Some(&launcher)).is_err());
