@@ -89,8 +89,12 @@ remain bound to the former process. The protected case projection for that
 process is scoped to the accepted build continuation, including the check for
 independent canonical moves. Applying this projection does not authorize
 ordinary case moves or another Stop on the replacement process. A resumed wait
-uses the existing Relay lease and its remaining retention window without
-extending its expiry or resetting the one delivery claim. The first accepted
+uses the existing Relay lease and its remaining retention window. The rebind
+preserves expiry and the one delivery claim. On a later watch observation,
+within two 20-second watch intervals of expiry, a verified running attempt
+can renew that exact live, unspent scoped lease and its original case receipt.
+Renewal keeps the lease ID and attempt. An expired lease cannot be renewed.
+The first accepted
 declared Stop is indexed by the exact scoped lease and verified build attempt.
 Later Stops cannot supersede that receipt. Lease expiry, removal or replacement
 ends its authority, as does a change to the program revision, assignment revision,
