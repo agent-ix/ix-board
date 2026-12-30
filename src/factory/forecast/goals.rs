@@ -14,8 +14,14 @@ use super::{
     schedule::{Replays, span},
 };
 use crate::{
-    factory::model::{ForecastId, Timestamp},
-    plan::delivery::{Gap, On, Progress, Report},
+    factory::{
+        fold::{FoldKind, FoldRules, ReplayReport},
+        model::{ForecastId, ItemId, Timestamp},
+    },
+    plan::{
+        delivery::{Gap, On, Progress, Report},
+        document::Plan,
+    },
 };
 
 /// What a forecast of the delivery records is about.
@@ -76,6 +82,47 @@ pub struct DeliveryForecast {
     pub targets: Vec<TargetForecast>,
 }
 
+/// The plan with what the log saw of its tickets. A landing or a cancellation can precede its
+/// plan write-back, and a cancelled ticket brings nothing.
+#[implements("FR-100-AC-8")]
+pub(super) fn observed(plan: &Plan, report: &ReplayReport, rules: &FoldRules) -> Plan {
+    let mut plan = plan.clone();
+    let Some(rules) = rules.of(FoldKind::Change) else {
+        return plan;
+    };
+    for item in &report.items {
+        if item.kind != FoldKind::Change {
+            continue;
+        }
+        let Some(entered) = item.stays.iter().rev().find_map(|stay| stay.entered) else {
+            continue;
+        };
+        let ended = rules.lifecycle.is_final(&item.state);
+        let Some(status) = plan.status_mut(&item.id).filter(|s| ended || !s.ended) else {
+            continue;
+        };
+        if status.state != item.state {
+            status.state.clone_from(&item.state);
+            status.since_ms = entered.millis();
+        }
+        status.ended = ended;
+        let cancelled = ended
+            && report
+                .moves
+                .iter()
+                .rev()
+                .find(|step| step.item.kind == FoldKind::Change && step.item.id == item.id)
+                .and_then(|step| rules.pack.operations.get(&step.operation))
+                .is_some_and(|operation| operation.cancels);
+        if cancelled {
+            for entry in &mut plan.delivery.delivers {
+                entry.dropped |= entry.ticket == item.id;
+            }
+        }
+    }
+    plan
+}
+
 /// What still has to happen before a goal is there.
 struct Goal<'a> {
     kind: GoalKind,
@@ -133,18 +180,22 @@ fn open_goals(report: &Report) -> Vec<Goal<'_>> {
     deliverables.chain(milestones).chain(releases).collect()
 }
 
+/// `owners` gives the ticket of each operation; a ticket that waits for its own earlier operation
+/// waits for nothing.
+///
 /// In each replay a goal ends with the last ticket it needs, so its range is not that of any one
 /// ticket. A share of the replays is rounded down.
 #[implements("FR-100-AC-1", "FR-100-AC-2", "FR-100-AC-3", "FR-100-AC-4")]
 pub(super) fn forecast(
     report: &Report,
     replays: &Replays,
+    owners: &BTreeMap<&str, &str>,
 ) -> (Vec<GoalForecast>, Vec<TargetForecast>) {
     let mut ends = BTreeMap::new();
     let goals = open_goals(report)
         .into_iter()
         .map(|goal| {
-            let result = finish(&goal, replays);
+            let result = finish(&goal, replays, owners);
             let (finish, waits) = match result {
                 Ok((finish, waits, at)) => {
                     ends.insert((goal.kind, goal.name), at);
@@ -189,9 +240,20 @@ fn share(part: usize, whole: usize) -> u16 {
     u16::try_from(share).unwrap_or(10_000)
 }
 
+/// Whether a reason opens with this ticket and not with one whose id only starts the same.
+fn names(reason: &str, ticket: &str) -> bool {
+    reason
+        .strip_prefix(ticket)
+        .is_some_and(|rest| rest.starts_with([' ', ':']))
+}
+
 type Ends = (Finish, BTreeMap<Constraint, u16>, Vec<i64>);
 
-fn finish(goal: &Goal<'_>, replays: &Replays) -> Result<Ends, Finish> {
+fn finish(
+    goal: &Goal<'_>,
+    replays: &Replays,
+    owners: &BTreeMap<&str, &str>,
+) -> Result<Ends, Finish> {
     if let Some(gap) = &goal.gap {
         return Err(missing(gap, 0, 1));
     }
@@ -203,7 +265,7 @@ fn finish(goal: &Goal<'_>, replays: &Replays) -> Result<Ends, Finish> {
                 found,
                 needed,
                 ..
-            } if !reason.contains(ticket) => missing(format!("{ticket}: {reason}"), found, needed),
+            } if !names(&reason, ticket) => missing(format!("{ticket}: {reason}"), found, needed),
             other => other,
         })?);
     }
@@ -220,11 +282,21 @@ fn finish(goal: &Goal<'_>, replays: &Replays) -> Result<Ends, Finish> {
                 .max_by_key(|end| end.at)
         })
         .collect();
+    let ticket = |item: &ItemId| {
+        owners
+            .get(item.as_str())
+            .copied()
+            .unwrap_or(item.as_str())
+            .to_owned()
+    };
     let mut waits = BTreeMap::new();
     for end in &last {
         for kind in end
             .chain
             .iter()
+            .filter(|wait| {
+                wait.kind != Constraint::Dependency || ticket(&wait.item) != ticket(&wait.on)
+            })
             .map(|wait| wait.kind)
             .collect::<BTreeSet<_>>()
         {

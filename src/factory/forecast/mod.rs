@@ -421,8 +421,13 @@ pub(super) fn forecast_for_model(
     let (goals, targets) = if remaining.delivery.is_empty() {
         Default::default()
     } else {
-        let left = crate::plan::delivery::report(&remaining, change, Some(as_of.millis()));
-        goals::forecast(&left, &simulated.replays)
+        let seen = goals::observed(&remaining, &report, input.rules);
+        let left = crate::plan::delivery::report(&seen, change, Some(as_of.millis()));
+        let owners = operations
+            .iter()
+            .map(|row| (row.key.as_str(), row.operation.change.as_str()))
+            .collect();
+        goals::forecast(&left, &simulated.replays, &owners)
     };
     let mut record = Issued {
         format: if !operation_model {

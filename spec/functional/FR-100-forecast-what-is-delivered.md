@@ -37,15 +37,18 @@ shipped. What a goal still needs is what the delivery report
 | Milestone | The last open ticket that brings what is left in it |
 | Release | The last of those tickets and the release ticket |
 
-A ticket brings its output when the ticket ends, also when the output may be observed earlier.
+A ticket brings its output when the ticket ends, also when the output may be observed earlier. The
+state of a ticket is the one the log gives at the cut, also before it is in the plan: a landed ticket
+has brought its output, and a cancelled one brings nothing.
 
 The range of a goal is the 10th, 50th and 90th percentile of its ends over the replays. The last
 ticket can differ from one replay to the next, so the range of a goal is not that of any one ticket.
 Its chain of binding waits is that of the replay which gave the median. Its sample count is the
-smallest of its tickets that have samples.
+smallest of its tickets that have samples, and 0 when none has.
 
-`waits` gives, for each kind of constraint, the share of the replays in which a wait of that kind came
-before the end of the goal. One replay can hold waits of several kinds, so the shares do not add up to
+`waits` gives, for each kind of constraint, the share of the replays in which a wait of that kind is in
+the binding chain of the ticket that ended the goal. A ticket that waits for its own earlier operation
+waits for nothing. One replay can hold waits of several kinds, so the shares do not add up to
 the whole.
 
 ### No estimate
@@ -65,7 +68,7 @@ basis points and are rounded down.
 An issued forecast holds the goals and targets beside its items, under the same id, seed and run
 count. They are left out when the plan records no deliverables. The `delivery` section of
 `factory view` ([FR-090](./FR-090-factory-read-models.md)) carries those of the newest issued forecast,
-when it was made for the plan revision of the cut.
+when it was made for the plan revision of the cut. If it has none, then `no_forecast` says why.
 
 ## Acceptance Criteria
 
@@ -74,10 +77,11 @@ when it was made for the plan revision of the cut.
 | FR-100-AC-1 | With two tickets that bring one deliverable, its end in every replay is the later of the two, and its median is not before the median of either. | Test |
 | FR-100-AC-2 | A goal with a ticket that has no estimate has none either and names the ticket. So has one with a gap, with a cancelled release ticket or without a release ticket. | Test |
 | FR-100-AC-3 | The chance of a target is the share of the replays that end by its date: none for a date before every end and all for a date at the last end. A target on a goal without an estimate has no chance. | Test |
-| FR-100-AC-4 | A goal names the kinds of constraint that came before its end, each with its share of the replays. | Test |
+| FR-100-AC-4 | A goal names the kinds of constraint in the binding chain of its end, each with its share of the replays, and no wait of a ticket for its own operations. | Test |
 | FR-100-AC-5 | The same log, seed and run count give the same goals and targets, and a target changes no placement. | Test |
-| FR-100-AC-6 | The `delivery` section carries the goals of the newest issued forecast of the plan revision, and none of a forecast for another revision. | Test |
+| FR-100-AC-6 | The `delivery` section carries the goals of the newest issued forecast of the plan revision, and none of a forecast for another revision, with the reason. | Test |
 | FR-100-AC-7 | The forecast of a plan without delivery records has neither goals nor targets, and its record is that of FR-091. | Test |
+| FR-100-AC-8 | A ticket that the log saw cancelled leaves its deliverable without an estimate, and one that it saw end has brought its output, before either is in the plan. | Test |
 
 ## Dependencies
 

@@ -934,7 +934,10 @@ fn view_history(
         || args.sections.iter().any(|section| {
             matches!(
                 section,
-                Section::Timeline | Section::Scoreboard | Section::ForecastScores
+                Section::Timeline
+                    | Section::Scoreboard
+                    | Section::ForecastScores
+                    | Section::Delivery
             )
         }))
     {
@@ -971,7 +974,7 @@ mod operation_view_tests {
     use ix_trace_rs::trace;
 
     #[test]
-    #[trace("FR-088-AC-1", "FR-090-AC-16", "FR-091-AC-8")]
+    #[trace("FR-088-AC-1", "FR-090-AC-16", "FR-091-AC-8", "FR-100-AC-6")]
     fn handoff_review_repair_keeps_forecast_histories_separate() {
         use crate::factory::{
             event::{Moved, Origin},
@@ -1104,25 +1107,26 @@ mod operation_view_tests {
             plan_revision: 1,
             runner: &Fsl("fsl".into()),
         };
-        let read_view = |operation_model| {
-            let args = ViewArgs {
-                replay: ReplayArgs {
-                    program: program.to_string(),
-                    at: None,
-                    known_at: None,
-                    packs: PackDirs {
-                        change_pack: None,
-                        batch_pack: None,
-                        landing_pack: None,
-                        fsl: "fsl".into(),
-                    },
-                    more: FactoryPacks::default(),
+        let args_of = |section, operation_model| ViewArgs {
+            replay: ReplayArgs {
+                program: program.to_string(),
+                at: None,
+                known_at: None,
+                packs: PackDirs {
+                    change_pack: None,
+                    batch_pack: None,
+                    landing_pack: None,
+                    fsl: "fsl".into(),
                 },
-                sections: vec![Section::ForecastScores],
-                gantt_details: false,
-                operation_model,
-                planning_details: false,
-            };
+                more: FactoryPacks::default(),
+            },
+            sections: vec![section],
+            gantt_details: false,
+            operation_model,
+            planning_details: false,
+        };
+        let read_view = |operation_model| {
+            let args = args_of(Section::ForecastScores, operation_model);
             let cut = Cut::default();
             let history = view_history(
                 &args,
@@ -1153,6 +1157,15 @@ mod operation_view_tests {
             };
             assert_eq!(data.scores.len(), 1);
             assert_eq!(data.scores[0].forecast_id, expected.id);
+            // The delivery section, asked for alone, reads the same archive.
+            let history = view_history(
+                &args_of(Section::Delivery, operation_model),
+                &events,
+                Cut::default(),
+                || Ok(legacy_path.clone()),
+                || Ok(operations_path.clone()),
+            );
+            assert_eq!(history.unwrap(), std::slice::from_ref(expected));
         }
         std::fs::remove_file(&operations_path).unwrap();
         assert!(matches!(

@@ -667,13 +667,17 @@ fn goals_of(
     jobs: &[Job],
 ) -> (Vec<super::GoalForecast>, Vec<super::TargetForecast>) {
     let status = |state: &str| json!({"lifecycle":"T","state":state,"since_ms":0});
-    let changes = ["A", "B", "C", "R"]
-        .map(|ticket| json!({"ticket":ticket, "repository":"o/r", "status":status("Coding")}));
+    let mut changes = ["A", "B", "C", "R"]
+        .map(|ticket| json!({"ticket":ticket, "repository":"o/r", "status":status("Coding")}))
+        .to_vec();
+    let mut cancelled = status("Cancelled");
+    cancelled["ended"] = json!(true);
+    changes.push(json!({"ticket":"X", "repository":"o/r", "status":cancelled}));
     let plan: Plan =
         serde_json::from_value(json!({"changes":changes, "delivery":delivery})).unwrap();
     let left = crate::plan::delivery::report(&plan, None, Some(0));
     let simulated = super::schedule::simulate_reserved(jobs, &[], 0, 3, 1000);
-    super::goals::forecast(&left, &simulated.replays)
+    super::goals::forecast(&left, &simulated.replays, &[("A-build", "A")].into())
 }
 
 /// A job whose length is one of several.
@@ -702,7 +706,8 @@ fn delivered(targets: &serde_json::Value) -> serde_json::Value {
         "delivers":[
             {"ticket":"A", "deliverable":"both", "part":"one"},
             {"ticket":"B", "deliverable":"both", "part":"two"},
-            {"ticket":"C", "deliverable":"unknown"}
+            {"ticket":"C", "deliverable":"unknown"},
+            {"ticket":"X", "deliverable":"nobody", "dropped":true}
         ],
         "milestones":[
             {"name":"first", "title":"First", "contents":[{"deliverable":"both"}],
@@ -711,7 +716,9 @@ fn delivered(targets: &serde_json::Value) -> serde_json::Value {
             {"name":"third", "title":"Third", "contents":[{"deliverable":"nobody"}],
              "release":{"version":"2.0"}},
             {"name":"fourth", "title":"Fourth", "contents":[{"deliverable":"both"}],
-             "release":{"version":"3.0"}}
+             "release":{"version":"3.0"}},
+            {"name":"fifth", "title":"Fifth", "contents":[{"deliverable":"both"}],
+             "release":{"version":"4.0", "ticket":"X"}}
         ],
         "targets":targets
     })
@@ -762,10 +769,48 @@ fn a_goal_ends_with_the_last_ticket_it_needs_in_each_replay() {
     assert!(reason(Milestone, "second").contains("C in Coding"));
     assert!(reason(Milestone, "third").contains("nobody"));
     assert!(reason(Release, "fourth").contains("3.0"));
+    assert!(reason(Release, "fifth").contains("X was cancelled"));
     assert!(matches!(
         of(Milestone, "fourth").finish,
         Finish::Range { .. }
     ));
+}
+
+#[test]
+#[trace("FR-100-AC-1", "FR-100-AC-3")]
+fn the_tickets_of_a_goal_are_compared_within_one_replay() {
+    let at = |ms: i64| Timestamp::from_millis(ms).unwrap();
+    let targets =
+        json!([{"name":"soon", "title":"Soon", "on":{"deliverable":"both"}, "by":at(100)}]);
+    // Both follow D, which is short or long. Mixing the replays of A and B would make both short
+    // in a quarter of the cases and not in half.
+    let after_d = |name: &str, lengths: &[i64]| Job {
+        after: vec![("D".into(), Constraint::Dependency)],
+        ..varied(name, lengths, &[vec![]])
+    };
+    let jobs = [
+        varied("D", &[1, 1000], &[vec![]]),
+        after_d("A", &[10, 30]),
+        after_d("B", &[20]),
+        varied("C", &[10], &[vec![]]),
+        varied("R", &[10], &[vec![]]),
+    ];
+    let (goals, chances) = goals_of(delivered(&targets), &jobs);
+    let chance = chances[0].chance_basis_points.unwrap();
+    assert!((4_500..5_500).contains(&chance), "{chance}");
+    assert_eq!(goals[0].waits, [(Constraint::Dependency, 10_000)].into());
+}
+
+#[test]
+#[trace("FR-100-AC-2")]
+fn a_goal_names_its_ticket_beside_the_one_that_holds_it() {
+    let mut jobs = uncertain();
+    jobs[0].paths = Err(super::durations::missing("AB in Coding", 0, 3));
+    let (goals, _) = goals_of(delivered(&json!([])), &jobs);
+    let Finish::NoEstimate { reason, .. } = &goals[0].finish else {
+        panic!("{:?}", goals[0]);
+    };
+    assert_eq!(reason, "A: AB in Coding");
 }
 
 #[test]
@@ -819,4 +864,11 @@ fn a_goal_names_what_came_before_its_end() {
     assert!(median(&both.finish) >= 50, "{both:?}");
     let (free, _) = goals_of(delivered(&json!([])), &uncertain());
     assert!(free[0].waits.is_empty());
+
+    // A ticket that is worked out by its operations ends with its own last one.
+    let mut jobs = uncertain();
+    jobs[0].after = vec![("A-build".into(), Constraint::Dependency)];
+    jobs.insert(0, varied("A-build", &[500], &[vec![]]));
+    let (own, _) = goals_of(delivered(&json!([])), &jobs);
+    assert!(own[0].waits.is_empty(), "{:?}", own[0]);
 }
