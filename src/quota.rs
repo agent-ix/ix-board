@@ -11,13 +11,18 @@ use reqwest::header::HeaderMap;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
 
+pub use crate::quota_admission::{ClassAdmission, DimensionGate, RequestClass};
 pub use crate::quota_decision::{QuotaBlocker, QuotaDecision, QuotaDimension, QuotaState};
+use ix_trace_rs::implements;
 use serde_json::Value;
 
 use crate::{Deadline, Error};
 
 /// Conservative charge when the transport cannot estimate a query's complexity.
 pub const UNKNOWN_COMPLEXITY: u64 = 10_000;
+
+/// Caller command recorded when a library uses the gate without naming a command.
+pub(crate) const UNATTRIBUTED: &str = "unattributed";
 
 /// Non-secret identity for one admitted tracker request.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -73,6 +78,8 @@ pub struct RequestCallerCount {
     pub lane: Option<String>,
     /// Number of requests admitted for the caller.
     pub requests: u64,
+    /// Class that decides which share the caller may use.
+    pub class: RequestClass,
 }
 
 const REQUEST_CALLER_RETENTION_MS: i64 = 48 * 60 * 60 * 1000;
@@ -180,8 +187,8 @@ fn command_option_takes_value(arg: &str) -> bool {
 
 fn command_subcommands(root: &str) -> Option<&'static [&'static str]> {
     match root {
-        "lead" => Some(&["list", "check", "recover", "events", "stop"]),
-        "review" => Some(&["record", "check", "merge-ready", "post"]),
+        "lead" => Some(&["list", "check", "recover", "events", "stop", "case-adopt"]),
+        "review" => Some(&["merge-ready", "post", "gate", "stats", "approval"]),
         "flow" => Some(&["check", "replay", "round", "metrics", "ticket-report"]),
         "schedule" => Some(&["due"]),
         "plan" => Some(&[
@@ -205,7 +212,7 @@ fn command_subcommands(root: &str) -> Option<&'static [&'static str]> {
             "radius",
         ]),
         "factory" => Some(&["ingest", "log", "replay", "advance", "view", "forecast"]),
-        "coordinator" => Some(&["check", "hook"]),
+        "coordinator" => Some(&["check", "hook", "retry"]),
         "cache" => Some(&["status"]),
         "auth" => Some(&["login", "status", "logout"]),
         "fleet" => Some(&["tick", "assign", "cycle"]),
@@ -214,19 +221,20 @@ fn command_subcommands(root: &str) -> Option<&'static [&'static str]> {
         "host" => Some(&["check"]),
         "build" => Some(&["status"]),
         "retro" => Some(&["snapshot", "delta"]),
-        "project" => Some(&["status", "priority"]),
-        "scope" => Some(&["show", "set", "report"]),
-        "program" => Some(&["list", "show", "create", "edit", "delete", "check"]),
+        "project" => Some(&["set-status", "set-priority"]),
+        "scope" => Some(&[
+            "set", "resolve", "show", "clear", "status", "plan", "hygiene",
+        ]),
+        "program" => Some(&["list", "show", "create", "set", "delete", "check"]),
         "skills" => Some(&["check"]),
         _ => None,
     }
 }
 
-// Three dimensions, 12,500 requests/window at the largest documented fallback
-// (Enterprise OAuth, half share, zero reserve), and adjacent boundary bursts
-// require 75,000 live observations for a one-window evidence horizon. Three
-// complete populations require 112,500. Keep an explicit hard ceiling above both;
-// longer horizons or unusually large actual limits still fail closed at the bound.
+// Only observations of overlapping requests coexist, so live rows normally stay near the
+// number of concurrent calls. A database written by an older client can hold a full window
+// of them: 75,000 for the largest documented fallback. Keep a hard ceiling above that;
+// reaching it still fails closed.
 const OBSERVATION_CAPACITY: u64 = 131_072;
 
 /// Linear subscription used only when the server has supplied no actual limit.
@@ -262,10 +270,14 @@ pub struct QuotaConfig {
     pub tier: PlanTier,
     /// Authentication fallback limits.
     pub auth_mode: AuthMode,
-    /// Share of both capacities, strictly positive and at most one half.
+    /// Share of both capacities that forms the local fallback allocation and scales the
+    /// reserve, strictly positive and at most one half.
     pub share: f64,
     /// Additional fraction held back from this tool's allocation.
     pub reserve_fraction: f64,
+    /// Fraction of the governing pool kept for operator calls, strictly positive and at
+    /// most one half. The pool is the server capacity, or the local fallback allocation.
+    pub operator_share: f64,
     /// Fallback accounting window in seconds.
     pub window_seconds: u64,
 }
@@ -277,6 +289,7 @@ impl Default for QuotaConfig {
             auth_mode: AuthMode::ApiKey,
             share: 0.5,
             reserve_fraction: 0.1,
+            operator_share: 0.1,
             window_seconds: 3600,
         }
     }
@@ -328,6 +341,11 @@ impl QuotaConfig {
                     "IX_BOARD_LINEAR_QUOTA_RESERVE",
                     &mut config.reserve_fraction,
                 ),
+                (
+                    "quota_operator_share",
+                    "IX_BOARD_LINEAR_QUOTA_OPERATOR_SHARE",
+                    &mut config.operator_share,
+                ),
             ] {
                 if let Some(value) = table
                     .get(name)
@@ -375,6 +393,10 @@ impl QuotaConfig {
                 "IX_BOARD_LINEAR_QUOTA_RESERVE",
                 &mut config.reserve_fraction,
             ),
+            (
+                "IX_BOARD_LINEAR_QUOTA_OPERATOR_SHARE",
+                &mut config.operator_share,
+            ),
         ] {
             if let Some(value) = environment(name)? {
                 *target = value.parse().map_err(|_| Error::InvalidQuotaConfig {
@@ -392,6 +414,7 @@ impl QuotaConfig {
     }
 
     /// Checks all caller-controlled settings before storage or network access.
+    #[implements("FR-032-AC-14")]
     pub fn validate(&self) -> Result<(), Error> {
         if !self.share.is_finite() || self.share <= 0.0 || self.share > 0.5 {
             return invalid("quota share must be finite and satisfy 0 < share <= 0.5");
@@ -401,6 +424,12 @@ impl QuotaConfig {
             || self.reserve_fraction >= 1.0
         {
             return invalid("quota reserve must be finite and satisfy 0 <= reserve < 1");
+        }
+        if !self.operator_share.is_finite()
+            || self.operator_share <= 0.0
+            || self.operator_share > 0.5
+        {
+            return invalid("quota operator share must be finite and satisfy 0 < share <= 0.5");
         }
         if self.window_seconds == 0 || self.window_seconds > 31_536_000 {
             return invalid("quota window must be between 1 second and 1 year");
@@ -429,6 +458,15 @@ impl QuotaConfig {
 
     fn reserved_headroom(&self, capacity: u64) -> u64 {
         (capacity as f64 * self.share * self.reserve_fraction).ceil() as u64
+    }
+
+    /// Part of a pool a call of this class must leave for operator calls.
+    fn kept_for_operators(&self, pool: u64, class: RequestClass) -> u64 {
+        match class {
+            RequestClass::Operator => 0,
+            // Pools are server capacities or allocations of them, exact in f64.
+            RequestClass::Background => (pool as f64 * self.operator_share).floor() as u64,
+        }
     }
 }
 
@@ -493,6 +531,18 @@ pub struct Reservation {
     estimated_cost: u64,
     database_identity: String,
     server_complexity_generation: i64,
+    /// Time of the reservation, which orders its response against other observations.
+    reserved_at: i64,
+}
+
+/// Local accounting of one dimension, used when no live server observation governs it.
+struct LocalDimension {
+    dimension: QuotaDimension,
+    /// Absent when the server never reported a limit for an endpoint.
+    capacity: Option<u64>,
+    allocation: u64,
+    used: u64,
+    estimate: u64,
 }
 
 /// Shared quota singleton in the snapshot database, independent of snapshot versions.
@@ -883,7 +933,9 @@ impl QuotaGate {
                     QuotaState::ServerBackoff => {
                         Error::QuotaAdmissionRefused { decision }.legacy_rate_limit()
                     }
-                    QuotaState::LocalWindowHeld | QuotaState::ServerReserveHeld => {
+                    QuotaState::LocalWindowHeld
+                    | QuotaState::ServerReserveHeld
+                    | QuotaState::OperatorShareHeld => {
                         Error::LinearLocalBudgetExhausted { retry_after }
                     }
                     QuotaState::RequestRejected => Error::LinearQueryComplexityExceeded {
@@ -898,6 +950,7 @@ impl QuotaGate {
     }
 
     /// Atomically evaluates and reserves, retaining the exact refusal for SDK consumers.
+    /// A direct library call names no command and is admitted as an operator call.
     pub fn reserve_evaluated(
         &self,
         estimated_cost: u64,
@@ -906,7 +959,7 @@ impl QuotaGate {
         self.reserve_evaluated_for(
             estimated_cost,
             &RequestCaller {
-                command: "unattributed".to_owned(),
+                command: UNATTRIBUTED.to_owned(),
                 program: None,
                 lane: None,
             },
@@ -915,6 +968,7 @@ impl QuotaGate {
     }
 
     /// Atomically reserves an attempted request and records its non-secret command identity.
+    #[implements("FR-032-AC-11", "FR-032-AC-12", "FR-032-AC-13")]
     pub(crate) fn reserve_evaluated_for(
         &self,
         estimated_cost: u64,
@@ -924,7 +978,8 @@ impl QuotaGate {
         self.transaction(deadline, |transaction| {
             let now = self.effective_now(transaction)?;
             self.advance(transaction, now)?;
-            let decision = self.evaluate(transaction, estimated_cost, now)?;
+            let class = RequestClass::of(&caller.command);
+            let (decision, _) = self.evaluate(transaction, estimated_cost, now, class)?;
             if decision.state != QuotaState::Available {
                 return Ok(Err(Error::QuotaAdmissionRefused { decision: Box::new(decision) }));
             }
@@ -946,7 +1001,7 @@ impl QuotaGate {
                 [now.saturating_sub(REQUEST_CALLER_RETENTION_MS)],
             ).map_err(Error::Cache)?;
             let (database_identity, server_complexity_generation) = transaction.query_row("SELECT database_identity,server_complexity_generation FROM linear_shared_quota WHERE singleton=1",[],|row|Ok((row.get(0)?,row.get(1)?))).map_err(Error::Cache)?;
-            Ok(Ok(Reservation { id:reservation_id,generation:state.local_generation,estimated_cost:cost,database_identity,server_complexity_generation }))
+            Ok(Ok(Reservation { id:reservation_id,generation:state.local_generation,estimated_cost:cost,database_identity,server_complexity_generation,reserved_at:now }))
         })?
     }
 
@@ -965,8 +1020,10 @@ impl QuotaGate {
                 .map_err(Error::Cache)?;
             let rows = statement
                 .query_map([since_epoch_millis], |row| {
+                    let command: String = row.get(0)?;
                     Ok(RequestCallerCount {
-                        command: row.get(0)?,
+                        class: RequestClass::of(&command),
+                        command,
                         program: row.get(1)?,
                         lane: row.get(2)?,
                         requests: row.get(3)?,
@@ -985,6 +1042,7 @@ impl QuotaGate {
     }
 
     /// Evaluates a labeled GraphQL request estimate without granting permission to send.
+    /// The answer is the one an operator call gets; see [`Self::admission`] for each class.
     pub fn decision(&self, estimated_cost: u64) -> Result<QuotaDecision, Error> {
         self.decision_within(estimated_cost, None)
     }
@@ -998,16 +1056,34 @@ impl QuotaGate {
         self.transaction(deadline, |transaction| {
             let now = self.effective_now(transaction)?;
             self.advance(transaction, now)?;
-            self.evaluate(transaction, estimated_cost, now)
+            Ok(self
+                .evaluate(transaction, estimated_cost, now, RequestClass::Operator)?
+                .0)
         })
     }
 
+    /// Evaluates one estimate for a caller class and states the deciding gate in plain words.
+    pub fn admission(
+        &self,
+        estimated_cost: u64,
+        class: RequestClass,
+    ) -> Result<ClassAdmission, Error> {
+        self.transaction(None, |transaction| {
+            let now = self.effective_now(transaction)?;
+            self.advance(transaction, now)?;
+            let (decision, gates) = self.evaluate(transaction, estimated_cost, now, class)?;
+            Ok(ClassAdmission::new(class, decision, gates))
+        })
+    }
+
+    #[implements("FR-032-AC-11", "FR-032-AC-12", "FR-032-AC-13")]
     fn evaluate(
         &self,
         connection: &Connection,
         estimated_cost: u64,
         now: i64,
-    ) -> Result<QuotaDecision, Error> {
+        class: RequestClass,
+    ) -> Result<(QuotaDecision, Vec<DimensionGate>), Error> {
         let state = self.read(connection)?;
         let cost = if estimated_cost == 0 {
             UNKNOWN_COMPLEXITY
@@ -1074,54 +1150,6 @@ impl QuotaGate {
             ));
         }
         let fallback = self.config.fallback_limits();
-        let dimensions = [
-            (
-                QuotaDimension::Requests,
-                request_limit.unwrap_or(fallback.0),
-                state.request_budget,
-                state.requests_used,
-                1,
-            ),
-            (
-                QuotaDimension::Complexity,
-                complexity_limit.unwrap_or(fallback.1),
-                state.complexity_budget,
-                state.complexity_used,
-                cost,
-            ),
-        ];
-        for (dimension, capacity, budget, used, estimate) in dimensions {
-            if used.saturating_add(estimate) > budget {
-                decision.blockers.push(QuotaBlocker::dimensional(
-                    QuotaState::LocalWindowHeld,
-                    dimension,
-                    Some(state.local_window_reset_at),
-                    capacity,
-                    self.config.reserved_headroom(capacity),
-                    estimate,
-                    used,
-                    0,
-                    None,
-                    None,
-                ));
-            }
-        }
-        if let Some(capacity) = endpoint_limit
-            && endpoint_used.saturating_add(1) > self.config.allocate(capacity)
-        {
-            decision.blockers.push(QuotaBlocker::dimensional(
-                QuotaState::LocalWindowHeld,
-                QuotaDimension::EndpointRequests,
-                Some(state.local_window_reset_at),
-                capacity,
-                self.config.reserved_headroom(capacity),
-                1,
-                endpoint_used,
-                0,
-                None,
-                None,
-            ));
-        }
         let mut statement = connection.prepare("SELECT id,dimension,remaining,charge,observed_at,expires_at,provenance,paired_reset,capacity FROM linear_quota_observations ORDER BY id").map_err(Error::Cache)?;
         let observations = statement
             .query_map([], |row| {
@@ -1241,12 +1269,105 @@ impl QuotaGate {
             } else {
                 decision.evidence.push(evidence.clone());
             }
+            let kept = self.config.kept_for_operators(capacity, class);
             if effective < reserve.saturating_add(estimate) {
+                decision.blockers.push(evidence);
+            } else if effective < reserve.saturating_add(kept).saturating_add(estimate) {
+                evidence.state = QuotaState::OperatorShareHeld;
+                evidence.reserve = Some(reserve.saturating_add(kept));
                 decision.blockers.push(evidence);
             }
         }
+        let mut gates = Vec::new();
+        for local in [
+            LocalDimension {
+                dimension: QuotaDimension::Requests,
+                capacity: Some(request_limit.unwrap_or(fallback.0)),
+                allocation: state.request_budget,
+                used: state.requests_used,
+                estimate: 1,
+            },
+            LocalDimension {
+                dimension: QuotaDimension::Complexity,
+                capacity: Some(complexity_limit.unwrap_or(fallback.1)),
+                allocation: state.complexity_budget,
+                used: state.complexity_used,
+                estimate: cost,
+            },
+            LocalDimension {
+                dimension: QuotaDimension::EndpointRequests,
+                capacity: endpoint_limit,
+                allocation: endpoint_limit.map_or(0, |limit| self.config.allocate(limit)),
+                used: endpoint_used,
+                estimate: 1,
+            },
+        ] {
+            gates.extend(self.govern(&mut decision, &local, class));
+        }
         decision.finish();
-        Ok(decision)
+        Ok((decision, gates))
+    }
+
+    /// Names the governing limit of one dimension, and applies the local fallback allocation
+    /// when no live server observation governs it.
+    fn govern(
+        &self,
+        decision: &mut QuotaDecision,
+        local: &LocalDimension,
+        class: RequestClass,
+    ) -> Option<DimensionGate> {
+        if let Some(evidence) = decision
+            .evidence
+            .iter()
+            .find(|evidence| evidence.dimension == Some(local.dimension))
+        {
+            return Some(DimensionGate::Server {
+                dimension: local.dimension,
+                capacity: evidence.capacity,
+                effective_remaining: evidence.effective_remaining.unwrap_or(0),
+                outstanding_charge: evidence.outstanding_charge.unwrap_or(0),
+                observation_age_seconds: decision
+                    .evaluated_at
+                    .saturating_sub(evidence.observed_at.unwrap_or(0))
+                    / 1000,
+                reserve: evidence.reserve.unwrap_or(0),
+                operator_share: self
+                    .config
+                    .kept_for_operators(evidence.capacity.unwrap_or(0), class),
+            });
+        }
+        let capacity = local.capacity?;
+        let kept = self.config.kept_for_operators(local.allocation, class);
+        let wanted = local.used.saturating_add(local.estimate);
+        let reserve = self.config.reserved_headroom(capacity);
+        let hold = if wanted > local.allocation {
+            Some((QuotaState::LocalWindowHeld, reserve))
+        } else if wanted > local.allocation.saturating_sub(kept) {
+            Some((QuotaState::OperatorShareHeld, reserve.saturating_add(kept)))
+        } else {
+            None
+        };
+        if let Some((state, reserve)) = hold {
+            decision.blockers.push(QuotaBlocker::dimensional(
+                state,
+                local.dimension,
+                Some(decision.local_window_reset_at),
+                capacity,
+                reserve,
+                local.estimate,
+                local.used,
+                0,
+                None,
+                None,
+            ));
+        }
+        Some(DimensionGate::LocalFallback {
+            dimension: local.dimension,
+            used: local.used,
+            allocation: local.allocation,
+            operator_share: kept,
+            window_reset_at: decision.local_window_reset_at,
+        })
     }
 
     /// Records actual capacities, observed cost and the latest applicable cooldown.
@@ -1320,6 +1441,7 @@ impl QuotaGate {
         self.transaction(deadline, |transaction| {
             let now = self.effective_now(transaction)?;
             self.advance(transaction, now)?;
+            let requested_at = reservation.as_ref().map_or(now, |reservation| reservation.reserved_at);
             let provenance = reservation.as_ref().map_or_else(|| "headers".to_owned(), |reservation| format!("reservation:{}", reservation.id));
             if let Some(reservation)=reservation {
                 self.settle(transaction,reservation,header_integer(headers,"x-complexity"),header_integer(headers,"x-ratelimit-complexity-remaining").is_some())?;
@@ -1341,6 +1463,10 @@ impl QuotaGate {
                 let charge: i64 = if dimension=="complexity" {
                     transaction.query_row("SELECT COALESCE(SUM(estimate),0) FROM linear_quota_reservations",[],|row|row.get(0)).map_err(Error::Cache)?
                 } else { transaction.query_row("SELECT COUNT(*) FROM linear_quota_reservations",[],|row|row.get(0)).map_err(Error::Cache)? };
+                // This request was reserved after these were observed, so the server
+                // answered it later and its remaining already includes their charges.
+                // Overlapping requests have no known server order and stay live.
+                transaction.execute("DELETE FROM linear_quota_observations WHERE dimension=?1 AND observed_at<?2",params![dimension,requested_at]).map_err(Error::Cache)?;
                 // All still-pending reservations are owned by every newly observed
                 // complexity constraint; later settlement adjusts only those estimates.
                 let dominated: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM linear_quota_observations WHERE dimension=?1 AND remaining-charge<=?2-?3 AND expires_at>=?4 AND COALESCE(capacity,0)>=?5)",params![dimension,remaining,charge,expiry,capacity.unwrap_or(0)], |row| row.get(0)).map_err(Error::Cache)?;
@@ -1372,7 +1498,7 @@ impl QuotaGate {
                     .filter(|until|*until>now).max().unwrap_or_else(|| now.saturating_add(60_000));
                 transaction.execute("UPDATE linear_shared_quota SET cooldown=MAX(cooldown,?1) WHERE singleton=1", [until]).map_err(Error::Cache)?;
             }
-            self.evaluate(transaction, UNKNOWN_COMPLEXITY, now)
+            Ok(self.evaluate(transaction, UNKNOWN_COMPLEXITY, now, RequestClass::Operator)?.0)
         })
     }
 
@@ -1568,8 +1694,20 @@ mod tests {
     use ix_trace_rs::trace;
 
     #[test]
-    #[trace("FR-076-AC-29")]
+    #[trace("FR-076-AC-29", "FR-032-AC-14")]
     fn request_caller_identity_is_command_program_and_lane_only() {
+        for (root, subcommand) in [
+            ("lead", "case-adopt"),
+            ("review", "gate"),
+            ("scope", "set"),
+            ("fleet", "assign"),
+        ] {
+            assert_eq!(
+                command_label(&[root.into(), subcommand.into()]),
+                format!("{root}.{subcommand}"),
+                "an operator command keeps its own label"
+            );
+        }
         let args = [
             "--json".to_owned(),
             "lead".to_owned(),
@@ -1770,6 +1908,7 @@ mod tests {
             estimated_cost: original.estimated_cost,
             database_identity: original.database_identity.clone(),
             server_complexity_generation: original.server_complexity_generation,
+            reserved_at: original.reserved_at,
         };
         let mut headers = HeaderMap::new();
         headers.insert("x-complexity", "100".parse().expect("cost header"));

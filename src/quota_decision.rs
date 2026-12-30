@@ -11,8 +11,11 @@ use serde::{Deserialize, Serialize};
 pub enum QuotaState {
     /// Every applicable guard admits this estimate; remote headroom may be unknown.
     Available,
-    /// Fixed local allocation is exhausted.
+    /// No live server observation exists and the local fallback allocation is exhausted.
     LocalWindowHeld,
+    /// Only quota kept for operator calls is left, and this is a background call. The
+    /// blocker's `reserve` includes that operator share.
+    OperatorShareHeld,
     /// Locally enforced reserve against a live server observation.
     ServerReserveHeld,
     /// Actual HTTP 429 or GraphQL RATELIMITED cooldown.
@@ -27,11 +30,12 @@ impl QuotaState {
     fn precedence(self) -> u8 {
         match self {
             Self::Available => 0,
-            Self::LocalWindowHeld => 1,
-            Self::ServerReserveHeld => 2,
-            Self::RequestRejected => 3,
-            Self::EvidenceUnavailable => 4,
-            Self::ServerBackoff => 5,
+            Self::OperatorShareHeld => 1,
+            Self::LocalWindowHeld => 2,
+            Self::ServerReserveHeld => 3,
+            Self::RequestRejected => 4,
+            Self::EvidenceUnavailable => 5,
+            Self::ServerBackoff => 6,
         }
     }
 }
@@ -202,7 +206,12 @@ impl std::fmt::Display for QuotaDecision {
         }
         let label = match self.state {
             QuotaState::Available => "quota available for evaluated estimate",
-            QuotaState::LocalWindowHeld => "local allocation hold",
+            QuotaState::LocalWindowHeld => {
+                "local allocation hold (fallback without a live server observation)"
+            }
+            QuotaState::OperatorShareHeld => {
+                "background share used up; the rest is kept for operator calls"
+            }
             QuotaState::ServerReserveHeld => "locally enforced server reserve hold",
             QuotaState::EvidenceUnavailable => "quota evidence unavailable",
             QuotaState::RequestRejected => "quota request rejected",

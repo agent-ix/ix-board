@@ -109,7 +109,7 @@ fn environment_overrides_configuration_and_invalid_explicit_settings_fail_offlin
     }
 }
 
-#[trace("FR-032-AC-1", "FR-032-AC-2")]
+#[trace("FR-032-AC-1", "FR-032-AC-2", "FR-032-AC-14")]
 #[test]
 fn offline_status_names_zero_usage_server_reserve_hold_with_owned_deadline() {
     use ix_board::quota::{QuotaConfig, QuotaGate};
@@ -165,5 +165,24 @@ fn offline_status_names_zero_usage_server_reserve_hold_with_owned_deadline() {
         "{text}"
     );
     assert!(text.contains("admission not guaranteed"));
+    for part in [
+        "gate: HELD for operator calls: Linear's own remaining requests are down to the reserve",
+        "gate: HELD for background calls: ",
+        "Gate for requests: Linear's server, 250 of 10000 left",
+        "operator calls stop at 500 (the reserve)",
+        "background calls stop at 1500 (reserve 500 + operator share 1000)",
+        "Gate for complexity units: local fallback, because there is no live server observation",
+    ] {
+        assert!(text.contains(part), "missing {part:?} in {text}");
+    }
+    assert_eq!(status["admission"][0]["class"], "operator");
+    assert_eq!(status["admission"][0]["admitted"], false);
+    assert_eq!(status["admission"][1]["class"], "background");
+    assert_eq!(status["admission"][1]["gates"][0]["source"], "server");
+    assert_eq!(status["admission"][1]["gates"][0]["operator_share"], 1000);
+    assert_eq!(
+        status["admission"][1]["gates"][1]["source"],
+        "local_fallback"
+    );
     assert!(!text.contains("Linear rate limited"));
 }

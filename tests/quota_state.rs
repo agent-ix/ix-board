@@ -214,8 +214,6 @@ fn precedence_keeps_every_blocker_and_unknown_transition() {
         429,
         &headers(&[
             ("retry-after", "3".to_owned()),
-            ("x-ratelimit-complexity-remaining", "100".to_owned()),
-            ("x-ratelimit-complexity-reset", (NOW + 4000).to_string()),
             ("x-ratelimit-endpoint-requests-remaining", "0".to_owned()),
             (
                 "x-ratelimit-endpoint-requests-reset",
@@ -280,6 +278,7 @@ fn precedence_keeps_every_blocker_and_unknown_transition() {
 #[derive(Clone, Debug)]
 struct Observation {
     complexity: bool,
+    at: i64,
     left: i128,
     charged: i128,
     expiry: i64,
@@ -308,8 +307,9 @@ impl Oracle {
         self.retired += before - self.constraints.len();
     }
     fn available(&self, cost: u64) -> bool {
-        self.requests < 4500
-            && self.complexity + cost <= 45000
+        let live = |complexity| self.constraints.iter().any(|o| o.complexity == complexity);
+        (live(false) || self.requests < 4500)
+            && (live(true) || self.complexity + cost <= 45000)
             && self.constraints.iter().all(|o| {
                 o.left - o.charged >= i128::from(if o.complexity { 5000 + cost } else { 501 })
             })
@@ -318,6 +318,11 @@ impl Oracle {
         if expiry <= self.now {
             return;
         }
+        // The server answered this request after every strictly earlier observation.
+        let before = self.constraints.len();
+        self.constraints
+            .retain(|o| o.complexity != complexity || o.at >= self.now);
+        self.retired += before - self.constraints.len();
         let charged = if complexity {
             self.pending.iter().sum::<u64>()
         } else {
@@ -325,6 +330,7 @@ impl Oracle {
         };
         self.constraints.push(Observation {
             complexity,
+            at: self.now,
             left: i128::from(left),
             charged: i128::from(charged),
             expiry,
