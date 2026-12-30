@@ -3616,8 +3616,7 @@ mod tests {
             "two cache seed requests plus 63 controller requests"
         );
 
-        // The fixed controller reads the same stale cache without sending a refresh; its required
-        // review search remains a real, counted tracker request.
+        // The controller reads the same stale cache without refreshing or querying review records.
         let mut after_responses = workspace_pages(0);
         let stale_closed_issue = serde_json::json!({
             "id": "issue-ex-1",
@@ -3640,7 +3639,6 @@ mod tests {
             "labels": { "nodes": [], "pageInfo": { "hasNextPage": false, "endCursor": null } }
         });
         *after_responses.last_mut().unwrap() = issue_page(serde_json::json!([stale_closed_issue]));
-        after_responses.push(review_response());
         let (after_source, after_server) = make_source(after_responses);
         let after_clock = TestClock(Arc::new(std::sync::atomic::AtomicI64::new(1_767_225_600)));
         let after_dir = tempfile::tempdir().unwrap();
@@ -3734,12 +3732,95 @@ mod tests {
             .saturating_sub(after_request_start.0);
         after_github_server.join().unwrap();
         let after_requests = after_server.join().unwrap();
-        assert_eq!(cached_controller_requests, 1);
+        assert_eq!(cached_controller_requests, 0);
         assert_eq!(
             after_requests.len(),
-            3,
-            "two cache seed requests plus the review search"
+            2,
+            "only the two cache seed requests should reach Linear"
         );
+    }
+
+    #[test]
+    #[trace("FR-076-AC-29")]
+    fn fresh_cache_controller_observation_does_not_read_paginated_review_records() {
+        let issue_page = serde_json::json!({"data":{"issues":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}});
+        let project_page = serde_json::json!({"data":{"projects":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}});
+        let (seed_endpoint, seed_server) = mock_linear(vec![project_page, issue_page]);
+        let seed_source = LinearGraphQlSource::with_endpoint("fixture", seed_endpoint).unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let clock = TestClock(Arc::new(std::sync::atomic::AtomicI64::new(now)));
+        let dir = tempfile::tempdir().unwrap();
+        let cache_path = dir.path().join("cache.sqlite3");
+        ReadService::with_clock(seed_source, &cache_path, clock)
+            .unwrap()
+            .workspace_snapshot()
+            .unwrap();
+        assert_eq!(seed_server.join().unwrap().len(), 2);
+
+        // This 680-PR fixture forces the old controller path through 34 review-ticket pages
+        // and 34 review-record pages on a fresh snapshot.
+        let nodes = (1..=680)
+            .map(|number| {
+                serde_json::json!({
+                    "number": number,
+                    "url": format!("https://github.com/example-org/example-repo/pull/{number}"),
+                    "title": format!("EX-{number} fixture pull request"),
+                    "body": "",
+                    "headRefName": format!("fixture-{number}"),
+                    "headRefOid": format!("head-{number}"),
+                    "isDraft": false,
+                    "mergeable": "MERGEABLE",
+                    "createdAt": "2026-12-30T00:00:00Z",
+                    "mergedAt": null,
+                    "updatedAt": "2026-12-30T00:00:00Z",
+                    "headRepository": null,
+                    "timelineItems": {"nodes": []}
+                })
+            })
+            .collect::<Vec<_>>();
+        let listing = serde_json::json!({"data":{"repository":{"pullRequests":{"nodes":nodes,"pageInfo":{"hasNextPage":false,"endCursor":null}}}}});
+        let github_bodies = vec![listing.to_string(), listing.to_string()];
+        let (address, github_server) = crate::fleet::github::fixture::serve(github_bodies);
+        let github = crate::fleet::github::PullRequestReads::new(
+            &format!("http://{address}/graphql"),
+            Some("fixture-token".to_owned()),
+            std::time::Duration::from_secs(10),
+        );
+
+        // The endpoint is deliberately unreachable: a cache-only observer must not attempt
+        // any Linear request while it evaluates this fresh shared workspace snapshot.
+        let source =
+            LinearGraphQlSource::with_endpoint("fixture", "http://127.0.0.1:9/graphql".to_owned())
+                .unwrap();
+        let request_start = source.metrics_start();
+        let controller = crate::plan::observe::Live::new(
+            "FPC".to_owned(),
+            vec!["example-org/example-repo".to_owned()],
+            Some(
+                crate::flow::pack::Pack::load(std::path::Path::new(
+                    "tests/fixtures/plan-packs/change",
+                ))
+                .unwrap(),
+            ),
+            crate::plan::document::Plan::default(),
+            i64::MAX,
+        )
+        .for_controller()
+        .with_linear_source(source.clone())
+        .with_tracker_cache_path(cache_path)
+        .with_github_reads(github);
+        let observed = controller.observed();
+        assert!(observed.is_ok(), "controller observation failed");
+        let requests = source
+            .metrics
+            .requests
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .saturating_sub(request_start.0);
+        assert_eq!(requests, 0, "fresh-cache controller made Linear requests");
+        assert_eq!(github_server.join().unwrap().len(), 2);
     }
 
     /// Trace: FR-008-AC-14, FR-008-AC-15

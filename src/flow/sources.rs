@@ -455,12 +455,14 @@ pub(super) fn live(
         .iter()
         .map(|read| read.pr.clone())
         .collect::<Vec<_>>();
-    let reviews = read(
+    let reviews = read(if cached_tracker_only {
+        Err("review records are not available from the shared tracker cache".to_owned())
+    } else {
         linear
             .as_ref()
             .map_err(Clone::clone)
-            .and_then(|linear| review_records(linear, &prs)),
-    );
+            .and_then(|linear| review_records(linear, &prs))
+    });
     Ok(of_changes(
         pull_requests,
         reviews,
