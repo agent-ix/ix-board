@@ -2,11 +2,11 @@
 // Copyright (C) 2026 Agent-IX
 
 //! Current, read-only parent and child evidence. A fleet read shares the host's
-//! existing probe. A standalone check uses one bounded, single-session probe.
+//! existing probe. A standalone check uses a bounded, single-session read.
 
 use crate::agents::{
     AgentId, Availability, EvidenceSource, HarnessKind, Host, Probe, ProbeRequest, SessionQuery,
-    SystemHost, WorkerObservation, count_workers,
+    SystemHost, WorkerObservation, WorkerRole, count_workers,
 };
 use crate::fleet::LaneRow;
 use ix_trace_rs::implements;
@@ -18,6 +18,28 @@ const CODEX_ROLE_STOP_PROBE_TIMEOUT: Duration = Duration::from_secs(6);
 const CODEX_ROLE_CHECK_PROBE_TIMEOUT: Duration = Duration::from_secs(9);
 const OTHER_STOP_PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
 const OTHER_CHECK_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const ACTIVITY_AFTER_START: &str = "activity_after_collection_start";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum NativeFailure {
+    CollectionTimeout,
+    IncompleteLifecycle,
+    IncompleteGraph,
+    ConflictingGraph,
+    ConcurrentWorkerActivity,
+}
+
+impl NativeFailure {
+    fn reason(self) -> &'static str {
+        match self {
+            Self::CollectionTimeout => "native collection timeout",
+            Self::IncompleteLifecycle => "incomplete or unbound native lifecycle",
+            Self::IncompleteGraph => "incomplete native worker coverage",
+            Self::ConflictingGraph => "conflicting native worker identity or state",
+            Self::ConcurrentWorkerActivity => "native worker activity during collection",
+        }
+    }
+}
 
 fn probe_timeout(
     kind: HarnessKind,
@@ -103,7 +125,11 @@ impl Stamp {
     }
 
     #[implements("FR-057-AC-9", "FR-057-AC-11", "FR-057-AC-12")]
-    fn bind(&self, work: &Snapshot, workers: &[WorkerObservation]) -> Option<Evidence> {
+    fn bind(
+        &self,
+        work: &Snapshot,
+        workers: &[WorkerObservation],
+    ) -> Result<Evidence, NativeFailure> {
         let binding = &work.binding;
         if self.session != binding.session
             || self.pane != binding.pane
@@ -116,35 +142,73 @@ impl Stamp {
                 .next()
                 .is_none_or(|machine| !machine.eq_ignore_ascii_case(&binding.machine))
         {
-            return None;
+            return Err(NativeFailure::ConflictingGraph);
         }
         let source = match self.kind {
             HarnessKind::Claude => EvidenceSource::Claude,
             HarnessKind::Codex => EvidenceSource::Codex,
-            HarnessKind::Other => return None,
+            HarnessKind::Other => return Err(NativeFailure::ConflictingGraph),
         };
         if workers.iter().any(|w| {
             w.source != source
                 || !(self.started_at..=self.finished_at).contains(&w.observed_at)
                 || w.state_changed_at.is_some_and(|at| at > w.observed_at)
         }) {
-            return None;
+            return Err(NativeFailure::ConflictingGraph);
         }
+        let during_collection = |worker: &WorkerObservation| {
+            self.kind == HarnessKind::Codex
+                && worker.role == WorkerRole::Worker
+                && worker
+                    .issues
+                    .iter()
+                    .any(|issue| issue == ACTIVITY_AFTER_START)
+                && worker.last_activity_at.is_some_and(|activity| {
+                    self.started_at < activity && activity <= worker.observed_at
+                })
+        };
+        let concurrent = workers.iter().any(during_collection);
+        let diagnostic_workers = concurrent.then(|| {
+            let mut sample = workers.to_vec();
+            for worker in sample.iter_mut().filter(|worker| during_collection(worker)) {
+                worker.issues.retain(|issue| issue != ACTIVITY_AFTER_START);
+            }
+            sample
+        });
+        // Ignore only the verified timing marker to classify the failure. A
+        // concurrent observation never supplies workers to a lead decision.
         let graph = count_workers(
             &AgentId(self.session.clone()),
-            workers,
+            diagnostic_workers.as_deref().unwrap_or(workers),
             Availability::available(),
         );
-        if !graph.availability.complete || graph.workers.len() != workers.len() {
-            return None;
+        if graph.availability.reasons.iter().any(|reason| {
+            matches!(
+                reason.as_str(),
+                "worker_state_limit" | "descendant_references_incomplete"
+            )
+        }) {
+            return Err(NativeFailure::IncompleteGraph);
         }
-        Some(Evidence {
+        if !graph.availability.complete || graph.workers.len() != workers.len() {
+            return Err(NativeFailure::ConflictingGraph);
+        }
+        if concurrent {
+            return Err(NativeFailure::ConcurrentWorkerActivity);
+        }
+        let millis = |timestamp| {
+            i64::try_from(timestamp)
+                .ok()
+                .and_then(|seconds| seconds.checked_mul(1000))
+                .ok_or(NativeFailure::ConflictingGraph)
+        };
+        Ok(Evidence {
             guarded: Vec::new(),
             builds: None,
             epochs: Default::default(),
             binding: binding.clone(),
-            started_ms: i64::try_from(self.started_at).ok()?.checked_mul(1000)?,
-            finished_ms: i64::try_from(self.finished_at).ok()?.checked_mul(1000)?,
+            started_ms: millis(self.started_at)?,
+            finished_ms: millis(self.finished_at)?,
             workers: graph.workers,
             unavailable: None,
         })
@@ -227,29 +291,26 @@ pub(crate) fn from_row(row: &LaneRow, work: &Snapshot) -> Option<Evidence> {
     {
         return None;
     }
-    if input.workers.unknown.is_some() || !input.worker_partial.is_empty() || input.native.is_none()
-    {
+    let Some((stamp, workers)) = input
+        .native
+        .as_ref()
+        .zip(input.workers.value.as_ref())
+        .filter(|_| input.workers.unknown.is_none() && input.worker_partial.is_empty())
+    else {
         return Some(Evidence::missing(
             work,
             "incomplete or unbound fleet lifecycle",
         ));
-    }
-    input
-        .native
-        .as_ref()?
-        .bind(work, input.workers.value.as_ref()?)
-        .map(|mut sample| {
+    };
+    Some(match stamp.bind(work, workers) {
+        Ok(mut sample) => {
             if input.builds.unknown.is_none() {
                 sample.builds = input.builds.value.as_ref().map(|b| b.tickets.clone());
             }
             sample
-        })
-        .or_else(|| {
-            Some(Evidence::missing(
-                work,
-                "incomplete or conflicting native graph",
-            ))
-        })
+        }
+        Err(failure) => Evidence::missing(work, failure.reason()),
+    })
 }
 
 #[implements("FR-057-AC-9")]
@@ -348,32 +409,45 @@ pub(crate) fn observe(
     let Ok(probe) = probe else {
         return Some(Evidence::missing(work, "native probe failed or timed out"));
     };
-    let Some(stamp) = Stamp::capture(&probe, &binding.session, &binding.pane, &binding.kind) else {
-        let timed_out = probe.sessions.get(&binding.session).is_some_and(|files| {
-            files
+    let sample = bind_probe(&probe, work);
+    #[cfg(target_os = "linux")]
+    let sample = if local_codex
+        && matches!(sample, Err(NativeFailure::ConcurrentWorkerActivity))
+        && let Some(remaining) = timeout
+            .checked_sub(start.elapsed())
+            .filter(|time| !time.is_zero())
+        && let Ok(probe) = SystemHost::local()
+            .with_timeout(remaining)
+            .probe_codex_recipient(binding, &request)
+    {
+        bind_probe(&probe, work)
+    } else {
+        sample
+    };
+    Some(sample.unwrap_or_else(|failure| Evidence::missing(work, failure.reason())))
+}
+
+fn bind_probe(probe: &Probe, work: &Snapshot) -> Result<Evidence, NativeFailure> {
+    let binding = &work.binding;
+    let files = probe
+        .sessions
+        .get(&binding.session)
+        .ok_or(NativeFailure::IncompleteLifecycle)?;
+    let stamp =
+        Stamp::capture(probe, &binding.session, &binding.pane, &binding.kind).ok_or_else(|| {
+            if files
                 .lifecycle_availability
                 .reasons
                 .iter()
                 .chain(&files.transcript_availability.reasons)
-                .any(|r| r == "collection_timeout")
-        });
-        return Some(Evidence::missing(
-            work,
-            if timed_out {
-                "native collection timeout"
+                .any(|reason| reason == "collection_timeout")
+            {
+                NativeFailure::CollectionTimeout
             } else {
-                "incomplete or unbound native lifecycle"
-            },
-        ));
-    };
-    stamp
-        .bind(work, &probe.sessions.get(&binding.session)?.workers)
-        .or_else(|| {
-            Some(Evidence::missing(
-                work,
-                "incomplete or conflicting native graph",
-            ))
-        })
+                NativeFailure::IncompleteLifecycle
+            }
+        })?;
+    stamp.bind(work, &files.workers)
 }
 
 #[cfg(test)]
@@ -454,11 +528,6 @@ mod tests {
         .unwrap()
     }
 
-    fn bind(probe: &Probe, work: &Snapshot) -> Option<Evidence> {
-        let files = &probe.sessions["session"];
-        Stamp::capture(probe, "session", "pane", "codex")?.bind(work, &files.workers)
-    }
-
     #[test]
     #[trace(
         "FR-057-AC-9",
@@ -471,13 +540,13 @@ mod tests {
         let (_, work, _) = lead_fixture();
         let active = sample("");
         assert_eq!(
-            bind(&active, &work).unwrap().workers[0].state,
+            bind_probe(&active, &work).unwrap().workers[0].state,
             WorkerState::Running
         );
         let done = sample(
             r#"{"timestamp":"2026-10-18T10:00:09Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"next"}}"#,
         );
-        let evidence = bind(&done, &work).unwrap();
+        let evidence = bind_probe(&done, &work).unwrap();
         assert_eq!(evidence.workers[0].state, WorkerState::Completed);
         assert_eq!(evidence.workers[0].agent_path.as_deref(), Some("/root/c"));
         assert!(evidence.matches(&work, evidence.finished_ms));
@@ -489,18 +558,18 @@ mod tests {
         let stamp = Stamp::capture(&done, "session", "pane", "codex")
             .unwrap()
             .with_process_id(Some(work.binding.process_id));
-        assert!(
-            stamp
-                .bind(&work, &done.sessions["session"].workers)
-                .is_some()
-        );
+        assert!(stamp.bind(&work, &done.sessions["session"].workers).is_ok());
         assert!(
             stamp
                 .bind(&changed, &done.sessions["session"].workers)
-                .is_none()
+                .is_err()
         );
+        changed.binding.process_id = work.binding.process_id;
         changed.binding.pane = "elsewhere".into();
-        assert!(bind(&done, &changed).is_none());
+        assert!(matches!(
+            stamp.bind(&changed, &done.sessions["session"].workers),
+            Err(NativeFailure::ConflictingGraph)
+        ));
     }
 
     #[test]
@@ -562,6 +631,21 @@ mod tests {
             diagnostics: Default::default(),
         });
         assert_eq!(from_row(row, &work).unwrap().workers.len(), 1);
+        {
+            let input = &mut row.activity.as_mut().unwrap().sources;
+            let stamp = input.native.as_ref().unwrap();
+            let worker = &mut input.workers.value.as_mut().unwrap()[0];
+            worker.observed_at = stamp.started_at + 1;
+            worker.last_activity_at = Some(worker.observed_at);
+            worker.issues.push(ACTIVITY_AFTER_START.into());
+            input.native.as_mut().unwrap().finished_at = worker.observed_at;
+        }
+        let unavailable = from_row(row, &work).unwrap();
+        assert_eq!(
+            unavailable.unavailable(),
+            Some("native worker activity during collection")
+        );
+        assert!(unavailable.workers.is_empty());
         row.activity.as_mut().unwrap().sources = cached;
         assert!(from_row(row, &work).unwrap().unavailable().is_some());
         row.session_id = Some("replacement".into());
@@ -576,21 +660,109 @@ mod tests {
             r#"{"timestamp":"2026-10-18T10:00:08Z","type":"event_msg","payload":{"type":"turn_aborted","turn_id":"next"}}"#,
         );
         assert_eq!(
-            bind(&probe, &work).unwrap().workers[0].state,
+            bind_probe(&probe, &work).unwrap().workers[0].state,
             WorkerState::Stopped
         );
         let mut files = probe.sessions["session"].clone();
         files.transcript_availability.missing("record_size_limit");
         probe.sessions.insert("session".into(), files.clone());
-        assert!(bind(&probe, &work).is_none());
+        assert!(matches!(
+            bind_probe(&probe, &work),
+            Err(NativeFailure::IncompleteLifecycle)
+        ));
         files.transcript_availability = Availability::available();
         files.workers.push(files.workers[0].clone());
         probe.sessions.insert("session".into(), files.clone());
-        assert!(bind(&probe, &work).is_none());
+        assert!(matches!(
+            bind_probe(&probe, &work),
+            Err(NativeFailure::ConflictingGraph)
+        ));
         files.workers.pop();
         files.parent_lifecycle.identity = Some((AgentId("other".into()), None));
         probe.sessions.insert("session".into(), files);
-        assert!(bind(&probe, &work).is_none());
+        assert!(matches!(
+            bind_probe(&probe, &work),
+            Err(NativeFailure::IncompleteLifecycle)
+        ));
+    }
+
+    #[test]
+    #[trace("FR-057-AC-9", "FR-057-AC-11")]
+    fn core_graph_distinguishes_concurrent_worker_activity_from_conflict_and_partial_coverage() {
+        let (_, work, _) = lead_fixture();
+        let mut probe = sample("");
+        probe.started_at = 1_798_597_409;
+        probe.finished_at = probe.started_at + 4;
+        let sampled = &mut probe.sessions.get_mut("session").unwrap().workers;
+        let original = sampled[0].clone();
+        // Match the live core read's graph size and relative native event times.
+        *sampled = (0..94)
+            .map(|i| WorkerObservation {
+                id: AgentId(format!("worker-{i}")),
+                state: if i < 91 {
+                    WorkerState::Completed
+                } else {
+                    WorkerState::Running
+                },
+                observed_at: probe.finished_at,
+                last_activity_at: Some(probe.started_at - 1),
+                state_changed_at: Some(probe.started_at - 1),
+                ..original.clone()
+            })
+            .collect();
+        let latest = sampled.last_mut().unwrap();
+        latest.last_activity_at = Some(probe.started_at + 1);
+        latest.state_changed_at = latest.last_activity_at;
+        latest.issues.push(ACTIVITY_AFTER_START.into());
+        let classify = |probe: &Probe| bind_probe(probe, &work).err();
+        assert_eq!(
+            classify(&probe),
+            Some(NativeFailure::ConcurrentWorkerActivity)
+        );
+
+        let mut conflicting = probe.clone();
+        conflicting
+            .sessions
+            .get_mut("session")
+            .unwrap()
+            .workers
+            .last_mut()
+            .unwrap()
+            .issues
+            .push("child_snapshot_conflict".into());
+        assert_eq!(
+            classify(&conflicting),
+            Some(NativeFailure::ConflictingGraph)
+        );
+
+        let mut partial = probe.clone();
+        partial
+            .sessions
+            .get_mut("session")
+            .unwrap()
+            .workers
+            .last_mut()
+            .unwrap()
+            .descendants_complete = false;
+        assert_eq!(classify(&partial), Some(NativeFailure::IncompleteGraph));
+
+        let mut next = probe;
+        next.started_at = next.finished_at + 1;
+        next.finished_at = next.started_at + 1;
+        let workers = &mut next.sessions.get_mut("session").unwrap().workers;
+        for worker in workers.iter_mut() {
+            worker.observed_at = next.finished_at;
+        }
+        workers.last_mut().unwrap().issues.clear();
+        let sample = bind_probe(&next, &work).unwrap();
+        assert_eq!(
+            sample
+                .workers
+                .iter()
+                .filter(|worker| worker.state == WorkerState::Running)
+                .count(),
+            3
+        );
     }
 
     #[test]
