@@ -17,6 +17,9 @@ use super::{
     scope,
 };
 
+#[path = "live_wait_journal.rs"]
+mod journal;
+
 pub(crate) fn evaluate(
     history: &History<'_>,
     watcher_path: Result<&Path, &str>,
@@ -153,7 +156,7 @@ pub(crate) fn evaluate(
             })
             .ok_or("active watcher retention has no corresponding wait registration")?;
         let offset = first.as_ptr() as usize - watcher.as_ptr() as usize;
-        verify_scoped_wake(history, ticket, &watcher[offset..], wait)
+        verify_scoped_wake(history, &history.events, ticket, &watcher[offset..], wait)
     })();
     match wake {
         Ok((proof, rendered)) => {
@@ -201,6 +204,15 @@ pub(crate) fn wake_receipts_until(
     let settings =
         load_core(CoreFlags::default()).map_err(|_| "relay source configuration is unavailable")?;
     let prefix = format!("{}codex-build-wake:{program}:", settings.prefix.value);
+    receipt_window(&prefix, since_ms, through_ms, max)
+}
+
+fn receipt_window(
+    prefix: &str,
+    since_ms: i64,
+    through_ms: i64,
+    max: &str,
+) -> Result<Value, String> {
     eval_sources::read_json(
         "agent-msg",
         &[
@@ -208,7 +220,7 @@ pub(crate) fn wake_receipts_until(
             "--receipts",
             "--json",
             "--prefix",
-            &prefix,
+            prefix,
             "--since-ms",
             &since_ms.to_string(),
             "--until-ms",
@@ -217,6 +229,70 @@ pub(crate) fn wake_receipts_until(
             max,
         ],
     )
+}
+
+fn terminal_receipts(finished: i64, through: i64, target: &str) -> Result<Value, String> {
+    let settings =
+        load_core(CoreFlags::default()).map_err(|_| "relay source configuration is unavailable")?;
+    let prefix = settings.prefix.value;
+    let initial = receipt_window(&prefix, finished, through, "500")?;
+    let (receipts, since) = if let Some(start) = first_instrumented_wake(&initial, finished, target)
+    {
+        let retried = receipt_window(&prefix, start, through, "500")?;
+        if retried["instrumentation_start_ms"] != start
+            || retried["events"].get(0) != initial["events"].get(0)
+        {
+            return Err("receipt instrumentation boundary changed during wake readback".into());
+        }
+        (retried, start)
+    } else {
+        (initial, finished)
+    };
+    if receipts["complete"] != true
+        || receipts["has_more"] != false
+        || receipts["reasons"] != serde_json::json!([])
+        || receipts["pending_observations"] != 0
+        || !receipts["recording_gap_start_ms"].is_null()
+        || !receipts["recording_gap_end_ms"].is_null()
+        || receipts["requested_since_ms"] != since
+        || receipts["requested_until_ms"] != through
+        || receipts["covered_since_ms"] != since
+        || receipts["covered_until_ms"] != through
+        || !receipts["events"].is_array()
+    {
+        return Err(format!(
+            "configured relay receipts do not cover the wake interval: {}",
+            receipts["reasons"]
+        ));
+    }
+    Ok(receipts)
+}
+
+fn first_instrumented_wake(receipts: &Value, finished: i64, target: &str) -> Option<i64> {
+    if receipts["reasons"] != serde_json::json!(["before_instrumentation"])
+        || receipts["has_more"] != false
+        || receipts["pending_observations"] != 0
+        || !receipts["recording_gap_start_ms"].is_null()
+        || !receipts["recording_gap_end_ms"].is_null()
+    {
+        return None;
+    }
+    let start = receipts["instrumentation_start_ms"]
+        .as_i64()
+        .filter(|start| *start > 0 && *start > finished)?;
+    let first = &receipts["events"][0]["event"];
+    (receipts["covered_since_ms"] == start
+        && first["sender"] == "ix-board-recovery"
+        && first["target"] == target
+        && first["outcome"] == "queued"
+        && first["observed_at_ms"] == start
+        && first["event_time_ms"]
+            .as_i64()
+            .is_some_and(|at| (finished..=start).contains(&at))
+        && first["original_id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty()))
+    .then_some(start)
 }
 
 fn read_scope(history: &History<'_>) -> Result<(Value, Value, Value), String> {
@@ -255,6 +331,7 @@ fn queued_originals<'a>(
 
 fn verify_scoped_wake(
     history: &History<'_>,
+    board: &Value,
     ticket: &str,
     watcher: &str,
     wait: c1::WaitProof,
@@ -288,15 +365,14 @@ fn verify_scoped_wake(
     let finished = wake["completion"]["finished_at_ms"]
         .as_i64()
         .ok_or("terminal build time is missing")?;
-    let receipts =
-        wake_receipts_until(history.program, wait.request_started_at_ms, now_ms(), "500")?;
+    let target = c2::session_target(&binding.machine, &binding.session);
+    let receipts = terminal_receipts(finished, now_ms(), &target)?;
     let through = receipts["covered_until_ms"]
         .as_i64()
         .ok_or("scoped receipt export has no upper observation bound")?;
     if receipts["complete"] != true || receipts["has_more"] != false {
         return Err("scoped wake receipt coverage is incomplete for this wait".into());
     }
-    let target = c2::session_target(&binding.machine, &binding.session);
     let originals = queued_originals(&receipts, &target, finished, through)?;
     let mut joined = None;
     let mut last_error = None;
@@ -321,7 +397,7 @@ fn verify_scoped_wake(
             history.lane,
             ticket,
             history.session(),
-            &history.events,
+            board,
             watcher,
             &history.parent,
             &exact_receipts,
@@ -348,7 +424,7 @@ fn verify_scoped_wake(
     })
 }
 
-/// C4 checks the two additional wait scenarios through the same C1 and C2 joins.
+/// C4 checks long success and failure through the same C1 to C3 joins.
 pub(crate) fn long_and_failed(history: &History<'_>, watcher_path: Result<&Path, &str>) -> Verdict {
     let Ok(path) = watcher_path else {
         return Verdict::Skip(
@@ -379,9 +455,11 @@ pub(crate) fn long_and_failed(history: &History<'_>, watcher_path: Result<&Path,
                 let interval = wake["completion"]["finished_at_ms"]
                     .as_i64()
                     .zip(wake["request"]["running_at_ms"].as_i64());
-                if interval.is_some_and(|(finished, running)| {
-                    finished.saturating_sub(running) >= 1_800_000
-                }) {
+                if wake["completion"]["terminal_state"] == "succeeded"
+                    && interval.is_some_and(|(finished, running)| {
+                        finished.saturating_sub(running) > 1_800_000
+                    })
+                {
                     long = Some(row.clone());
                 }
                 if wake["completion"]["terminal_state"] == "failed" {
@@ -402,6 +480,13 @@ pub(crate) fn long_and_failed(history: &History<'_>, watcher_path: Result<&Path,
         }
         let status = live_lane::build_status()?;
         let (lane_scope, program_scope, expanded) = read_scope(history)?;
+        let scope_at = history
+            .current
+            .work
+            .scope
+            .as_ref()
+            .ok_or("current lane scope is unavailable")?
+            .set_at_ms;
         let mut verified = Vec::new();
         for row in [long, failed].into_iter().flatten() {
             let wake = &row["codex_wake"];
@@ -415,13 +500,21 @@ pub(crate) fn long_and_failed(history: &History<'_>, watcher_path: Result<&Path,
                 .as_i64()
                 .ok_or("terminal build queue time is missing")?;
             let prefix = through_wait_close(&history.parent, stop)?;
+            let board = journal::read(
+                history.program,
+                &history.current.work.binding,
+                scope_at,
+                ticket,
+                wake,
+                prefix,
+            )?;
             let children = live_lane::child_windows(&history.files.children, since)?;
             let wait = c1::wait_proof_with_sources(
                 history.program,
                 history.lane,
                 ticket,
                 history.session(),
-                &history.events,
+                &board,
                 prefix,
                 &children,
                 Some(&status),
@@ -441,11 +534,26 @@ pub(crate) fn long_and_failed(history: &History<'_>, watcher_path: Result<&Path,
             )?;
             let frame =
                 serde_json::json!({"program":history.program,"complete":true,"recovery":[row]});
-            let (proof, _) = verify_scoped_wake(history, ticket, &frame.to_string(), wait)?;
+            let (proof, rendered) =
+                verify_scoped_wake(history, &board, ticket, &frame.to_string(), wait)?;
+            let delivered_at = proof
+                .delivered_at_ms
+                .ok_or("terminal wake delivery time is unavailable")?;
+            c3::evaluate(
+                &history.parent,
+                history.session(),
+                &proof.turn_id,
+                proof.completed_at_ms,
+                delivered_at,
+                &rendered,
+            )?;
+            if verified.contains(&proof.request_id) {
+                return Err("long and failed wakes must identify two distinct build requests".into());
+            }
             verified.push(proof.request_id);
         }
         Ok(Verdict::Pass(format!(
-            "exact long and failed build wakes verified for {}",
+            "exact long and failed build wakes with zero intervening turns verified for {}",
             verified.join(", ")
         )))
     })();
@@ -492,5 +600,28 @@ mod tests {
             queued_originals(&receipts, "exact-session", 100, 130).unwrap(),
             BTreeSet::from(["right"])
         );
+    }
+
+    #[test]
+    #[trace("FR-058-AC-2", "FR-067-AC-5")]
+    fn terminal_wake_can_be_the_first_instrumented_receipt() {
+        let event = json!({"event":{
+            "sender":"ix-board-recovery","outcome":"queued","original_id":"real","target":"session",
+            "event_time_ms":109,"observed_at_ms":110
+        }});
+        let mut receipts = json!({
+            "covered_since_ms":110,"instrumentation_start_ms":110,"has_more":false,
+            "pending_observations":0,"reasons":["before_instrumentation"],"events":[event]
+        });
+        assert_eq!(
+            first_instrumented_wake(&receipts, 109, "session"),
+            Some(110)
+        );
+        assert_eq!(first_instrumented_wake(&receipts, 109, "other"), None);
+        receipts["recording_gap_start_ms"] = json!(109);
+        assert_eq!(first_instrumented_wake(&receipts, 109, "session"), None);
+        receipts["recording_gap_start_ms"] = Value::Null;
+        receipts["reasons"] = json!(["before_instrumentation", "retention"]);
+        assert_eq!(first_instrumented_wake(&receipts, 109, "session"), None);
     }
 }

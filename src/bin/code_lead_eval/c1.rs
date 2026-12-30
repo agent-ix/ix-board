@@ -10,6 +10,9 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+#[path = "c1_tool.rs"]
+mod tool;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Halt {
@@ -83,7 +86,7 @@ pub(crate) fn wait_proof_with_sources(
     if board["program"].as_str() != Some(program) {
         return Err("Board program mismatch".into());
     }
-    let native = native_turn(rollout, session, ticket).map_err(|error| {
+    let native = native_turn(rollout, session, lane, ticket).map_err(|error| {
         format!(
             "{error}; {}; {}; {}",
             registration_summary(board, lane, ticket),
@@ -453,10 +456,10 @@ pub(crate) fn latest_completed_wait<'a>(
     Ok((latest, current.is_some_and(|(_, halt)| halt.is_some())))
 }
 
-fn native_turn(rollout: &str, session: &str, ticket: &str) -> Result<Native, String> {
+fn native_turn(rollout: &str, session: &str, lane: &str, ticket: &str) -> Result<Native, String> {
     let mut session_ok = false;
     let mut active: Option<(String, Option<String>, Option<String>, Option<i64>)> = None;
-    let mut pending = HashMap::<String, String>::new();
+    let mut pending = HashMap::<String, (String, tool::Receipt)>::new();
     let mut matches = Vec::new();
     let mut latest_halt_turn: Option<String> = None;
     for (i, line) in rollout.lines().enumerate() {
@@ -481,10 +484,12 @@ fn native_turn(rollout: &str, session: &str, ticket: &str) -> Result<Native, Str
                     Some("function_call" | "custom_tool_call")
                 ) =>
             {
-                if let (Some((turn, ..)), Some(call)) = (&active, p["call_id"].as_str()) {
-                    if submit_ticket(p).as_deref() == Some(ticket) {
-                        pending.insert(call.into(), turn.clone());
-                    }
+                if let (Some((turn, ..)), Some(call), Some(receipt)) = (
+                    &active,
+                    p["call_id"].as_str(),
+                    tool::submission(p, lane, ticket),
+                ) {
+                    pending.insert(call.into(), (turn.clone(), receipt));
                 }
             }
             Some("response_item")
@@ -496,8 +501,10 @@ fn native_turn(rollout: &str, session: &str, ticket: &str) -> Result<Native, Str
                 if let (Some((turn, request, ..)), Some(call)) =
                     (&mut active, p["call_id"].as_str())
                 {
-                    if pending.remove(call).as_deref() == Some(turn.as_str()) {
-                        *request = request_id(p["output"].as_str().unwrap_or(""));
+                    if let Some((submitting_turn, receipt)) = pending.remove(call)
+                        && submitting_turn == *turn
+                    {
+                        *request = receipt.request(p);
                     }
                 }
             }
@@ -576,7 +583,7 @@ fn child_submissions(
     let mut candidates = Vec::new();
     for rollout in rollouts {
         let mut linked = false;
-        let mut eligible_calls = HashMap::<String, ()>::new();
+        let mut eligible_calls = HashMap::<String, tool::Receipt>::new();
         let mut outputs = HashMap::<String, Vec<String>>::new();
         for (line_number, line) in rollout.lines().enumerate() {
             let row: Value = serde_json::from_str(line).map_err(|error| {
@@ -596,41 +603,15 @@ fn child_submissions(
             if row["type"] != "response_item" || !linked {
                 continue;
             }
-            if payload["type"] == "custom_tool_call" && payload["name"] == "exec" {
-                let Some(call_id) = payload["call_id"].as_str() else {
-                    continue;
-                };
-                let Some(input) = payload["input"].as_str() else {
-                    continue;
-                };
-                let Some(command) = build_command_from_tool_input(input) else {
-                    continue;
-                };
-                if option_value(command, "--owner").is_none_or(|owner| owner == lane)
-                    && option_value(command, "--ticket") == Some(ticket)
-                {
-                    eligible_calls.insert(call_id.to_owned(), ());
-                }
-            } else if payload["type"] == "custom_tool_call_output" {
-                let Some(call_id) = payload["call_id"].as_str() else {
-                    continue;
-                };
-                if !eligible_calls.contains_key(call_id) {
-                    continue;
-                }
-                let output = payload["output"]
-                    .as_array()
-                    .map(|items| {
-                        items
-                            .iter()
-                            .filter_map(|item| item["text"].as_str())
-                            .collect::<String>()
-                    })
-                    .or_else(|| payload["output"].as_str().map(str::to_owned))
-                    .unwrap_or_default();
-                if let Some(request) = request_id(&output) {
-                    outputs.entry(call_id.to_owned()).or_default().push(request);
-                }
+            let Some(call_id) = payload["call_id"].as_str() else {
+                continue;
+            };
+            if let Some(receipt) = tool::submission(payload, lane, ticket) {
+                eligible_calls.insert(call_id.to_owned(), receipt);
+            } else if let Some(request) =
+                eligible_calls.get(call_id).and_then(|r| r.request(payload))
+            {
+                outputs.entry(call_id.to_owned()).or_default().push(request);
             }
         }
         for (call, requests) in outputs {
@@ -642,25 +623,6 @@ fn child_submissions(
         }
     }
     Ok(candidates)
-}
-
-fn build_command_from_tool_input(input: &str) -> Option<&str> {
-    let start = input.find("ix-build ")?;
-    let command = &input[start..];
-    let end = command
-        .find(['"', '\'', '\n', '}'])
-        .unwrap_or(command.len());
-    Some(command[..end].trim())
-}
-
-fn option_value<'a>(command: &'a str, option: &str) -> Option<&'a str> {
-    let words: Vec<_> = command.split_whitespace().collect();
-    let joined = format!("{option}=");
-    if let Some(value) = words.iter().find_map(|word| word.strip_prefix(&joined)) {
-        return Some(value);
-    }
-    let index = words.iter().position(|word| *word == option)?;
-    words.get(index + 1).copied()
 }
 
 fn status_has_exact_build(status: &Value, request: &str, lane: &str, ticket: &str) -> bool {
@@ -769,29 +731,6 @@ fn registration_summary(board: &Value, lane: &str, ticket: &str) -> String {
         "Board has no WAIT_REGISTERED observation for the requested ticket".into()
     }
 }
-fn submit_ticket(p: &Value) -> Option<String> {
-    if p["name"].as_str()?.rsplit('.').next()? != "exec_command" {
-        return None;
-    }
-    let a = p["arguments"]
-        .as_str()
-        .and_then(|s| serde_json::from_str::<Value>(s).ok())
-        .unwrap_or_else(|| p["arguments"].clone());
-    let words: Vec<_> = a["cmd"].as_str()?.split_whitespace().collect();
-    let i = words
-        .iter()
-        .position(|w| w.rsplit('/').next() == Some("ix-build"))?;
-    if !matches!(words.get(i + 1), Some(&"submit" | &"run")) {
-        return None;
-    }
-    words.iter().enumerate().skip(i + 2).find_map(|(n, w)| {
-        if *w == "--ticket" {
-            words.get(n + 1).map(|s| (*s).into())
-        } else {
-            w.strip_prefix("--ticket=").map(str::to_owned)
-        }
-    })
-}
 fn request_id(s: &str) -> Option<String> {
     let ids: Vec<_> = s
         .split_whitespace()
@@ -838,6 +777,89 @@ mod tests {
     use super::*;
     use ix_trace_rs::trace;
     use serde_json::json;
+
+    #[test]
+    #[trace("FR-057-AC-20", "FR-058-AC-2", "FR-062-AC-2")]
+    fn native_code_mode_submission_joins_its_exact_completed_turn() {
+        let tool_turn = |call: Value, result: Value| {
+            let rows = [
+                json!({"type":"session_meta","payload":{"id":"lane-session"}}),
+                json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"wait-turn"}}),
+                json!({"type":"response_item","payload":call}),
+                json!({"type":"response_item","payload":result}),
+                json!({"timestamp":"2026-12-30T06:15:02.380Z","type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":concat!(
+                    "ROLE_STATE {\"role\":\"code_lead\",\"state\":\"waiting\",\"result\":\"waiting\"}\n",
+                    "HALT {\"ticket\":\"SWM-TEST\",\"state\":\"waiting\",\"job\":\"job-id\",\"wake\":\"wake-id\"}"
+                )}]}}),
+                json!({"timestamp":"2026-12-30T06:15:02.389Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"wait-turn"}}),
+            ];
+            let rollout = rows.map(|row| row.to_string()).join("\n");
+            let native = native_turn(&rollout, "lane-session", "test:workspace:lead", "SWM-TEST")
+                .expect("the native session completed an exact waiting turn");
+            assert!(native.waiting);
+            native.request_id
+        };
+        let receipt = |stdout: &str| {
+            json!({"type":"custom_tool_call_output","call_id":"submit-call","output":[
+                {"type":"input_text","text":"Script completed\nWall time 0.2 seconds\nOutput:\n"},
+                {"type":"input_text","text":stdout}
+            ]})
+        };
+        let submission = |input: &str| json!({"type":"custom_tool_call","name":"exec","call_id":"submit-call","input":input});
+        let short = concat!(
+            r#"const r = await tools.exec_command({cmd:"ix-build submit --ticket SWM-TEST --class point --units 4 --memory 8GB -- cargo test -j 4", "workdir":"/qualification","yield_time_ms":10000,"max_output_tokens":2000});"#,
+            "\ntext(JSON.stringify(r));\n"
+        );
+        let result = receipt(r#"{"chunk_id":"local","exit_code":0,"output":"request=queue:r1\n"}"#);
+        assert_eq!(
+            tool_turn(submission(short), result.clone()).as_deref(),
+            Some("queue:r1")
+        );
+
+        let long = short.replace("\"workdir\":", "workdir:").replace(
+            "text(JSON.stringify(r))",
+            "text(r.output); text(`exit_code=${r.exit_code}`)",
+        );
+        let mut plain = receipt("request=queue:r2\n");
+        plain["output"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type":"input_text","text":"exit_code=0"}));
+        assert_eq!(
+            tool_turn(submission(&long), plain).as_deref(),
+            Some("queue:r2")
+        );
+
+        for input in [
+            short.replace("--ticket SWM-TEST", "--ticket SWM-OTHER"),
+            short.replace(
+                "--ticket SWM-TEST",
+                "--ticket SWM-TEST --owner other:lane:lead",
+            ),
+            short.replace("{cmd:", "{cmd:\"echo decoy\",cmd:"),
+            format!("{short}await tools.exec_command({{cmd:\"echo second call\"}});"),
+            short.replace(
+                "-- cargo test -j 4",
+                "-- cargo test -j 4 && echo request=queue:r1",
+            ),
+        ] {
+            assert_eq!(
+                tool_turn(submission(&input), result.clone()),
+                None,
+                "{input}"
+            );
+        }
+        for invalid in [
+            r#"{"exit_code":1,"output":"request=queue:r1\n"}"#,
+            r#"{"exit_code":0,"output":"request=queue:r1\nrequest=queue:r2\n"}"#,
+            "request=queue:r1\n",
+        ] {
+            assert_eq!(tool_turn(submission(short), receipt(invalid)), None);
+        }
+        let mut wrong_call = result;
+        wrong_call["call_id"] = json!("different-call");
+        assert_eq!(tool_turn(submission(short), wrong_call), None);
+    }
 
     #[test]
     #[trace("FR-058-AC-2", "FR-062-AC-2")]

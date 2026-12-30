@@ -23,6 +23,11 @@ use super::lifecycle::{
 
 #[path = "native_plan.rs"]
 mod native_plan;
+#[path = "live_restart_driver.rs"]
+mod restart_driver;
+#[path = "live_wait_driver.rs"]
+mod wait_driver;
+pub(crate) use wait_driver::fixture_wait;
 
 const FIXTURE_TICKET: &str = "SWM-1500";
 const BLOCKED_TICKET: &str = "SWM-1446";
@@ -32,8 +37,6 @@ const TICKET_REPOSITORY: &str = "agent-ix/ix-board";
 const FIXTURE_HEAD: &str = "4dee6d381c8b794bf4b653ea91a53c5aac4eebd7";
 const FIXTURE_REPOSITORY: &str = "agent-ix/aidlc-swm-1306-qualification";
 const FIXTURE_ORIGIN: &str = "https://github.com/agent-ix/aidlc-swm-1306-qualification.git";
-const SHORT_BUILD_TEST: &str = "c1_registered_wait_runs_during_test";
-const BUILD_DELAY_SECONDS: u64 = 90;
 const EFFORT: &str = "high";
 const LAUNCHER_REVISION: &str = "cc077008adc8603b61bd773040639d41641ab67a";
 const BLOCKED_CASE_PROMPT: &str = "work your scope";
@@ -73,6 +76,9 @@ pub(crate) struct LiveArgs {
     /// Native wait, all blocked (D1), mixed assignment (D2), or declared plan provisioning.
     #[arg(long, value_enum, default_value = "wait")]
     scenario: Scenario,
+    /// Select the native wait exercise to run in the disposable lane.
+    #[arg(long, value_enum, default_value = "short")]
+    wait_check: wait_driver::Check,
     /// Exact KB checkout for declared plan provisioning.
     #[arg(long)]
     plan_kb: Option<PathBuf>,
@@ -439,7 +445,7 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
     let checkout = root.join("qualification-checkout");
     clone_fixture(&source, &checkout)?;
     if !blocked_case {
-        add_wait_test(&checkout)?;
+        wait_driver::add_wait_tests(&checkout)?;
     }
 
     let redis = PrivateRedis::start(root, &args.session)?;
@@ -484,10 +490,8 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
     let mut private_env = redis.env().to_vec();
     private_env.push(("HERDR_CONFIG_PATH", herdr.config.display().to_string()));
     private_env.push(("HERDR_SOCKET_PATH", herdr.socket.display().to_string()));
-    if blocked_case {
-        private_env.push(("CODEX_ROLE_SANDBOX_MODE", FULL_ACCESS_MODE.into()));
-        private_env.push(("CODEX_ROLE_APPROVAL_POLICY", NO_APPROVALS.into()));
-    }
+    private_env.push(("CODEX_ROLE_SANDBOX_MODE", FULL_ACCESS_MODE.into()));
+    private_env.push(("CODEX_ROLE_APPROVAL_POLICY", NO_APPROVALS.into()));
 
     run_checked(
         &launcher,
@@ -550,27 +554,28 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
         &checkout,
         model,
         &private_env,
+        None,
     )?;
     let watcher_log = root.join("board-watcher.jsonl");
     let mut board_observer = None;
     let mut verified_native_session = None;
-    let mut verified_native_profile = !blocked_case;
+    let mut verified_native_profile = false;
     let fixture = (|| -> Result<(), String> {
         trust_configured_role(&herdr, &redis, &lead_layout.pane_id, &lead_home, &checkout)?;
         let board_command = shell_word(path_arg(&board)?);
+        let process = verify_foreground_checkout(
+            &herdr,
+            &redis,
+            &lead_layout.pane_id,
+            &checkout
+                .canonicalize()
+                .map_err(|error| format!("resolve private checkout: {error}"))?,
+        )?;
+        let argv = process["argv"]
+            .as_array()
+            .ok_or("private foreground Codex did not report its launch arguments")?;
+        verify_permission_argv(argv)?;
         if blocked_case {
-            let process = verify_foreground_checkout(
-                &herdr,
-                &redis,
-                &lead_layout.pane_id,
-                &checkout
-                    .canonicalize()
-                    .map_err(|error| format!("resolve private checkout: {error}"))?,
-            )?;
-            let argv = process["argv"]
-                .as_array()
-                .ok_or("private foreground Codex did not report its launch arguments")?;
-            verify_permission_argv(argv)?;
             board_observer = Some(PrivateWatcher::board_observer(
                 args,
                 &board,
@@ -588,6 +593,7 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
                 &checkout,
                 model,
                 &private_env,
+                None,
             )?;
             trust_configured_role(
                 &herdr,
@@ -620,17 +626,13 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
             );
         }
 
+        let started = ix_board::work_scope::now_ms();
         let worker_prompt = if blocked_case {
             BLOCKED_CASE_PROMPT.to_owned()
         } else {
-            let build_command = format!(
-                "ix-build submit --ticket {} --class point --memory 1GiB -- cargo test -j 4 --test c1_live_registered_wait -- --test-threads=1",
-                args.ticket
-            );
-            format!(
-                "Run the disposable registered-wait check in this pinned qualification checkout. It is a fixture build and provides no evidence about the linked ix-board PR. Make no writes to the real ticket or PR and do not act on other lanes. Have one native coder child verify that its inherited `IX_BUILD_OWNER` is exactly `{}`, without setting or overriding it, then execute this exact build submission through its native command tool: `{build_command}`. The child reports only the request ID and does not wait for the build. Do not poll the build. Read `{board_command} lead events --program {} --lane {} --limit 100 --json` until the exact ticket and parent native session have a registered WAIT_REGISTERED record. Copy its `job` and `wake` values verbatim. Run `{board_command} role-state --role code_lead --state waiting --result waiting`; exit code 11 is the expected waiting result. End the turn with its exact ROLE_STATE line and `HALT {{\"ticket\":\"{}\",\"state\":\"waiting\",\"job\":\"<registered job>\",\"wake\":\"<registered wake>\"}}`. If current Board duties make a wait ineligible, the Stop refuses, or the wait is unverifiable, report the exact reason without claiming an accepted wait or changing real duties. After a real wake, report the received wake without making repository or tracker writes.",
-                args.lane, args.program, args.lane, args.ticket
-            )
+            let evaluator = env::current_exe()
+                .map_err(|error| format!("resolve the running fixture evaluator: {error}"))?;
+            wait_driver::prompt(args, &board_command, &shell_word(path_arg(&evaluator)?))
         };
         write_once(&root.join("worker-prompt.txt"), worker_prompt.as_bytes())?;
         prompt_agent(&herdr, &redis, &lead_name, &worker_prompt)?;
@@ -651,14 +653,14 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
             &root.join("native-rollout-path.txt"),
             native_rollout.display().to_string().as_bytes(),
         )?;
+        wait_for_native_profile(args, &native_session)?;
+        verified_native_profile = true;
+        let profile = json!({"session":native_session,"sandbox_mode":FULL_ACCESS_MODE,"approval_policy":NO_APPROVALS});
+        write_once(
+            &root.join("native-profile.json"),
+            profile.to_string().as_bytes(),
+        )?;
         if let Some(scope) = &scope {
-            wait_for_native_profile(args, &native_session)?;
-            verified_native_profile = true;
-            let profile = json!({"session":native_session,"sandbox_mode":FULL_ACCESS_MODE,"approval_policy":NO_APPROVALS});
-            write_once(
-                &root.join("native-profile.json"),
-                profile.to_string().as_bytes(),
-            )?;
             let (outcome, events) =
                 wait_for_case_stop(args, &board, &redis, scope, &native_session, root)?;
             write_once(&root.join("native-stop-acquisition.json"), &events)?;
@@ -668,7 +670,101 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
                 CaseStop::WindowElapsed => Err("NO DATA for the expected blocked attempt. Evidence acquisition ended before a matching attempt or native completion was observed".into()),
             }
         } else {
-            wait_for_continuation(args, &native_session, &watcher_log)
+            let tables = NamedLaneTable::new(root, args, &table, &board, &redis, &herdr)?;
+            if args.wait_check == wait_driver::Check::Restart {
+                restart_driver::observe(
+                    args,
+                    root,
+                    &native_session,
+                    started,
+                    &watcher_log,
+                    || {
+                        read_table_binding(
+                            args,
+                            &relay_tool,
+                            &private_env,
+                            &lead_layout.pane_id,
+                            &native_session,
+                        )
+                    },
+                    || {
+                        let prior = read_table_binding(
+                            args,
+                            &relay_tool,
+                            &private_env,
+                            &lead_layout.pane_id,
+                            &native_session,
+                        )?;
+                        let resumed_name = agent_name(&args.session, "resumed")?;
+                        let output = herdr
+                            .command(&redis)
+                            .args(["agent", "send-keys", &lead_name, "ctrl+d"])
+                            .output()
+                            .map_err(|error| {
+                                format!("exit the verified disposable Codex process: {error}")
+                            })?;
+                        require_success("exit the verified disposable Codex process", &output)?;
+                        wait_for_shell(&herdr, &redis, &lead_layout.pane_id)?;
+                        wait_for_retired_agent(
+                            &herdr,
+                            &redis,
+                            &lead_layout.pane_id,
+                            prior.binding.process_id,
+                            &resumed_name,
+                        )?;
+                        launch_role(
+                            &launcher,
+                            &herdr,
+                            &redis,
+                            &lead_home,
+                            &lead_layout.pane_id,
+                            &resumed_name,
+                            &checkout,
+                            model,
+                            &private_env,
+                            Some(&native_session),
+                        )?;
+                        let resumed = wait_for_native_session(
+                            &herdr,
+                            &redis,
+                            &lead_layout.pane_id,
+                            args.samples,
+                            args.interval_ms,
+                        )?;
+                        if resumed != native_session {
+                            return Err("native restart resumed a different thread".into());
+                        }
+                        let current = verify_foreground_checkout(
+                            &herdr,
+                            &redis,
+                            &lead_layout.pane_id,
+                            &checkout
+                                .canonicalize()
+                                .map_err(|error| format!("resolve private checkout: {error}"))?,
+                        )?;
+                        let argv = current["argv"]
+                            .as_array()
+                            .ok_or("resumed Codex launch arguments unavailable")?;
+                        verify_permission_argv(argv)?;
+                        if !argv.iter().any(|argument| argument == &native_session) {
+                            return Err(
+                                "resumed Codex argv does not name the exact native thread".into()
+                            );
+                        }
+                        Ok(())
+                    },
+                    |capture| tables.restart_command(capture, &native_session).output(),
+                )
+            } else {
+                wait_driver::observe(
+                    args,
+                    root,
+                    &native_session,
+                    started,
+                    &watcher_log,
+                    |checks| tables.command(Some(checks)).output(),
+                )
+            }
         }
     })();
     let model_unavailable =
@@ -695,7 +791,14 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
         _ if model_unavailable => Err("NO DATA for the named-lane checks. Native inference was unavailable".into()),
         Some(_) if !verified_native_profile => Err("NO DATA for the named-lane checks. Codex did not verify the required disposable permission profile".into()),
         Some(session) => verify_table_binding(args, &relay_tool, &private_env, &lead_layout.pane_id, session)
-            .and_then(|()| observe_disposable_tables(root, args, &table, &board, &redis, &herdr)),
+            .and_then(|()| {
+                if blocked_case {
+                    let tables = NamedLaneTable::new(root, args, &table, &board, &redis, &herdr)?;
+                    observe_three_tables(root, || tables.command(None).output())
+                } else {
+                    Ok(())
+                }
+            }),
         None => Err("NO DATA for the named-lane checks. Native setup did not establish a verified lead session".into()),
     };
     let retained = if let Some(scope) = &scope {
@@ -734,6 +837,9 @@ fn require_fixture_proof(
 }
 
 fn validate_args(args: &LiveArgs) -> Result<(), String> {
+    if args.scenario != Scenario::Wait && args.wait_check != wait_driver::Check::Short {
+        return Err("--wait-check belongs to the native wait scenario".into());
+    }
     match (
         args.scenario,
         args.plan_kb.is_some(),
@@ -770,9 +876,8 @@ fn validate_args(args: &LiveArgs) -> Result<(), String> {
             "the selected live scenario is restricted to the exact {expected} fixture ticket"
         ));
     }
-    if args.scenario != Scenario::Wait
-        && (!args.program.starts_with("AIDLC_SW1500_")
-            || !lane_parts(&args.lane)?[1].starts_with("swm1500-"))
+    if !args.program.starts_with("AIDLC_SW1500_")
+        || !lane_parts(&args.lane)?[1].starts_with("swm1500-")
     {
         return Err("this scenario requires a dedicated SWM-1500 program and workspace".into());
     }
@@ -863,19 +968,6 @@ fn clone_fixture(source: &Path, checkout: &Path) -> Result<(), String> {
     if !cargo.contains("name = \"orders-export\"") {
         return Err("approved fixture checkout is not the orders-export package".into());
     }
-    Ok(())
-}
-
-fn add_wait_test(checkout: &Path) -> Result<(), String> {
-    let test_dir = checkout.join("tests");
-    fs::create_dir_all(&test_dir)
-        .map_err(|error| format!("create local fixture test dir: {error}"))?;
-    let test_path = test_dir.join("c1_live_registered_wait.rs");
-    let source = format!(
-        "#[test]\nfn {SHORT_BUILD_TEST}() {{\n    std::thread::sleep(std::time::Duration::from_secs({BUILD_DELAY_SECONDS}));\n    assert_eq!(2 + 2, 4);\n}}\n"
-    );
-    write_once(&test_path, source.as_bytes())?;
-    git_checked(checkout, ["add", "--", "tests/c1_live_registered_wait.rs"])?;
     Ok(())
 }
 
@@ -1249,6 +1341,48 @@ fn wait_for_shell(herdr: &PrivateHerdr, relay: &PrivateRedis, pane: &str) -> Res
     }
 }
 
+fn wait_for_retired_agent(
+    herdr: &PrivateHerdr,
+    relay: &PrivateRedis,
+    pane: &str,
+    original_pid: u32,
+    replacement_name: &str,
+) -> Result<(), String> {
+    // Herdr observes the shell and retires the agent association independently.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let inventory = output_json(
+            "read private agent inventory after exit",
+            herdr
+                .command(relay)
+                .args(["agent", "list"])
+                .output()
+                .map_err(|error| format!("read private agent inventory after exit: {error}"))?,
+        )?;
+        let agents = inventory["result"]["agents"]
+            .as_array()
+            .ok_or("private agent inventory is missing after exit")?;
+        let old_process_gone = !Path::new(&format!("/proc/{original_pid}"))
+            .try_exists()
+            .map_err(|error| format!("verify old disposable Codex process exit: {error}"))?;
+        if old_process_gone && restart_seat_is_available(agents, pane, replacement_name) {
+            return wait_for_shell(herdr, relay, pane);
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "private pane {pane} did not retire its old agent association or free the replacement name"
+            ));
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+}
+
+fn restart_seat_is_available(agents: &[Value], pane: &str, replacement_name: &str) -> bool {
+    agents.iter().all(|agent| {
+        agent["pane_id"].as_str().is_some_and(|id| id != pane) && agent["name"] != replacement_name
+    })
+}
+
 fn launch_role(
     launcher: &Path,
     herdr: &PrivateHerdr,
@@ -1259,6 +1393,7 @@ fn launch_role(
     cwd: &Path,
     model: &str,
     envs: &[(&str, String)],
+    thread: Option<&str>,
 ) -> Result<(), String> {
     let mut command = Command::new(launcher);
     command
@@ -1275,6 +1410,9 @@ fn launch_role(
         .env("HERDR_CONFIG_PATH", &herdr.config)
         .env("HERDR_SOCKET_PATH", &herdr.socket)
         .envs(relay.env());
+    if let Some(thread) = thread {
+        command.arg(thread);
+    }
     require_success(
         "launch configured native role",
         &command
@@ -1516,6 +1654,16 @@ fn verify_table_binding(
     pane: &str,
     session: &str,
 ) -> Result<(), String> {
+    read_table_binding(args, relay, envs, pane, session).map(|_| ())
+}
+
+fn read_table_binding(
+    args: &LiveArgs,
+    relay: &Path,
+    envs: &[(&str, String)],
+    pane: &str,
+    session: &str,
+) -> Result<relay_work_wire::Snapshot, String> {
     let unavailable = "NO DATA for the named-lane checks. A verified work snapshot is unavailable for the disposable native session";
     let output = Command::new(relay)
         .args(["work", "--lead", &args.lane, "snapshot"])
@@ -1533,7 +1681,7 @@ fn verify_table_binding(
     {
         return Err(unavailable.into());
     }
-    Ok(())
+    serde_json::from_value(snapshot).map_err(|error| format!("{unavailable}. {error}"))
 }
 
 fn prompt_agent(
@@ -1728,48 +1876,6 @@ fn rollout_paths(home: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(rollouts)
 }
 
-fn wait_for_continuation(args: &LiveArgs, session: &str, watcher_log: &Path) -> Result<(), String> {
-    for _ in 0..args.samples {
-        let watcher = read_text(watcher_log, "private Board watcher log")?;
-        let terminal = watcher
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .filter(|frame| frame["program"].as_str() == Some(&args.program))
-            .find_map(|frame| {
-                frame["recovery"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|row| {
-                        row["lane"].as_str() == Some(&args.lane)
-                            && row["ticket"].as_str() == Some(&args.ticket)
-                            && row["outcome"] == "QUEUED"
-                            && row["codex_wake"]["recipient"]["session"].as_str() == Some(session)
-                    })
-                    .find_map(|row| row["codex_wake"]["completion"]["finished_at_ms"].as_i64())
-            });
-        if let Some(finished_at) = terminal {
-            let rollout = read_text(&args.rollout, "private lead rollout")?;
-            if rollout
-                .lines()
-                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-                .any(|row| {
-                    row["type"] == "event_msg"
-                        && row["payload"]["type"] == "task_started"
-                        && row["timestamp"]
-                            .as_str()
-                            .and_then(|time| chrono::DateTime::parse_from_rfc3339(time).ok())
-                            .is_some_and(|time| time.timestamp_millis() >= finished_at)
-                })
-            {
-                return Ok(());
-            }
-        }
-        thread::sleep(Duration::from_millis(args.interval_ms));
-    }
-    Err("the fixture did not expose a terminal wake followed by a new native turn in the allotted window".into())
-}
-
 fn read_case_events(
     args: &LiveArgs,
     board: &Path,
@@ -1944,38 +2050,85 @@ fn prompt_turn_completed(rollout: &str) -> bool {
     false
 }
 
-fn observe_disposable_tables(
-    root: &Path,
-    args: &LiveArgs,
-    table: &Path,
-    board: &Path,
-    relay: &PrivateRedis,
-    herdr: &PrivateHerdr,
-) -> Result<(), String> {
-    let board_bin = root.join("table-bin");
-    fs::create_dir(&board_bin)
-        .map_err(|error| format!("create private Board command directory: {error}"))?;
-    std::os::unix::fs::symlink(board, board_bin.join("ix-board"))
-        .map_err(|error| format!("bind the table to the approved Board executable: {error}"))?;
-    let original_path = env::var_os("PATH").ok_or("PATH is not set")?;
-    let path = env::join_paths(std::iter::once(board_bin).chain(env::split_paths(&original_path)))
-        .map_err(|error| format!("construct private table PATH: {error}"))?;
-    observe_three_tables(root, || {
-        let mut command = Command::new(table);
-        command.args(["run", "--program", &args.program, "--lane", &args.lane]);
-        if args.scenario != Scenario::Wait {
-            // The default discovers enforcing wake watchers. These cases use only observation.
-            command
-                .arg("--watcher-log")
-                .arg(root.join("board-watcher.jsonl"));
+struct NamedLaneTable<'a> {
+    root: &'a Path,
+    args: &'a LiveArgs,
+    executable: &'a Path,
+    relay: &'a PrivateRedis,
+    herdr: &'a PrivateHerdr,
+    path: std::ffi::OsString,
+}
+
+impl<'a> NamedLaneTable<'a> {
+    fn new(
+        root: &'a Path,
+        args: &'a LiveArgs,
+        executable: &'a Path,
+        board: &Path,
+        relay: &'a PrivateRedis,
+        herdr: &'a PrivateHerdr,
+    ) -> Result<Self, String> {
+        let board_bin = root.join("table-bin");
+        fs::create_dir(&board_bin)
+            .map_err(|error| format!("create private Board command directory: {error}"))?;
+        std::os::unix::fs::symlink(board, board_bin.join("ix-board"))
+            .map_err(|error| format!("bind the table to the approved Board executable: {error}"))?;
+        let original_path = env::var_os("PATH").ok_or("PATH is not set")?;
+        let path =
+            env::join_paths(std::iter::once(board_bin).chain(env::split_paths(&original_path)))
+                .map_err(|error| format!("construct private table PATH: {error}"))?;
+        Ok(Self {
+            root,
+            args,
+            executable,
+            relay,
+            herdr,
+            path,
+        })
+    }
+
+    fn command(&self, checks: Option<&str>) -> Command {
+        let mut command = Command::new(self.executable);
+        command.args([
+            "run",
+            "--program",
+            &self.args.program,
+            "--lane",
+            &self.args.lane,
+        ]);
+        command
+            .arg("--watcher-log")
+            .arg(self.root.join("board-watcher.jsonl"));
+        if let Some(checks) = checks {
+            command.args(["--only", checks]);
         }
         command
-            .envs(relay.env())
-            .env("HERDR_SOCKET_PATH", &herdr.socket)
-            .env("HERDR_CONFIG_PATH", &herdr.config)
-            .env("PATH", &path)
-            .output()
-    })
+            .envs(self.relay.env())
+            .env("HERDR_SOCKET_PATH", &self.herdr.socket)
+            .env("HERDR_CONFIG_PATH", &self.herdr.config)
+            .env("PATH", &self.path);
+        command
+    }
+
+    fn restart_command(&self, capture: &Path, session: &str) -> Command {
+        let mut command = Command::new(self.executable);
+        command.args([
+            "check",
+            "--only",
+            "A3",
+            "--program",
+            &self.args.program,
+            "--lane",
+            &self.args.lane,
+            "--ticket",
+            &self.args.ticket,
+            "--session",
+            session,
+            "--lifecycle-capture",
+        ]);
+        command.arg(capture);
+        command
+    }
 }
 
 fn observe_three_tables(
@@ -2283,12 +2436,39 @@ mod tests {
     use super::*;
     use ix_trace_rs::trace;
 
+    #[test]
+    #[trace("FR-058-AC-2", "FR-062-AC-1")]
+    fn restart_requires_both_the_original_pane_and_replacement_name_to_be_free() {
+        let agent = |pane, name| json!({"pane_id": pane, "name": name});
+        assert!(!restart_seat_is_available(
+            &[agent("w1:p1", "old")],
+            "w1:p1",
+            "resumed",
+        ));
+        assert!(!restart_seat_is_available(
+            &[agent("w1:p2", "resumed")],
+            "w1:p1",
+            "resumed",
+        ));
+        assert!(restart_seat_is_available(
+            &[agent("w1:p2", "old")],
+            "w1:p1",
+            "resumed",
+        ));
+        assert!(!restart_seat_is_available(
+            &[json!({"name":"other"})],
+            "w1:p1",
+            "resumed",
+        ));
+    }
+
     fn test_args(root: &Path) -> LiveArgs {
         LiveArgs {
-            program: "AIDLC_FIXTURE".into(),
-            lane: "titan:fixture:lead".into(),
+            program: "AIDLC_SW1500_FIXTURE".into(),
+            lane: "titan:swm1500-fixture:lead".into(),
             ticket: FIXTURE_TICKET.into(),
             scenario: Scenario::Wait,
+            wait_check: wait_driver::Check::Short,
             plan_kb: None,
             plan_fsl: None,
             model: Some("gpt-6-luna".into()),
@@ -2315,6 +2495,8 @@ mod tests {
 
         args.scenario = Scenario::D1;
         args.ticket = BLOCKED_TICKET.into();
+        args.program = "AIDLC_FIXTURE".into();
+        args.lane = "titan:fixture:lead".into();
         assert!(validate_args(&args).is_err());
         args.program = "AIDLC_SW1500_D1_LOCAL".into();
         args.lane = "titan:swm1500-d1-local:lead".into();

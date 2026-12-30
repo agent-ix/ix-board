@@ -26,8 +26,17 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Observe a disposable native Herdr code lead with three named-lane tables.
+    /// Drive a named scenario on a disposable configured Herdr code lead.
     Live(code_lead_eval::live::LiveArgs),
+    #[command(hide = true)]
+    FixtureWait {
+        #[arg(long)]
+        program: String,
+        #[arg(long)]
+        lane: String,
+        #[arg(long)]
+        request: String,
+    },
     /// Generate private Board conformance checks from an explicit KB policy file.
     GenerateGuardrailChecks {
         /// Exact lifecycle-lead-stop/1 JSON export.
@@ -520,6 +529,22 @@ fn run(cli: Cli) -> ExitCode {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
                     eprintln!("Disposable live run incomplete: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        Command::FixtureWait {
+            program,
+            lane,
+            request,
+        } => {
+            return match code_lead_eval::live::fixture_wait(&program, &lane, &request) {
+                Ok(candidate) => {
+                    println!("{candidate}");
+                    ExitCode::SUCCESS
+                }
+                Err(reason) => {
+                    eprintln!("{reason}");
                     ExitCode::FAILURE
                 }
             };

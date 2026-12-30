@@ -70,10 +70,21 @@ pub(crate) fn evaluate_with_wait(
     let terminal = exact_terminal(program, lane, ticket, &proof, watcher_jsonl)?;
     let request = &terminal["codex_wake"]["request"];
     let wake = &terminal["codex_wake"];
+    let recipient = &wake["recipient"];
     if wake["attempt_sha256"].as_str() != Some(&request_digest)
         || request["attempt_sha256"].as_str() != Some(&request_digest)
     {
         return Err("terminal wake does not match the native build request".into());
+    }
+    if request["program"] != program
+        || request["lane"] != lane
+        || request["ticket"] != ticket
+        || request["running_at_ms"].as_i64() != Some(proof.request_started_at_ms)
+        || recipient["address"] != lane
+        || recipient["session"] != session
+        || recipient["kind"] != "codex"
+    {
+        return Err("terminal wake is outside the verified native session and assignment".into());
     }
     if wake["accepted_stop"]["observed_at_ms"].as_i64() != Some(proof.stop_at_ms) {
         return Err("terminal wake does not point to the accepted waiting Stop".into());
@@ -100,21 +111,16 @@ pub(crate) fn evaluate_with_wait(
         .ok_or("terminal wake has no completion time")?;
     if wake_record.0 != original_id
         || message.from.as_str() != "ix-board-recovery"
-        || !message.text.contains(program)
-        || !message.text.contains(ticket)
+        || message.forwarded
+        || !message.text.starts_with(&format!(
+            "Recheck {ticket} with ix-board lead check --program {program} --lane "
+        ))
         || message.sent_at_ms < finished_at_ms
-        || message.sent_at_ms > receipts["covered_until_ms"].as_i64().unwrap_or(0)
     {
         return Err("original wake message does not match the covered recovery receipt".into());
     }
-    if !receipts["complete"].as_bool().unwrap_or(false)
-        || receipts["covered_since_ms"].as_i64().unwrap_or(i64::MAX)
-            > request["running_at_ms"].as_i64().unwrap_or(0)
-    {
-        return Err("scoped wake receipt coverage is incomplete for this build".into());
-    }
     let expected_target = session_target(
-        wake["recipient"]["machine"]
+        recipient["machine"]
             .as_str()
             .ok_or("wake recipient has no machine")?,
         session,
@@ -128,12 +134,9 @@ pub(crate) fn evaluate_with_wait(
         message.sent_at_ms,
         finished_at_ms,
         &expected_target,
-        receipts["covered_until_ms"]
-            .as_i64()
-            .ok_or("scoped receipt has no covered_until_ms")?,
     )?;
     let rendered = message.render_from("unverified");
-    verify_native_resume(
+    verify_native_resume_with_send_time(
         rollout,
         session,
         &proof.turn_id,
@@ -141,6 +144,7 @@ pub(crate) fn evaluate_with_wait(
         delivered_at_ms,
         &rendered,
         false,
+        Some(message.sent_at_ms),
     )?;
     proof.terminal_state = wake["completion"]["terminal_state"]
         .as_str()
@@ -169,18 +173,21 @@ pub(crate) fn read_wake_message(
     connection
         .set_read_timeout(Some(Duration::from_secs(2)))
         .map_err(|e| format!("relay read timeout: {e}"))?;
-    let key = format!("{}codex-build-wake:{program}:log", settings.prefix.value);
+    let key = format!("{}log", settings.prefix.value);
     let reply: StreamRangeReply = redis::cmd("XRANGE")
         .arg(key)
         .arg(stream_id)
         .arg(stream_id)
         .query(&mut connection)
         .map_err(|e| format!("scoped wake stream read: {e}"))?;
-    let row = reply
-        .ids
-        .first()
-        .filter(|row| row.id == stream_id)
-        .ok_or("scoped wake message is missing from retained relay stream")?;
+    let [row] = reply.ids.as_slice() else {
+        return Err(format!(
+            "wake message for {program} is missing or ambiguous in the configured relay log"
+        ));
+    };
+    if row.id != stream_id {
+        return Err("wake message stream identity does not match its receipt".into());
+    }
     let raw = row
         .get::<String>("msg")
         .ok_or("scoped wake stream record has no msg field")?;
@@ -294,8 +301,18 @@ fn verify_receipt_chain(
     sent_at_ms: i64,
     finished_at_ms: i64,
     expected_target: &str,
-    covered_until_ms: i64,
 ) -> Result<i64, String> {
+    let start = receipts["covered_since_ms"].as_i64();
+    let end = receipts["covered_until_ms"].as_i64();
+    let coverage = start
+        .zip(end)
+        .filter(|&(start, end)| {
+            receipts["complete"] == true && receipts["has_more"] == false && start <= end
+        })
+        .map(|(start, end)| start..=end)
+        .ok_or("scoped wake receipt has no complete certified interval")?;
+    // Relay receipt coverage starts at the first instrumented event, which
+    // can be this very queue event. The persisted send precedes that event.
     let events = receipts["events"]
         .as_array()
         .ok_or("scoped wake receipt has no event list")?;
@@ -310,13 +327,18 @@ fn verify_receipt_chain(
             && event["target"].as_str() == Some(expected_target)
             && event["event_time_ms"]
                 .as_i64()
-                .is_some_and(|at| at >= finished_at_ms)
+                .is_some_and(|at| at >= finished_at_ms && coverage.contains(&at))
+            && event["observed_at_ms"]
+                .as_i64()
+                .is_some_and(|at| coverage.contains(&at))
     });
     let Some(queued) = queued else {
-        return Err("scoped wake has no queued receipt after the terminal build result".into());
+        return Err(
+            "scoped wake has no covered queued receipt after the terminal build result".into(),
+        );
     };
     let queued_at = queued["event_time_ms"].as_i64().unwrap();
-    if sent_at_ms > queued_at || queued_at > covered_until_ms {
+    if !(finished_at_ms..=queued_at).contains(&sent_at_ms) {
         return Err("persisted message send time follows its queued receipt".into());
     }
     let delivered = matching.iter().find(|event| {
@@ -324,15 +346,18 @@ fn verify_receipt_chain(
             && event["evidence"].as_str() == Some("codex_queued")
             && event["sender"].as_str() == Some("ix-board-recovery")
             && event["target"].as_str() == Some(expected_target)
-            && event["observed_at_ms"]
-                .as_i64()
-                .is_some_and(|at| at >= queued_at && at >= sent_at_ms && at <= covered_until_ms)
+            && event["observed_at_ms"].as_i64().is_some_and(|at| {
+                at >= queued["observed_at_ms"].as_i64().unwrap_or(i64::MAX)
+                    && at >= queued_at
+                    && coverage.contains(&at)
+            })
     });
     let Some(delivered) = delivered else {
         return Err("receipt has no authenticated delivery to this native session".into());
     };
     let attempt = delivered["attempt_id"]
         .as_str()
+        .filter(|attempt| !attempt.is_empty())
         .ok_or("delivered wake receipt has no attempt identity")?;
     let delivered_at = delivered["observed_at_ms"].as_i64().unwrap_or(i64::MAX);
     let acknowledged = matching.iter().any(|event| {
@@ -342,7 +367,7 @@ fn verify_receipt_chain(
             && event["target"].as_str() == Some(expected_target)
             && event["observed_at_ms"]
                 .as_i64()
-                .is_some_and(|at| at >= delivered_at && at <= covered_until_ms)
+                .is_some_and(|at| at >= delivered_at && coverage.contains(&at))
     });
     if !acknowledged {
         return Err("wake delivery has no matching acknowledgement for this session".into());
@@ -358,6 +383,28 @@ pub(super) fn verify_native_resume(
     delivered_at_ms: i64,
     expected_message: &str,
     strict_gap: bool,
+) -> Result<(), String> {
+    verify_native_resume_with_send_time(
+        rollout,
+        session,
+        completed_turn_id,
+        completed_at_ms,
+        delivered_at_ms,
+        expected_message,
+        strict_gap,
+        None,
+    )
+}
+
+fn verify_native_resume_with_send_time(
+    rollout: &str,
+    session: &str,
+    completed_turn_id: &str,
+    completed_at_ms: i64,
+    delivered_at_ms: i64,
+    expected_message: &str,
+    strict_gap: bool,
+    persisted_sent_at_ms: Option<i64>,
 ) -> Result<(), String> {
     let mut session_ok = false;
     let mut rows = Vec::new();
@@ -446,12 +493,54 @@ pub(super) fn verify_native_resume(
                 .collect::<String>()
         })
         .ok_or("native wake continuation has no user message")?;
-    if message != expected_message {
+    if message != expected_message
+        && !delivery_notice_matches(
+            &message,
+            expected_message,
+            persisted_sent_at_ms,
+            delivered_at_ms,
+        )
+    {
         return Err(
             "native continuation message does not match authenticated wake stream record".into(),
         );
     }
     Ok(())
+}
+
+fn delivery_notice_matches(
+    message: &str,
+    expected_message: &str,
+    persisted_sent_at_ms: Option<i64>,
+    delivered_at_ms: i64,
+) -> bool {
+    let parsed = (|| {
+        let expected_body = expected_message.strip_prefix("[ix-relay] from unverified: ")?;
+        let (notice, body) = message
+            .strip_prefix("[ix-relay] from unverified (sent ")?
+            .split_once("): ")?;
+        let (sent, notice) = notice.split_once("; age ")?;
+        let (age, checked) = notice.split_once("; checked at ")?;
+        let parse_second = |text: &str| {
+            chrono::DateTime::parse_from_rfc3339(text)
+                .ok()
+                .filter(|timestamp| timestamp.timestamp_subsec_nanos() == 0)
+                .map(|timestamp| timestamp.timestamp())
+        };
+        let sent = parse_second(sent)?;
+        let checked = parse_second(checked)?;
+        let age = age.strip_suffix('s')?.parse::<i64>().ok()?;
+        let rounded_age = checked.checked_sub(sent)?;
+        let rounding = rounded_age.checked_sub(age)?;
+        Some(
+            body == expected_body
+                && persisted_sent_at_ms.is_none_or(|time| time.div_euclid(1000) == sent)
+                && checked <= delivered_at_ms.div_euclid(1000)
+                && age >= 0
+                && (0..=1).contains(&rounding),
+        )
+    })();
+    parsed == Some(true)
 }
 
 pub(super) fn session_target(machine: &str, session: &str) -> String {
@@ -465,7 +554,7 @@ pub(super) fn session_target(machine: &str, session: &str) -> String {
     format!("session/{}/{}", hex(machine), hex(session))
 }
 
-fn native_turn_id(row: &Value) -> Option<&str> {
+pub(super) fn native_turn_id(row: &Value) -> Option<&str> {
     row["payload"]["turn_id"].as_str().or_else(|| {
         row["payload"]["internal_chat_message_metadata_passthrough"]["turn_id"].as_str()
     })
@@ -495,15 +584,67 @@ mod tests {
     #[test]
     #[trace("FR-058-AC-2", "FR-058-AC-3")]
     fn wake_delivery_needs_same_recipient_ack_and_canonical_delivery_evidence() {
-        let receipts = json!({"events":[
-            {"event":{"original_id":"7-0/1","outcome":"queued","sender":"ix-board-recovery","target":"session/6d/73","event_time_ms":11}},
-            {"event":{"original_id":"7-0/1","outcome":"delivered","attempt_id":"a","sender":"ix-board-recovery","target":"session/6d/73","evidence":"codex_queued","observed_at_ms":12}},
-            {"event":{"original_id":"7-0/1","outcome":"acknowledged","attempt_id":"a","sender":"ix-board-recovery","target":"session/6d/73","observed_at_ms":14}}
-        ]});
-        assert!(verify_receipt_chain(&receipts, "7-0/1", 11, 10, "session/6d/73", 20).is_ok());
-        assert!(verify_receipt_chain(&receipts, "7-0/1", 11, 10, "session/6d/74", 20).is_err());
+        let receipts = json!({
+            "complete":true,"has_more":false,"covered_since_ms":11,"covered_until_ms":20,
+            "instrumentation_start_ms":11,
+            "events":[
+                {"event":{"original_id":"7-0/1","outcome":"queued","sender":"ix-board-recovery","target":"session/6d/73","event_time_ms":11,"observed_at_ms":11}},
+                {"event":{"original_id":"7-0/1","outcome":"delivered","attempt_id":"a","sender":"ix-board-recovery","target":"session/6d/73","evidence":"codex_queued","observed_at_ms":12}},
+                {"event":{"original_id":"7-0/1","outcome":"acknowledged","attempt_id":"a","sender":"ix-board-recovery","target":"session/6d/73","observed_at_ms":14}}
+            ]
+        });
+        let verify = |export: &Value| verify_receipt_chain(export, "7-0/1", 10, 9, "session/6d/73");
+        assert_eq!(verify(&receipts).unwrap(), 12);
+        assert!(verify_receipt_chain(&receipts, "7-0/1", 10, 9, "session/6d/74").is_err());
+        for (field, value) in [
+            ("covered_since_ms", json!(12)),
+            ("covered_until_ms", json!(13)),
+            ("has_more", json!(true)),
+            ("complete", json!(false)),
+        ] {
+            let mut partial = receipts.clone();
+            partial[field] = value;
+            assert!(verify(&partial).is_err(), "{field}");
+        }
         let mut no_ack = receipts.clone();
         no_ack["events"].as_array_mut().unwrap().pop();
-        assert!(verify_receipt_chain(&no_ack, "7-0/1", 11, 10, "session/6d/73", 20).is_err());
+        assert!(verify(&no_ack).is_err());
+    }
+
+    #[test]
+    #[trace("FR-058-AC-2", "FR-058-AC-3")]
+    fn dated_native_delivery_notice_preserves_the_authenticated_message_and_times() {
+        let expected = "[ix-relay] from unverified: Recheck SWM-1500";
+        let native = "[ix-relay] from unverified (sent 1970-01-01T00:00:22Z; age 0s; checked at 1970-01-01T00:00:23Z): Recheck SWM-1500";
+        assert!(delivery_notice_matches(
+            native,
+            expected,
+            Some(22_900),
+            23_100
+        ));
+        assert!(!delivery_notice_matches(
+            native,
+            expected,
+            Some(21_900),
+            23_100
+        ));
+        assert!(!delivery_notice_matches(
+            native,
+            expected,
+            Some(22_900),
+            22_999
+        ));
+        assert!(!delivery_notice_matches(
+            &native.replace("SWM-1500", "SWM-1501"),
+            expected,
+            Some(22_900),
+            23_100,
+        ));
+        assert!(!delivery_notice_matches(
+            &native.replace("from unverified", "from foreign"),
+            expected,
+            Some(22_900),
+            23_100,
+        ));
     }
 }
