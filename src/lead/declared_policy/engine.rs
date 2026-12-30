@@ -118,6 +118,11 @@ impl Policy {
         self.rules().map(|rule| rule.id.as_str())
     }
 
+    /// Canonical lifecycle identity used to bind pre/post change records.
+    pub(crate) fn lifecycle_id(&self) -> &str {
+        &self.lifecycle
+    }
+
     /// Canonical state selectors in the lifecycle's declared order.
     pub(crate) fn case_states(&self) -> impl Iterator<Item = &str> {
         self.case_rules
