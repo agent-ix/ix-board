@@ -6,6 +6,8 @@
 use ix_cli_kit::secrets::{AppScope, CredentialBackend, SecretKey, SecretStore, SecretValue};
 use ix_trace_rs::implements;
 
+use crate::request_runs::{BudgetScope, ObservationBudget, RequestLabel};
+
 use crate::{
     Clock, Deadline, DriftConfig, DriftEvidence, DriftTicket, Error, HistoricalProject, Initiative,
     Issue, IssueId, IssueTransition, Milestone, Project, ProjectId, ProjectMutationSource,
@@ -240,20 +242,8 @@ pub struct LinearGraphQlSource {
     request_caller: Option<crate::quota::RequestCaller>,
     metrics: std::sync::Arc<TransportMetrics>,
     retro_eval_budget: Option<std::sync::Arc<LinearRequestBudget>>,
-}
-
-/// The name a GraphQL document gives its operation, for the request ledger.
-#[implements("FR-031-AC-8")]
-fn operation_name(query: &str) -> Option<&str> {
-    let document = query.trim_start();
-    let named = ["query", "mutation"]
-        .iter()
-        .find_map(|kind| document.strip_prefix(kind))?
-        .trim_start();
-    let end = named
-        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .unwrap_or(named.len());
-    (end > 0).then(|| &named[..end])
+    observation_budget: Option<std::sync::Arc<ObservationBudget>>,
+    acting: bool,
 }
 
 #[derive(Default)]
@@ -530,7 +520,25 @@ impl LinearGraphQlSource {
             request_caller: None,
             metrics: std::sync::Arc::default(),
             retro_eval_budget: LinearRequestScope::current(),
+            observation_budget: BudgetScope::current(),
+            acting: false,
         })
+    }
+
+    /// A client for an action the run decided on: its reads are the action's checks and proofs,
+    /// not observation, and the run's observation limit does not hold them back.
+    #[implements("FR-076-AC-30")]
+    pub(crate) fn for_action(mut self) -> Self {
+        self.acting = true;
+        self
+    }
+
+    /// The observation limit this client's requests count against, if its run has one.
+    pub(crate) fn observation_budget(&self) -> Option<std::sync::Arc<ObservationBudget>> {
+        if self.acting {
+            return None;
+        }
+        BudgetScope::current().or_else(|| self.observation_budget.clone())
     }
 
     #[implements("FR-066-AC-13")]
@@ -1699,12 +1707,22 @@ impl LinearGraphQlSource {
             .request_caller
             .clone()
             .unwrap_or_else(crate::quota::RequestCaller::from_process);
-        let reservation = quota.reserve_evaluated_for(
-            ESTIMATED_COMPLEXITY,
-            &caller,
-            operation_name(query),
-            effective_deadline,
-        )?;
+        let budget = self.observation_budget();
+        if let Some(budget) = &budget {
+            budget.take()?;
+        }
+        let reservation = quota
+            .reserve_evaluated_for(
+                ESTIMATED_COMPLEXITY,
+                &caller,
+                RequestLabel::of(query, self.acting),
+                effective_deadline,
+            )
+            .inspect_err(|_| {
+                if let Some(budget) = &budget {
+                    budget.give_back();
+                }
+            })?;
         EVAL_REQUESTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.metrics
             .requests
@@ -3856,9 +3874,10 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-076-AC-29", "FR-071-AC-15")]
+    #[trace("FR-076-AC-29", "FR-076-AC-30", "FR-071-AC-15")]
     fn a_controller_run_costs_one_request_after_unrelated_work_in_the_program() {
         use crate::flow::pack::{FactValue, time_text};
+        use crate::request_runs::CONTROLLER_OBSERVATION_LIMIT;
         let old = crate::drift::timestamp_epoch("2026-01-01T00:00:00Z").unwrap() as i64;
         let comments = Arc::new(std::sync::Mutex::new(
             (1..=680)
@@ -3890,7 +3909,7 @@ mod tests {
             })
         };
         // One timer run: a new process, so nothing but the database is carried over. Gives the
-        // tracker requests it made and the pull requests with a recorded review.
+        // tracker requests it made, the pull requests with a recorded review and those deferred.
         let run = |nodes: &[Value]| {
             let listing = serde_json::json!({"data":{"repository":{"pullRequests":{"nodes":nodes,"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}).to_string();
             let (address, server) =
@@ -3917,39 +3936,97 @@ mod tests {
                 std::time::Duration::from_secs(10),
             ));
             let observed = controller.observed().as_ref().unwrap();
-            let reviewed = observed
-                .subjects
-                .iter()
-                .filter(|subject| {
-                    subject
-                        .facts
-                        .get("review_recorded")
-                        .is_some_and(|fact| fact.value == FactValue::Boolean(true))
-                })
-                .count();
+            let (mut reviewed, mut deferred) = (0, 0);
+            for subject in &observed.subjects {
+                match subject.facts.get("review_recorded") {
+                    Some(fact) => {
+                        reviewed += usize::from(fact.value == FactValue::Boolean(true));
+                    }
+                    None => {
+                        let reason = &subject.missing["review_recorded"];
+                        assert!(reason.contains("deferred"), "{reason}");
+                        deferred += 1;
+                    }
+                }
+            }
+            assert_eq!(observed.deferred.reviews.len(), deferred);
+            assert_eq!(
+                crate::plan::observe::Observations::deferred(&controller).is_some(),
+                deferred > 0
+            );
             server.join().unwrap();
-            (source.metrics_start().0 - before, reviewed)
+            (source.metrics_start().0 - before, reviewed, deferred)
         };
 
         let mut nodes = (1..=680)
             .map(|number| node(number, old))
             .collect::<Vec<_>>();
-        let (first, reviewed) = run(&nodes);
-        assert!(first > 60, "the first read is a long one: {first}");
-        assert_eq!(reviewed, 680);
+        // Reading 680 pull requests takes far more than one run may ask. Each run goes on where the
+        // last one stopped, also when an older version empties its own review cache in between.
+        let database = rusqlite::Connection::open(&cache_path).unwrap();
+        database
+            .execute_batch("CREATE TABLE workspace_review_records (key TEXT)")
+            .unwrap();
+        let mut answered = 0;
+        let mut runs = 0;
+        while answered < 680 {
+            let (requests, reviewed, deferred) = run(&nodes);
+            assert!(
+                requests <= CONTROLLER_OBSERVATION_LIMIT as u64,
+                "{requests}"
+            );
+            assert_eq!(
+                reviewed + deferred,
+                680,
+                "a deferred review is never absent"
+            );
+            assert!(reviewed >= answered, "no answer is lost");
+            answered = reviewed;
+            database
+                .execute_batch("DELETE FROM workspace_review_records")
+                .unwrap();
+            runs += 1;
+        }
+        // At least 68 searches and ticket reads, of which a run makes five.
+        assert!((14..=25).contains(&runs), "{runs} runs");
 
         // Between two timer runs one merged pull request was touched, which moves it to the front
         // of GitHub's listing, and one was pushed to. Neither changes a review record.
         nodes.rotate_right(1);
         nodes[7]["headRefOid"] = Value::from("f".repeat(40));
-        assert_eq!(run(&nodes), (1, 679));
+        assert_eq!(run(&nodes), (1, 679, 0));
 
         // One pull request was opened and reviewed: only its ticket is read.
         let now = system_seconds();
         nodes.insert(0, node(681, now));
         comments.lock().unwrap().push(review_of(681, now));
-        assert_eq!(run(&nodes), (2, 680));
-        assert_eq!(run(&nodes), (1, 680));
+        assert_eq!(run(&nodes), (2, 680, 0));
+        assert_eq!(run(&nodes), (1, 680, 0));
+    }
+
+    #[test]
+    #[trace("FR-076-AC-30")]
+    fn every_client_of_a_run_spends_one_observation_limit_and_actions_are_not_held_back() {
+        use crate::request_runs::{BudgetScope, ObservationBudget};
+        use crate::tracker::GraphQl;
+        let query = "query Projects { projects(first: 1) { nodes { id } } }";
+        let ask = |source: &LinearGraphQlSource| source.call(query, serde_json::json!({}));
+        let first = comment_tracker(Arc::default());
+        let scope = BudgetScope::enter(ObservationBudget::new(2));
+        // Made during the run, as a second reader of the controller makes its own.
+        let second = comment_tracker(Arc::default());
+        ask(&first).unwrap();
+        ask(&second).unwrap();
+        for source in [&first, &second] {
+            let sent = source.metrics_start().0;
+            let refused = ask(source).unwrap_err();
+            assert!(refused.contains("limit of 2"), "{refused}");
+            assert_eq!(source.metrics_start().0, sent, "nothing is sent");
+        }
+        ask(&second.clone().for_action()).unwrap();
+        drop(scope);
+        ask(&first).unwrap();
+        assert!(ask(&second).is_err(), "a client of the run keeps its limit");
     }
 
     #[test]
@@ -3988,7 +4065,8 @@ mod tests {
                         false,
                         Some(&cache_path),
                     )
-                    .unwrap();
+                    .unwrap()
+                    .0;
                     assert_eq!(found["ticket-1"].reviews.len(), 1);
                 });
             }
@@ -3998,22 +4076,6 @@ mod tests {
             4,
             "updates, search and ticket for the first caller, updates for the second"
         );
-    }
-
-    #[test]
-    #[trace("FR-031-AC-8")]
-    fn the_operation_name_of_a_request_is_the_one_its_document_gives() {
-        use super::operation_name;
-        assert_eq!(
-            operation_name("\nquery FlowReviewUpdates($a: B) { c }"),
-            Some("FlowReviewUpdates")
-        );
-        assert_eq!(
-            operation_name("mutation ReviewComment { c }"),
-            Some("ReviewComment")
-        );
-        assert_eq!(operation_name("query { c }"), None);
-        assert_eq!(operation_name("{ c }"), None);
     }
 
     #[test]

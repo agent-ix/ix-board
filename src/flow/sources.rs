@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::fsl::bounded;
-use super::observe::{Escalation, Evidence, PullRequestRead, Read, cancelled_tickets};
+use super::observe::{Deferred, Escalation, Evidence, PullRequestRead, Read, cancelled_tickets};
 use super::pack::{time_seconds, time_text};
 use super::review_evidence::Kept;
 use super::{FlowCode, FlowError, Unavailable};
@@ -45,7 +45,7 @@ const RECORD_PREFIXES: [&str; 2] = ["<!-- reviewer", "<!-- lead-record"];
 /// The review and lead comments of each ticket, by native ticket id.
 pub(super) type Comments = BTreeMap<String, Vec<MarkerComment>>;
 
-const COMMENT_TICKETS_QUERY: &str = r#"
+pub(super) const COMMENT_TICKETS_QUERY: &str = r#"
 query FlowReviewTickets($after: String, $filter: CommentFilter!) {
   comments(first: 100, after: $after, filter: $filter) {
     nodes { issue { id } }
@@ -170,6 +170,25 @@ pub(super) fn is_record() -> Value {
     )
 }
 
+/// The filter of the records that name one of `pulls`, the oldest of them created at `since`. No
+/// record can name a pull request before it exists, and the time bound makes the text search
+/// cheap.
+pub(super) fn search_filter(pulls: &[String], since: Option<i64>) -> Value {
+    let named = pulls
+        .iter()
+        .map(|key| json!({ "body": { "contains": key } }))
+        .collect::<Vec<_>>();
+    json!({
+        "and": [{ "or": is_record() }, { "or": named }],
+        "createdAt": { "gte": since.map(time_text) },
+    })
+}
+
+/// The filter of every record on one of `tickets`.
+pub(super) fn records_filter(tickets: &[String]) -> Value {
+    json!({ "issue": { "id": { "in": tickets } }, "or": is_record() })
+}
+
 /// The comments [`review_records`] reads, by native ticket id.
 #[implements("FR-071-AC-6", "FR-078-AC-3")]
 pub(super) fn review_comments(
@@ -187,51 +206,28 @@ pub(super) fn review_comments(
     keys.sort();
     let mut tickets = BTreeSet::new();
     for chunk in keys.chunks(PULL_REQUESTS_PER_QUERY) {
-        tickets.extend(tickets_naming(linear, chunk)?);
+        let pulls = chunk.iter().map(|(_, key)| key.clone()).collect::<Vec<_>>();
+        let filter = search_filter(&pulls, chunk.first().map(|(created_at, _)| *created_at));
+        let found: Vec<CommentTicket> = comments(linear, COMMENT_TICKETS_QUERY, &filter)?;
+        tickets.extend(
+            found
+                .into_iter()
+                .filter_map(|comment| comment.issue.map(|issue| issue.id)),
+        );
     }
-    let mut found = Comments::new();
-    for chunk in tickets.iter().collect::<Vec<_>>().chunks(TICKETS_PER_QUERY) {
-        found.extend(records_on(linear, chunk)?);
-    }
-    Ok(found)
-}
-
-/// The tickets with a record that names one of `pulls`, each a creation time and a key of
-/// [`record::pr_key`], oldest first.
-pub(super) fn tickets_naming(
-    linear: &dyn GraphQl,
-    pulls: &[(i64, String)],
-) -> Result<BTreeSet<String>, String> {
-    let named = pulls
-        .iter()
-        .map(|(_, key)| json!({ "body": { "contains": key } }))
-        .collect::<Vec<_>>();
-    // No record can name a pull request before it exists. The time bound makes the text search
-    // cheap.
-    let since = pulls.first().map(|(created_at, _)| time_text(*created_at));
-    let filter = json!({
-        "and": [{ "or": is_record() }, { "or": named }],
-        "createdAt": { "gte": since },
-    });
-    let found: Vec<CommentTicket> = comments(linear, COMMENT_TICKETS_QUERY, &filter)?;
-    Ok(found
-        .into_iter()
-        .filter_map(|comment| comment.issue.map(|issue| issue.id))
-        .collect())
-}
-
-/// Every record on each of `tickets`, by native ticket id. A ticket without one is absent.
-pub(super) fn records_on(linear: &dyn GraphQl, tickets: &[&String]) -> Result<Comments, String> {
-    let filter = json!({ "issue": { "id": { "in": tickets } }, "or": is_record() });
-    let found: Vec<CommentRecord> = comments(linear, COMMENT_RECORDS_QUERY, &filter)?;
+    let tickets = tickets.into_iter().collect::<Vec<_>>();
     let mut bodies = Comments::new();
-    for comment in found {
-        if let Some(ticket) = comment.issue {
-            bodies.entry(ticket.id).or_default().push(MarkerComment {
-                id: Some(comment.id),
-                created_at: Some(comment.created_at),
-                body: comment.body,
-            });
+    for chunk in tickets.chunks(TICKETS_PER_QUERY) {
+        let found: Vec<CommentRecord> =
+            comments(linear, COMMENT_RECORDS_QUERY, &records_filter(chunk))?;
+        for comment in found {
+            if let Some(ticket) = comment.issue {
+                bodies.entry(ticket.id).or_default().push(MarkerComment {
+                    id: Some(comment.id),
+                    created_at: Some(comment.created_at),
+                    body: comment.body,
+                });
+            }
         }
     }
     Ok(bodies)
@@ -475,13 +471,21 @@ pub(super) fn live(
         .iter()
         .map(|read| read.pr.clone())
         .collect::<Vec<_>>();
-    let reviews =
-        read(linear.as_ref().map_err(Clone::clone).and_then(|linear| {
-            kept_reviews(linear, &prs, cached_tracker_only, tracker_cache_path)
-        }));
+    let mut deferred = Deferred::default();
+    let reviews = read(
+        linear
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|linear| kept_reviews(linear, &prs, cached_tracker_only, tracker_cache_path))
+            .map(|(records, pulls)| {
+                deferred.reviews = pulls;
+                records
+            }),
+    );
     Ok(of_changes(
         pull_requests,
         reviews,
+        deferred,
         checked_at,
         cached_tracker_only,
         linear,
@@ -490,7 +494,8 @@ pub(super) fn live(
     ))
 }
 
-/// The review records of `prs`, brought up to date from the tracker.
+/// The review records of `prs`, brought up to date from the tracker, and the pull requests this
+/// run has no request left to answer for.
 ///
 /// A controller whose workspace snapshot is not current makes no move that needs the tracker, so
 /// it asks the tracker nothing.
@@ -500,7 +505,7 @@ pub(crate) fn kept_reviews(
     prs: &[ChangePullRequest],
     cached_tracker_only: bool,
     cache_path: Option<&std::path::Path>,
-) -> Result<BTreeMap<String, Records>, String> {
+) -> Result<(BTreeMap<String, Records>, BTreeSet<String>), String> {
     // Opening the service creates the cache database with its permissions.
     let service = tracker_service(linear.clone(), cache_path)?;
     if cached_tracker_only {
@@ -508,7 +513,7 @@ pub(crate) fn kept_reviews(
     }
     drop(service);
     with_kept(linear, cache_path, |kept| kept.review_comments(prs))
-        .map(|comments| records(&comments))
+        .map(|found| (records(&found.comments), found.deferred))
 }
 
 fn tracker_service(
@@ -532,7 +537,9 @@ fn with_kept<T>(
         .map_or_else(crate::default_cache_path, |path| Ok(path.to_owned()))
         .map_err(|error| error.to_string())?;
     let namespace = linear.cache_namespace();
-    with(&mut Kept::open(linear, &namespace, &path, now())?)
+    let budget = linear.observation_budget();
+    let left = || budget.as_ref().map_or(usize::MAX, |budget| budget.left());
+    with(&mut Kept::open(linear, &left, &namespace, &path, now())?)
 }
 
 /// GitHub with this process's credentials.
@@ -545,6 +552,7 @@ pub(crate) fn github() -> PullRequestReads {
 pub(super) fn of_changes(
     pull_requests: Vec<PullRequestRead>,
     reviews: Read<BTreeMap<String, Records>>,
+    mut deferred: Deferred,
     checked_at: i64,
     cached_tracker_only: bool,
     linear: Result<crate::LinearGraphQlSource, String>,
@@ -567,9 +575,11 @@ pub(super) fn of_changes(
         Ok(BTreeMap::new())
     } else {
         linear.and_then(|linear| {
-            with_kept(&linear, tracker_cache_path, |kept| {
+            let (times, left) = with_kept(&linear, tracker_cache_path, |kept| {
                 kept.cancel_times(&cancelled)
-            })
+            })?;
+            deferred.cancel_times = left;
+            Ok(times)
         })
     });
     let (lanes, escalations) = match lane_scope::connect(RELAY_TIMEOUT) {
@@ -585,6 +595,7 @@ pub(super) fn of_changes(
         snapshot,
         cancel_times,
         reviews,
+        deferred,
         lanes,
         escalations,
     };

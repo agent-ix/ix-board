@@ -206,7 +206,7 @@ fn command_subcommands(root: &str) -> Option<&'static [&'static str]> {
         ]),
         "factory" => Some(&["ingest", "log", "replay", "advance", "view", "forecast"]),
         "coordinator" => Some(&["check", "hook"]),
-        "cache" => Some(&["status"]),
+        "cache" => Some(&["status", "requests"]),
         "auth" => Some(&["login", "status", "logout"]),
         "fleet" => Some(&["tick", "assign", "cycle"]),
         "cadence" => Some(&["due", "run"]),
@@ -647,14 +647,10 @@ impl QuotaGate {
                 occurred_at INTEGER NOT NULL,
                 command TEXT NOT NULL,
                 program TEXT,
-                lane TEXT,
-                operation TEXT
+                lane TEXT
             );
             CREATE INDEX IF NOT EXISTS linear_request_events_time ON linear_request_events(occurred_at);").map_err(Error::Cache)?;
-            let operations: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('linear_request_events') WHERE name='operation')", [], |row| row.get(0)).map_err(Error::Cache)?;
-            if !operations {
-                transaction.execute_batch("ALTER TABLE linear_request_events ADD COLUMN operation TEXT").map_err(Error::Cache)?;
-            }
+            crate::request_runs::migrate(transaction)?;
             let migrated: bool = transaction.query_row("SELECT paired_evidence FROM linear_shared_quota WHERE singleton=1", [], |row| row.get(0)).map_err(Error::Cache)?;
             if !migrated {
                 for (dimension, remaining, reset, limit) in [
@@ -915,18 +911,17 @@ impl QuotaGate {
                 program: None,
                 lane: None,
             },
-            None,
+            crate::request_runs::RequestLabel::of("", false),
             deadline,
         )
     }
 
-    /// Atomically reserves an attempted request and records its non-secret command identity and
-    /// the name of its GraphQL operation.
+    /// Atomically reserves an attempted request and records its non-secret command identity.
     pub(crate) fn reserve_evaluated_for(
         &self,
         estimated_cost: u64,
         caller: &RequestCaller,
-        operation: Option<&str>,
+        label: crate::request_runs::RequestLabel<'_>,
         deadline: Option<&Deadline<'_>>,
     ) -> Result<Reservation, Error> {
         self.transaction(deadline, |transaction| {
@@ -946,9 +941,10 @@ impl QuotaGate {
                 SELECT local_generation,?1,server_complexity_generation,1 FROM linear_shared_quota WHERE singleton=1",[cost]).map_err(Error::Cache)?;
             let reservation_id = transaction.last_insert_rowid();
             transaction.execute(
-                "INSERT INTO linear_request_events(occurred_at,command,program,lane,operation) VALUES(?1,?2,?3,?4,?5)",
-                params![now, caller.command, caller.program, caller.lane, operation],
+                "INSERT INTO linear_request_events(occurred_at,command,program,lane) VALUES(?1,?2,?3,?4)",
+                params![now, caller.command, caller.program, caller.lane],
             ).map_err(Error::Cache)?;
+            crate::request_runs::note(transaction, label)?;
             transaction.execute(
                 "DELETE FROM linear_request_events WHERE occurred_at < ?1",
                 [now.saturating_sub(REQUEST_CALLER_RETENTION_MS)],
@@ -1669,19 +1665,8 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-031-AC-8")]
     fn caller_request_report_counts_only_admitted_requests_by_exact_identity() {
         let directory = tempfile::tempdir().expect("temporary directory");
-        // A ledger from before operations were recorded, with one row.
-        let ledger = Connection::open(directory.path().join("quota.sqlite")).expect("old ledger");
-        ledger
-            .execute_batch(
-                "CREATE TABLE linear_request_events (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT, occurred_at INTEGER NOT NULL,
-                    command TEXT NOT NULL, program TEXT, lane TEXT);
-                 INSERT INTO linear_request_events(occurred_at, command) VALUES (1, 'old');",
-            )
-            .expect("old row");
         let gate = QuotaGate::open(
             &directory.path().join("quota.sqlite"),
             &QuotaConfig::default(),
@@ -1698,29 +1683,21 @@ mod tests {
             lane: None,
         };
         let mut reservations = Vec::new();
+        let label = crate::request_runs::RequestLabel::of("query A { b }", false);
         for _ in 0..2 {
             reservations.push(
-                gate.reserve_evaluated_for(10_000, &lead, Some("ReviewTicket"), None)
+                gate.reserve_evaluated_for(10_000, &lead, label, None)
                     .expect("admit lead request"),
             );
         }
         reservations.push(
-            gate.reserve_evaluated_for(10_000, &flow, None, None)
+            gate.reserve_evaluated_for(10_000, &flow, label, None)
                 .expect("admit flow request"),
         );
         for reservation in reservations {
             gate.observe_evaluated_within(reservation, 200, &HeaderMap::new(), None, None)
                 .expect("settle the captured reservation id");
         }
-        let operations = ledger
-            .prepare("SELECT operation FROM linear_request_events ORDER BY id")
-            .expect("operation column")
-            .query_map([], |row| row.get::<_, Option<String>>(0))
-            .expect("operations")
-            .collect::<Result<Vec<_>, _>>()
-            .expect("operation");
-        let ticket = Some("ReviewTicket".to_owned());
-        assert_eq!(operations, [ticket.clone(), ticket, None]);
         let counts = gate.request_caller_counts_since(0).expect("read callers");
         assert_eq!(counts.len(), 2);
         assert_eq!(counts[0].command, "lead.recover");

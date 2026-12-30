@@ -563,6 +563,7 @@ fn evidence(pr: ChangePullRequest, issues: Vec<Issue>) -> Evidence {
         }),
         cancel_times: source(BTreeMap::new()),
         reviews: source(BTreeMap::new()),
+        deferred: Default::default(),
         lanes: source(BTreeMap::new()),
         escalations: source(Vec::new()),
     }

@@ -213,6 +213,7 @@ fn a_declared_move_changes_the_state_and_records_who_when_what_from_and_to() {
         Some("TakeOnlyCleared")
     );
     let text = render::changed(&Changed {
+        deferred: None,
         format: "plan-change/1",
         program: PROGRAM.to_owned(),
         revision: 1,
@@ -2397,6 +2398,7 @@ fn the_controller_forms_a_landing_group_closes_it_when_due_and_asks_for_its_test
     );
     assert_eq!(again[0].submitted, None);
     let text = render::changed(&Changed {
+        deferred: None,
         format: "plan-change/1",
         program: PROGRAM.to_owned(),
         revision: 1,
@@ -3238,6 +3240,7 @@ fn a_build_that_failed_after_it_was_submitted_is_read_back_and_reported_on_every
         assert_eq!(sources.submitted.borrow().len(), 1);
     }
     let text = render::changed(&Changed {
+        deferred: None,
         format: "plan-change/1",
         program: "P".to_owned(),
         revision: 1,

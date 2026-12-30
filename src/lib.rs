@@ -46,6 +46,7 @@ pub mod reconcile;
 mod reference_warnings;
 mod relay_address;
 mod relay_identity;
+pub mod request_runs;
 pub mod retro;
 pub mod review;
 pub mod role_state;
@@ -237,6 +238,9 @@ pub enum Error {
     /// This retro evaluation has used its shared Linear request allowance.
     #[error("retro-evaluation Linear request budget exhausted at {limit} requests")]
     RetroEvaluationRequestBudgetExceeded { limit: u64 },
+    /// This run has spent the Linear requests it may use to observe.
+    #[error("this run's limit of {limit} Linear observation requests is used")]
+    LinearObservationLimitReached { limit: usize },
     /// Neither an environment override nor a saved Linear credential exists.
     #[error("Linear API key is missing; run `ix-board auth login` or set LINEAR_API_KEY")]
     MissingApiKey,
@@ -534,6 +538,7 @@ impl RefreshOutcome {
             | Error::LinearLocalBudgetExhausted { .. }
             | Error::LinearQueryComplexityExceeded { .. }
             | Error::RetroEvaluationRequestBudgetExceeded { .. }
+            | Error::LinearObservationLimitReached { .. }
             | Error::InvalidQuotaConfig { .. } => Self::Unknown,
             _ => Self::SourceFailed,
         }

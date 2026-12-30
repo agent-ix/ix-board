@@ -351,6 +351,7 @@ mod tests {
         };
         let date = "2026-01-03T12:00:01.123Z";
         let changes = ObservedChanges {
+            deferred: Default::default(),
             completed: Ok([("SWM-1".to_owned(), Some(date.to_owned()))].into()),
             subjects: vec![
                 change("o/r#42", "SWM-1"),
@@ -411,6 +412,7 @@ mod tests {
         change.observe("closed", FactValue::Boolean(true), "tracker", 100);
         change.observe("closed_at", FactValue::Time(Some(99)), "tracker", 100);
         let changes = ObservedChanges {
+            deferred: Default::default(),
             completed: Ok([
                 ("SWM-1".into(), Some("1970-01-01T00:00:00.123Z".into())),
                 ("SWM-2".into(), Some("1970-01-01T00:01:39Z".into())),

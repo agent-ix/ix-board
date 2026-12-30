@@ -66,6 +66,11 @@ command, program, and lane for the preceding hour without credentials or network
 accounting starts with the upgraded client; earlier aggregate quota records are not attributed
 retroactively. The caller list is local cache data and includes only requests admitted at the
 shared quota boundary.
+Run `ix-board cache requests --by-run` to see what each run of a command asked: its identity,
+the number of requests, how many of them observe, and the number by GraphQL operation. Use
+`--last 6h` to look back further, `--program` for one program and `--json` for the same data. A
+plan controller run may make eight Linear requests to observe. The report lists it also when it
+made none, with the evidence it deferred to a later run.
 The labeled `decision` evaluates one GraphQL request with a 10,000-unit complexity estimate.
 Its `blockers` distinguish local allocation, locally enforced server reserve, and actual server cooldown.
 Each blocker carries its owning deadline and limiting dimension. `next_reevaluation_at`

@@ -8,7 +8,7 @@ use ix_trace_rs::trace;
 use serde_json::{Value, json};
 
 use super::super::sources;
-use super::{CONFIRM_QUERIES, CONFIRM_SECONDS, Kept, LIFETIME_SECONDS, named_pulls};
+use super::{CONFIRM_QUERIES, CONFIRM_SECONDS, Kept, UNUSED_SECONDS, named_pulls};
 use crate::fleet::github::ChangePullRequest;
 use crate::flow::pack::{time_seconds, time_text};
 use crate::tracker::GraphQl;
@@ -62,12 +62,23 @@ fn matches(filter: &Value, comment: &Comment) -> bool {
     })
 }
 
-/// The answer of a tracker that holds `comments` to a comment query, with only the fields the
-/// query names.
+/// The answer of a tracker that holds `comments` to a comment query: one page of the size the query
+/// asks for, with only the fields it names.
 pub(crate) fn answer(comments: &[Comment], query: &str, variables: &Value) -> Value {
-    let nodes = comments
+    let size = query.split_once("first: ").unwrap().1;
+    let size: usize = size.split_once(',').unwrap().0.parse().unwrap();
+    let from: usize = variables["after"]
+        .as_str()
+        .map_or(0, |after| after.parse().unwrap());
+    let found = comments
         .iter()
         .filter(|comment| matches(&variables["filter"], comment))
+        .collect::<Vec<_>>();
+    let more = found.len() > from + size;
+    let nodes = found
+        .into_iter()
+        .skip(from)
+        .take(size)
         .map(|comment| {
             let mut node = json!({
                 "id": comment.id,
@@ -89,7 +100,8 @@ pub(crate) fn answer(comments: &[Comment], query: &str, variables: &Value) -> Va
             node
         })
         .collect::<Vec<_>>();
-    json!({ "comments": { "nodes": nodes, "pageInfo": { "hasNextPage": false, "endCursor": null } } })
+    let end = more.then(|| (from + size).to_string());
+    json!({ "comments": { "nodes": nodes, "pageInfo": { "hasNextPage": more, "endCursor": end } } })
 }
 
 /// A tracker in memory that counts its requests and can stop answering.
@@ -176,8 +188,18 @@ impl Store {
     }
 
     fn open<'a>(&self, tracker: &'a Tracker, now: i64) -> Kept<'a> {
+        self.open_with(tracker, &|| usize::MAX, now)
+    }
+
+    fn open_with<'a>(
+        &self,
+        tracker: &'a Tracker,
+        left: &'a dyn Fn() -> usize,
+        now: i64,
+    ) -> Kept<'a> {
         Kept::open(
             tracker,
+            left,
             "workspace",
             &self.0.path().join("cache.sqlite3"),
             now,
@@ -185,10 +207,44 @@ impl Store {
         .unwrap()
     }
 
+    /// One run at `now` that may make `limit` requests. What it does not defer must be what a full
+    /// read of the tracker gives. Gives the requests made and the pull requests deferred.
+    fn limited(
+        &self,
+        tracker: &Tracker,
+        prs: &[ChangePullRequest],
+        now: i64,
+        limit: usize,
+    ) -> (usize, BTreeSet<String>) {
+        let before = tracker.requests.get();
+        let left = || limit - (tracker.requests.get() - before);
+        let found = self
+            .open_with(tracker, &left, now)
+            .review_comments(prs)
+            .unwrap();
+        let spent = tracker.requests.get() - before;
+        let answered = prs
+            .iter()
+            .filter(|pr| {
+                !found
+                    .deferred
+                    .contains(&format!("example-repo#{}", pr.number))
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let kept = listed(Ok(found.comments)).unwrap();
+        for (ticket, records) in listed(sources::review_comments(tracker, &answered)).unwrap() {
+            assert_eq!(kept.get(&ticket), Some(&records), "{ticket}");
+        }
+        (spent, found.deferred)
+    }
+
     /// One run at `now`, whose answer must be what a full read of the tracker gives.
     fn run(&self, tracker: &Tracker, prs: &[ChangePullRequest], now: i64) -> usize {
-        let (kept, spent) =
-            tracker.spent(|| listed(self.open(tracker, now).review_comments(prs)).unwrap());
+        let (found, spent) =
+            tracker.spent(|| self.open(tracker, now).review_comments(prs).unwrap());
+        assert!(found.deferred.is_empty(), "{:?}", found.deferred);
+        let kept = listed(Ok(found.comments)).unwrap();
         assert_eq!(
             kept,
             listed(sources::review_comments(tracker, prs)).unwrap()
@@ -211,8 +267,9 @@ fn a_run_reads_only_what_changed_and_finds_what_a_full_read_finds() {
             NOW - 20 * DAY,
         );
     }
-    // One read of updates, three searches of 20 pull requests, three reads of 20 tickets.
-    assert_eq!(store.run(&tracker, &prs, NOW), 7);
+    // One read of updates and three searches of 20 pull requests. The tracker finds a part of a
+    // number too (#1 is in #10), so two searches find more than the 20 tickets one read takes.
+    assert_eq!(store.run(&tracker, &prs, NOW), 1 + 3 + 5);
     assert_eq!(store.run(&tracker, &prs, NOW + 300), 1);
 
     // Order, heads and pull requests that left the window ask for nothing more.
@@ -279,12 +336,12 @@ fn a_first_read_that_is_cut_short_resumes_and_a_failure_is_not_an_answer() {
             NOW - 20 * DAY,
         );
     }
-    // Stopped after the updates, all three searches and one of three ticket reads.
+    // Stopped after the updates, the first group of pull requests and the second search.
     tracker.fails_after.set(Some(5));
     let error = store.open(&tracker, NOW).review_comments(&prs).unwrap_err();
     assert!(error.contains("allowance used up"), "{error}");
     tracker.fails_after.set(None);
-    assert_eq!(store.run(&tracker, &prs, NOW + 300), 3);
+    assert_eq!(store.run(&tracker, &prs, NOW + 300), 9 - 5 + 1);
 
     // Complete kept evidence does not stand in for a tracker that does not answer.
     tracker.fails_after.set(Some(0));
@@ -296,8 +353,78 @@ fn a_first_read_that_is_cut_short_resumes_and_a_failure_is_not_an_answer() {
     );
     tracker.fails_after.set(None);
 
-    // After its lifetime everything is read again.
-    assert_eq!(store.run(&tracker, &prs, NOW + LIFETIME_SECONDS), 7);
+    // After a long pause only the updates are read and the records confirmed.
+    let late = NOW + UNUSED_SECONDS + 600;
+    assert_eq!(store.run(&tracker, &prs[20..40], late), 2);
+    // The pull requests that run did not use were forgotten, and are searched for again.
+    assert_eq!(store.run(&tracker, &prs, late + 300), 1 + 2 + 3);
+}
+
+#[test]
+#[trace("FR-076-AC-30")]
+fn a_run_with_few_requests_defers_what_it_cannot_read_and_later_runs_finish_it() {
+    let (tracker, store) = (Tracker::default(), Store::new());
+    let mut prs = Vec::new();
+    for number in 1..=60 {
+        prs.push(pull(number, NOW - 30 * DAY));
+        let ticket = format!("t{number}");
+        tracker.post(&format!("c{number}"), &ticket, number, NOW - 20 * DAY);
+    }
+    // Pull request 60 is on a ticket with more records than one run can read.
+    for n in 0..900 {
+        tracker.post(&format!("long{n:03}"), "t60", 60, NOW - 10 * DAY);
+    }
+    let mut waiting = prs.len();
+    let mut runs = 0;
+    while waiting > 0 {
+        let (spent, deferred) = store.limited(&tracker, &prs, NOW + 300 * runs, 8);
+        assert!(spent <= 8, "{spent}");
+        assert!(deferred.len() <= waiting, "no answer is lost");
+        waiting = deferred.len();
+        runs += 1;
+        assert!(runs < 12, "{waiting} still deferred");
+    }
+    assert!(runs > 1);
+    let now = NOW + 300 * runs;
+    assert_eq!(store.limited(&tracker, &prs, now, 8), (1, BTreeSet::new()));
+
+    // With no request at all nothing is known to be current, so nothing is answered.
+    let (spent, deferred) = store.limited(&tracker, &prs, now + 300, 0);
+    assert_eq!((spent, deferred.len()), (0, 60));
+
+    // More updates than a run can page through: nothing is answered until the last page.
+    for n in 0..450 {
+        tracker.post(&format!("burst{n:03}"), "t1", 1, now + 400);
+    }
+    let (spent, deferred) = store.limited(&tracker, &prs, now + 600, 3);
+    assert_eq!((spent, deferred.len()), (3, 60));
+    let (spent, deferred) = store.limited(&tracker, &prs, now + 900, 3);
+    assert_eq!((spent, deferred.len()), (2, 0));
+}
+
+#[test]
+#[trace("FR-076-AC-30")]
+fn cancel_times_beyond_the_limit_are_deferred_and_read_by_later_runs() {
+    let tracker = Cancels(RefCell::default());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cache.sqlite3");
+    let tickets = (0..200)
+        .map(|n| (format!("n{n:03}"), Some("u1".to_owned())))
+        .collect::<BTreeMap<_, _>>();
+    let run = || {
+        let before = tracker.0.borrow().len();
+        let left = || 8 - (tracker.0.borrow().len() - before);
+        let (times, deferred) = Kept::open(&tracker, &left, "workspace", &path, NOW)
+            .unwrap()
+            .cancel_times(&tickets)
+            .unwrap();
+        assert!(deferred.iter().all(|ticket| !times.contains_key(ticket)));
+        assert_eq!(times.len() + deferred.len(), 200);
+        (tracker.0.borrow().len() - before, deferred.len())
+    };
+    assert_eq!(run(), (8, 40));
+    assert_eq!(run(), (2, 0));
+    assert_eq!(run(), (0, 0));
 }
 
 /// A tracker that knows when tickets were canceled.
@@ -330,10 +457,11 @@ fn a_cancel_time_is_read_once_for_each_update_of_its_ticket() {
             .iter()
             .map(|(id, at)| ((*id).to_owned(), at.map(str::to_owned)))
             .collect::<BTreeMap<_, _>>();
-        let times = Kept::open(&tracker, "workspace", &path, NOW)
+        let (times, deferred) = Kept::open(&tracker, &|| usize::MAX, "workspace", &path, NOW)
             .unwrap()
             .cancel_times(&tickets)
             .unwrap();
+        assert!(deferred.is_empty());
         assert!(times.values().all(|at| *at == NOW - 60));
         assert_eq!(times.len(), tickets.len());
     };
