@@ -16,6 +16,19 @@ pub(super) struct Check {
 impl Check {
     #[implements("FR-057-AC-20")]
     pub(super) fn read(role: Role, event: Option<&Event>, sandbox: bool) -> Option<Self> {
+        Self::read_with_mode(role, event, sandbox, false)
+    }
+
+    pub(super) fn read_declared(role: Role, event: Option<&Event>, sandbox: bool) -> Option<Self> {
+        Self::read_with_mode(role, event, sandbox, true)
+    }
+
+    fn read_with_mode(
+        role: Role,
+        event: Option<&Event>,
+        sandbox: bool,
+        declared: bool,
+    ) -> Option<Self> {
         let Some(event) = event else {
             return Some(Self::unavailable(
                 role,
@@ -42,9 +55,26 @@ impl Check {
             ));
         }
 
+        if declared {
+            let declaration = match crate::role_state::DeclaredDeclaration::parse_final_message(
+                event.halt.last_assistant_message(),
+                role,
+            ) {
+                Ok(declaration) => declaration,
+                Err(error) => return Some(Self::unavailable(role, &error.to_string())),
+            };
+            let status = serde_json::to_string(&declaration)
+                .map(|payload| format!("ROLE_STATE {payload}"))
+                .unwrap_or_else(|_| "ROLE_STATE unavailable".into());
+            return Some(Self {
+                status: format!("Declared {status}."),
+                refusal: None,
+                result: Some(declaration.result),
+            });
+        }
         let declaration =
             Declaration::parse_final_message(event.halt.last_assistant_message(), role)
-                .and_then(|declaration| declaration.line().map(|line| (declaration, line)));
+                .and_then(|declaration| declaration.clone().line().map(|line| (declaration, line)));
         let (declaration, status) = match declaration {
             Ok(declared) => declared,
             Err(error) => return Some(Self::unavailable(role, &error.to_string())),

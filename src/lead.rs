@@ -13,8 +13,13 @@ use serde_json::{Value, json};
 mod assignment;
 mod cleanup;
 pub(crate) mod codex_wake;
+pub(crate) mod declared_case_cli;
+pub(crate) mod declared_child;
+pub(crate) mod declared_execution;
+pub(crate) mod declared_lane;
+pub(crate) mod declared_policy;
 mod duty;
-mod epochs;
+pub(crate) mod epochs;
 #[doc(hidden)]
 pub mod eval_sources;
 mod evidence;
@@ -31,6 +36,16 @@ use std::collections::BTreeSet;
 use std::io::Read;
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// Persist exact protected case records after a fleet assignment commits.
+pub fn record_declared_case_assignment(
+    fleet: &crate::fleet::FleetConfig,
+    program: &crate::program_registry::ProgramDefinition,
+    report: &crate::fleet::assign::AssignReport,
+    recorded: &crate::plan::assign::Recorded,
+) -> Result<(), String> {
+    declared_execution::record_case_assignment(fleet, program, report, recorded)
+}
 
 const STOP_TIMEOUT: Duration = Duration::from_secs(4);
 const CODEX_ROLE_STOP_TIMEOUT: Duration = Duration::from_secs(7);
@@ -56,6 +71,12 @@ pub enum Command {
     Recover(recovery::Args),
     /// Read bounded mechanical coordination history without probing any host.
     Events(sources::Args),
+    /// Consume the native child lifecycle hook for an opted-in declared lane.
+    ChildHook(Target),
+    /// Bind one exact live native child to a declared delivery envelope.
+    DeclareChildBinding(DeclareChildBindingArgs),
+    /// Coordinator-authenticated adoption of one exact currently assigned case.
+    CaseAdopt(declared_case_cli::AdoptArgs),
     /// Read a main Stop event on stdin. Observe only unless --enforce is present.
     Stop {
         #[command(flatten)]
@@ -82,6 +103,16 @@ pub enum Command {
         #[arg(long, hide = true, requires = "require_halt")]
         halt_worker: bool,
     },
+}
+
+#[derive(Debug, clap::Args)]
+pub struct DeclareChildBindingArgs {
+    #[arg(long)]
+    program: String,
+    #[arg(long)]
+    lane: String,
+    #[arg(long)]
+    child_id: String,
 }
 
 pub(super) struct HaltMode<'a> {
@@ -171,6 +202,10 @@ impl Event {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Report {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) declared_evaluation: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) declared_fallback_metrics: Option<declared_execution::FallbackMetrics>,
     #[serde(skip)]
     halt: Option<crate::halt::Facts>,
     pub(crate) native_complete: bool,
@@ -468,6 +503,8 @@ fn decide_with_workers_mode(
     }
     let slots = entry.slots.unwrap_or(1);
     let mut report = Report {
+        declared_evaluation: None,
+        declared_fallback_metrics: None,
         halt: None,
         builds: None,
         native_complete: native.is_some_and(|n| n.unavailable().is_none() && n.matches(work, now))
@@ -979,7 +1016,7 @@ pub(super) fn inspect_with_native_mode(
                     duty::build_wake_ticket_current(&report, entry, ticket)
                 })
             {
-                return Ok(with_recipient_wake(
+                let mut report = with_recipient_wake(
                     report,
                     task,
                     program.scope(),
@@ -987,7 +1024,18 @@ pub(super) fn inspect_with_native_mode(
                     &snapshot,
                     now,
                     native,
-                ));
+                );
+                attach_declared_evaluation(
+                    &mut report,
+                    &target.program,
+                    &target.lane,
+                    &program,
+                    &work,
+                    native,
+                    event.as_mut(),
+                    now,
+                );
+                return Ok(report);
             }
         }
         // No verified build receipt. Any ordinary ticket decision still
@@ -1138,6 +1186,16 @@ pub(super) fn inspect_with_native_mode(
             }
             report.halt = Some(facts);
         }
+        attach_declared_evaluation(
+            &mut report,
+            &target.program,
+            &target.lane,
+            &program,
+            &work,
+            native,
+            event.as_mut(),
+            now,
+        );
         return Ok(report);
     }
     if require_halt && report.status != "UNKNOWN" {
@@ -1182,7 +1240,204 @@ pub(super) fn inspect_with_native_mode(
             decided_at,
         ));
     }
+    attach_declared_evaluation(
+        &mut report,
+        &target.program,
+        &target.lane,
+        &program,
+        &work,
+        native,
+        event.as_mut(),
+        now,
+    );
     Ok(report)
+}
+
+fn attach_declared_evaluation(
+    report: &mut Report,
+    program_name: &str,
+    lane: &str,
+    definition: &crate::program_registry::ProgramDefinition,
+    work: &Snapshot,
+    native: Option<&native::Evidence>,
+    mut event: Option<&mut Event>,
+    now_ms: i64,
+) {
+    if !crate::agents::lead_eval::child_dispatch_granted(program_name, &work.binding).is_ok() {
+        return;
+    }
+    let policy = match declared_policy::embedded() {
+        Ok(policy) => policy,
+        Err(_) => {
+            report.declared_evaluation = Some(
+                json!({"unavailable":true,"instruction":"The pinned declared lead policy is unavailable; do not stop."}),
+            );
+            return;
+        }
+    };
+    let mut authority_gap = None;
+    let assignment = epochs::read_assignment_revision(work);
+    if assignment.is_none() {
+        authority_gap = Some("assignment_epoch");
+    }
+    let scope = work
+        .scope
+        .as_ref()
+        .map(|scope| {
+            scope
+                .refs
+                .iter()
+                .filter(|reference| reference.kind == ScopeRefKind::Ticket)
+                .map(|reference| reference.id.to_ascii_uppercase())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_else(|| {
+            authority_gap = Some("current_assignment");
+            Vec::new()
+        });
+    let fleet_result = crate::settings_value()
+        .map_err(|_| ())
+        .and_then(|settings| {
+            crate::fleet::FleetConfig::for_program(
+                settings.as_ref(),
+                std::env::var("IX_PROMETHEUS_URL").ok(),
+                Some(program_name),
+                crate::fleet::WhenRelayUnreachable::Refuse,
+            )
+            .map_err(|_| ())
+        });
+    let mut projection = None;
+    match fleet_result {
+        Ok((fleet, selected))
+            if selected
+                .as_ref()
+                .is_some_and(|selected| selected.name() == definition.name()) =>
+        {
+            match crate::fleet::ledger::declared_cases::CaseStore::reader_for_fleet(&fleet) {
+                Ok(Some(store)) => match (native, assignment.as_ref()) {
+                    (Some(sample), Some(assignment)) => {
+                        match store.project(
+                            policy,
+                            program_name,
+                            lane,
+                            work,
+                            sample,
+                            assignment,
+                            now_ms,
+                        ) {
+                            Ok(projected) => projection = Some(projected),
+                            Err(_) => authority_gap = Some("declared_case_projection"),
+                        }
+                    }
+                    _ => authority_gap = Some("native_assignment_binding"),
+                },
+                Ok(None) if scope.is_empty() => {
+                    projection = Some(crate::fleet::ledger::declared_cases::Projection::default())
+                }
+                Ok(None) => {}
+                Err(_) => authority_gap = Some("declared_case_ledger"),
+            }
+        }
+        Ok(_) => authority_gap = Some("program_authority"),
+        Err(_) => authority_gap = Some("declared_case_storage_config"),
+    }
+    let children = native.and_then(|sample| declared_child::project(work, sample, now_ms).ok());
+    if children.is_none() && authority_gap.is_none() {
+        authority_gap = Some("live_child_inventory");
+    }
+    let halt_context = crate::halt::Context {
+        program: program_name,
+        lane,
+        session: &work.binding.session,
+        child: None,
+    };
+    let halt_facts = report.halt.as_ref();
+    let declared_wait = (|| {
+        let event = event.as_deref()?;
+        let (ticket, job, wake) = event.halt.codex_wait_credentials()?;
+        let record = projection
+            .as_ref()?
+            .cases
+            .iter()
+            .find(|case| case.ticket == ticket)?;
+        let assignment = assignment.as_ref()?;
+        let ticket_epoch_ms = *assignment.tickets.get(&ticket)?;
+        let attempt = halt_facts?.tickets.get(&ticket)?.running_attempts.first()?;
+        if halt_facts?.tickets.get(&ticket)?.running_attempts.len() != 1 {
+            return None;
+        }
+        let watcher = definition.scope().coordinator.as_deref()?;
+        let scope_set_at_ms = work.scope.as_ref()?.set_at_ms;
+        let expected = codex_wake::StopExpected {
+            program: program_name,
+            program_revision: report.program_revision,
+            watcher,
+            recipient: &work.binding,
+            scope_set_at_ms,
+            ticket: &ticket,
+            ticket_epoch_ms,
+            attempt,
+        };
+        let (lease, wait) =
+            codex_wake::read_declared_stop_lease(&wake, &job, &expected, record).ok()??;
+        Some((wake, lease, wait))
+    })();
+    if let Some((wake, lease, _)) = &declared_wait
+        && let Some(event) = event.as_deref_mut()
+        && !event.halt.install_declared_wait_lease(wake, lease.clone())
+    {
+        authority_gap = Some("declared_wait_lease");
+    }
+    let wait = declared_wait.as_ref().map(|(_, _, wait)| wait);
+    let halt_input = event.as_deref().map(|event| &event.halt);
+    let evaluation = declared_lane::evaluate(
+        policy,
+        declared_lane::LaneEvidence {
+            scope: &scope,
+            projection: projection.as_ref(),
+            children: children.as_ref(),
+            authority_gap,
+            halt_source_verified: scope.is_empty()
+                || (halt_facts.is_some() && halt_input.is_some()),
+            wait,
+        },
+        |record, decision| match (halt_input, halt_facts) {
+            (Some(input), Some(facts)) => match input.verify_ticket_without_journal(
+                &halt_context,
+                &record.ticket,
+                facts,
+                decision.effect.result,
+            ) {
+                Ok(()) => declared_lane::HaltEvidence::Verified,
+                Err(reason)
+                    if reason == "exactly one HALT declaration for the case is required" =>
+                {
+                    declared_lane::HaltEvidence::Missing
+                }
+                Err(_) => declared_lane::HaltEvidence::Unavailable,
+            },
+            _ => declared_lane::HaltEvidence::Missing,
+        },
+    );
+    let Ok(evaluation) = evaluation else {
+        report.declared_evaluation = Some(
+            json!({"unavailable":true,"instruction":"The declared lane evaluator is unavailable; do not stop."}),
+        );
+        return;
+    };
+    let telemetry_error =
+        declared_execution::record_resolution_counts(program_name, lane, &evaluation.counts).err();
+    let mut metrics = declared_execution::read_fallback_metrics(program_name, lane);
+    if telemetry_error.is_some() {
+        metrics.telemetry_error = telemetry_error;
+    }
+    report.declared_fallback_metrics = Some(metrics);
+    report.declared_evaluation = Some(json!({
+        "cases": evaluation.cases,
+        "lane": evaluation.lane,
+        "build_wait": evaluation.build_wait,
+        "counts": evaluation.counts,
+    }));
 }
 
 #[implements("FR-057-AC-8", "FR-058-AC-2")]
@@ -1434,6 +1689,28 @@ fn independent_wait_obligation(report: &Report, input: &crate::halt::Input) -> O
         })
 }
 
+fn declared_lane_refusal(report: &Report) -> Option<String> {
+    let evaluation = report.declared_evaluation.as_ref()?;
+    if evaluation["unavailable"].as_bool() == Some(true) {
+        return Some(
+            evaluation["instruction"]
+                .as_str()
+                .unwrap_or("Declared lead evidence is unavailable; do not stop.")
+                .to_owned(),
+        );
+    }
+    let lane = evaluation.get("lane")?;
+    let allowed = lane["resolution"] == "matched" && lane["effect"]["result"] == "allow";
+    if allowed {
+        return None;
+    }
+    let instruction = lane["effect"]["instruction"]
+        .as_str()
+        .unwrap_or("Read the declared case authority and its missing evidence.");
+    let rule = lane["rule_id"].as_str().unwrap_or("declared_lane");
+    Some(format!("Declared lead policy {rule}: {instruction}"))
+}
+
 struct ScopedStop<'a> {
     target: &'a Target,
     authority: Option<&'a std::path::Path>,
@@ -1456,8 +1733,26 @@ impl ScopedStop<'_> {
     fn worker(&self, deadline: std::time::Instant) -> Value {
         let (raw_event, mut event) = read_stop_event(std::io::stdin(), true)
             .map_or_else(|_| (Vec::new(), None), |(raw, event)| (raw, Some(event)));
+        let declared_code_lead = self.role == Some(crate::role_state::Role::CodeLead)
+            && event.as_ref().is_some_and(|event| {
+                read_work(self.target, Some(event)).is_ok_and(|work| {
+                    crate::agents::lead_eval::child_dispatch_granted(
+                        &self.target.program,
+                        &work.binding,
+                    )
+                    .is_ok()
+                })
+            });
         let check = self.role.and_then(|role| {
-            role_stop::Check::read(role, event.as_ref(), self.assignment_file.is_some())
+            if declared_code_lead {
+                role_stop::Check::read_declared(
+                    role,
+                    event.as_ref(),
+                    self.assignment_file.is_some(),
+                )
+            } else {
+                role_stop::Check::read(role, event.as_ref(), self.assignment_file.is_some())
+            }
         });
         if self.role.is_some() && check.is_none() {
             return json!({});
@@ -1535,8 +1830,12 @@ impl ScopedStop<'_> {
             };
             configured.as_str() != actual
         });
-        let refusal = role_mismatch
-            .then_some("The configured role does not match the verified native assignment.");
+        let declared_refusal = report.and_then(declared_lane_refusal);
+        let refusal = if role_mismatch {
+            Some("The configured role does not match the verified native assignment.")
+        } else {
+            declared_refusal.as_deref()
+        };
         let assignment = halt_assignment(&result);
         let assignment = match refusal {
             Some(reason) => Err(reason),
@@ -1654,6 +1953,11 @@ pub fn run(command: Command) -> ExitCode {
         Command::DeferCleanup(args) => return cleanup::run(args),
         Command::Recover(args) => return recovery::run(args),
         Command::Events(args) => return sources::events(&args),
+        Command::ChildHook(target) => return declared_execution::child_hook(target),
+        Command::DeclareChildBinding(args) => {
+            return declared_execution::declare_child_binding(args);
+        }
+        Command::CaseAdopt(args) => return declared_case_cli::run(args),
         Command::Check(target) => (target, false, false),
         Command::Stop {
             target,

@@ -25,6 +25,8 @@ pub(crate) struct Input {
     last_assistant_message: Option<String>,
     #[serde(default)]
     session_crons: Option<Vec<Wake>>,
+    #[serde(skip)]
+    declared_wait_lease: Option<(String, LeaseEvidence)>,
 }
 
 #[derive(Deserialize)]
@@ -609,6 +611,34 @@ impl Input {
         self.last_assistant_message.as_deref()
     }
 
+    pub(crate) fn codex_wait_credentials(&self) -> Option<(String, String, String)> {
+        let mut payloads = self
+            .last_assistant_message()?
+            .lines()
+            .filter_map(|line| line.strip_prefix("HALT "));
+        let payload = payloads.next()?;
+        if payload.len() > 2048 || payloads.next().is_some() {
+            return None;
+        }
+        let declaration: Declaration = serde_json::from_str(payload).ok()?;
+        let Disposition::Waiting { job, wake } = declaration.disposition else {
+            return None;
+        };
+        crate::lead::codex_wake::lease_id(&wake)?;
+        Some((declaration.ticket.to_ascii_uppercase(), job, wake))
+    }
+
+    pub(crate) fn install_declared_wait_lease(&mut self, wake: &str, lease: LeaseEvidence) -> bool {
+        let Some(id) = crate::lead::codex_wake::lease_id(wake) else {
+            return false;
+        };
+        if !lease.matches {
+            return false;
+        }
+        self.declared_wait_lease = Some((id.to_owned(), lease));
+        true
+    }
+
     fn declarations(&self) -> impl Iterator<Item = Declaration> + '_ {
         self.last_assistant_message
             .as_deref()
@@ -618,6 +648,66 @@ impl Input {
             .take(65)
             .filter(|line| line.len() <= 2048)
             .filter_map(|line| serde_json::from_str::<Declaration>(line).ok())
+    }
+
+    /// Verify the one current HALT declaration for a ticket without writing its journal row.
+    /// Callers use this during declared-policy selection; accepted rows are written only after
+    /// the lane policy has permitted the Stop.
+    pub(crate) fn verify_ticket_without_journal(
+        &self,
+        context: &Context<'_>,
+        ticket: &str,
+        facts: &Facts,
+        expected: crate::lead::declared_policy::EffectResult,
+    ) -> Result<(), &'static str> {
+        let mut selected = None;
+        let mut matched = 0usize;
+        let mut invalid = false;
+        for payload in self
+            .last_assistant_message()
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| line.strip_prefix("HALT "))
+            .take(65)
+        {
+            if payload.len() > 2048 {
+                invalid = true;
+                continue;
+            }
+            match serde_json::from_str::<Declaration>(payload) {
+                Ok(declaration) if declaration.ticket.eq_ignore_ascii_case(ticket) => {
+                    matched += 1;
+                    selected = Some(declaration);
+                }
+                Ok(_) => {}
+                Err(_) => invalid = true,
+            }
+        }
+        if invalid {
+            return Err("HALT declaration is malformed");
+        }
+        if matched != 1 {
+            return Err("exactly one HALT declaration for the case is required");
+        }
+        let declaration = selected.ok_or("HALT declaration is unavailable")?;
+        let disposition_matches = matches!(
+            (expected, &declaration.disposition),
+            (
+                crate::lead::declared_policy::EffectResult::Settled,
+                Disposition::Done { .. }
+            ) | (
+                crate::lead::declared_policy::EffectResult::Handoff,
+                Disposition::HandedOff { .. }
+            ) | (
+                crate::lead::declared_policy::EffectResult::Wait,
+                Disposition::Waiting { .. }
+            )
+        );
+        if !disposition_matches {
+            return Err("HALT disposition does not match the declared case disposition");
+        }
+        self.verify(context, &declaration, facts, &mut None)
+            .map_err(|failure| failure.reason())
     }
 
     #[implements("FR-057-AC-20")]
@@ -698,7 +788,15 @@ impl Input {
             declaration,
             facts,
             source_evidence,
-            codex_wake::read_stop_lease,
+            |id, expected| {
+                if let Some((declared_id, lease)) = &self.declared_wait_lease
+                    && declared_id == id
+                {
+                    Ok(Some(lease.clone()))
+                } else {
+                    codex_wake::read_stop_lease(id, expected)
+                }
+            },
         )
     }
 
@@ -1531,6 +1629,7 @@ mod tests {
         let absent_registry = Input {
             last_assistant_message: None,
             session_crons: Some(vec![]),
+            declared_wait_lease: None,
         }
         .verify(&context, &waiting, &facts, &mut None);
         assert!(matches!(absent_registry, Err(EvidenceFailure::Refused(_))));

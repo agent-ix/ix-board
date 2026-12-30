@@ -33,6 +33,18 @@ pub(crate) fn role_files(
     Ok((home, socket, parent, children))
 }
 
+/// Resolve only the verified native parent rollout for a hook that must not scan child trees.
+pub(crate) fn parent_files(binding: &Binding) -> Result<(PathBuf, PathBuf, PathBuf), String> {
+    let (process, owner_home, home, socket) = configured_role(binding)?;
+    let role =
+        RoleHomeScope::verified_environment(home.clone(), socket.clone(), binding.address.clone());
+    let (parent, _) = evaluation_rollouts(&owner_home, &role, &binding.session, false)?;
+    if !process.still_current() {
+        return Err("verified Codex process changed during parent rollout discovery".into());
+    }
+    Ok((home, socket, parent))
+}
+
 pub(crate) fn native_interval(binding: &Binding) -> Result<Probe, String> {
     let (process, owner_home, home, socket) = configured_role(binding)?;
     let role = RoleHomeScope::verified_environment(home, socket, binding.address.clone());
@@ -180,6 +192,34 @@ pub(crate) fn read_deployed_board(
     Ok(report)
 }
 
+/// Verify the explicit child-dispatch capability on the native process's own
+/// generated role manifest. The caller's environment is never consulted.
+pub(crate) fn child_dispatch_granted(program: &str, binding: &Binding) -> Result<(), String> {
+    let (process, _owner_home, home, socket) = configured_role(binding)?;
+    let role = read_role_json(&home.join(".codex-role-lane.json"), 4096)?;
+    if !role_grants_child_dispatch(&role, program, &binding.address, &socket) {
+        return Err(
+            "native role manifest does not grant declared child dispatch for this program and lane"
+                .into(),
+        );
+    }
+    if !process.still_current() {
+        return Err("verified Codex process changed during child-dispatch authorization".into());
+    }
+    Ok(())
+}
+
+fn role_grants_child_dispatch(role: &Value, program: &str, lane: &str, socket: &Path) -> bool {
+    role["program"] == program
+        && role["lane"] == lane
+        && role["role"] == "code_lead"
+        && role["socket"].as_str().map(Path::new) == Some(socket)
+        && role["hooks"].as_array().is_some_and(|hooks| {
+            hooks.iter().any(|hook| hook == "board_stop")
+                && hooks.iter().any(|hook| hook == "child_dispatch")
+        })
+}
+
 fn cache_identity(configured: &Path) -> Result<(PathBuf, (u64, u64)), String> {
     let path = configured
         .canonicalize()
@@ -286,4 +326,57 @@ fn executable_identity(
         return Err("deployed Board pin is outside the verified owner executables".into());
     }
     Ok((path, (metadata.dev(), metadata.ino())))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::role_grants_child_dispatch;
+
+    #[test]
+    fn child_dispatch_requires_exact_code_lead_program_lane_socket_and_grants() {
+        let role = serde_json::json!({
+            "program":"AIDLC",
+            "lane":"titan:dev:lead",
+            "role":"code_lead",
+            "socket":"/run/herdr.sock",
+            "hooks":["board_stop", "child_dispatch"]
+        });
+
+        assert!(role_grants_child_dispatch(
+            &role,
+            "AIDLC",
+            "titan:dev:lead",
+            Path::new("/run/herdr.sock")
+        ));
+        assert!(!role_grants_child_dispatch(
+            &role,
+            "OTHER",
+            "titan:dev:lead",
+            Path::new("/run/herdr.sock")
+        ));
+        assert!(!role_grants_child_dispatch(
+            &role,
+            "AIDLC",
+            "titan:dev:other",
+            Path::new("/run/herdr.sock")
+        ));
+        let mut missing_grant = role.clone();
+        missing_grant["hooks"] = serde_json::json!(["board_stop"]);
+        assert!(!role_grants_child_dispatch(
+            &missing_grant,
+            "AIDLC",
+            "titan:dev:lead",
+            Path::new("/run/herdr.sock")
+        ));
+        let mut wrong_role = role.clone();
+        wrong_role["role"] = serde_json::json!("coder");
+        assert!(!role_grants_child_dispatch(
+            &wrong_role,
+            "AIDLC",
+            "titan:dev:lead",
+            Path::new("/run/herdr.sock")
+        ));
+    }
 }
