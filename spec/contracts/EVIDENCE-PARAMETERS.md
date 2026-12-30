@@ -13,7 +13,8 @@ Normative repository declarations consume the current decision register read on2
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
 | parameter_key | JsonObject | 1..1 | |
-| owner_role | String | 1..1 | |
+| owner_role | String | 0..1 | |
+| owner_authority_binding | JsonObject | 1..1 | |
 | subject_revision | String | 1..1 | |
 | value_state | String | 1..1 | |
 | value | JsonObject | 0..1 | |
@@ -23,6 +24,8 @@ Normative repository declarations consume the current decision register read on2
 value_state is unset or configured. Unset has no value, never zero or an implicit default. Configured carries the declared unit/domain, exact owner authority and immutable policy revision. An override must identify the superseded policy and applicable scope; ambiguous or stale authority remains unknown. Future code tickets for a dependent operation require configured values, while SPEC acceptance may use the expressly declared unset D102/D105 parameters. Runtime cannot activate a dependent timer/decision from an unset value.
 
 ## Adopted quota and missed-duty policies
+
+owner_role is a display/profile alias. owner_authority_binding resolves EVIDENCE-AUTHORITY and the actual independently declared owner/capability at the policy revision; a new approved role with that scope can satisfy the same requirement. Assignment-driven policy work resolves the real M12 binding; an autonomous owner needs positive owning no-assignment proof. A role title cannot change a reserve, freshness, measurement or duty policy. Original policy decisions retain their original issuer/cut under native record handling; a later revoked grant does not erase history or authorize a new policy change.
 
 | Decision | Scope | Normative value and authority | Override and safe boundary |
 |---|---|---|---|

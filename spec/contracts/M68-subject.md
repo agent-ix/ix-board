@@ -6,7 +6,7 @@ object: value_object
 ---
 # M68 subject reference
 
-Immutable issuer-qualified subject and captured context for M68. This record references the identity issuer named in the machine Header; it issues no new identity. Current revision/generation and scope remain mandatory at every binding.
+Immutable issuer-qualified subject and captured context for M68. This record references the identity issuer named in the machine Header; it issues no new identity. Current revision/generation and scope remain mandatory at every binding. authority_binding resolves the exact [EVIDENCE-AUTHORITY](ix://agent-ix/ix-board/EVIDENCE-AUTHORITY) value for the selected actor slot. The phase and five scalar authority projections are evidence-derived, not caller fields: exact slot, explicit new-action/recorded-fact phase, exclusive assignment/autonomous context, current binding, applicable real M12 assignment/case binding, or positively proved autonomous no-assignment authority. Unknown/stale/revoked/wrong-role-definition/kind/case/scope cannot qualify a new action; recorded-fact retention/idempotent receipt/reconciliation uses original pins and current native handler permission without renewing the old workflow grant. Role/task-kind identities remain open data. Applicable epoch/adoption and independent native issuer/owner proofs are preserved at the original cut; no assignment or ticket is fabricated for a native service.
 
 ## Properties
 
@@ -20,11 +20,33 @@ Immutable issuer-qualified subject and captured context for M68. This record ref
 | evidence_cut | Timestamp | 1..1 | |
 | model_revision | String | 1..1 | |
 | authority_reference | String | 1..1 | |
+| authority_binding | JsonObject | 1..1 | |
+| selected_authority_slot | String | 1..1 | |
+| authority_context | String | 1..1 | |
+| authority_phase | String | 1..1 | |
+| authority_binding_current | Boolean | 1..1 | |
+| assignment_binding_current | Boolean | 1..1 | |
+| autonomous_authority_current | Boolean | 1..1 | |
 | duty | String | 0..1 |  |
 | program | String | 0..1 |  |
 | period | String | 0..1 |  |
 | declaration_revision | Integer | 0..1 | min: 0 |
 | role | String | 0..1 |  |
+| duty_declaration | JsonObject | 0..1 | |
+| duty_assignment | JsonObject | 0..1 | |
+| duty_case_binding | JsonObject | 0..1 | |
+| duty_binding_current | Boolean | 1..1 | |
+| bound_principal | JsonObject | 0..1 | |
+| principal_profile_ref | JsonObject | 0..1 | |
+| principal_profile_revision | JsonObject | 0..1 | |
+| principal_profile_kind | String | 0..1 | |
+| principal_generation | JsonObject | 0..1 | |
+| principal_lifecycle_evidence | JsonObject | 0..1 | |
+| service_instance | JsonObject | 0..1 | |
+| principal_profile_current | Boolean | 1..1 | |
+| principal_binding_current | Boolean | 1..1 | |
+| runtime_wait_binding_current | Boolean | 1..1 | |
+| principal_retirement_current | Boolean | 1..1 | |
 | bound_session | String | 0..1 |  |
 | assignment_epoch | Integer | 0..1 | min: 0 |
 | missed_policy | String | 0..1 |  |
@@ -33,3 +55,7 @@ Immutable issuer-qualified subject and captured context for M68. This record ref
 | acceptance_reference | String | 0..1 |  |
 | registered_wait | String | 0..1 |  |
 | resolved_target | String | 1..1 | |
+
+## Principal profile binding
+
+bound_principal and principal_generation retain the exact principal and owner-qualified lifecycle generation selected by the immutable duty principal_profile_ref/revision. The profile kind is a qualified local proof protocol, runtime_session or service_instance, not a caller-selected mode or workflow role enum. principal_lifecycle_evidence names actual Runtime or service-owner readback; service_instance retains the actual service execution identity. Each is mandatory on rows that bind, act or retire, with no synthetic session/epoch/seat. Runtime profiles require actual bound_session and owner-required M12/seat proofs; service profiles require actual instance/generation and positive no-assignment proof when autonomous. Any additional actual profile requirement remains mandatory. principal_profile_current verifies exact owner/profile/declaration pins before the branch; principal_binding_current verifies live identity/generation for G68-3/G68-4. principal_retirement_current separately verifies G68-13 exact ended/replaced evidence and custody, not live liveness. duty_binding_current qualifies the declaration/case, not a live session. runtime_wait_binding_current requires genuine compatible profile plus the actual Runtime-owned M24 wait; an unsupported service cannot invent wait/session evidence. The established new_action/recorded_fact phase basis remains unchanged.

@@ -18,6 +18,8 @@ Interface delta from accepted316add7d. Exact logical declarations are read from 
 
 ## Canonical and local artifact manifest
 
+Workflow names in producer/authority columns are declared capability/issuer profiles, not a closed list of role_definition identities. Actual original issuer/record ownership remains mandatory. EVIDENCE-AUTHORITY separately qualifies current handling versus original-fact authority and the actual M12 Assignment/AssignmentCaseBinding. Local E243, E257 and E274 decoder outputs below carry qualified owner/population/duty reference bindings; no canonical payload fields or shared CaseBinding alias are changed. Existing ticket-order codecs apply only where real ticket bindings exist. A missing generic shared alias/profile remains an actual peer interface dependency and must not be repaired with synthetic tickets or stubs.
+
 For the45 owned kinds, the previous expanded file becomes the distinct projection path and its original canonical path now declares exact logical fields. For the20 externally owned kinds, the canonical target remains with its actual owner and the existing local artifact remains a projection. All machine event bindings consume/raise canonical E###; no E###-board-codec is an admitted event kind.
 
 | Kind | Canonical target and declaration | Expanded projection artifact | Canonical producer and emitting authority |
@@ -115,13 +117,13 @@ A ? suffix means conditional under the named catalogue rule; [] means a required
 | E240 | `event_identity:EventRef`; `sequence:Ordinal`; `model_revision:ModelRevision` | appended_event, sequence, model_revision, source_stream |
 | E241 | `interval:ReplayInterval`; `resulting_projection:ProjectionRef`; `coverage:Coverage` | interval_from, interval_to, projection, coverage, model_revision, known_at |
 | E242 | `run:SourceRun`; `outcome:enum(published,older_than_current)` | observation, source_run, outcome, evidence_cut, current_pointer_revision |
-| E243 | `job:ScheduledJob`; `owner:Principal`; `schedule:ScheduleRef`; `limits:PolicyRef` | job, owner_role, host_set, schedule_revision, interval_seconds, clock_times, fixed_offset, deadline_seconds, execution_bound_seconds, claim_start_bound_seconds, receipt_kind, retries, backfill |
+| E243 | `job:ScheduledJob`; `owner:Principal`; `schedule:ScheduleRef`; `limits:PolicyRef` | job, owner_authority_binding, owner_role (optional display), host_set, schedule_revision, interval_seconds, clock_times, fixed_offset, deadline_seconds, execution_bound_seconds, claim_start_bound_seconds, receipt_kind, retries, backfill |
 | E244 | `job:ScheduledJob`; `due_at:Instant`; `period:TimeWindow`; `deadline:DeadlineRef` | job, due_at, period, schedule_revision |
 | E245 | `job:ScheduledJob`; `run:ScheduleRun`; `claim:ScheduleClaimRef` | job, source_run, period, claim, claim_generation, expires_at |
 | E246 | `run:ScheduleRun`; `service:ServiceInstance`; `execution_identity:SubjectRef` | source_run, service, execution_identity, claim, claim_generation |
 | E247 | `run:ScheduleRun`; `result:Outcome`; `evidence:EvidenceRef[]` | source_run, result, receipt, claim, claim_generation, failure_category |
 | E248 | `job:ScheduledJob`; `deadline:DeadlineRef`; `missing_receipt:ProofKind` | job, period, deadline, missing_receipt |
-| E257 | `population:ScopeRef`; `horizon:TimeWindow`; `prediction:ForecastValue`; `baseline:EvidenceRef` | forecast, forecast_kind, plan_revision, population, horizon_at, prediction, baseline |
+| E257 | `population:ScopeRef`; `horizon:TimeWindow`; `prediction:ForecastValue`; `baseline:EvidenceRef` | forecast, forecast_kind, population_binding, plan_revision (conditional plan-backed profile), population, horizon_at, prediction, baseline |
 | E258 | `forecast:Forecast`; `actual_outcomes:ForecastOutcome[]` | forecast, actual_outcomes, coverage |
 | E259 | `forecast:Forecast`; `invalidating_evidence:EvidenceRef[]` | forecast, invalidating_evidence, reason |
 | E260 | `series:SeriesRef`; `samples:MeasurementRef[]`; `sampled_at:Instant`; `coverage:Coverage` | series, period, samples, collected_at, coverage |
@@ -134,7 +136,7 @@ A ? suffix means conditional under the named catalogue rule; [] means a required
 | E271 | `assessment:Assessment`; `scope:ScopeRef`; `period:TimeWindow` | assessment, scope, period, duty_instance |
 | E272 | `assessment:Assessment`; `evidence:EvidenceRef[]`; `findings:Finding[]` | assessment, evidence, findings, duty_instance |
 | E273 | `assessment:Assessment`; `result:Outcome`; `action_references:ActionRecordRef[]` | assessment, result, action_references, duty_instance |
-| E274 | `duty:Obligation`; `role:Role`; `due_at:Instant` | duty_instance, role, due_at, bound_session, assignment_epoch |
+| E274 | `duty:Obligation`; `role:Role`; `due_at:Instant` | duty_instance, authority_binding, duty_declaration, bound_principal, principal_profile_ref/revision/kind, principal_generation, principal_lifecycle_evidence, service_instance (service profile), duty_assignment (conditional), duty_case_binding (conditional), role (optional display), due_at, bound_session (conditional), assignment_epoch (conditional legacy projection) |
 | E275 | `duty:Obligation`; `artifact:ArtifactRef`; `acceptance:DecisionRef` | duty_instance, artifact, acceptance, receiver_authority |
 | E276 | `duty:Obligation`; `reason:Reason`; `authority:AuthorityRef` | duty_instance, reason, decision_receipt |
 | E440 | `key:CacheKey`; `owner_run:SourceRun`; `generation:ProviderGeneration`; `claim_expires_at:Instant` | cache_key, owner_run, generation, claim, claim_expires_at |

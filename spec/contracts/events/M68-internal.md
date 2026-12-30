@@ -9,7 +9,7 @@ relationships:
 ---
 # M68 internal controller input
 
-Typed local completion/control input; never a new numbered shared catalogue event or provider receipt. completion_row selects exactly one documented local decision row. Original external fact references, authority, cut and discriminator remain required for forwarded/duplicate/wildcard inputs; unknown shared kind/schema is refused by the versioned decoder. It cannot convert missing public evidence into a true guard.
+Typed local completion/control input; never a new numbered shared catalogue event or provider receipt. completion_row selects exactly one documented local decision row. Original external fact references, authority, cut and discriminator remain required for forwarded/duplicate/wildcard inputs; unknown shared kind/schema is refused by the versioned decoder. It cannot convert missing public evidence into a true guard. evidence must resolve the phase-qualified EVIDENCE-AUTHORITY binding for the selected capability/issuer slot, preserving the actual M12 Assignment/AssignmentCaseBinding when assigned or positive owning no-assignment proof when autonomous. Workflow role/task-kind definitions are open data; no caller label, phase flag or self-asserted grant can qualify them. Current native handling permission is independent from original issuer/decision authority: recorded facts survive workflow revocation without granting new effects, and a fresh request cannot reuse an old identity as historical permission.
 
 ## Properties
 
@@ -59,3 +59,7 @@ Original occurrence, original observed_at and issuer-qualified event identity ar
   }
 }
 ```
+
+## Service lifecycle readback for M68-T29
+
+completion_row M68-T29 carries the Board schedule controller's qualified read of the real service-owner lifecycle record through evidence, preserving original owner record identity/revision, duty/role/task-kind/case binding, principal_profile_ref/revision, bound principal, service instance and lifecycle generation. Only an exact authenticated ended/replaced disposition with required custody/wait settlement can project principal_retirement_current. The three Assigned/InProgress/Waiting-to-Due bindings use the existing controller actor and unchanged unbind effect. This is an actual local controller readback, not an E066/E116 Runtime event, synthetic session, new clock or proof from silence. Runtime profiles retain their actual E066/E116 owner paths; incompatible profile/kind/identity/generation is refused. The controller cannot create a new workflow grant or release an independent M12/resource custody claim.

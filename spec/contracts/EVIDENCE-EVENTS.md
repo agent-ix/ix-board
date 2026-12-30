@@ -296,7 +296,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
 | job | String | 1..1 |  |
-| owner_role | String | 1..1 |  |
+| owner_role | String | 0..1 |  |
 | host_set | String | 0..* |  |
 | schedule_revision | Integer | 1..1 | min: 0 |
 | interval_seconds | Integer | 0..1 | min: 0 |
@@ -377,7 +377,7 @@ Catalogue binding:  ·  Forecast issuance/outcomes, intervention and rounds  · 
 |---|---|---|---|
 | forecast | String | 1..1 |  |
 | forecast_kind | String | 1..1 |  |
-| plan_revision | Integer | 1..1 | min: 0 |
+| plan_revision | Integer | 0..1 | min: 0 |
 | population | String | 0..* |  |
 | horizon_at | Timestamp | 1..1 |  |
 | prediction | JsonObject | 1..1 |  |
@@ -545,10 +545,10 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
 | duty_instance | String | 1..1 |  |
-| role | String | 1..1 |  |
+| role | String | 0..1 |  |
 | due_at | Timestamp | 1..1 |  |
-| bound_session | String | 1..1 |  |
-| assignment_epoch | Integer | 1..1 | min: 0 |
+| bound_session | String | 0..1 |  |
+| assignment_epoch | Integer | 0..1 | min: 0 |
 
 ### E275-board-codec
 
@@ -3252,7 +3252,6 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "additionalProperties": false,
       "required": [
         "job",
-        "owner_role",
         "host_set",
         "schedule_revision",
         "clock_times",
@@ -3261,7 +3260,8 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         "claim_start_bound_seconds",
         "receipt_kind",
         "retries",
-        "backfill"
+        "backfill",
+        "owner_authority_binding"
       ],
       "properties": {
         "job": {
@@ -3320,6 +3320,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "backfill": {
           "type": "boolean"
+        },
+        "owner_authority_binding": {
+          "type": "object",
+          "description": "Qualified EVIDENCE-AUTHORITY reference resolving the original Principal and exact declared owner/grant; no nested wire format is invented."
         }
       }
     },
@@ -3492,11 +3496,11 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "required": [
         "forecast",
         "forecast_kind",
-        "plan_revision",
         "population",
         "horizon_at",
         "prediction",
-        "baseline"
+        "baseline",
+        "population_binding"
       ],
       "properties": {
         "forecast": {
@@ -3528,6 +3532,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         "baseline": {
           "type": "string",
           "minLength": 1
+        },
+        "population_binding": {
+          "type": "object",
+          "description": "Immutable declared population/source/task-kind/case/lifecycle-evidence profile reference under its actual owner; plan revision is required only by a plan-backed profile."
         }
       }
     },
@@ -3975,10 +3983,15 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "additionalProperties": false,
       "required": [
         "duty_instance",
-        "role",
         "due_at",
-        "bound_session",
-        "assignment_epoch"
+        "authority_binding",
+        "duty_declaration",
+        "bound_principal",
+        "principal_profile_ref",
+        "principal_profile_revision",
+        "principal_profile_kind",
+        "principal_generation",
+        "principal_lifecycle_evidence"
       ],
       "properties": {
         "duty_instance": {
@@ -4000,8 +4013,92 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         "assignment_epoch": {
           "type": "integer",
           "minimum": 0
+        },
+        "authority_binding": {
+          "type": "object",
+          "description": "Phase-qualified EVIDENCE-AUTHORITY for actual handling; original issuer remains independent."
+        },
+        "duty_declaration": {
+          "type": "object",
+          "description": "Original owner-qualified duty role/task-kind/case declaration and revision; no inner wire codec is invented."
+        },
+        "bound_principal": {
+          "type": "object",
+          "description": "Actual duty principal under the declared Role and governing owner profile."
+        },
+        "duty_assignment": {
+          "type": "object",
+          "description": "Actual M12 Assignment reference when assigned; never fabricated for an autonomous duty."
+        },
+        "duty_case_binding": {
+          "type": "object",
+          "description": "Actual M12 AssignmentCaseBinding when assigned, preserving all six pins and applicable epoch/adoption."
+        },
+        "principal_profile_ref": {
+          "type": "object",
+          "description": "Exact immutable owning principal/lifecycle profile reference from duty_declaration; not a caller mode."
+        },
+        "principal_profile_revision": {
+          "type": "object",
+          "description": "Actual owner-qualified immutable profile revision."
+        },
+        "principal_profile_kind": {
+          "type": "string",
+          "description": "Qualified local proof protocol: runtime_session or service_instance, selected by the actual owner profile.",
+          "enum": [
+            "runtime_session",
+            "service_instance"
+          ]
+        },
+        "principal_generation": {
+          "type": "object",
+          "description": "Exact lifecycle generation under its actual Runtime or service owner; no inner codec is invented."
+        },
+        "principal_lifecycle_evidence": {
+          "type": "object",
+          "description": "Authentic owning lifecycle readback for the bound principal/generation and actual instance/session."
+        },
+        "service_instance": {
+          "type": "object",
+          "description": "Actual owner-qualified service execution identity, required for a service_instance profile."
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "principal_profile_kind": {
+                "const": "runtime_session"
+              }
+            },
+            "required": [
+              "principal_profile_kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "bound_session"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "principal_profile_kind": {
+                "const": "service_instance"
+              }
+            },
+            "required": [
+              "principal_profile_kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "service_instance"
+            ]
+          }
+        }
+      ]
     },
     "E275-board-codec": {
       "type": "object",
@@ -8530,3 +8627,11 @@ The complete immutable envelope carries the original clock-qualified occurrence 
 All65 canonical E### branches now use exact logical fields/types/requiredness from published FR-1546 b502f71fe0ca1480870149812fbf4231b72cb0d3. The45 Board-owned canonical files carry those same shapes; all65 prior expanded representations are separate E###-board-codec artifacts/definitions. BoardDecodedView is a local projection_id-discriminated definition, outside the root canonical event union, and requires the exact original canonical_event identity. It cannot mint another event kind or replace its original envelope. Required collections remain required JSON properties even with zero lower multiplicity. Closed enum arms remain exact; conditional fields retain their catalogue conditions and unknown never supplies a missing branch. A qualified decoder validates canonical requiredness/owner authority before local predicate evaluation; an unsupported expanded arm stays unqualified. The complete old→canonical/projection manifest is EVIDENCE-INTERFACES.
 
 Canonical Truth fields retain true/false/unknown under their owner codec. E462 worker_proven_gone unknown cannot become false in its narrower local Boolean projection; preserve the original event and independent facts, and keep only the dependent selector/guard unqualified.
+
+## Declared role and case qualification
+
+All local role/owner labels are profile aliases. Actual role_definition and task-kind identities are open data under their independent declaration authorities. Local decoder authority resolves EVIDENCE-AUTHORITY, actual M12 Assignment/AssignmentCaseBinding where assigned and positive owning no-assignment proof where autonomous. Canonical payloads and their owning codecs remain unchanged. E243 owner_authority_binding, E257 population_binding and E274 duty/authority/principal references are qualified local outputs only. E257 plan_revision is conditional on a plan-backed profile. E274 role/session/numeric epoch are optional legacy/display projections, with actual Role/declaration/M12 pins retained in referenced owner records; only a governing profile can require their exact qualified values. No synthetic ticket, plan, epoch or native-seat receipt fills a gap. Current handler authority and original fact authority have distinct phase bases; revocation cannot erase retained facts or grant new effects through replay.
+
+## M68 principal lifecycle qualification
+
+E274-board-codec principal_profile_ref/revision/kind, principal_generation and principal_lifecycle_evidence qualify the actual immutable duty owner profile and bound principal. Runtime-session mode requires real bound_session; service-instance mode requires actual service_instance. These minimum local schema arms never override the actual owner's additional epoch/seat/session/custody requirements. Profile kind comes from authenticated duty/profile owner readback, not a caller choice. Service principals with genuine grant, lifecycle instance/generation and autonomous no-assignment proof need no synthetic Runtime evidence. Actual Runtime E493 waits require a compatible profile and actual Runtime-owned registration. Retirement checks exact owner-proven ended/replaced identity/generation, independent of live-action liveness. Canonical E274 and every other canonical definition remain unchanged.
