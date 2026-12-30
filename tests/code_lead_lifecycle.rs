@@ -527,3 +527,66 @@ fn four_hour_run_credits_only_an_authenticated_wait_and_a_complete_idle_window()
             .contains("operator input or unverified recovery")
     );
 }
+
+#[test]
+#[trace("FR-053-AC-5", "FR-053-AC-6")]
+fn lifecycle_cli_loads_saved_role_sources_and_reports_each_requested_check() {
+    use assert_cmd::cargo::cargo_bin_cmd;
+    use predicates::str::contains;
+
+    let lead = Lead::new();
+    let temp = tempfile::tempdir().unwrap();
+    let save = |name: &str, value: Value| {
+        std::fs::write(temp.path().join(name), value.to_string()).unwrap();
+    };
+    save(
+        "snapshot.json",
+        json!({"version":3,"observed_at_ms":500,"binding":lead.binding,
+        "assignments":[],"scope":null,"paused":null}),
+    );
+    save("role.json", lead.role);
+    save("process.json", lead.process);
+    save(
+        "agents.json",
+        json!({"result":{"agents":[{"agent":"codex","agent_status":"working",
+        "agent_session":{"value":SESSION},"pane_id":"w1:p1"}]}}),
+    );
+    save(
+        "lifecycle.json",
+        json!({"snapshot":"snapshot.json","launch":{
+        "role":"role.json","process":"process.json","agents":"agents.json",
+        "codex_home":HOME,"herdr_socket":SOCKET,"started_at_ms":150}}),
+    );
+    let native = temp.path().join("rollout.jsonl");
+    std::fs::write(
+        &native,
+        rollout(vec![
+            task("task_started", "first", 200),
+            settings(210, "disabled"),
+        ]),
+    )
+    .unwrap();
+    cargo_bin_cmd!("ix-board-lead-eval")
+        .args([
+            "check",
+            "--only",
+            "A1,A2",
+            "--lane",
+            LANE,
+            "--session",
+            SESSION,
+        ])
+        .arg("--lifecycle-capture")
+        .arg(temp.path().join("lifecycle.json"))
+        .arg("--rollout")
+        .arg(native)
+        .assert()
+        .code(1)
+        .stdout(contains(
+            "PASS A1 program=AIDLC lane=titan:dev:fixture ticket=all-assigned",
+        ))
+        .stdout(contains(concat!(
+            "FAIL A2 program=AIDLC lane=titan:dev:fixture ticket=all-assigned ",
+            "reason=\"native effective hook inventory is unavailable\"",
+        )));
+}

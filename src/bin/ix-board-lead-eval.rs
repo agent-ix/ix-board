@@ -32,7 +32,7 @@ enum Command {
         #[arg(long, default_value = DEFAULT_PROGRAM)]
         program: String,
         /// Check to evaluate.
-        #[arg(long, value_parser = ["B1", "B2", "B3", "B4", "C1", "C2", "C3", "C5", "C6", "D1", "D2"], value_delimiter = ',')]
+        #[arg(long, value_parser = ["A1", "A2", "A3", "B1", "B2", "B3", "B4", "C1", "C2", "C3", "C5", "C6", "D1", "D2", "E1", "E2"], value_delimiter = ',')]
         only: Vec<String>,
         /// Repeat for each exact lane and its unmodified watcher JSONL capture.
         #[arg(long = "capture", num_args = 2, value_names = ["LANE", "JSONL"], action = clap::ArgAction::Append)]
@@ -84,6 +84,9 @@ enum Command {
         timeout_ms: u64,
         #[command(flatten)]
         stop: code_lead_eval::stop_cli::Args,
+        /// JSON description of independently captured lifecycle sources for A1–A3 and E1–E2.
+        #[arg(long)]
+        lifecycle_capture: Option<PathBuf>,
     },
 }
 
@@ -384,7 +387,30 @@ fn run(cli: Cli) -> ExitCode {
         interval_ms,
         timeout_ms,
         stop,
+        lifecycle_capture,
     } = cli.command;
+    if only
+        .iter()
+        .any(|check| code_lead_eval::lifecycle_cli::includes(check))
+    {
+        if !captures.is_empty() || !watcher_logs.is_empty() || samples.is_some() {
+            eprintln!("Lifecycle checks require saved sources without watcher acquisition inputs");
+            return ExitCode::from(2);
+        }
+        return code_lead_eval::lifecycle_cli::run(
+            &program,
+            &only,
+            code_lead_eval::lifecycle_cli::Inputs {
+                lane: lane.as_deref(),
+                ticket: ticket.as_deref(),
+                session: session.as_deref(),
+                capture: lifecycle_capture.as_deref(),
+                rollout: rollout.as_deref(),
+                board: board_capture.as_deref(),
+                receipts: receipt_capture.as_deref(),
+            },
+        );
+    }
     if only
         .iter()
         .any(|check| code_lead_eval::stop_cli::includes(check))

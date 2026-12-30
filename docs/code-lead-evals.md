@@ -107,3 +107,46 @@ response under `pull_request`:
 
 The lead decision, its Board PR authority, and the independent GitHub
 read must each be younger than 60 seconds when evaluated.
+
+## Saved lifecycle checks
+
+Select A1–A3 or E1–E2 against saved sources. The lifecycle JSON points to
+the original producer records. Paths in that JSON are relative to the JSON's
+directory. Use observed timestamps in Unix milliseconds.
+
+```sh
+ix-board-lead-eval check --only A1 --program TEST --lane test:workspace:lead \
+  --lifecycle-capture lifecycle.json --rollout parent.jsonl
+```
+
+```json
+{
+  "snapshot": "work-snapshot.json",
+  "launch": {
+    "role": "role-binding.json",
+    "process": "herdr-process.json",
+    "agents": "herdr-agents.json",
+    "codex_home": "/absolute/path/to/role-home",
+    "herdr_socket": "/absolute/path/to/herdr.sock",
+    "started_at_ms": 1798590000000
+  }
+}
+```
+
+Use the exact session's `agent-msg work snapshot`, the generated
+`.codex-role-lane.json` and the original Herdr process and agent JSON. Add
+these sources for the remaining checks.
+
+| Check | Additional sources |
+| --- | --- |
+| A2 | Add `launch.hooks` with `config` (generated hooks JSON), the loaded thread's `hooks/list` `request` and `response`, `observed_at_ms`, and the installed `board`, `relay`, `launcher`, and `association` paths. Pass `--board-capture` with the main Stop journal. |
+| A3 | Pass `--ticket`. Use the post-restart work snapshot as `snapshot`. Set `restart` to `before_snapshot`, `before_status`, `after_status`, `watcher_frame`, the exact build `request`, and `resumed_at_ms`. The two status files come from independent ix-build reads. |
+| E1 | Pass `--ticket` for the completed issue and set `handoff` to `next_ticket`, `next_report` (a saved lead check), and `next_worktree` (absolute path). |
+| E2 | Set `run` to `since_ms` and `through_ms` from the observed four-hour window. |
+
+E1 and E2 also take `--rollout`, `--board-capture` and `--receipt-capture`.
+For a window containing automated wakes, provide a `wakes` array with
+each receipt's `original_id`, its saved original relay `message`, and the
+`terminal_frame` when claiming time covered by a build wait. Missing
+effective hooks, restart observations, or full unattended-run records leave
+the respective check open.
