@@ -152,6 +152,7 @@ pub struct Live {
     plan: Plan,
     factory_events: Vec<crate::factory::event::Event>,
     merged_within: i64,
+    cached_tracker_only: bool,
     github: PullRequestReads,
     observed: OnceCell<Result<ObservedChanges, String>>,
     heads: RefCell<BTreeMap<String, Result<String, String>>>,
@@ -182,6 +183,7 @@ impl Live {
             plan,
             factory_events: Vec::new(),
             merged_within,
+            cached_tracker_only: false,
             github: PullRequestReads::live(crate::fleet::github::GITHUB_SOURCE_BUDGET),
             observed: OnceCell::new(),
             heads: RefCell::new(BTreeMap::new()),
@@ -200,6 +202,7 @@ impl Live {
     /// Capture only facts this live controller reads, never plan previews or other commands.
     pub(super) fn for_controller(mut self) -> Self {
         self.journal = crate::factory::ingest::controller::Journal::configured();
+        self.cached_tracker_only = true;
         self
     }
 
@@ -225,6 +228,7 @@ impl Live {
                 &self.repositories,
                 self.merged_within,
                 &self.github,
+                self.cached_tracker_only,
             )
             .map_err(|error| error.message)
         })

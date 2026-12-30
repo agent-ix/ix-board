@@ -372,7 +372,7 @@ pub(super) fn pull_requests(
 /// The tracker snapshot, when it is a reading of the tracker. The service answers a failed or
 /// refused read with its last copy, however old; that copy is not a reading.
 #[implements("FR-071-AC-7", "FR-071-AC-9")]
-pub(super) fn current_snapshot<S: WorkspaceSource, C: Clock>(
+pub(crate) fn current_snapshot<S: WorkspaceSource, C: Clock>(
     service: &mut ReadService<S, C>,
 ) -> Result<WorkspaceSnapshot, String> {
     let snapshot = service
@@ -427,6 +427,7 @@ pub(super) fn live(
     repositories: &[String],
     checked_at: i64,
     merged_within: i64,
+    cached_tracker_only: bool,
     unavailable: &mut Vec<Unavailable>,
 ) -> Result<Evidence, FlowError> {
     let pull_requests = pull_requests(
@@ -436,7 +437,13 @@ pub(super) fn live(
         unavailable,
     )?;
     let reviews = of_tickets(&pull_requests, review_records);
-    Ok(of_changes(pull_requests, reviews, checked_at, unavailable))
+    Ok(of_changes(
+        pull_requests,
+        reviews,
+        checked_at,
+        cached_tracker_only,
+        unavailable,
+    ))
 }
 
 /// GitHub with this process's credentials.
@@ -467,13 +474,21 @@ pub(super) fn of_changes(
     pull_requests: Vec<PullRequestRead>,
     reviews: Read<BTreeMap<String, Records>>,
     checked_at: i64,
+    cached_tracker_only: bool,
     unavailable: &mut Vec<Unavailable>,
 ) -> Evidence {
     let linear = LinearGraphQlSource::from_env().map_err(|error| error.to_string());
     let snapshot = linear.clone().and_then(|linear| {
         ReadService::open_default(linear)
             .map_err(|error| error.to_string())
-            .and_then(|mut service| current_snapshot(&mut service))
+            .and_then(|service| {
+                if cached_tracker_only {
+                    cached_current_snapshot(&service)
+                } else {
+                    let mut service = service;
+                    current_snapshot(&mut service)
+                }
+            })
     });
     let cancelled = snapshot.as_ref().map_or_else(
         |_| BTreeSet::new(),
@@ -502,4 +517,25 @@ pub(super) fn of_changes(
     };
     unavailable.extend(unread(&evidence));
     evidence
+}
+
+/// A plan controller is an observer: it may use the shared workspace snapshot, but must never
+/// start a full Linear refresh as a side effect of evaluating the plan. An absent, stale, or
+/// future-dated snapshot leaves tracker facts unavailable for this pass.
+pub(crate) fn cached_current_snapshot<S: WorkspaceSource, C: Clock>(
+    service: &ReadService<S, C>,
+) -> Result<WorkspaceSnapshot, String> {
+    let snapshot = service
+        .cached_workspace_snapshot()
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "no cached tracker snapshot".to_owned())?;
+    let age = now().saturating_sub(snapshot.fetched_at);
+    let ttl = crate::cache::ordinary_ttl().map_err(|error| error.to_string())?;
+    if !(0..=ttl).contains(&age) {
+        return Err(format!(
+            "cached tracker snapshot is stale ({} seconds old)",
+            age
+        ));
+    }
+    Ok(snapshot)
 }

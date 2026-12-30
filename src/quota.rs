@@ -99,15 +99,63 @@ fn command_label(args: &[String]) -> String {
         "fleet",
         "automation",
         "factory",
+        "retro",
+        "schedule",
+        "failures",
+        "hygiene",
+        "host",
+        "build",
+        "drift",
+        "orphans",
+        "chain",
+        "reconcile",
+        "next",
+        "project-chunk",
+        "search",
+        "issues",
+        "problem",
+        "project",
+        "roadmap",
+        "logjam",
+        "skills",
     ];
     let Some(index) = args.iter().position(|arg| roots.contains(&arg.as_str())) else {
         return "other".to_owned();
     };
     let root = &args[index];
-    let subcommand = args
-        .get(index + 1)
-        .filter(|arg| !arg.starts_with('-'))
-        .map(String::as_str);
+    let subcommand = if root == "plan" {
+        args.iter()
+            .skip(index + 1)
+            .filter(|arg| {
+                [
+                    "show",
+                    "restore-history",
+                    "build-state",
+                    "queue",
+                    "next",
+                    "add",
+                    "batch",
+                    "landing",
+                    "order",
+                    "assign",
+                    "move",
+                    "reconcile",
+                    "reconcile-many",
+                    "hold",
+                    "release",
+                    "controller",
+                    "eject",
+                    "radius",
+                ]
+                .contains(&arg.as_str())
+            })
+            .next_back()
+            .map(String::as_str)
+    } else {
+        args.get(index + 1)
+            .filter(|arg| !arg.starts_with('-'))
+            .map(String::as_str)
+    };
     if root == "coordinator"
         && subcommand == Some("hook")
         && args.iter().any(|arg| arg == "--refresh")
@@ -1474,6 +1522,7 @@ mod tests {
     use ix_trace_rs::trace;
 
     #[test]
+    #[trace("FR-076-AC-29")]
     fn request_caller_identity_is_command_program_and_lane_only() {
         let args = [
             "--json".to_owned(),
@@ -1511,6 +1560,24 @@ mod tests {
         assert_eq!(
             command_label(&["cadence".into(), "run".into(), "queue-check".into()]),
             "cadence.run.queue-check"
+        );
+        assert_eq!(
+            command_label(&[
+                "plan".into(),
+                "--program".into(),
+                "FPC".into(),
+                "controller".into(),
+            ]),
+            "plan.controller"
+        );
+        assert_eq!(
+            command_label(&[
+                "retro".into(),
+                "snapshot".into(),
+                "--program".into(),
+                "QSL".into()
+            ]),
+            "retro.snapshot"
         );
         assert_eq!(
             process_command_label(
