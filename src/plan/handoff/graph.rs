@@ -381,6 +381,7 @@ impl<'a> Graph<'a> {
     /// Every named output an operation of a declared path needs, directly or through its earlier
     /// operations, with the observation that meets it or why none does.
     #[cfg(target_os = "linux")]
+    #[implements("FR-094-AC-3", "FR-094-AC-4")]
     pub(super) fn required<'b>(
         &self,
         op: &'b Operation,
@@ -401,6 +402,7 @@ impl<'a> Graph<'a> {
     /// it got there. A member is in the target state only when the plan recorded its admission.
     /// An ended or waiting change, and a member of an ended or waiting batch, is in neither.
     #[cfg(target_os = "linux")]
+    #[implements("FR-094-AC-5")]
     pub(super) fn current(&self, op: &Operation) -> bool {
         let open = |status: &&Status| !status.ended && status.wait.is_none();
         let Some(change) = self.plan.status(&op.change).filter(open) else {
