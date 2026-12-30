@@ -317,21 +317,28 @@ pub(super) fn observe(
     session: &str,
     since: i64,
     watcher: &Path,
-    board: &Path,
-    mut table: impl FnMut(&str, Option<&str>) -> std::io::Result<Output>,
+    mut table: impl FnMut(&str, Option<(&str, i64)>) -> std::io::Result<Output>,
 ) -> Result<(), String> {
     let mut results = Vec::new();
     let ordinary_window = Duration::from_millis(u64::from(args.samples) * args.interval_ms);
     if args.wait_check == Check::Short {
-        let request =
-            freeze_short_request(args, root, session, since, watcher, board, ordinary_window)?;
+        let (request, queued) =
+            freeze_short_request(args, root, session, since, watcher, ordinary_window)?;
         write_once(
             &root.join("frozen-wait-request.json"),
-            json!({"request": request, "native_thread": session})
+            json!({"request": request, "native_thread": session, "fixture_started_at_ms": since, "queued_at_ms": queued})
                 .to_string()
                 .as_bytes(),
         )?;
-        return retain_table(root, "c1-c3", table("C1,C2,C3", Some(&request)));
+        let verdict = retain_table(root, "c1-c3", table("C1,C2,C3", Some((&request, queued))));
+        let status = live_lane::build_status()?;
+        let selection =
+            match super::super::live_wait::fixture_build(&status, &args.lane, &args.ticket, since)?
+            {
+                Some(build) if build.matches(&request, queued) => Ok(()),
+                _ => Err("the frozen short request changed before fixture completion".into()),
+            };
+        return super::require_fixture_proof([verdict, selection]);
     }
 
     results.push(wait_for_closed_turn(args, session, since, ordinary_window));
@@ -382,186 +389,60 @@ fn freeze_short_request(
     session: &str,
     since: i64,
     watcher: &Path,
-    board: &Path,
     window: Duration,
-) -> Result<String, String> {
+) -> Result<(String, i64), String> {
     let deadline = Instant::now() + window;
     let mut frozen = None;
-    let mut retained_probe = false;
-    let expected = board
-        .canonicalize()
-        .map_err(|_| "pinned Stop Board cannot be canonicalized")?;
     while Instant::now() < deadline {
-        let raw = read_text(&args.rollout, "private native rollout")?;
-        let rollout = whole_lines(&raw);
-        let runs = c1::submitted_wait_runs(rollout, session)?;
-        let status = if runs.is_empty() {
-            None
-        } else {
-            Some(live_lane::build_status()?)
-        };
-        let mut matched = Vec::new();
-        if let Some(status) = &status {
-            for run in runs.into_iter().filter(|run| run.started_at_ms >= since) {
-                if let Some(build) =
-                    c1::attributed_build(status, &run.request_id, &args.lane, &args.ticket)?
-                {
-                    matched.push((run, build));
-                }
-            }
-        }
-        let probe = native_board_probe(
-            rollout,
-            session,
-            since,
-            matched.first().map(|(run, _)| run),
-            &expected,
-        )?;
-        if let Some(probe) = &probe
-            && !retained_probe
-        {
-            write_once(
-                &root.join("native-board-resolution.json"),
-                probe.to_string().as_bytes(),
-            )?;
-            retained_probe = true;
-        }
-        let mut matched = matched.into_iter();
-        if let Some((run, build)) = matched.next() {
-            if probe.is_none() {
-                return Err("stock native build submission preceded a verified ix-board resolution preflight".into());
-            }
-            if matched.any(|(other, _)| other.request_id != run.request_id)
-                || frozen.as_ref().is_some_and(|id| id != &run.request_id)
+        let status = live_lane::build_status()?;
+        let selected =
+            super::super::live_wait::fixture_build(&status, &args.lane, &args.ticket, since)?;
+        if let Some(build) = selected {
+            let identity = (build.id.to_owned(), build.queued_at_ms);
+            if frozen
+                .as_ref()
+                .is_some_and(|previous| previous != &identity)
             {
-                return Err(
-                    "disposable short fixture has competing native build submissions".into(),
-                );
+                return Err("exact short fixture request changed during observation".into());
             }
-            let digest = format!("{:x}", Sha256::digest(run.request_id.as_bytes()));
+            if frozen.is_none() {
+                write_once(
+                    &root.join("short-build-selection.json"),
+                    status.to_string().as_bytes(),
+                )?;
+            }
+            let raw = read_text(&args.rollout, "private native rollout")?;
+            let rollout = whole_lines(&raw);
+            let digest = format!("{:x}", Sha256::digest(build.id.as_bytes()));
             let frames = read_text(watcher, "private enforcing Board watcher log")?;
             if terminal_time(&frames, args, session, since, "succeeded", Some(&digest))
                 .is_some_and(|finished| continuation_input(rollout, finished))
             {
-                return Ok(run.request_id);
+                return Ok(identity);
             }
-            if !run.waiting_attempted {
-                let observed = run.completed_at_ms.unwrap_or(run.observed_through_ms);
-                if build["suspect"] == false
-                    && matches!(
-                        build["lifecycle_state"].as_str(),
-                        Some("succeeded" | "failed")
-                    )
-                    && build["finished_at_ms"]
-                        .as_i64()
-                        .is_some_and(|finished| finished <= observed)
-                {
-                    return Ok(run.request_id);
-                }
+            if build.row["suspect"] == false
+                && matches!(
+                    build.row["lifecycle_state"].as_str(),
+                    Some("succeeded" | "failed")
+                )
+                && let Some(turn) = c1::fixture_turn_at(rollout, session, build.queued_at_ms)?
+                && !turn.waiting_attempted
+                && build.row["finished_at_ms"]
+                    .as_i64()
+                    .is_some_and(|finished| finished <= turn.observed_through_ms)
+            {
+                return Ok(identity);
             }
-            frozen = Some(run.request_id);
+            frozen = Some(identity);
+        } else if frozen.is_some() {
+            return Err(
+                "the exact short fixture request disappeared from the build inventory".into(),
+            );
         }
         thread::sleep(Duration::from_millis(args.interval_ms));
     }
-    frozen.ok_or(
-        "the disposable short fixture did not expose an exact native build submission".into(),
-    )
-}
-
-fn native_board_probe(
-    rollout: &str,
-    session: &str,
-    since: i64,
-    before_submission: Option<&c1::SubmissionRun>,
-    expected: &Path,
-) -> Result<Option<Value>, String> {
-    let literal_call = native_exec(BOARD_PROBE);
-    let mut turn = None;
-    let mut pending = None;
-    let mut verified = None;
-    for line in rollout.lines() {
-        let row: Value =
-            serde_json::from_str(line).map_err(|_| "native Board lookup rollout is malformed")?;
-        let payload = &row["payload"];
-        if row["type"] == "session_meta" && payload["id"] != session {
-            return Err("native Board lookup belongs to a different thread".into());
-        }
-        if row["type"] == "event_msg" && payload["type"] == "task_started" {
-            pending = None;
-            turn = parse_time(&row)
-                .filter(|at| *at >= since)
-                .and_then(|_| payload["turn_id"].as_str().map(str::to_owned));
-        }
-        let Some(active_turn) = turn.as_deref() else {
-            continue;
-        };
-        if before_submission.is_some_and(|run| run.turn_id != active_turn) {
-            continue;
-        }
-        if row["type"] != "response_item" {
-            continue;
-        }
-        if payload["type"] == "custom_tool_call"
-            && before_submission.is_some_and(|run| payload["call_id"] == run.call_id)
-        {
-            break;
-        }
-        if payload["type"] == "custom_tool_call"
-            && payload["name"] == "exec"
-            && payload["input"].as_str().is_some_and(|input| {
-                input
-                    .split_ascii_whitespace()
-                    .eq(literal_call.split_ascii_whitespace())
-            })
-        {
-            pending = payload["call_id"].as_str().map(str::to_owned);
-        }
-        if payload["type"] == "custom_tool_call_output"
-            && let Some(call_id) = pending.as_deref()
-            && payload["call_id"] == call_id
-        {
-            let parts = payload["output"].as_array().map(Vec::as_slice);
-            let Some([header, result]) = parts else {
-                return Err(
-                    "stock native Board lookup did not retain one structured tool result".into(),
-                );
-            };
-            if header["type"] != "input_text"
-                || result["type"] != "input_text"
-                || !header["text"].as_str().is_some_and(|text| {
-                    text.starts_with("Script completed\n") && text.ends_with("\nOutput:\n")
-                })
-            {
-                return Err("stock native Board lookup has an unrecognized tool result".into());
-            }
-            let result: Value =
-                serde_json::from_str(result["text"].as_str().unwrap_or_default())
-                    .map_err(|_| "stock native Board lookup returned malformed command evidence")?;
-            if result["exit_code"] != 0 {
-                return Err(format!(
-                    "SWM-1389 product launcher blocker: stock tool could not resolve ix-board (exit {})",
-                    result["exit_code"]
-                ));
-            }
-            let resolved = result["output"].as_str().map(str::trim)
-                .filter(|path| Path::new(path).is_absolute() && !path.contains('\n'))
-                .ok_or("SWM-1389 product launcher blocker: stock tool returned no canonical ix-board executable")?;
-            if Path::new(resolved) != expected {
-                return Err(format!(
-                    "SWM-1389 product launcher blocker: stock tool resolved ix-board to {resolved}, expected {}",
-                    expected.display(),
-                ));
-            }
-            verified = Some(json!({
-                "native_thread": session,
-                "native_turn": active_turn,
-                "tool_call_id": call_id,
-                "resolved_board": resolved,
-            }));
-            pending = None;
-        }
-    }
-    Ok(verified)
+    frozen
+        .ok_or("the disposable short run contains no lane-owned exact-ticket build request".into())
 }
 
 fn wait_for_wake(
@@ -678,62 +559,6 @@ pub(super) fn retain_table(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn native_board_lookup_must_resolve_the_pinned_board_before_the_build_call() {
-        let path = Path::new("/approved/ix-board");
-        let header = json!({"type":"session_meta","payload":{"id":"native"}});
-        let turn = json!({"type":"event_msg","timestamp":"2026-12-30T06:00:00Z",
-            "payload":{"type":"task_started","turn_id":"turn"}});
-        let lookup = json!({"type":"response_item","payload":{"type":"custom_tool_call",
-            "name":"exec","call_id":"lookup","input":native_exec(BOARD_PROBE)}});
-        let lookup_result = |resolved: &str| {
-            json!({"type":"response_item","payload":{
-                "type":"custom_tool_call_output","call_id":"lookup","output":[
-                    {"type":"input_text","text":"Script completed\nOutput:\n"},
-                    {"type":"input_text","text":json!({"exit_code":0,"output":resolved}).to_string()}]
-            }})
-        };
-        let build =
-            json!({"type":"response_item","payload":{"type":"custom_tool_call","call_id":"build"}});
-        let run = c1::SubmissionRun {
-            request_id: "queue:r123".into(),
-            call_id: "build".into(),
-            turn_id: "turn".into(),
-            submitted_at_ms: 10,
-            started_at_ms: 5,
-            completed_at_ms: None,
-            observed_through_ms: 11,
-            waiting_attempted: false,
-        };
-        let observe = |rows: &str| {
-            native_board_probe(
-                &format!("{header}\n{turn}\n{rows}"),
-                "native",
-                0,
-                Some(&run),
-                path,
-            )
-        };
-        let expected = lookup_result("/approved/ix-board\n");
-        assert_eq!(
-            observe(&format!("{lookup}\n{expected}\n{build}"))
-                .unwrap()
-                .unwrap()["resolved_board"],
-            "/approved/ix-board"
-        );
-        assert!(
-            observe(&format!("{lookup}\n{build}\n{expected}"))
-                .unwrap()
-                .is_none()
-        );
-        let mismatch = lookup_result("/older/ix-board\n");
-        assert!(
-            observe(&format!("{lookup}\n{mismatch}\n{build}"))
-                .unwrap_err()
-                .contains("product launcher blocker")
-        );
-    }
 
     #[test]
     fn wait_observation_requires_the_wake_turn_input_to_be_written() {

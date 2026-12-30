@@ -27,6 +27,7 @@ pub(crate) struct WatcherOptions<'a> {
     pub(crate) timeout_ms: u64,
     pub(crate) wait_request: Option<&'a str>,
     pub(crate) queued_wait: bool,
+    pub(crate) fixture_window: Option<live_wait::FixtureQueueWindow>,
     pub(crate) wake_original: Option<&'a str>,
 }
 
@@ -106,6 +107,7 @@ pub(crate) fn run(
             options.wait_request,
             options.wake_original,
             options.queued_wait,
+            options.fixture_window,
         );
         if let Some(Ok(source)) = &source
             && let Err(reason) = source.verify()

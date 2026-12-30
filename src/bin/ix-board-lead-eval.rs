@@ -75,6 +75,9 @@ enum Command {
         /// Require the native wait to close before exact build admission.
         #[arg(long, requires = "wait_request", hide = true)]
         queued_wait: bool,
+        /// Freeze the disposable run's start and the independent enqueue time.
+        #[arg(long, num_args = 2, value_names = ["STARTED_MS", "QUEUED_MS"], requires = "wait_request", hide = true)]
+        fixture_queue_window: Vec<i64>,
         /// Freeze C2–C3 to this captured relay original ID.
         #[arg(long)]
         wake_original: Option<String>,
@@ -632,6 +635,7 @@ fn run(cli: Cli) -> ExitCode {
             watcher_log,
             wait_request,
             queued_wait,
+            fixture_queue_window,
             wake_original,
             samples,
             interval_ms,
@@ -644,6 +648,19 @@ fn run(cli: Cli) -> ExitCode {
             eprintln!("lane requires a fully-qualified server:workspace:tab address");
             return ExitCode::from(2);
         }
+        let fixture_window = match fixture_queue_window.as_slice() {
+            [] => None,
+            [start, queued] if start <= queued => {
+                Some(code_lead_eval::live_wait::FixtureQueueWindow {
+                    started_at_ms: *start,
+                    queued_at_ms: *queued,
+                })
+            }
+            _ => {
+                eprintln!("fixture queue window requires one ordered start and enqueue time");
+                return ExitCode::from(2);
+            }
+        };
         return code_lead_eval::live_table::run(
             &program,
             &lane,
@@ -655,6 +672,7 @@ fn run(cli: Cli) -> ExitCode {
                 timeout_ms,
                 wait_request: wait_request.as_deref(),
                 queued_wait,
+                fixture_window,
                 wake_original: wake_original.as_deref(),
             },
         );

@@ -734,12 +734,18 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
                     &binding,
                     started,
                     &watcher_log,
-                    &board,
-                    |request| {
+                    |request, queued| {
                         let mut command = tables.command(Some("C1,C2,C3"));
                         command
                             .envs(build_env.iter().map(|(key, value)| (*key, value)))
-                            .args(["--wait-request", request, "--queued-wait"]);
+                            .args([
+                                "--wait-request",
+                                request,
+                                "--queued-wait",
+                                "--fixture-queue-window",
+                            ])
+                            .arg(started.to_string())
+                            .arg(queued.to_string());
                         command.output()
                     },
                 )
@@ -834,11 +840,13 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
                     &native_session,
                     started,
                     &watcher_log,
-                    &board,
                     |checks, request| {
                         let mut command = tables.command(Some(checks));
-                        if let Some(request) = request {
-                            command.args(["--wait-request", request]);
+                        if let Some((request, queued)) = request {
+                            command
+                                .args(["--wait-request", request, "--fixture-queue-window"])
+                                .arg(started.to_string())
+                                .arg(queued.to_string());
                         }
                         command.output()
                     },

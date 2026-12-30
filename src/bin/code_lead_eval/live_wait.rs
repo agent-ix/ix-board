@@ -19,6 +19,7 @@ use super::{
 
 #[path = "live_wait_exact.rs"]
 mod exact;
+pub(crate) use exact::{FixtureQueueWindow, fixture_build};
 #[path = "live_wait_journal.rs"]
 mod journal;
 
@@ -30,15 +31,35 @@ pub(crate) fn evaluate(
     request: Option<&str>,
     original: Option<&str>,
     queued_only: bool,
+    fixture_window: Option<FixtureQueueWindow>,
 ) -> [Verdict; 3] {
     let result = if queued_only {
         request
-            .ok_or_else(|| "queued-only verification requires the exact request ID".into())
-            .and_then(|request| {
-                evaluate_queued(program, lane, watcher_path, verify_wake, request, original)
+            .zip(fixture_window)
+            .ok_or_else(|| {
+                "queued-only verification needs the exact request and fixture start".into()
+            })
+            .and_then(|(request, window)| {
+                evaluate_queued(
+                    program,
+                    lane,
+                    watcher_path,
+                    verify_wake,
+                    request,
+                    original,
+                    window,
+                )
             })
     } else {
-        evaluate_exact(program, lane, watcher_path, verify_wake, request, original)
+        evaluate_exact(
+            program,
+            lane,
+            watcher_path,
+            verify_wake,
+            request,
+            original,
+            fixture_window,
+        )
     };
     match result {
         Ok(verdicts) => verdicts,
@@ -57,6 +78,7 @@ fn evaluate_exact(
     verify_wake: bool,
     request: Option<&str>,
     original: Option<&str>,
+    fixture_window: Option<FixtureQueueWindow>,
 ) -> Result<[Verdict; 3], String> {
     let observation = exact::Observation::read(program, lane)?;
     let run = WaitRun {
@@ -70,6 +92,13 @@ fn evaluate_exact(
         .scope
         .as_ref()
         .ok_or("verified lane scope is unavailable")?;
+    let fixture_status = fixture_window
+        .map(|window| {
+            let status = live_lane::build_status()?;
+            exact::verify_fixture_request(&observation, program, lane, window, request, &status)?;
+            Ok::<_, String>(status)
+        })
+        .transpose()?;
     let requested_digest = request.map(exact::request_digest).transpose()?;
     let (completed, open) = if let Some(digest) = &requested_digest {
         c1::completed_wait_for_job(run.parent, run.session(), scope.set_at_ms, &digest[..16])?
@@ -80,8 +109,13 @@ fn evaluate_exact(
     };
     let Some(completed) = completed else {
         if let Some(request) = request
-            && let Some(evidence) =
-                exact::terminal_in_submission_turn(&observation, program, lane, request)?
+            && let Some(evidence) = exact::terminal_in_submission_turn(
+                &observation,
+                program,
+                lane,
+                request,
+                fixture_status.as_ref(),
+            )?
         {
             observation.verify_current(program, lane)?;
             return Ok(std::array::from_fn(|_| {
@@ -111,12 +145,11 @@ fn evaluate_exact(
         &completed,
         requested_digest.as_deref(),
     )?;
-    let status = live_lane::build_status()?;
+    let status = fixture_status.map_or_else(live_lane::build_status, Ok)?;
     let frozen = exact::request_from_status(&status, lane, ticket, request, &anchor.wake)?;
     let queued = anchor.wake["request"]["queued_at_ms"]
         .as_i64()
         .ok_or("registered wait has no native queue timestamp")?;
-    let children = live_lane::child_windows(&observation.files.children, queued)?;
     let board = journal::read(
         program,
         &run.work.binding,
@@ -125,16 +158,36 @@ fn evaluate_exact(
         &anchor.wake,
         completed.prefix,
     )?;
-    let wait = c1::wait_proof_with_sources(
-        program,
-        lane,
-        ticket,
-        run.session(),
-        &board,
-        completed.prefix,
-        &children,
-        Some(&status),
-    )?;
+    let (wait, attribution) = if fixture_window.is_some() {
+        let request = request.ok_or("fixture wait has no frozen request")?;
+        (
+            c1::wait_proof_for_fixture(
+                program,
+                lane,
+                run.session(),
+                &board,
+                &completed,
+                request,
+                queued,
+            )?,
+            "independent_fixture_queue",
+        )
+    } else {
+        let children = live_lane::child_windows(&observation.files.children, queued)?;
+        (
+            c1::wait_proof_with_sources(
+                program,
+                lane,
+                ticket,
+                run.session(),
+                &board,
+                completed.prefix,
+                &children,
+                Some(&status),
+            )?,
+            "unique_native_tool_output",
+        )
+    };
     if frozen["request_id"] != wait.request_id
         || wait.stop_stream_id(&board, program, lane, run.session())?
             != anchor.wake["accepted_stop"]["stream_id"].as_str()
@@ -150,7 +203,7 @@ fn evaluate_exact(
         );
     }
     let c1_pass = Verdict::Pass(format!(
-        "ticket={ticket} request={} turn={} stop_attempt={} stop_stream_id={} wake={} attribution=unique_native_tool_output",
+        "ticket={ticket} request={} turn={} stop_attempt={} stop_stream_id={} wake={} attribution={attribution}",
         wait.request_id,
         wait.turn_id,
         wait.stop_attempt,
@@ -249,10 +302,8 @@ fn evaluate_queued(
     verify_wake: bool,
     request: &str,
     original: Option<&str>,
+    fixture_window: FixtureQueueWindow,
 ) -> Result<[Verdict; 3], String> {
-    if !program.starts_with("AIDLC_SW1500_") {
-        return Err("queued wait qualification requires a private SWM-1500 program".into());
-    }
     let observation = exact::Observation::read(program, lane)?;
     let scope = observation
         .work
@@ -261,15 +312,16 @@ fn evaluate_queued(
         .ok_or("verified queued wait has no assignment")?;
     let status = super::live::verify_private_build_queue(lane)?;
     let ticket = "SWM-1500";
-    if !matches!(scope.refs.as_slice(), [_]) || !exact::assigned(scope, ticket) {
-        return Err("queued wait qualification requires the exact single-ticket assignment".into());
-    }
-    let build = c1::attributed_build(&status, request, lane, ticket)?
-        .ok_or("private queue has no exact fixture request")?;
-    let queued = build["queued_at_ms"]
-        .as_i64()
-        .filter(|at| *at >= scope.set_at_ms)
-        .ok_or("queued wait has no applicable queue time")?;
+    let selected = exact::verify_fixture_request(
+        &observation,
+        program,
+        lane,
+        fixture_window,
+        Some(request),
+        &status,
+    )?;
+    let queued = selected.queued_at_ms;
+    let build = selected.row;
     let admitted = build["admitted_at_ms"]
         .as_i64()
         .filter(|at| at.saturating_sub(queued) >= 90_000)
@@ -292,39 +344,16 @@ fn evaluate_queued(
         work: &observation.work,
         parent: &observation.parent,
     };
-    let submissions = c1::submitted_wait_runs(run.parent, run.session())?;
-    let mut submissions = submissions.into_iter().filter(|receipt| {
-        receipt.request_id == request
-            && (scope.set_at_ms..admitted).contains(&receipt.started_at_ms)
-    });
-    let submission = submissions
-        .next()
-        .ok_or("no exact native receipt for the private queued request")?;
-    if submissions.next().is_some()
-        || !submission.waiting_attempted
-        || submission.submitted_at_ms < queued
-    {
-        return Err("the original private build receipt has ambiguous or incomplete native waiting evidence".into());
-    }
-    let closed = submission
-        .completed_at_ms
-        .filter(|at| (submission.submitted_at_ms..admitted).contains(at))
-        .ok_or("the submitting native turn did not close while the exact request was queued")?;
     let digest = exact::request_digest(request)?;
     let (completed, _) =
         c1::completed_wait_for_job(run.parent, run.session(), scope.set_at_ms, &digest[..16])?;
     let completed = completed
         .filter(|wait| wait.ticket == ticket)
         .ok_or("no exact native waiting declaration for the delayed build")?;
-    let children = live_lane::child_windows(&observation.files.children, queued)?;
-    c1::verify_queued_submission(
-        &completed,
-        &submission,
-        run.session(),
-        lane,
-        &children,
-        &status,
-    )?;
+    let (turn_id, closed) = c1::verify_queued_fixture_turn(&completed, run.session(), queued)?;
+    if closed >= admitted {
+        return Err("the original native turn did not close before exact build admission".into());
+    }
     let watcher = live_lane::rollout_window(watcher_path?, 16 * 1024 * 1024)?;
     let anchor = exact::queued_anchor(
         &watcher,
@@ -338,8 +367,8 @@ fn evaluate_queued(
     )?;
     let stop_at = anchor.wake["accepted_stop"]["observed_at_ms"]
         .as_i64()
-        .filter(|at| *at >= submission.submitted_at_ms)
-        .ok_or("queued Stop predates the exact native submit receipt")?;
+        .filter(|at| *at >= queued)
+        .ok_or("queued Stop predates the exact build enqueue")?;
     let (board, attempt, board_closed) = journal::read_queued_stop(
         program,
         &run.work.binding,
@@ -354,11 +383,11 @@ fn evaluate_queued(
         );
     }
     let pass = Verdict::Pass(format!(
-        "ticket={ticket} request={request} turn={} stop_attempt={attempt} stop_stream_id={} queued_at_ms={queued} admitted_at_ms={admitted}",
-        submission.turn_id, anchor.wake["accepted_stop"]["stream_id"]
+        "ticket={ticket} request={request} turn={turn_id} stop_attempt={attempt} stop_stream_id={} queued_at_ms={queued} admitted_at_ms={admitted} attribution=independent_fixture_queue",
+        anchor.wake["accepted_stop"]["stream_id"]
     ));
     let wait = c1::WaitProof {
-        turn_id: submission.turn_id,
+        turn_id,
         request_id: request.into(),
         request_started_at_ms: running,
         job: completed.job,
