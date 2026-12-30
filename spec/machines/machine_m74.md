@@ -24,6 +24,10 @@ relationships:
     target: ix://agent-ix/ix-board/E302
   - type: consumes
     target: ix://agent-ix/ix-board/M74-AuthorizationAdmissionRequested
+  - type: references
+    target: ix://agent-ix/ix-board/M74-release-duty-request
+  - type: consumes
+    target: ix://agent-ix/ix-board/m31_dispatch_claim_readback
   - type: consumes
     target: ix://agent-ix/dev-team/E005
   - type: consumes
@@ -66,8 +70,12 @@ operating_contract:
       authority: ix://agent-ix/ix-board/FR-1628
     - id: board_controller
       authority: ix://agent-ix/ix-board/FR-1628
+    - id: claim_adapter
+      authority: ix://agent-ix/ix-board/m31_dispatch_claim_readback
     - id: provider_adapter
       authority: ix://agent-ix/dev-team/E005
+    - id: uncertainty_adapter
+      authority: ix://agent-ix/dev-team/E008
     - id: reconciliation_controller
       authority: ix://agent-ix/dev-team/E009
     - id: publication_observer
@@ -187,8 +195,8 @@ operating_contract:
       emitted_events: []
     - id: m74_record_dispatch
       operation: m74_record_dispatch
-      event: ix://agent-ix/dev-team/E005
-      actor: provider_adapter
+      event: ix://agent-ix/ix-board/m31_dispatch_claim_readback
+      actor: claim_adapter
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
@@ -216,14 +224,14 @@ operating_contract:
     - id: m74_record_uncertainty
       operation: m74_record_uncertainty
       event: ix://agent-ix/dev-team/E008
-      actor: provider_adapter
+      actor: uncertainty_adapter
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m74_retain_held_uncertainty
       operation: m74_retain_held_uncertainty
       event: ix://agent-ix/dev-team/E008
-      actor: provider_adapter
+      actor: uncertainty_adapter
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
@@ -484,9 +492,9 @@ operating_contract:
       on_unknown: wait-for-evidence
     - clause: m74_guard_record_dispatch
       evidence:
-        - fact: ix://agent-ix/dev-team/E005
-          authority: ix://agent-ix/dev-team/E005
-          freshness_rule: ix://agent-ix/ix-board/FR-1628-AC-3
+        - fact: ix://agent-ix/ix-board/m31_dispatch_claim_readback
+          authority: ix://agent-ix/ix-board/m31_dispatch_claim_readback
+          freshness_rule: ix://agent-ix/ix-board/FR-1628-AC-7
       on_unknown: wait-for-evidence
     - clause: m74_guard_refuse_dispatch
       evidence:
@@ -509,32 +517,47 @@ operating_contract:
     - clause: m74_guard_record_uncertainty
       evidence:
         - fact: ix://agent-ix/dev-team/E008
-          authority: ix://agent-ix/dev-team/E005
+          authority: ix://agent-ix/dev-team/E008
           freshness_rule: ix://agent-ix/ix-board/FR-1628-AC-3
+        - fact: ix://agent-ix/ix-board/m31_dispatch_claim_readback
+          authority: ix://agent-ix/ix-board/m31_dispatch_claim_readback
+          freshness_rule: ix://agent-ix/ix-board/FR-1628-AC-7
       on_unknown: wait-for-evidence
     - clause: m74_guard_retain_held_uncertainty
       evidence:
         - fact: ix://agent-ix/dev-team/E008
-          authority: ix://agent-ix/dev-team/E005
+          authority: ix://agent-ix/dev-team/E008
           freshness_rule: ix://agent-ix/ix-board/FR-1628-AC-4
+        - fact: ix://agent-ix/ix-board/m31_dispatch_claim_readback
+          authority: ix://agent-ix/ix-board/m31_dispatch_claim_readback
+          freshness_rule: ix://agent-ix/ix-board/FR-1628-AC-7
       on_unknown: wait-for-evidence
     - clause: m74_guard_read_applied
       evidence:
         - fact: ix://agent-ix/dev-team/E009
           authority: ix://agent-ix/dev-team/E009
           freshness_rule: ix://agent-ix/ix-board/FR-1628-AC-3
+        - fact: ix://agent-ix/ix-board/m31_dispatch_claim_readback
+          authority: ix://agent-ix/ix-board/m31_dispatch_claim_readback
+          freshness_rule: ix://agent-ix/ix-board/FR-1628-AC-7
       on_unknown: wait-for-evidence
     - clause: m74_guard_read_held_applied
       evidence:
         - fact: ix://agent-ix/dev-team/E009
           authority: ix://agent-ix/dev-team/E009
           freshness_rule: ix://agent-ix/ix-board/FR-1628-AC-4
+        - fact: ix://agent-ix/ix-board/m31_dispatch_claim_readback
+          authority: ix://agent-ix/ix-board/m31_dispatch_claim_readback
+          freshness_rule: ix://agent-ix/ix-board/FR-1628-AC-7
       on_unknown: wait-for-evidence
     - clause: m74_guard_read_no_effect
       evidence:
         - fact: ix://agent-ix/dev-team/E009
           authority: ix://agent-ix/dev-team/E009
           freshness_rule: ix://agent-ix/ix-board/FR-1628-AC-3
+        - fact: ix://agent-ix/ix-board/m31_dispatch_claim_readback
+          authority: ix://agent-ix/ix-board/m31_dispatch_claim_readback
+          freshness_rule: ix://agent-ix/ix-board/FR-1628-AC-7
       on_unknown: wait-for-evidence
     - clause: m74_guard_hold_provider_refusal
       evidence:
@@ -674,23 +697,12 @@ operating_contract:
           authority: ix://agent-ix/ix-board/FR-1628
           freshness_rule: ix://agent-ix/ix-board/FR-1628-AC-5
       on_unknown: wait-for-evidence
-  clocks:
-    - id: release_duty_due
-      authority: ix://agent-ix/ix-board/E274
-      starts_on: ix://agent-ix/ix-board/E274
-      expires_as: ix://agent-ix/dev-team/E248
-      duration_rule: ix://agent-ix/ix-board/FR-1628-AC-1
-      cancel_on: ["ix://agent-ix/ix-board/E275", "ix://agent-ix/ix-board/E276"]
-    - id: protected_readback_due
-      authority: ix://agent-ix/dev-team/E009
-      starts_on: ix://agent-ix/dev-team/E005
-      expires_as: ix://agent-ix/dev-team/E008
-      duration_rule: ix://agent-ix/ix-board/FR-1628-AC-3
-      cancel_on: ["ix://agent-ix/dev-team/E006", "ix://agent-ix/dev-team/E007", "ix://agent-ix/dev-team/E009"]
+
+  clocks: []
 ---
 # [machine_m74] M74 release authorization and publication
 
-The model binds the SWM-1545 business types at `e8dc67c2fc852e5a40e6972e90e30474cb48d043`. The exact candidate, source authority and guard evidence come from FR-1628. The typed rows are projections and delegate provider effects to the original protected M31 operation. Their empty effect lists confer no direct provider authority. All M68 clocks carry their configured original instance and authorized settlement. M31 readback clocks never settle custody by expiry.
+The model binds the SWM-1545 business types at `e8dc67c2fc852e5a40e6972e90e30474cb48d043`. The exact candidate, source authority and guard evidence come from FR-1628. The typed rows are projections and delegate provider effects to the original protected M31 operation. Their empty effect lists confer no direct provider authority. M74 declares no clock. T12 reads the owning M31 durable claim and original K31-3 pin without waiting for E005. `exact_original_claim_clock` joins the documented G20 scope, original claim, provider and clock identity. Only the exact M31 dispositions can settle the attempt. T01/T02 retain the typed one-shot duty request. Missing M68 admission or settlement holds only that duty and explicitly dependent moves. E248 supplies an observation only.
 
 Admission verdicts are single classifications from the exact source records and guard combinations in FR-1628. `intake_verdict` resolves G1–G4 before taking a branch. `assessment_admission` resolves G6/G7 for that candidate. `authorization_path` discriminates the already-committed standing and owner E302 branches. `recorded_current_acceptance` joins the original E301 and current candidate under G17. `current_independent_assessment` reads that original assessment and current assessor/executor bindings under G7. `owner_decision_current` joins the original E110 or its exact source readback under G16 on the owner branch only. `dispatch_verdict` uses G10/G11 and the original attempt. `publication_progress` uses G19; `entries_remain` after a publishing observation requires its matching pin effects already settled, and on held continuation it may include still-required pin work. `confirmation_verdict` uses G14 and the verified confirmation count. `withdrawal_verdict` never treats an unknown provider as verified absence. The remaining fields denote the named verified conjuncts in the linked FR.
 
@@ -720,6 +732,7 @@ Common refusal and exact replay rows T28/T29 are evaluated before any fresh even
 | current_publication_snapshot | Boolean | 0..1 | |
 | publication_progress | String | 0..1 | |
 | original_attempt_join | Boolean | 0..1 | |
+| exact_original_claim_clock | Boolean | 0..1 | |
 | qualified_disposition | Boolean | 0..1 | |
 | provider_outcome | String | 0..1 | |
 | verified_hold_clearance | Boolean | 0..1 | |
@@ -816,7 +829,7 @@ self.exact_owner_admission_request = true and ((self.owner_order_readback = "ver
 ### m74_guard_record_dispatch
 
 ```filament
-self.dispatch_verdict = "exact_dispatched"
+self.dispatch_verdict = "exact_dispatched" and self.exact_original_claim_clock = true
 ```
 
 ### m74_guard_refuse_dispatch
@@ -840,31 +853,31 @@ self.exact_publication_readback = true and self.current_publication_snapshot = t
 ### m74_guard_record_uncertainty
 
 ```filament
-self.original_attempt_join = true
+self.original_attempt_join = true and self.exact_original_claim_clock = true
 ```
 
 ### m74_guard_retain_held_uncertainty
 
 ```filament
-self.original_attempt_join = true
+self.original_attempt_join = true and self.exact_original_claim_clock = true
 ```
 
 ### m74_guard_read_applied
 
 ```filament
-self.original_attempt_join = true and self.qualified_disposition = true and self.provider_outcome = "applied"
+self.original_attempt_join = true and self.exact_original_claim_clock = true and self.qualified_disposition = true and self.provider_outcome = "applied"
 ```
 
 ### m74_guard_read_held_applied
 
 ```filament
-self.original_attempt_join = true and self.qualified_disposition = true and self.provider_outcome = "applied"
+self.original_attempt_join = true and self.exact_original_claim_clock = true and self.qualified_disposition = true and self.provider_outcome = "applied"
 ```
 
 ### m74_guard_read_no_effect
 
 ```filament
-self.original_attempt_join = true and self.qualified_disposition = true and self.provider_outcome = "no_effect"
+self.original_attempt_join = true and self.exact_original_claim_clock = true and self.qualified_disposition = true and self.provider_outcome = "no_effect"
 ```
 
 ### m74_guard_hold_provider_refusal
@@ -991,13 +1004,13 @@ self.original_pin_readback = true and self.publication_progress = "complete"
 
 ### m74_open_finished
 
-Source `M74-T01`. Commit one finished-project candidate with a verified project inventory, index comparison and scoped coordinator. Ask M68 to assign the duty only under its configured policy.
+Source `M74-T01`. Commit one finished-project candidate with a verified project inventory, index comparison and scoped coordinator. Retain the exact protected one-shot duty request and hold the duty pending its owning M68 admission.
 
 Pre: m74_guard_open_finished
 
 ### m74_open_early
 
-Source `M74-T02`. Commit one bounded early or preauthorization owner-order candidate with its exact project, ticket and release lane.
+Source `M74-T02`. Commit one bounded early or preauthorization owner-order candidate with its exact project, ticket and release lane. Retain the same one-shot duty request.
 
 Pre: m74_guard_open_early
 
@@ -1075,7 +1088,7 @@ Pre: m74_guard_hold_owner_admission
 
 ### m74_record_dispatch
 
-Source `M74-T12`. Record the verified original adapter dispatch against the sole previously reserved write.
+Source `M74-T12`. Read the exact original durable dispatch claim and K31-3 pin. E005 may corroborate invocation. No clock or provider call is started by this projection.
 
 Pre: m74_guard_record_dispatch
 
@@ -1171,7 +1184,7 @@ Pre: m74_guard_record_confirmation
 
 ### m74_confirm_release
 
-Source `M74-T22`. Complete the release and route its duty disposition to M68.
+Source `M74-T22`. Complete the release and retain its original outcome for owning M68 settlement of the exact duty request.
 
 Pre: m74_guard_confirm_release
 
@@ -1183,7 +1196,7 @@ Pre: m74_guard_record_wrong_publication
 
 ### m74_withdraw_prepublication
 
-Source `M74-T24` and `M74-T25`. Fence unused authority and withdraw only when authoritative readback rules out publication and custody.
+Source `M74-T24` and `M74-T25`. Fence unused authority and withdraw only when authoritative readback rules out publication and custody. Keep any original release duty for exact owner settlement.
 
 Pre: m74_guard_withdraw_prepublication
 
