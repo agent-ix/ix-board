@@ -76,7 +76,7 @@ Place typed operations using the scheduler's full dependency graph, comparable s
 | FR-091-AC-12 | Alternative orders are replayed without issuing, and issue nothing. | Test |
 | FR-091-AC-13 | The command changes neither the plan, the program nor the tracker. | Inspection |
 | FR-091-AC-14 | Alternative compatible slot counts, occupied windows and unknown resources affect placement at the same plan revision and evidence cut. A mandatory external handoff without a qualifying release stays undated under every scenario. | Test |
-| FR-091-AC-15 | The record gives the 10th, 50th and 90th percentile of the start of each item with a range: the placement of its first remaining stage, and for a batch or a ticket with named steps the earliest of its open parts. A record without starts is read as before. | Test |
+| FR-091-AC-15 | The record gives the 10th, 50th and 90th percentile of the start of each item with a range: the placement of its first remaining stage in which it is worked on, not of a stage in a queue, and for a batch or a ticket with named steps the earliest of its open parts. A record without starts is read as before. | Test |
 
 ## Dependencies
 

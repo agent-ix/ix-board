@@ -143,8 +143,8 @@ pub struct Issued {
     pub order: Vec<ItemId>,
     /// Open changes and batches.
     pub items: BTreeMap<ItemId, Finish>,
-    /// When the remaining work of each item with a range can begin. A batch begins with the first
-    /// of its open members.
+    /// When the remaining work of each item with a range can begin, after its queues. A batch begins
+    /// with the first of its open members.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub starts: BTreeMap<ItemId, Span>,
     /// Constraints deciding the last median finish.
@@ -410,7 +410,8 @@ pub(super) fn forecast_for_model(
             planned.operations,
             &projection,
             &mut simulated.items,
-            &mut simulated.starts,
+            std::mem::take(&mut simulated.starts),
+            &mut simulated.begins,
         );
         let order = planned
             .jobs
@@ -454,7 +455,7 @@ pub(super) fn forecast_for_model(
         resources: resources.report,
         order,
         items: simulated.items,
-        starts: simulated.starts,
+        starts: simulated.begins,
         chain: simulated.chain,
         operations,
         goals,

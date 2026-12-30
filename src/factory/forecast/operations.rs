@@ -12,7 +12,7 @@ use super::{
     Constraint, Finish, OperationForecast, Scenario,
     durations::{History, missing},
     resources::Resources,
-    schedule::{Job, Reserved, Step, placement_order, predecessors_with},
+    schedule::{Job, Reserved, Step, is_queue, placement_order, predecessors_with},
 };
 use crate::{
     factory::{error::FactoryError, model::ItemId},
@@ -212,6 +212,7 @@ fn paths(
                     vec![Step {
                         ms,
                         choices: choices.clone(),
+                        queue: is_queue(&row.operation.from),
                     }]
                 })
                 .collect()
@@ -224,13 +225,15 @@ pub(super) fn results(
     operations: BTreeMap<Operation, ItemId>,
     projection: &Projection,
     items: &mut BTreeMap<ItemId, Finish>,
-    starts: &mut BTreeMap<ItemId, super::Span>,
+    mut starts: BTreeMap<ItemId, super::Span>,
+    begins: &mut BTreeMap<ItemId, super::Span>,
 ) -> Vec<OperationForecast> {
     operations
         .into_iter()
         .filter_map(|(operation, key)| {
             let finish = items.remove(&key)?;
             let start = starts.remove(&key);
+            begins.remove(&key);
             let reservations = projection
                 .reservations
                 .iter()
