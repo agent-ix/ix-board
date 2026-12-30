@@ -470,7 +470,11 @@ fn protected_role_cache_accepts_owner_owned_0775_host_session_roots() {
         &mut budget,
     )
     .unwrap();
-    assert!(cache.get(&child).is_some());
+    assert!(
+        cache
+            .get(&child, crate::agents::DEFAULT_WORKER_RECORD_LIMIT_BYTES)
+            .is_some()
+    );
 }
 
 #[test]

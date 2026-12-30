@@ -26,14 +26,14 @@ mod codex_cache {
         ) -> Option<Self> {
             None
         }
-        pub(super) fn get(&self, _: &Path) -> Option<Lifecycle> {
+        pub(super) fn get(&self, _: &Path, _: u64) -> Option<Lifecycle> {
             None
         }
         pub(super) fn snapshot(&self, _: &Path) -> Option<FileStamp> {
             None
         }
         pub(super) fn retain_current(&mut self, _: &[PathBuf]) {}
-        pub(super) fn insert(&mut self, _: &Path, _: &FileStamp, _: &Lifecycle) {}
+        pub(super) fn insert(&mut self, _: &Path, _: &FileStamp, _: &Lifecycle, _: u64) {}
         pub(super) fn save(&mut self) {}
     }
 }
@@ -737,7 +737,9 @@ pub(crate) fn collect_probe_for(
                 codex_scan.missing(reason);
                 break;
             }
-            let cached = terminal_cache.as_ref().and_then(|cache| cache.get(&path));
+            let cached = terminal_cache
+                .as_ref()
+                .and_then(|cache| cache.get(&path, budget.record_limit));
             match cached
                 .map(Ok)
                 .unwrap_or_else(|| read_header(&path, adapter, &mut budget))
@@ -842,9 +844,6 @@ pub(crate) fn collect_probe_for(
         files.parent_lifecycle.child_owners.clear();
         probe.sessions.insert(query.session_id.clone(), files);
     }
-    if let Some(cache) = &mut terminal_cache {
-        cache.save();
-    }
     collect_processes(&mut probe, &mut budget);
     for cwd in &request.cwds {
         let mut times = GitTimes::default();
@@ -902,6 +901,9 @@ pub(crate) fn collect_probe_for(
         }
         probe.git_availability.insert(cwd.clone(), coverage);
         probe.git.insert(cwd.clone(), times);
+    }
+    if let Some(cache) = &mut terminal_cache {
+        cache.save(&mut budget);
     }
     probe.finished_at = epoch_now();
     probe.now = probe.finished_at;
@@ -1204,7 +1206,9 @@ fn collect_codex(
             break;
         }
         let mut transcript_complete = true;
-        let cached = terminal_cache.as_ref().and_then(|cache| cache.get(path));
+        let cached = terminal_cache
+            .as_ref()
+            .and_then(|cache| cache.get(path, budget.record_limit));
         let stamp = terminal_cache
             .as_ref()
             .and_then(|cache| cache.snapshot(path));
@@ -1227,7 +1231,7 @@ fn collect_codex(
         if cache_miss
             && let (Some(cache), Some(stamp)) = (terminal_cache.as_deref_mut(), stamp.as_ref())
         {
-            cache.insert(path, stamp, &life);
+            cache.insert(path, stamp, &life, budget.record_limit);
         }
         merge_parent_facts(files, &life);
         if let Some(time) = mtime(path) {

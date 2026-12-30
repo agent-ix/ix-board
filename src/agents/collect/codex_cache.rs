@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 const CACHE_NAME: &str = ".ix-board-codex-terminal-cache.json";
@@ -67,7 +67,7 @@ struct Projection {
 impl Projection {
     fn from_lifecycle(life: &Lifecycle) -> Option<Self> {
         if !matches!(life.state, WorkerState::Completed | WorkerState::Stopped)
-            || life.issues.len() > 0
+            || !life.issues.is_empty()
             || life.identity.is_none()
             || life.expected_children.len() > 1024
             || life.child_states.len() > 1024
@@ -76,7 +76,7 @@ impl Projection {
         {
             return None;
         }
-        Some(Self {
+        let projection = Self {
             state: life.state,
             state_changed_at: life.state_changed_at,
             last_activity_at: life.last_activity_at,
@@ -91,7 +91,41 @@ impl Projection {
             execution_ended_at: life.execution_ended_at,
             execution_started_at: life.execution_started_at,
             tool_directories: life.tool_directories.clone(),
-        })
+        };
+        projection.valid().then_some(projection)
+    }
+
+    fn valid(&self) -> bool {
+        let valid_id = |id: &AgentId| !id.0.is_empty() && id.0.len() <= 512;
+        let valid_text = |text: &str, max: usize| {
+            !text.is_empty() && text.len() <= max && !text.chars().any(char::is_control)
+        };
+        matches!(self.state, WorkerState::Completed | WorkerState::Stopped)
+            && self.state_changed_at.is_some()
+            && self.execution_started_at.is_some()
+            && self.execution_ended_at.is_some()
+            && self
+                .identity
+                .as_ref()
+                .is_some_and(|(id, parent)| valid_id(id) && parent.as_ref().is_none_or(valid_id))
+            && self
+                .agent_path
+                .as_ref()
+                .is_none_or(|path| valid_text(path, 512))
+            && self
+                .generation
+                .as_ref()
+                .is_some_and(|id| valid_text(id, 512))
+            && self.expected_children.len() <= 1024
+            && self.expected_children.iter().all(|id| valid_text(id, 512))
+            && self.child_states.len() <= 1024
+            && self.child_states.keys().all(|id| valid_text(id, 512))
+            && self.child_owners.len() <= 1024
+            && self.child_owners.iter().all(|(id, owner)| {
+                self.child_states.contains_key(id) && valid_text(id, 512) && valid_id(owner)
+            })
+            && self.tool_directories.len() <= 4
+            && self.tool_directories.iter().all(|path| path.len() <= 4096)
     }
 
     fn into_lifecycle(self) -> Lifecycle {
@@ -119,7 +153,48 @@ impl Projection {
 #[serde(deny_unknown_fields)]
 struct Entry {
     stamp: FileStamp,
+    record_limit: u64,
     projection: Projection,
+}
+
+#[derive(Serialize)]
+struct WriteDocument<'a> {
+    version: u8,
+    lane: &'a str,
+    entries: &'a BTreeMap<String, Entry>,
+}
+
+struct BoundedWriter<'a, W> {
+    inner: W,
+    budget: &'a mut Budget,
+    written: u64,
+}
+
+impl<W: Write> Write for BoundedWriter<'_, W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.budget
+            .check()
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "cache write deadline"))?;
+        if self.written.saturating_add(bytes.len() as u64) > CACHE_LIMIT {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "cache size limit",
+            ));
+        }
+        let written = self.inner.write(bytes)?;
+        self.budget
+            .take(written as u64)
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "cache write budget"))?;
+        self.written = self.written.saturating_add(written as u64);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.budget
+            .check()
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "cache write deadline"))?;
+        self.inner.flush()
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -191,13 +266,17 @@ impl CodexTerminalCache {
     }
 
     /// Reuse only an unchanged transcript inside a currently verified role session root.
-    pub(super) fn get(&self, path: &Path) -> Option<Lifecycle> {
+    pub(super) fn get(&self, path: &Path, record_limit: u64) -> Option<Lifecycle> {
         if !self.in_scope(path) {
             return None;
         }
         let before = FileStamp::read(path)?;
         let entry = self.entries.get(&path_key(path))?;
-        if entry.stamp != before {
+        if entry.stamp != before
+            || entry.record_limit > record_limit
+            || !(1..=crate::agents::MAX_WORKER_RECORD_LIMIT_BYTES).contains(&entry.record_limit)
+            || !entry.projection.valid()
+        {
             return None;
         }
         let life = entry.projection.clone().into_lifecycle();
@@ -220,7 +299,13 @@ impl CodexTerminalCache {
     }
 
     /// Remember a clean terminal projection only when the source stayed at one generation.
-    pub(super) fn insert(&mut self, path: &Path, before: &FileStamp, life: &Lifecycle) {
+    pub(super) fn insert(
+        &mut self,
+        path: &Path,
+        before: &FileStamp,
+        life: &Lifecycle,
+        record_limit: u64,
+    ) {
         if !self.in_scope(path) || FileStamp::read(path).as_ref() != Some(before) {
             return;
         }
@@ -231,6 +316,7 @@ impl CodexTerminalCache {
             path_key(path),
             Entry {
                 stamp: before.clone(),
+                record_limit,
                 projection,
             },
         );
@@ -238,27 +324,30 @@ impl CodexTerminalCache {
     }
 
     /// Persist via a private same-directory replacement. Cache write errors are non-fatal.
-    pub(super) fn save(&mut self) {
-        if !self.dirty {
+    pub(super) fn save(&mut self, budget: &mut Budget) {
+        if !self.dirty || budget.check().is_err() {
             return;
         }
-        let Ok(bytes) = serde_json::to_vec(&Document {
+        let document = WriteDocument {
             version: CACHE_VERSION,
-            lane: self.lane.clone(),
-            entries: std::mem::take(&mut self.entries),
-        }) else {
-            return;
+            lane: &self.lane,
+            entries: &self.entries,
         };
-        if bytes.len() as u64 > CACHE_LIMIT {
-            return;
-        }
         let parent = match self.path.parent() {
             Some(parent) => parent,
             None => return,
         };
         if let Ok(mut temp) = tempfile::NamedTempFile::new_in(parent) {
-            if temp.write_all(&bytes).is_ok() && temp.as_file().sync_all().is_ok() {
-                let _ = temp.persist(&self.path);
+            let serialized = {
+                let mut writer = BoundedWriter {
+                    inner: temp.as_file_mut(),
+                    budget,
+                    written: 0,
+                };
+                serde_json::to_writer(&mut writer, &document).is_ok() && writer.flush().is_ok()
+            };
+            if serialized && budget.check().is_ok() && temp.persist(&self.path).is_ok() {
+                self.dirty = false;
             }
         }
     }
@@ -309,7 +398,7 @@ mod tests {
     use crate::agents::{
         collect::{Budget, collect_codex, read_header, read_transcript},
         harness::adapter_for,
-        lifecycle::WorkerState,
+        lifecycle::{AgentId, WorkerState},
         probe::SessionFiles,
     };
     use ix_trace_rs::trace;
@@ -359,6 +448,36 @@ mod tests {
     }
 
     #[test]
+    #[trace("FR-057-AC-12")]
+    fn advisory_cache_writer_obeys_collection_deadline_and_size_cap() {
+        let mut expired = budget(64);
+        expired.deadline = Instant::now() - Duration::from_millis(1);
+        let mut output = Vec::new();
+        let mut writer = BoundedWriter {
+            inner: &mut output,
+            budget: &mut expired,
+            written: 0,
+        };
+        assert_eq!(
+            writer.write(b"cache").unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+
+        let mut active = budget(64);
+        let mut output = Vec::new();
+        let mut writer = BoundedWriter {
+            inner: &mut output,
+            budget: &mut active,
+            written: CACHE_LIMIT,
+        };
+        assert_eq!(
+            writer.write(b"x").unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert!(output.is_empty());
+    }
+
+    #[test]
     #[trace("FR-018-AC-20", "FR-057-AC-9", "FR-057-AC-12")]
     fn warm_role_cache_skips_old_terminal_bytes_and_keeps_a_new_branch_live() {
         use std::os::unix::fs::PermissionsExt;
@@ -396,12 +515,17 @@ mod tests {
                 first_path = Some(path.clone());
             }
             let stamp = cache.snapshot(&path).unwrap();
-            cache.insert(&path, &stamp, &life);
+            cache.insert(
+                &path,
+                &stamp,
+                &life,
+                crate::agents::DEFAULT_WORKER_RECORD_LIMIT_BYTES,
+            );
             child_paths.push(path);
         }
-        cache.save();
+        cache.save(&mut budget(1024 * 1024));
         let cache_meta = fs::metadata(&cache_path).unwrap();
-        assert_eq!(cache_meta.mode() & 0o777, 0o600);
+        assert_eq!(cache_meta.permissions().mode() & 0o777, 0o600);
         let cache_bytes = fs::read(&cache_path).unwrap();
         assert!(!String::from_utf8_lossy(&cache_bytes).contains("PRIVATE-DUMMY-PROMPT"));
 
@@ -421,9 +545,24 @@ mod tests {
         .unwrap();
         let mut headers = BTreeMap::new();
         for path in &child_paths {
-            let cached = warm_cache.get(path).expect("cached terminal header");
+            let cached = warm_cache
+                .get(path, crate::agents::DEFAULT_WORKER_RECORD_LIMIT_BYTES)
+                .expect("cached terminal header");
             headers.insert(path.clone(), cached);
         }
+        assert!(
+            warm_cache.get(&child_paths[0], 4096).is_none(),
+            "a lower record limit cannot reuse a looser parse"
+        );
+        assert!(
+            warm_cache
+                .get(
+                    &child_paths[0],
+                    crate::agents::MAX_WORKER_RECORD_LIMIT_BYTES
+                )
+                .is_some(),
+            "a stricter cached parse remains valid under a larger limit"
+        );
         let mut header_budget = budget(4096);
         headers.insert(
             grandchild.clone(),
@@ -465,9 +604,56 @@ mod tests {
             })
         )
         .unwrap();
-        assert!(warm_cache.get(&first_path).is_none());
+        assert!(
+            warm_cache
+                .get(
+                    &first_path,
+                    crate::agents::DEFAULT_WORKER_RECORD_LIMIT_BYTES
+                )
+                .is_none()
+        );
         let mut changed_budget = budget(1024 * 1024);
         let changed_life = read_transcript(&first_path, adapter, &mut changed_budget).unwrap();
         assert_eq!(changed_life.state, WorkerState::Running);
+        let mut strict_budget = budget(1024 * 1024);
+        strict_budget.record_limit = 4096;
+        assert_eq!(
+            read_transcript(&first_path, adapter, &mut strict_budget).unwrap_err(),
+            "record_size_limit"
+        );
+
+        let mut corrupt: Document =
+            serde_json::from_slice(&fs::read(&cache_path).unwrap()).unwrap();
+        let second_key = path_key(&child_paths[1]);
+        corrupt
+            .entries
+            .get_mut(&second_key)
+            .unwrap()
+            .projection
+            .identity = Some((AgentId(String::new()), None));
+        fs::write(&cache_path, serde_json::to_vec(&corrupt).unwrap()).unwrap();
+        let mut invalid_cache = CodexTerminalCache::open(
+            &role_home,
+            lane,
+            vec![child_paths[1].parent().unwrap().to_owned()],
+            owner.path(),
+            &mut budget(1024 * 1024),
+        )
+        .unwrap();
+        assert!(
+            invalid_cache
+                .get(
+                    &child_paths[1],
+                    crate::agents::DEFAULT_WORKER_RECORD_LIMIT_BYTES
+                )
+                .is_none()
+        );
+        let mut fallback_budget = budget(1024 * 1024);
+        assert_eq!(
+            read_transcript(&child_paths[1], adapter, &mut fallback_budget)
+                .unwrap()
+                .state,
+            WorkerState::Completed
+        );
     }
 }
