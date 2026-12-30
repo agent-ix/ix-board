@@ -110,8 +110,8 @@ expiry and delivery claim. The native end-to-end gate independently verifies
 the genuine Herdr attachment, one delivered wake, and recipient readback.
 
 When the selected declared local Codex pane has no native session report,
-verify the protected native shell completion for its exact live process,
-role, lane, socket and pane. The completion must match the command prepared
+verify the protected native shell completion for its exact registered program,
+live process, role, lane, socket and pane. The completion must match the command prepared
 from the protected rollout and the execution proof from inside that Codex
 process. An absent, ambiguous or conflicting association cannot authorize
 rebind or delivery. Fresh verification of this proof supplies the same thread
