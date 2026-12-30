@@ -11,6 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+const EXACT_BUILD_SOURCE_REFRESH_AGE_MS: i64 = 8_000;
+
 /// Whether the stderr of `git rev-parse --show-toplevel` says the directory is no repository.
 /// A line of its own: an SSH client prints warnings (a post-quantum key exchange notice, for
 /// one) on the same stream before git's message, so the whole text is not compared.
@@ -317,6 +319,30 @@ fn observed_builds(
     builds_for(&status.rows, &status.ignored, lane, policy, now)
 }
 
+fn refresh_exact_build_status(
+    host: &HostRead<'_>,
+    status: Result<crate::fleet::contract::ixbuild::Status, String>,
+    now_ms: i64,
+) -> Result<crate::fleet::contract::ixbuild::Status, String> {
+    let aging = status
+        .as_ref()
+        .ok()
+        .and_then(|status| status.observed_at_ms)
+        .is_some_and(|observed| {
+            let age = now_ms.saturating_sub(observed);
+            !(0..EXACT_BUILD_SOURCE_REFRESH_AGE_MS).contains(&age)
+        });
+    if !aging {
+        return status;
+    }
+
+    // The first read runs beside the native probe. Refresh only when that work
+    // made its timestamp unusable, using the remaining overall host deadline.
+    host.read(&["ix-build", "status"])
+        .and_then(|text| build_status(&text))
+        .or(status)
+}
+
 #[implements("FR-034-AC-25", "FR-034-AC-39", "FR-053-AC-4", "FR-062-AC-2")]
 fn builds_for(
     rows: &[AttributedRequest],
@@ -490,11 +516,12 @@ fn read_build_clients(read: &HostRead<'_>) -> Result<BTreeMap<String, u32>, Stri
 
 /// Adds the lane's process-attributed build clients to its owner-attributed builds. Process
 /// evidence alone establishes a known build fact when the status read failed.
-#[implements("FR-034-AC-44")]
+#[implements("FR-034-AC-44", "FR-058-AC-2", "FR-062-AC-2")]
 fn with_build_clients(
     builds: Result<Builds, String>,
     clients: &Result<BTreeMap<String, u32>, String>,
     tab_id: &str,
+    exact_lane: bool,
 ) -> Result<Builds, String> {
     let count = clients
         .as_ref()
@@ -506,7 +533,7 @@ fn with_build_clients(
             builds.processes = count;
             Ok(builds)
         }
-        Err(_) if count > 0 => Ok(Builds {
+        Err(_) if count > 0 && !exact_lane => Ok(Builds {
             processes: count,
             ..Builds::default()
         }),
@@ -1111,6 +1138,11 @@ fn collect_for(
                     let status = status_task
                         .join()
                         .unwrap_or_else(|_| Err("build reader panicked".into()));
+                    let status = if exact_lane.is_some() {
+                        refresh_exact_build_status(&read, status, crate::work_scope::now_ms())
+                    } else {
+                        status
+                    };
                     let clients = clients_task
                         .join()
                         .unwrap_or_else(|_| Err("build client reader panicked".into()));
@@ -1211,6 +1243,7 @@ fn collect_for(
                                 observed_builds(&status, &lane, policy, now, exact_lane.is_some()),
                             &clients,
                             &agent.tab_id,
+                            exact_lane.is_some(),
                         )),
                             builds_observed_at_ms: status.as_ref().ok().and_then(|sample| sample.observed_at_ms),
                         last_report: comments.get(&lane).cloned().unwrap_or_else(|| {
@@ -1531,6 +1564,62 @@ mod tests {
 60004 /Users/peter/.local/bin/ix-build --state /tmp/s --config=p.json run --owner o -- cargo test
 ";
 
+    struct BuildStatusRefreshReader {
+        status: String,
+        fail: bool,
+        reads: std::sync::Mutex<usize>,
+    }
+
+    impl Reader for BuildStatusRefreshReader {
+        fn read(&self, _: Option<&str>, argv: &[&str], _: Duration) -> Result<String, String> {
+            assert_eq!(argv, ["ix-build", "status"]);
+            *self.reads.lock().unwrap() += 1;
+            if self.fail {
+                return Err("fixture refresh unavailable".into());
+            }
+            Ok(self.status.clone())
+        }
+    }
+
+    #[test]
+    #[trace("FR-058-AC-2", "FR-062-AC-2")]
+    fn exact_lane_refreshes_build_status_aging_during_native_probe() {
+        let reader = BuildStatusRefreshReader {
+            status: r#"{"observed_at_ms":109000,"requests":[]}"#.into(),
+            fail: false,
+            reads: std::sync::Mutex::new(0),
+        };
+        let host = HostRead {
+            reader: &reader,
+            target: None,
+            deadline: Instant::now() + Duration::from_secs(1),
+        };
+        let before_probe = build_status(r#"{"observed_at_ms":101000,"requests":[]}"#);
+        let fresh = refresh_exact_build_status(&host, before_probe, 109000).unwrap();
+        assert_eq!(fresh.observed_at_ms, Some(109000));
+        assert_eq!(*reader.reads.lock().unwrap(), 1);
+
+        let missing_clock = build_status(r#"{"requests":[]}"#);
+        let unchanged = refresh_exact_build_status(&host, missing_clock, 109000).unwrap();
+        assert_eq!(unchanged.observed_at_ms, None);
+        assert_eq!(*reader.reads.lock().unwrap(), 1);
+
+        let unavailable = BuildStatusRefreshReader {
+            status: String::new(),
+            fail: true,
+            reads: std::sync::Mutex::new(0),
+        };
+        let host = HostRead {
+            reader: &unavailable,
+            target: None,
+            deadline: Instant::now() + Duration::from_secs(1),
+        };
+        let aging = build_status(r#"{"observed_at_ms":101000,"requests":[]}"#);
+        let retained = refresh_exact_build_status(&host, aging, 109000).unwrap();
+        assert_eq!(retained.observed_at_ms, Some(101000));
+        assert_eq!(*unavailable.reads.lock().unwrap(), 1);
+    }
+
     #[test]
     #[trace("FR-034-AC-44")]
     fn build_clients_are_run_wait_and_ssh_run_processes_only() {
@@ -1562,10 +1651,10 @@ mod tests {
             Ok(BTreeMap::from([("w1F:t29".to_owned(), 1)]));
         // Owner `qsl-3542` matches no lane, so owner attribution finds nothing.
         let by_owner = Ok(Builds::default());
-        let builds = with_build_clients(by_owner, &clients, "w1F:t29").unwrap();
+        let builds = with_build_clients(by_owner, &clients, "w1F:t29", false).unwrap();
         assert_eq!(builds.processes, 1);
         assert_eq!(
-            with_build_clients(Ok(Builds::default()), &clients, "w1F:t2A")
+            with_build_clients(Ok(Builds::default()), &clients, "w1F:t2A", false)
                 .unwrap()
                 .processes,
             0
@@ -1573,12 +1662,13 @@ mod tests {
         // An unreadable `ix-build status` is still a known build when a client is live.
         let unreadable = Err("ssh_timeout".to_owned());
         assert_eq!(
-            with_build_clients(unreadable.clone(), &clients, "w1F:t29")
+            with_build_clients(unreadable.clone(), &clients, "w1F:t29", false)
                 .unwrap()
                 .processes,
             1
         );
-        assert!(with_build_clients(unreadable, &clients, "w1F:t2A").is_err());
+        assert!(with_build_clients(unreadable, &clients, "w1F:t29", true).is_err());
+        assert!(with_build_clients(Err("ssh_timeout".into()), &clients, "w1F:t2A", true).is_err());
         // An unreadable process list leaves owner attribution unchanged.
         let failed: Result<BTreeMap<String, u32>, String> = Err("ps failed".to_owned());
         let owned = Builds {
@@ -1586,7 +1676,7 @@ mod tests {
             ..Builds::default()
         };
         assert_eq!(
-            with_build_clients(Ok(owned.clone()), &failed, "w1F:t29").unwrap(),
+            with_build_clients(Ok(owned.clone()), &failed, "w1F:t29", false).unwrap(),
             owned
         );
     }

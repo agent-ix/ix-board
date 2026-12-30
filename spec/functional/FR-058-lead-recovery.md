@@ -26,9 +26,17 @@ evaluate current scoped evidence. Historical events only trigger a recheck.
 | FR-058-AC-4 | Anchor work and coordination streams before reading live state. Coalesce relevant lane events and refresh only affected roster members. Discard raw tool chatter, foreign programs and unsupported event versions. Program changes, reconnects and the independent periodic deadline trigger full reconciliation. Events cannot authorize a wake. | Test |
 
 An enforced watch may explicitly register a wait for a Codex lead after verifying
-the program authority, current native session, ticket assignment epoch and
-attributed running build attempt. The watcher registration expires without
-renewal. The recovery watch and its Stop hook use a separate latest-main-Stop
+the program authority, current native session, exact live lane and scope, ticket
+assignment epoch and attributed running build attempt. For this build-only wait,
+registration, lease renewal, waiting Stop and delivery reuse the last complete
+tracker snapshot at any age without a fresh tracker read. The exact scope and
+assignment epoch must remain current, and the exact build attempt and lease must
+remain live. Delivery requires an accepted Stop for that same native session
+and assignment epoch. This exception cannot authorize a ticket start, blocked
+claim or close disposition; those retain their ticket-evidence freshness
+requirements. A currently verified pending move on another assigned ticket
+still refuses the wait. The watcher registration expires without renewal. The
+recovery watch and its Stop hook use a separate latest-main-Stop
 record for the exact lane and native session, with the original audit reference.
 A later main Stop of that same session supersedes it. The watch refreshes this
 record while checking the current lease. Audit rotation and elapsed build time

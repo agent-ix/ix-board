@@ -17,7 +17,8 @@ use relay_work_wire::{Binding, Snapshot};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Report, Target, duty::Task, fresh_ms, inspect_with_native, recovery, sources::RunningAttempt,
+    EvaluationMode, Report, Target, duty::Task, fresh_ms, inspect_with_native_mode, recovery,
+    sources::RunningAttempt,
 };
 use crate::{
     fleet::{FleetReport, LaneRow, live::caller_lane},
@@ -150,11 +151,15 @@ struct AcceptedWait {
 
 #[implements("FR-057-AC-18", "FR-058-AC-2")]
 fn accepted_wait(record: &StopRecord, report: &Report) -> Option<AcceptedWait> {
+    accepted_wait_for_scope(record, report.scope_set_at_ms)
+}
+
+fn accepted_wait_for_scope(record: &StopRecord, scope_set_at_ms: i64) -> Option<AcceptedWait> {
     let audit = &record.decision;
     let facts = &audit["facts"];
     if audit["outcome"] != "allowed"
         || audit["action"] != "allow"
-        || facts["assignment"]["since_ms"].as_i64() != Some(report.scope_set_at_ms)
+        || facts["assignment"]["since_ms"].as_i64() != Some(scope_set_at_ms)
     {
         return None;
     }
@@ -186,6 +191,24 @@ fn accepted_wait(record: &StopRecord, report: &Report) -> Option<AcceptedWait> {
         });
     let wait = waits.next()?;
     waits.next().is_none().then_some(wait)
+}
+
+pub(super) fn recipient_has_saved_wait(
+    target: &Target,
+    session: &str,
+    scope_set_at_ms: i64,
+) -> bool {
+    saved_stop(&StopContext {
+        program: &target.program,
+        lane: &target.lane,
+        session,
+        child: None,
+    })
+    .ok()
+    .flatten()
+    .as_ref()
+    .and_then(|record| accepted_wait_for_scope(record, scope_set_at_ms))
+    .is_some()
 }
 
 fn saved_wait(report: &Report) -> Result<Option<AcceptedWait>, &'static str> {
@@ -290,15 +313,60 @@ impl Watch {
             Ok(authority) => authority,
             Err(reason) => return recovery::RecoveryRow::state(lane, "UNKNOWN", Some(reason)),
         };
-        let Some(snapshot) = recovery::refresh_tracker(&[row]) else {
+        let now = crate::work_scope::now_ms();
+        let assigned_builds = match assigned_builds(row, now) {
+            Ok(assigned_builds) => assigned_builds,
+            Err(reason) => return recovery::RecoveryRow::state(lane, "UNKNOWN", Some(reason)),
+        };
+        if assigned_builds == AssignedBuilds::None {
+            return recovery::RecoveryRow::state(
+                lane,
+                "SKIPPED",
+                Some("no attributed running build"),
+            );
+        }
+        let cached_lease_active = self
+            .lease
+            .as_ref()
+            .is_some_and(|lease| lease.expires_at_ms > now);
+        if assigned_builds == AssignedBuilds::TerminalOnly && !cached_lease_active {
+            let Some(session) = row
+                .session_id
+                .as_deref()
+                .filter(|session| !session.trim().is_empty())
+            else {
+                return recovery::RecoveryRow::state(
+                    lane,
+                    "UNKNOWN",
+                    Some("verified lane session unavailable"),
+                );
+            };
+            let stop = match saved_stop(&StopContext {
+                program: program.name(),
+                lane: &row.lane,
+                session,
+                child: None,
+            }) {
+                Ok(stop) => stop,
+                Err(reason) => return recovery::RecoveryRow::state(lane, "UNKNOWN", Some(reason)),
+            };
+            if may_skip_terminal_build(stop.as_ref()) {
+                return recovery::RecoveryRow::state(
+                    lane,
+                    "SKIPPED",
+                    Some("no attributed running build"),
+                );
+            }
+        }
+        let Some(snapshot) = recovery::codex_cached_tracker_snapshot(&[row]) else {
             return recovery::RecoveryRow::state(
                 lane,
                 "UNKNOWN",
-                Some("bounded tracker refresh failed"),
+                Some("complete tracker cache unavailable"),
             );
         };
         let result = self
-            .observe(program, row, &mut relay, &watcher)
+            .observe(program, row, &snapshot, &mut relay, &watcher)
             .unwrap_or_else(|reason| recovery::RecoveryRow::state(lane, "UNKNOWN", Some(reason)));
         super::sources::record(
             program.name(),
@@ -314,6 +382,7 @@ impl Watch {
         &mut self,
         program: &ProgramDefinition,
         row: &LaneRow,
+        snapshot: &crate::WorkspaceSnapshot,
         relay: &mut relay_core::Relay,
         watcher: &WorkBinding,
     ) -> Result<recovery::RecoveryRow, &'static str> {
@@ -321,7 +390,16 @@ impl Watch {
             program: program.name().into(),
             lane: row.lane.clone(),
         };
-        let report = inspect_with_native(&target, false, Some(row), &mut None, None, &mut None)?;
+        let report = inspect_with_native_mode(
+            &target,
+            false,
+            Some(row),
+            Some(snapshot),
+            &mut None,
+            None,
+            &mut None,
+            EvaluationMode::BuildWake,
+        )?;
         let now = crate::work_scope::now_ms();
         if report.program_revision != program.revision() {
             return Err("Codex wake program revision changed");
@@ -401,6 +479,85 @@ impl Watch {
         result.codex_wake = Some(RegisteredWake::new(lease, stop, None));
         Ok(result)
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AssignedBuilds {
+    None,
+    Unfinished,
+    TerminalOnly,
+}
+
+#[implements("FR-058-AC-2", "FR-062-AC-2")]
+fn assigned_builds(row: &LaneRow, now: i64) -> Result<AssignedBuilds, &'static str> {
+    let activity = row
+        .activity
+        .as_ref()
+        .ok_or("attributed build inventory unavailable")?;
+    let source_time = activity
+        .sources
+        .builds_observed_at_ms
+        .ok_or("ix-build status observation time unavailable")?;
+    if !fresh_ms(now, source_time, SOURCE_AGE_MS) {
+        return Err("ix-build status observation is stale or future");
+    }
+    let builds = activity
+        .sources
+        .builds
+        .value
+        .as_ref()
+        .filter(|_| activity.sources.builds.unknown.is_none())
+        .ok_or("attributed build inventory unavailable")?;
+    let scope = row
+        .scope
+        .as_ref()
+        .ok_or("current ticket assignment unavailable")?;
+    if scope.refs.is_empty() || scope.set_at_ms <= 0 || scope.set_at_ms > source_time {
+        return Err("current ticket assignment unavailable");
+    }
+    let mut assigned = std::collections::BTreeSet::new();
+    for reference in &scope.refs {
+        if reference.kind != crate::work_scope::ScopeRefKind::Ticket
+            || !crate::work_scope::is_ticket_identifier(&reference.id)
+            || !assigned.insert(reference.id.to_ascii_uppercase())
+        {
+            return Err("current ticket assignment unavailable");
+        }
+    }
+    let mut matching = builds
+        .tickets
+        .iter()
+        .filter(|build| assigned.contains(&build.ticket.to_ascii_uppercase()));
+    let Some(first) = matching.next() else {
+        return Ok(AssignedBuilds::None);
+    };
+    Ok(
+        if first.finished.is_none() || matching.any(|build| build.finished.is_none()) {
+            AssignedBuilds::Unfinished
+        } else {
+            AssignedBuilds::TerminalOnly
+        },
+    )
+}
+
+fn stop_may_have_codex_wake(record: &StopRecord) -> bool {
+    let decision = &record.decision;
+    decision["outcome"] == "allowed"
+        && decision["action"] == "allow"
+        && decision["facts"]["source_evidence"]
+            .as_array()
+            .is_some_and(|items| {
+                items.iter().any(|item| {
+                    item["source_evidence"]["kind"] == "wake"
+                        && item["source_evidence"]["registry"]["requested_id"]
+                            .as_str()
+                            .is_some_and(|id| id.starts_with(ID_PREFIX))
+                })
+            })
+}
+
+fn may_skip_terminal_build(stop: Option<&StopRecord>) -> bool {
+    !stop.is_some_and(stop_may_have_codex_wake)
 }
 
 #[implements("FR-058-AC-2", "FR-058-AC-3")]

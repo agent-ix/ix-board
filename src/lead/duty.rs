@@ -344,6 +344,41 @@ pub(super) fn codex_wake_tickets(
         .collect()
 }
 
+/// Build wakes use only authenticated current lane scope and native binding;
+/// tracker/PR duties remain exclusive to the ordinary fresh evaluation.
+#[implements("FR-058-AC-2", "FR-062-AC-2")]
+pub(super) fn build_wake_tickets(report: &Report, entry: &LaneRef) -> BTreeSet<String> {
+    report
+        .builds
+        .iter()
+        .flatten()
+        .filter(|build| build_wake_ticket_current(report, entry, &build.ticket))
+        .map(|build| build.ticket.to_ascii_uppercase())
+        .collect()
+}
+
+#[implements("FR-058-AC-2", "FR-062-AC-2")]
+pub(super) fn build_wake_ticket_current(report: &Report, entry: &LaneRef, ticket: &str) -> bool {
+    if !report.native_complete
+        || report.binding.kind != "codex"
+        || !entry.address.eq_ignore_ascii_case(&report.lane)
+        || !report.binding.address.eq_ignore_ascii_case(&report.lane)
+        || !report
+            .assigned
+            .iter()
+            .any(|assigned| assigned.eq_ignore_ascii_case(ticket))
+    {
+        return false;
+    }
+    match &entry.binding {
+        Some(binding) => binding.request.as_ref().is_some_and(|request| {
+            request.ticket.eq_ignore_ascii_case(ticket)
+                && request.scope_set_at_ms == report.scope_set_at_ms
+        }),
+        None => true,
+    }
+}
+
 #[implements("FR-058-AC-2", "FR-062-AC-2")]
 pub(super) fn codex_ticket_current(
     report: &Report,
