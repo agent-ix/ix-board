@@ -225,7 +225,9 @@ fn accepted_stop(
                     .as_i64()
                     .is_some_and(|at| (final_at_ms..=completed_at_ms).contains(&at))
         })
-        .max_by_key(|r| r["data"]["observed_ms"].as_i64().unwrap_or_default())
+        // `lead events` is returned newest-first. Keep that producer order for
+        // equal-millisecond records so an older allow cannot mask a refusal.
+        .next()
         .ok_or("native turn has no timestamped Stop decision in its own turn")?;
     {
         let r = latest;
@@ -588,7 +590,8 @@ mod tests {
         };
         let board = json!({"halt_declarations":[
             {"data":{"program":"TEST","lane":"test:workspace:lead","session":"session-test","attempt":"old-stop","observed_ms":900,"event":{"outcome":"accepted","declaration":{"ticket":"SWM-TEST","state":"waiting","job":registered.job,"wake":registered.wake}}}},
-            {"data":{"program":"TEST","lane":"test:workspace:lead","session":"session-test","attempt":"new-stop","observed_ms":1900,"event":{"decision_point":"stop_legitimacy","answer":"cannot_decide","reason":"assignment evidence is unavailable"}}}
+            {"data":{"program":"TEST","lane":"test:workspace:lead","session":"session-test","attempt":"new-stop","observed_ms":1900,"event":{"decision_point":"stop_legitimacy","answer":"cannot_decide","reason":"assignment evidence is unavailable"}}},
+            {"data":{"program":"TEST","lane":"test:workspace:lead","session":"session-test","attempt":"old-stop","observed_ms":1900,"event":{"decision_point":"stop_legitimacy","answer":"allow"}}}
         ]});
         let result = accepted_stop(
             "TEST",
