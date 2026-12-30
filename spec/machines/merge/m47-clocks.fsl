@@ -102,6 +102,68 @@ function originalResultCases using v(): Boolean pure {
       and ((assigned and orig and not settled and kind != SourceKind::Irrelevant) implies missingE005 = Recovery::Uncertain)
   ))))))))
 }
-function checkM47Clocks using v(): Boolean pure {
+function checkMergeClockSafety using v(): Boolean pure {
   clockCases() and originalResultCases()
+}
+
+enum ProjectionPolicy { Unset, Unresolved, Configured }
+enum InstanceReadback { MissingInstance, UnknownInstance, ApplicableInstance, RetiredInstance }
+record ProjectionKey {
+  ownerKey: Integer; domainKey: Integer; instanceKey: Integer; actionKey: Integer; coreRecord: Integer;
+}
+record CoreOutcome { coreStored: Boolean; timerCount: Integer; }
+
+function persistCoreOutcome using v(allowed: Boolean, originalPolicy: ProjectionPolicy): CoreOutcome pure {
+  CoreOutcome { coreStored: allowed, timerCount: 0 }
+}
+function sameProjection using v(a: ProjectionKey, b: ProjectionKey): Boolean pure {
+  a.ownerKey = b.ownerKey and a.domainKey = b.domainKey and a.instanceKey = b.instanceKey
+    and a.actionKey = b.actionKey and a.coreRecord = b.coreRecord
+}
+function publishProjection using v(a: ProjectionKey, observed: ProjectionKey, originalPolicy: ProjectionPolicy,
+  ownerRead: InstanceReadback, coreStored: Boolean, alreadyProjected: Boolean): Boolean pure {
+  coreStored and sameProjection(a, observed) and originalPolicy = ProjectionPolicy::Configured
+    and ownerRead = InstanceReadback::ApplicableInstance and alreadyProjected = false
+}
+function countProjections using v(a: ProjectionKey, b: ProjectionKey, originalPolicy: ProjectionPolicy,
+  firstRead: InstanceReadback, secondRead: InstanceReadback, coreStored: Boolean): Integer pure {
+  let firstPublished: Boolean = publishProjection(a, a, originalPolicy, firstRead, coreStored, false) in
+  let sameInstanceAction: Boolean = a.ownerKey = b.ownerKey and a.domainKey = b.domainKey
+    and a.instanceKey = b.instanceKey and a.actionKey = b.actionKey in
+  let secondPublished: Boolean = publishProjection(b, b, originalPolicy, secondRead,
+    coreStored, firstPublished and sameInstanceAction) in
+  (if firstPublished then 1 else 0) + (if secondPublished then 1 else 0)
+}
+function checkOptionalClockProjection using v(): Boolean pure {
+  let policies: Sequence<ProjectionPolicy>[3, 3] = sequence[ProjectionPolicy::Unset, ProjectionPolicy::Unresolved,
+    ProjectionPolicy::Configured] in
+  let reads: Sequence<InstanceReadback>[4, 4] = sequence[InstanceReadback::MissingInstance, InstanceReadback::UnknownInstance,
+    InstanceReadback::ApplicableInstance, InstanceReadback::RetiredInstance] in
+  let flags: Sequence<Boolean>[2, 2] = sequence[true, false] in
+  let keys: Sequence<Integer>[2, 2] = sequence[1, 2] in
+  let a: ProjectionKey = ProjectionKey { ownerKey: 1, domainKey: 1, instanceKey: 1, actionKey: 1, coreRecord: 1 } in
+  let b: ProjectionKey = ProjectionKey { ownerKey: 1, domainKey: 1, instanceKey: 2, actionKey: 1, coreRecord: 1 } in
+  let otherCommit: ProjectionKey = ProjectionKey { ownerKey: 1, domainKey: 1, instanceKey: 1, actionKey: 1, coreRecord: 2 } in
+  let applic: InstanceReadback = InstanceReadback::ApplicableInstance in
+  countProjections(a, b, ProjectionPolicy::Unset, applic, applic, true) = 0
+  and countProjections(a, b, ProjectionPolicy::Configured, InstanceReadback::MissingInstance, InstanceReadback::MissingInstance, true) = 0
+  and countProjections(a, b, ProjectionPolicy::Configured, applic, InstanceReadback::UnknownInstance, true) = 1
+  and countProjections(a, b, ProjectionPolicy::Configured, applic, applic, true) = 2
+  and countProjections(a, a, ProjectionPolicy::Configured, applic, applic, true) = 1
+  and countProjections(a, otherCommit, ProjectionPolicy::Configured, applic, applic, true) = 1
+  and forall(policy in policies: forall(allow in flags:
+    let core: CoreOutcome = persistCoreOutcome(allow, policy) in
+    core.coreStored = allow and core.timerCount = 0
+  ))
+  and forall(policy in policies: forall(readback in reads: forall(already in flags: forall(durable in flags:
+    forall(ownerKey in keys: forall(domainKey in keys: forall(instanceKey in keys: forall(actionKey in keys: forall(coreRecord in keys:
+      let observed: ProjectionKey = ProjectionKey { ownerKey: ownerKey, domainKey: domainKey,
+        instanceKey: instanceKey, actionKey: actionKey, coreRecord: coreRecord } in
+      publishProjection(a, observed, policy, readback, durable, already) =
+        (ownerKey = 1 and domainKey = 1 and instanceKey = 1 and actionKey = 1 and coreRecord = 1 and durable
+          and already = false and policy = ProjectionPolicy::Configured and readback = InstanceReadback::ApplicableInstance)
+  )))))))))
+}
+function checkM47Clocks using v(): Boolean pure {
+  checkMergeClockSafety() and checkOptionalClockProjection()
 }

@@ -9,7 +9,7 @@ relationships:
 ---
 # [M47-AuthorizationClockArmed] Merge authorization clock armed
 
-M47 projects one clock from the exact protected original E198 authorization commit and its declared issuer/domain. Bind the original governing expiry policy and absolute deadline to that immutable intent. A raw unrelated E198 or reservation replacement cannot arm or rearm it.
+M47 projects one clock from the exact protected original E198 authorization commit and its declared issuer/domain. Bind the original governing expiry policy and absolute deadline to that immutable intent. A raw unrelated E198 or reservation replacement cannot arm or rearm it. The [M47-MergeClockProjection](ix://agent-ix/ix-board/M47-MergeClockProjection) binding publishes this only after scoped readback of the original durable core commit and a current applicable owner instance. An absent, already projected or unknown instance produces no new occurrence.
 
 This is a Board-local typed design projection. It adds no numbered source subscription or write authority at a source owner.
 

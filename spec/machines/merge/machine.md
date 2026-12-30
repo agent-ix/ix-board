@@ -66,14 +66,6 @@ relationships:
     target: ix://agent-ix/ix-board/M47-MergeSourceReadback
   - type: consumes
     target: ix://agent-ix/ix-board/M47-IntentExpiryElapsed
-  - type: raises
-    target: ix://agent-ix/ix-board/M47-AuthorizationClockArmed
-  - type: raises
-    target: ix://agent-ix/ix-board/M47-MergeDutyArmed
-  - type: raises
-    target: ix://agent-ix/ix-board/M47-ReconciliationArmed
-  - type: raises
-    target: ix://agent-ix/ix-board/M47-MergeClockSettled
 operating_contract:
   owner: ix://agent-ix/ix-board/M47
   subject: ix://agent-ix/ix-board/M47
@@ -118,7 +110,7 @@ operating_contract:
       actor: merge_controller
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-AuthorizationClockArmed, ix://agent-ix/ix-board/M47-MergeDutyArmed]
+      emitted_events: []
     - id: M47-T003
       operation: m47_t003
       event: ix://agent-ix/ix-board/E422
@@ -167,49 +159,49 @@ operating_contract:
       actor: provider_adapter
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
+      emitted_events: []
     - id: M47-T020
       operation: m47_t020
       event: ix://agent-ix/ix-board/E201
       actor: github_observer
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
+      emitted_events: []
     - id: M47-T021
       operation: m47_t021
       event: ix://agent-ix/dev-team/E006
       actor: result_reconciler
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
+      emitted_events: []
     - id: M47-T022
       operation: m47_t022
       event: ix://agent-ix/dev-team/E008
       actor: provider_adapter
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-ReconciliationArmed]
+      emitted_events: []
     - id: M47-T024
       operation: m47_t024
       event: ix://agent-ix/ix-board/E201
       actor: github_observer
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
+      emitted_events: []
     - id: M47-T025
       operation: m47_t025
       event: ix://agent-ix/dev-team/E009
       actor: result_reconciler
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
+      emitted_events: []
     - id: M47-T026
       operation: m47_t026
       event: ix://agent-ix/dev-team/E009
       actor: result_reconciler
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
+      emitted_events: []
     - id: M47-T027
       operation: m47_t027
       event: ix://agent-ix/dev-team/E009
@@ -258,14 +250,14 @@ operating_contract:
       actor: github_observer
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/E424, ix://agent-ix/ix-board/M47-MergeClockSettled]
+      emitted_events: [ix://agent-ix/ix-board/E424]
     - id: M47-T034
       operation: m47_t034
       event: ix://agent-ix/ix-board/E187
       actor: github_observer
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/E424, ix://agent-ix/ix-board/M47-MergeClockSettled]
+      emitted_events: [ix://agent-ix/ix-board/E424]
     - id: M47-T061
       operation: m47_t061
       event: ix://agent-ix/ix-board/M47-MergeSourceReadback
@@ -314,14 +306,14 @@ operating_contract:
       actor: merge_controller
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
+      emitted_events: []
     - id: M47-T071
       operation: m47_t071
       event: ix://agent-ix/ix-board/E423
       actor: merge_controller
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
+      emitted_events: []
     - id: M47-T072
       operation: m47_t072
       event: ix://agent-ix/ix-board/E187
@@ -335,7 +327,7 @@ operating_contract:
       actor: result_reconciler
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-ReconciliationArmed]
+      emitted_events: []
     - id: M47-T074
       operation: m47_t074
       event: ix://agent-ix/ix-board/E201
@@ -370,7 +362,7 @@ operating_contract:
       actor: result_reconciler
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-ReconciliationArmed]
+      emitted_events: []
     - id: M47-T079
       operation: m47_t079
       event: ix://agent-ix/ix-board/E201
@@ -405,7 +397,7 @@ operating_contract:
       actor: result_reconciler
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-ReconciliationArmed]
+      emitted_events: []
     - id: M47-T084
       operation: m47_t084
       event: ix://agent-ix/ix-board/E201
@@ -440,7 +432,7 @@ operating_contract:
       actor: result_reconciler
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-ReconciliationArmed]
+      emitted_events: []
     - id: M47-T089
       operation: m47_t089
       event: ix://agent-ix/ix-board/E201
@@ -454,14 +446,14 @@ operating_contract:
       actor: case_authority
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
+      emitted_events: []
     - id: M47-T091
       operation: m47_t091
       event: ix://agent-ix/ix-board/E196
       actor: merge_controller
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
+      emitted_events: []
     - id: M47-T092
       operation: m47_t092
       event: ix://agent-ix/ix-board/E187
@@ -475,7 +467,7 @@ operating_contract:
       actor: result_reconciler
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-ReconciliationArmed]
+      emitted_events: []
     - id: M47-T094
       operation: m47_t094
       event: ix://agent-ix/ix-board/E201
@@ -489,28 +481,28 @@ operating_contract:
       actor: case_authority
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
+      emitted_events: []
     - id: M47-T096
       operation: m47_t096
       event: ix://agent-ix/ix-board/E196
       actor: merge_controller
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
+      emitted_events: []
     - id: M47-T097
       operation: m47_t097
       event: ix://agent-ix/ix-board/E200
       actor: github_observer
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
+      emitted_events: []
     - id: M47-T098
       operation: m47_t098
       event: ix://agent-ix/ix-board/E200
       actor: github_observer
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-ReconciliationArmed]
+      emitted_events: []
     - id: M47-T099
       operation: m47_t099
       event: ix://agent-ix/ix-board/M47-MergeSourceReadback
@@ -524,7 +516,7 @@ operating_contract:
       actor: github_observer
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
+      emitted_events: []
     - id: M47-T101
       operation: m47_t101
       event: ix://agent-ix/ix-board/E200
@@ -545,14 +537,14 @@ operating_contract:
       actor: github_observer
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-ReconciliationArmed]
+      emitted_events: []
     - id: M47-T104
       operation: m47_t104
       event: ix://agent-ix/dev-team/E006
       actor: result_reconciler
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-ReconciliationArmed]
+      emitted_events: []
     - id: M47-T105
       operation: m47_t105
       event: ix://agent-ix/ix-board/M47-MergeSourceReadback
@@ -566,7 +558,7 @@ operating_contract:
       actor: runtime_owner
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-ReconciliationArmed]
+      emitted_events: []
     - id: M47-T107
       operation: m47_t107
       event: ix://agent-ix/ix-board/M47-MergeSourceReadback
@@ -580,7 +572,7 @@ operating_contract:
       actor: runtime_owner
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-ReconciliationArmed]
+      emitted_events: []
     - id: M47-T130
       operation: m47_t130
       event: ix://agent-ix/ix-board/E187
@@ -608,126 +600,126 @@ operating_contract:
       actor: github_observer
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
+      emitted_events: []
     - id: M47-T134
       operation: m47_t134
       event: ix://agent-ix/ix-board/E187
       actor: github_observer
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
+      emitted_events: []
     - id: M47-T150
       operation: m47_t150
       event: ix://agent-ix/dev-team/E006
       actor: result_reconciler
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
+      emitted_events: []
     - id: M47-T151
       operation: m47_t151
       event: ix://agent-ix/dev-team/E009
       actor: result_reconciler
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
+      emitted_events: []
     - id: M47-T152
       operation: m47_t152
       event: ix://agent-ix/dev-team/E009
       actor: result_reconciler
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
+      emitted_events: []
     - id: M47-T153
       operation: m47_t153
       event: ix://agent-ix/dev-team/E009
       actor: result_reconciler
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-ReconciliationArmed]
+      emitted_events: []
     - id: M47-T154
       operation: m47_t154
       event: ix://agent-ix/dev-team/E008
       actor: provider_adapter
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-ReconciliationArmed]
+      emitted_events: []
     - id: M47-T155
       operation: m47_t155
       event: ix://agent-ix/ix-board/M47-IntentExpiryElapsed
       actor: authorization_clock
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/E423, ix://agent-ix/ix-board/M47-MergeClockSettled]
+      emitted_events: [ix://agent-ix/ix-board/E423]
     - id: M47-T156
       operation: m47_t156
       event: ix://agent-ix/ix-board/M47-IntentExpiryElapsed
       actor: authorization_clock
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/E423, ix://agent-ix/ix-board/M47-MergeClockSettled]
+      emitted_events: [ix://agent-ix/ix-board/E423]
     - id: M47-T157
       operation: m47_t157
       event: ix://agent-ix/ix-board/M47-IntentExpiryElapsed
       actor: authorization_clock
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-ReconciliationArmed]
+      emitted_events: []
     - id: M47-T158
       operation: m47_t158
       event: ix://agent-ix/ix-board/M47-IntentExpiryElapsed
       actor: authorization_clock
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-ReconciliationArmed]
+      emitted_events: []
     - id: M47-T160
       operation: m47_t160
       event: ix://agent-ix/ix-board/E201
       actor: github_observer
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
+      emitted_events: []
     - id: M47-T161
       operation: m47_t161
       event: ix://agent-ix/ix-board/E201
       actor: github_observer
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-ReconciliationArmed]
+      emitted_events: []
     - id: M47-T162
       operation: m47_t162
       event: ix://agent-ix/ix-board/E200
       actor: github_observer
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
+      emitted_events: []
     - id: M47-T163
       operation: m47_t163
       event: ix://agent-ix/ix-board/E200
       actor: github_observer
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-ReconciliationArmed]
+      emitted_events: []
     - id: M47-T164
       operation: m47_t164
       event: ix://agent-ix/dev-team/E009
       actor: result_reconciler
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
+      emitted_events: []
     - id: M47-T165
       operation: m47_t165
       event: ix://agent-ix/dev-team/E009
       actor: result_reconciler
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-MergeClockSettled]
+      emitted_events: []
     - id: M47-T166
       operation: m47_t166
       event: ix://agent-ix/dev-team/E009
       actor: result_reconciler
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M47-ReconciliationArmed]
+      emitted_events: []
   guards:
     - clause: GateT001
       evidence:
@@ -2789,7 +2781,7 @@ Original E200 proves final refusal only when GitHub authenticates the same attem
 
 ### Clocks and T3 §9 dispositions
 
-D-009 and M47-MergeClockPolicy define the original M47 issuer clock and 10-minute default with governing owner override. E198 commits its authenticated absolute expiry. The local M47-AuthorizationClockArmed, M47-MergeDutyArmed and M47-ReconciliationArmed projections bind distinct owner records and exact scopes. The M47-IntentExpiryElapsed observation must come from the original issuer/clock and attests elapsed time only. For Authorized or Reserved, the M31 evidence classifier selects either committed final nonapplication with an atomic close-and-fence (issue E423 expired once), or exact still-active original custody (hold in CommitUnknown without an E423), never both. Missing or disputed custody can select neither; expired authorization is unusable for new dispatch while original custody and its deadline remain intact. M14-owned merge duty and Held durations remain unset unless declared by their owners. M31 retains the exact original uncertainty clock; the M14 E085 ReconcileProviderEffect duty is found by qualified readback, without a new subscription. Only matching M47-MergeClockSettled committed outcome cancels a clock. Dispatch may settle the authorization interval without settling reconciliation, and a merge duty additionally requires its M14 disposition. Raw refusal, reconciliation, dispatch or repo observations cannot stop a clock. An armed instance that does not exist produces no projected clock event.
+D-009 and M47-MergeClockPolicy define the original M47 issuer clock and 10-minute default with governing owner override. E198 commits its authenticated absolute expiry. M47-IntentExpiryElapsed attests elapsed time from the original issuer/clock only. M31 selects either durable final nonapplication with atomic close-and-fence (issue E423 expired once), or the exact still-active original custody (hold in CommitUnknown without E423). Missing or disputed custody selects neither. An expired authorization cannot dispatch. Merge-duty/Held durations are unset unless the owner declares them. M31 retains exact original uncertainty custody and any configured clock; M14 E085 remains separately owned duty readback. Core authorization, dispatch, uncertainty, lapse and final provider outcomes commit without depending on optional timer projection. The independent local [M47-MergeClockProjection](ix://agent-ix/ix-board/M47-MergeClockProjection) reads each actual owner instance and its original commit, then publishes only the corresponding qualified one-instance arm or settlement. Acknowledging an exact dispatch may close the original authorization interval while leaving reconciliation intact. An already settled or absent instance produces no new event.
 
 Keep Board review merge-ready guards and Runtime pin, generation and uncertainty contracts. Adapt the existing conditional provider merge to one protected M31 intent and original provider readback. Drop outside-direct and final-fix/rebase merge authority. D-009, D-010 and D-125 above govern, no new event wire fields. M06 owns case/freeze; M31 custody; M36 scoped tests; M42 receipt provenance; M43 batch and GitHub observation; M44 tested group; M45 review; M46 findings; M48 delivery. E211, E007, E008 remain owned by their declared issuers. SWM-1613's bounded proof covers exact pin and authority, one dispatch, expiry, uncertain and final refusal, exact provider result identity and base-only policy.
 

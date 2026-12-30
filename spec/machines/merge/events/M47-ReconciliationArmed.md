@@ -9,7 +9,7 @@ relationships:
 ---
 # [M47-ReconciliationArmed] Original merge reconciliation clock armed
 
-M47 projects the independently read original M31 uncertainty clock and matching M14 duty scoped to the same original allocated attempt. It is issued once on durable first uncertain custody or idempotent exact original readback, including lost dispatch observation. Raw or unrelated E008 does not arm it. Late evidence or a replacement generation cannot reset its original deadline.
+M47 projects the independently read original M31 uncertainty clock and matching M14 duty scoped to the same original allocated attempt. It is issued once on durable first uncertain custody or idempotent exact original readback, including lost dispatch observation. Raw or unrelated E008 does not arm it. Late evidence or a replacement generation cannot reset its original deadline. The [M47-MergeClockProjection](ix://agent-ix/ix-board/M47-MergeClockProjection) binding publishes this only after scoped readback of the original durable core commit and a current applicable owner instance. An absent, already projected or unknown instance produces no new occurrence.
 
 This is a Board-local typed design projection. It adds no numbered source subscription or write authority at a source owner.
 
