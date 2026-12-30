@@ -8,3 +8,5 @@ pub(super) mod c5;
 pub(super) mod c6_inventory;
 pub(super) mod live_capture;
 pub(super) mod scope;
+pub(super) mod stop;
+pub(super) mod stop_cli;

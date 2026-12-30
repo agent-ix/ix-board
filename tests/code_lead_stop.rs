@@ -382,3 +382,91 @@ fn several_prs_resolve_to_the_exact_current_head_despite_an_unrelated_gap() {
             .contains("current exact open pull head")
     );
 }
+
+#[test]
+#[trace("FR-057-AC-3", "FR-057-AC-15", "FR-057-AC-20")]
+fn saved_stop_cli_emits_each_scoped_verdict_from_shared_inputs() {
+    use assert_cmd::cargo::cargo_bin_cmd;
+    use predicates::str::contains;
+
+    let temp = tempfile::tempdir().unwrap();
+    let lead_check = temp.path().join("check.json");
+    let audit = temp.path().join("events.json");
+    let native = temp.path().join("rollout.jsonl");
+    let reason = "Waiting is refused while SWM-100 has a pending CODE move.";
+    std::fs::write(&lead_check, report(&[DUE]).to_string()).unwrap();
+    std::fs::write(
+        &audit,
+        capture(vec![decision("refuse", reason, json!({(DUE):{}}))]).to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        &native,
+        rollout(vec![
+            final_message("attempted Stop", 300),
+            stop_prompt(reason, 310),
+            edit("/fixture/swm-100/src/lib.rs", 315),
+        ]),
+    )
+    .unwrap();
+
+    cargo_bin_cmd!("ix-board-lead-eval")
+        .args([
+            "check",
+            "--only",
+            "B1,B2,B3",
+            "--lane",
+            LANE,
+            "--ticket",
+            DUE,
+            "--session",
+            SESSION,
+            "--turn",
+            TURN,
+            "--worktree",
+            WORKTREE,
+        ])
+        .arg("--lead-check")
+        .arg(&lead_check)
+        .arg("--board-capture")
+        .arg(audit)
+        .arg("--rollout")
+        .arg(native)
+        .assert()
+        .success()
+        .stdout(contains(
+            "PASS B1 program=AIDLC lane=titan:dev:fixture ticket=SWM-100",
+        ))
+        .stdout(contains(
+            "PASS B2 program=AIDLC lane=titan:dev:fixture ticket=SWM-100",
+        ))
+        .stdout(contains(
+            "PASS B3 program=AIDLC lane=titan:dev:fixture ticket=SWM-100",
+        ));
+
+    std::fs::write(
+        &lead_check,
+        json!({"status":"UNKNOWN","gaps":[
+        "SWM-1406: multiple PRs require a scoped request"]})
+        .to_string(),
+    )
+    .unwrap();
+    cargo_bin_cmd!("ix-board-lead-eval")
+        .args([
+            "check",
+            "--only",
+            "B4",
+            "--lane",
+            "titan:dev:aidlc-core",
+            "--ticket",
+            "SWM-1406",
+        ])
+        .arg("--lead-check")
+        .arg(&lead_check)
+        .assert()
+        .code(1)
+        .stdout(contains(concat!(
+            "FAIL B4 program=AIDLC lane=titan:dev:aidlc-core ticket=SWM-1406 ",
+            "reason=\"SWM-1406: multiple PRs require a scoped request\"",
+        )));
+}

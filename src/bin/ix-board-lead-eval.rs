@@ -32,24 +32,24 @@ enum Command {
         #[arg(long, default_value = DEFAULT_PROGRAM)]
         program: String,
         /// Check to evaluate.
-        #[arg(long, value_parser = ["C1", "C2", "C3", "C5", "C6"], value_delimiter = ',')]
+        #[arg(long, value_parser = ["B1", "B2", "B3", "B4", "C1", "C2", "C3", "C5", "C6", "D1", "D2"], value_delimiter = ',')]
         only: Vec<String>,
         /// Repeat for each exact lane and its unmodified watcher JSONL capture.
         #[arg(long = "capture", num_args = 2, value_names = ["LANE", "JSONL"], action = clap::ArgAction::Append)]
         captures: Vec<String>,
-        /// Board `lead events --json` capture for C1.
+        /// Board `lead events --json` capture for native checks.
         #[arg(long)]
         board_capture: Option<PathBuf>,
-        /// Ticket being evaluated by C1.
+        /// Exact ticket being evaluated.
         #[arg(long)]
         ticket: Option<String>,
-        /// Exact fully-qualified lane being evaluated by C1.
+        /// Exact fully-qualified lane being evaluated.
         #[arg(long)]
         lane: Option<String>,
-        /// Native Codex session being evaluated by C1.
+        /// Native Codex session being evaluated.
         #[arg(long)]
         session: Option<String>,
-        /// Native Codex rollout JSONL for C1.
+        /// Native Codex rollout JSONL.
         #[arg(long)]
         rollout: Option<PathBuf>,
         /// Native Codex child rollout JSONL(s) eligible for the exact parent session.
@@ -82,6 +82,8 @@ enum Command {
         /// Collection timeout for --watcher-log, in milliseconds.
         #[arg(long, default_value_t = 30_000)]
         timeout_ms: u64,
+        #[command(flatten)]
+        stop: code_lead_eval::stop_cli::Args,
     },
 }
 
@@ -381,7 +383,29 @@ fn run(cli: Cli) -> ExitCode {
         samples,
         interval_ms,
         timeout_ms,
+        stop,
     } = cli.command;
+    if only
+        .iter()
+        .any(|check| code_lead_eval::stop_cli::includes(check))
+    {
+        if !captures.is_empty() || !watcher_logs.is_empty() || samples.is_some() {
+            eprintln!("Stop checks require saved Stop sources without watcher acquisition inputs");
+            return ExitCode::from(2);
+        }
+        return code_lead_eval::stop_cli::run(
+            &program,
+            &only,
+            code_lead_eval::stop_cli::Inputs {
+                lane: lane.as_deref(),
+                ticket: ticket.as_deref(),
+                session: session.as_deref(),
+                board: board_capture.as_deref(),
+                rollout: rollout.as_deref(),
+            },
+            &stop,
+        );
+    }
     let selected = |name: &str| only.iter().any(|value| value == name);
     let mut any_failed = false;
     let mut verified_wait = None;

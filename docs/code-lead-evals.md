@@ -24,3 +24,38 @@ Blank lines and plain `ix-board:` diagnostics are ignored.
 
 Captures are read-only inputs. Keep one unmodified file per lane and include
 the real watcher output rather than manually authored results.
+
+## Saved Stop checks
+
+Supply the exact lane, ticket, session and main turn. Capture the scoped
+`ix-board lead check --json` before the Stop attempt, then collect
+`ix-board lead events --json` and the native Codex rollout for that turn.
+Choose the checks that match the exercise. Each selected check prints its
+own verdict with the lane and ticket and the command exits 1 if any fails.
+
+```sh
+ix-board-lead-eval check --only B1,B3 --program AIDLC \
+  --lane titan:dev:aidlc-session --ticket SWM-1389 \
+  --session "$session" --turn "$turn" --lead-check lead-check.json \
+  --board-capture lead-events.json --rollout rollout.jsonl \
+  --worktree /absolute/path/to/the/assigned/checkout
+```
+
+B2 uses the same inputs for each of the Core, Sandbox and Process lanes. B3
+and D2 require the pinned checkout to verify where work continued. For D1
+omit `--ticket` because the check verifies the full assigned scope.
+
+B4 takes the same lane and ticket selectors and a saved lead check. For a
+passing verdict, provide the independent attachment inventory from
+`ix-board issues SWM-1406 --json` and the selected PR's
+`gh pr view --json url,number,headRefOid,state,isDraft` readback.
+
+```sh
+ix-board-lead-eval check --only B4 --program AIDLC \
+  --lane titan:dev:aidlc-core --ticket SWM-1406 --lead-check lead-check.json \
+  --issues-capture issues.json --pr-capture pull.json
+```
+
+A historical fleet capture passed as `--lead-check` can reproduce the
+recorded B4 refusal. A passing verdict requires the direct lead check and
+independent PR readbacks above.
