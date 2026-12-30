@@ -238,7 +238,7 @@ mod tests {
         assert!(report.evidence_complete);
 
         report.defects = vec![Defect::for_host(
-            DefectKind::StaleSource,
+            DefectKind::UnreadableSource,
             "prometheus",
             "host-b",
             "x",
@@ -510,6 +510,11 @@ pub struct RelaySnapshot {
     pub metrics_health_error: Option<String>,
     /// Bounded errors from relay subreads whose failure does not erase the lane registry.
     pub source_errors: BTreeMap<String, String>,
+    /// Reads that failed for one lane only, keyed by (lower-case lane address, source).
+    pub lane_errors: BTreeMap<(String, String), String>,
+    /// Stored events that did not decode, by the lower-case lane each one names. Those naming
+    /// no lane are counted in `unreadable_events`.
+    pub unreadable_lane_events: BTreeMap<String, usize>,
     /// A Redis timeout made the relay connection unsafe to reuse.
     pub connection_untrusted: bool,
     /// Relay server time, Unix milliseconds.
@@ -565,12 +570,30 @@ pub struct ProbeReading {
     pub failure: Option<String>,
 }
 
+impl RelaySnapshot {
+    /// Counts a stored event that does not decode, against the lane it names when it names one.
+    pub(crate) fn record_unreadable_event(&mut self, lane: Option<String>) {
+        match lane {
+            Some(lane) => {
+                *self
+                    .unreadable_lane_events
+                    .entry(lane.to_lowercase())
+                    .or_default() += 1;
+            }
+            None => self.unreadable_events += 1,
+        }
+    }
+}
+
 /// One host's watcher series.
 #[derive(Clone, Debug, Default)]
 pub struct HostSeries {
     /// The watcher-reported busy ratio for the host.
     pub busy_ratio: Option<f64>,
-    /// Why the busy ratio could not be used even though the series was readable.
+    /// The facts whose query failed while others were answered, by defect source
+    /// (`prometheus.<fact>`), with why.
+    pub lost: BTreeMap<String, String>,
+    /// Why the busy ratio could not be used: its query failed, or its samples are unusable.
     pub busy_ratio_error: Option<String>,
     /// Age of the busy ratio sample, independently of the relay configuration series.
     pub busy_sample_age: Option<Duration>,
@@ -585,6 +608,17 @@ pub struct HostSeries {
     /// Series that returned nothing for this host.
     pub absent: Vec<String>,
 }
+
+/// Watcher probe sources (ix-relay FR-070) that describe a host's capacity and builds, which no
+/// lane row is classified from.
+const CAPACITY_PROBES: [&str; 6] = [
+    "cpu",
+    "memory",
+    "temperature",
+    "pressure",
+    "capacity",
+    "compilers",
+];
 
 /// Watcher series by host (Prometheus HTTP API).
 pub trait SeriesSource: Send + Sync {
@@ -809,12 +843,16 @@ impl UnscopedSource {
             | Self::RelayRegistry
             | Self::RelayRegistrations
             | Self::RelaySessionTurn
-            | Self::RelayActionSends
             | Self::RelayCoverage
             | Self::Prometheus
             | Self::Clock
             | Self::ConfigFleetTick => true,
-            Self::RelayMetricsUnavailable | Self::Ledger | Self::Tick | Self::Cadence => false,
+            // Action sends say whether an emitted action was sent; no lane row reads them.
+            Self::RelayActionSends
+            | Self::RelayMetricsUnavailable
+            | Self::Ledger
+            | Self::Tick
+            | Self::Cadence => false,
         }
     }
 }
@@ -931,9 +969,33 @@ impl Defect {
         Self::new(kind, source.into(), host, lane, reason.into(), observed_ms)
     }
 
-    /// What this defect leaves without evidence. First match wins: a report-level kind,
-    /// then the lane, then the host, then the lane-less source's class (a source not on the
-    /// list, as from an older report, voids every lane).
+    /// Whether no lane row is read from the fact this defect lost: a host fact only capacity
+    /// reads (the busy ratio, compile seconds, probe health of a capacity source), a watcher
+    /// series that was still read but is old, whose thresholds are configuration constants, or
+    /// a lane's inbox depths.
+    #[implements("FR-034-AC-51")]
+    fn lost_a_fact_no_lane_row_reads(&self) -> bool {
+        if self.lane.is_some() {
+            return false;
+        }
+        if self.host.is_none() {
+            return self.source == "relay.input";
+        }
+        match self.source.as_str() {
+            "prometheus.host_busy"
+            | "prometheus.probes"
+            | "prometheus.compile_seconds"
+            | "prometheus.sample_age" => true,
+            "prometheus" => self.kind == DefectKind::StaleSource,
+            source => source
+                .strip_prefix("probe:")
+                .is_some_and(|probe| CAPACITY_PROBES.contains(&probe)),
+        }
+    }
+
+    /// What this defect leaves without evidence. First match wins: a report-level kind or a
+    /// fact no lane row reads, then the lane, then the host, then the lane-less source's
+    /// class (a source not on the list, as from an older report, voids every lane).
     #[must_use]
     #[implements("FR-034-AC-51")]
     pub fn scope(&self) -> DefectScope {
@@ -946,7 +1008,8 @@ impl Defect {
                 | DefectKind::RelayMetricsUnavailable
                 | DefectKind::ClosedPaneHistory
                 | DefectKind::OutOfScope
-        ) {
+        ) || self.lost_a_fact_no_lane_row_reads()
+        {
             return DefectScope::NotLaneEvidence;
         }
         if let Some(lane) = &self.lane {
@@ -1343,7 +1406,13 @@ fn host_defects(ctx: &mut Ctx<'_>, host: &str, read: &Result<HostSeries, SourceE
         ),
         Ok(series) => {
             let stale_after = host_series_stale_after(ctx.cfg);
+            for (fact, reason) in &series.lost {
+                if fact != "prometheus.config" {
+                    ctx.host(DefectKind::UnreadableSource, fact, host, reason.clone());
+                }
+            }
             match series.sample_age {
+                None if series.lost.contains_key("prometheus.sample_age") => {}
                 None => ctx.host(
                     DefectKind::StaleSource,
                     "prometheus",
@@ -1367,12 +1436,13 @@ fn host_defects(ctx: &mut Ctx<'_>, host: &str, read: &Result<HostSeries, SourceE
                 || c.max_tool_runtime.is_none()
                 || c.no_events_after.is_none()
             {
-                ctx.host(
-                    DefectKind::UnreadableSource,
-                    "prometheus",
-                    host,
-                    "relay thresholds (ix.fleet.config) not reported; documented defaults used",
-                );
+                let mut reason =
+                    "relay thresholds (ix.fleet.config) not reported; documented defaults used"
+                        .to_owned();
+                if let Some(error) = series.lost.get("prometheus.config") {
+                    reason = format!("{reason}: {error}");
+                }
+                ctx.host(DefectKind::UnreadableSource, "prometheus", host, reason);
             }
         }
     }
@@ -1403,14 +1473,35 @@ fn absence_defects(ctx: &mut Ctx<'_>, relay: &RelaySnapshot, reads: &HostReads) 
             reason.clone(),
         );
     }
-    if !relay.source_errors.is_empty() {
-        let reason = relay
-            .source_errors
-            .iter()
-            .map(|(source, reason)| format!("{source}: {reason}"))
-            .collect::<Vec<_>>()
-            .join("; ");
-        ctx.fleet(DefectKind::UnreadableSource, UnscopedSource::Relay, reason);
+    // One defect per lost fact, each under its own source, so that what depends on it can be
+    // told apart.
+    for (source, reason) in &relay.source_errors {
+        ctx.defects.push(Defect::new(
+            DefectKind::UnreadableSource,
+            source.clone(),
+            None,
+            None,
+            reason.clone(),
+            ctx.now_ms,
+        ));
+    }
+    for ((lane, source), reason) in &relay.lane_errors {
+        ctx.lane(
+            DefectKind::UnreadableSource,
+            source,
+            &host_of(lane),
+            lane,
+            reason.clone(),
+        );
+    }
+    for (lane, count) in &relay.unreadable_lane_events {
+        ctx.lane(
+            DefectKind::UnreadableSource,
+            "relay.activity",
+            &host_of(lane),
+            lane,
+            format!("{count} stored events of the lane did not parse"),
+        );
     }
     if relay.lane_registry_absent {
         ctx.fleet(

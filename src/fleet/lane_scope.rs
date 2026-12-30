@@ -38,6 +38,59 @@ pub fn read_all(relay: &mut Relay) -> Result<BTreeMap<String, Scope>, String> {
         .collect())
 }
 
+/// Lane scopes read with each record decided on its own.
+#[derive(Clone, Debug, Default)]
+pub struct ScopeRead {
+    /// Every scope that was read, keyed by lower-case lane address.
+    pub scopes: BTreeMap<String, Scope>,
+    /// Lanes whose record could not be read, with why. Their ownership is unknown, not empty.
+    pub unread: BTreeMap<String, String>,
+}
+
+/// Every lane scope, with one unreadable record costing only its own lane: when the whole read
+/// fails, each listed and registered lane's record is read by itself.
+///
+/// # Errors
+///
+/// The whole read failed and no lane could be read by itself.
+#[implements("FR-034-AC-54")]
+pub fn read_isolated(relay: &mut Relay) -> Result<ScopeRead, String> {
+    let whole = match read_all(relay) {
+        Ok(scopes) => {
+            return Ok(ScopeRead {
+                scopes,
+                unread: BTreeMap::new(),
+            });
+        }
+        Err(error) => error,
+    };
+    let (Ok(lists), Ok(agents)) = (relay.lane_lists(), relay.agents()) else {
+        return Err(whole);
+    };
+    let registered: Vec<String> = agents
+        .registrations
+        .iter()
+        .filter_map(|registration| registration.full_address())
+        .map(|address| address.to_string())
+        .collect();
+    let mut read = ScopeRead::default();
+    let mut answered = false;
+    for lane in relay_core::fleet::fleet_registry(&lists.lists, &registered, lists.now_ms) {
+        match self::read(relay, &lane.address) {
+            Ok(scope) => {
+                answered = true;
+                if let Some(scope) = scope {
+                    read.scopes.insert(lane.address.to_lowercase(), scope);
+                }
+            }
+            Err(error) => {
+                read.unread.insert(lane.address.to_lowercase(), error);
+            }
+        }
+    }
+    if answered { Ok(read) } else { Err(whole) }
+}
+
 /// One lane's scope.
 ///
 /// # Errors

@@ -33,6 +33,9 @@ pub(super) fn record_plan_coverage(
             .filter(|row| row.class != ClassKind::Unreachable)
         {
             let key = lane.lane.to_lowercase();
+            if facts.assignment_unread.contains(&key) {
+                continue;
+            }
             let remaining = assignments.get(&key).map_or(0, Vec::len);
             if remaining < MINIMUM_QUEUE {
                 short.insert(lane.lane.clone(), remaining);
@@ -75,7 +78,9 @@ pub(super) fn record_plan_coverage(
         drop(open);
 
         for (gap_id, subject) in open_rows {
-            if !short.contains_key(&subject) {
+            if !short.contains_key(&subject)
+                && !facts.assignment_unread.contains(&subject.to_lowercase())
+            {
                 tx.execute(
                     "UPDATE plan_coverage_gap SET closed_tick=?1,closed_at=?2
                      WHERE gap_id=?3 AND closed_at IS NULL",
@@ -156,11 +161,13 @@ pub(super) fn record_drift_findings(
                 normalized.clone(),
             ));
         }
+        // With a scope unread, the ticket may be reserved there: not-in-plan cannot be told.
         let can_evaluate_not_in_plan = all_have
-            || facts
-                .ready
-                .as_ref()
-                .is_some_and(|ready| ready.unassigned == 0);
+            || facts.assignment_unread.is_empty()
+                && facts
+                    .ready
+                    .as_ref()
+                    .is_some_and(|ready| ready.unassigned == 0);
         if !all_have && can_evaluate_not_in_plan {
             present.insert((
                 lane.lane.clone(),

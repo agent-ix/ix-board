@@ -72,3 +72,39 @@ fn unplaced_and_corrupt_registrations_remain_distinct_and_read_only() {
     let _: () = raw.del(key).unwrap();
     let _: () = raw.del(heartbeat_key).unwrap();
 }
+
+/// One scope record that does not decode costs its own lane's scope, not the other ten.
+#[test]
+#[trace("FR-034-AC-54")]
+fn a_corrupt_lane_scope_leaves_the_other_lanes_scopes_read() {
+    let Ok(url) = std::env::var("IX_RELAY_TEST_URL") else {
+        return;
+    };
+    let prefix = format!("test:{}:corrupt-lane-scope:", std::process::id());
+    let mut raw = redis::Client::open(url.as_str())
+        .unwrap()
+        .get_connection()
+        .unwrap();
+    let mut relay = Relay::connect(&url, Duration::from_secs(2))
+        .unwrap()
+        .with_prefix(prefix.clone());
+    let lanes: Vec<String> = (1..=11).map(|n| format!("test-host:w:{n}")).collect();
+    relay
+        .publish_lane_list(&"test-host".parse().unwrap(), &lanes)
+        .unwrap();
+    let scope = ix_board::work_scope::Scope::default();
+    for lane in lanes.iter().filter(|lane| *lane != "test-host:w:3") {
+        ix_board::fleet::lane_scope::write(&mut relay, lane, &scope, 0).unwrap();
+    }
+    let key = format!("{prefix}lane:scope");
+    let _: () = raw.hset(&key, "test-host:w:3", "{broken-json").unwrap();
+    let snapshot = read_relay_on(&mut relay, Duration::from_secs(2)).unwrap();
+    assert_eq!(snapshot.lane_scopes.len(), 10, "{:?}", snapshot.lane_errors);
+    let lost: Vec<&(String, String)> = snapshot.lane_errors.keys().collect();
+    assert_eq!(
+        lost,
+        [&("test-host:w:3".to_owned(), "relay.lane_scope".to_owned())]
+    );
+    let keys: Vec<String> = raw.keys(format!("{prefix}*")).unwrap();
+    let _: () = raw.del(keys).unwrap();
+}

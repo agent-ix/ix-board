@@ -731,7 +731,8 @@ fn read_current_assignments(
     timeout: Duration,
 ) -> Result<BTreeMap<String, crate::work_scope::Scope>, String> {
     let mut relay = crate::fleet::lane_scope::connect(timeout)?;
-    crate::fleet::lane_scope::read_all(&mut relay)
+    // One unreadable scope record leaves the other lanes' pull requests attributed.
+    crate::fleet::lane_scope::read_isolated(&mut relay).map(|read| read.scopes)
 }
 
 #[cfg(test)]

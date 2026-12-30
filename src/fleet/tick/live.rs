@@ -136,7 +136,8 @@ impl TickSources for LiveSources {
     fn assignments(&self) -> Result<BTreeMap<String, Vec<String>>, Unread> {
         let failed = |e: String| Unread::Failed(SourceError(e));
         let mut relay = connect(self.timeout).map_err(failed)?;
-        let mut lists = crate::fleet::lane_scope::read_ticket_lists(&mut relay).map_err(failed)?;
+        let read = crate::fleet::lane_scope::read_isolated(&mut relay).map_err(failed)?;
+        let mut lists = crate::fleet::lane_scope::ticket_lists(&read.scopes);
         lists.retain(|lane, _| self.config.on_roster(lane));
         Ok(lists)
     }
@@ -707,6 +708,14 @@ fn reconcile_assignments(
     report: &mut FleetReport,
     states: Result<BTreeMap<String, AssignmentState>, String>,
 ) {
+    // A lane whose scope record did not decode is absent from the list read; it is unknown.
+    facts.assignment_unread = report
+        .defects
+        .iter()
+        .filter(|defect| defect.source == "relay.lane_scope")
+        .filter_map(|defect| defect.lane.as_ref())
+        .map(|lane| lane.to_lowercase())
+        .collect();
     let Some(assignments) = &facts.assignments else {
         return;
     };
