@@ -21,6 +21,9 @@ use super::lifecycle::{
     FULL_ACCESS_MODE, NO_APPROVALS, recorded_permission_profile, verify_permission_argv,
 };
 
+#[path = "native_plan.rs"]
+mod native_plan;
+
 const FIXTURE_TICKET: &str = "SWM-1500";
 const BLOCKED_TICKET: &str = "SWM-1446";
 const OPEN_BLOCKER: &str = "SWM-1502";
@@ -41,6 +44,7 @@ enum Scenario {
     Wait,
     D1,
     D2,
+    DeclaredPlan,
 }
 
 impl Scenario {
@@ -49,6 +53,7 @@ impl Scenario {
             Self::Wait => &[FIXTURE_TICKET],
             Self::D1 => &[BLOCKED_TICKET],
             Self::D2 => &[BLOCKED_TICKET, RUNNABLE_TICKET],
+            Self::DeclaredPlan => &[RUNNABLE_TICKET],
         }
     }
 }
@@ -65,12 +70,18 @@ pub(crate) struct LiveArgs {
     /// First ticket of the fixed scenario scope.
     #[arg(long)]
     pub(super) ticket: String,
-    /// Native wait, all blocked (D1), or mixed assignment (D2).
+    /// Native wait, all blocked (D1), mixed assignment (D2), or declared plan provisioning.
     #[arg(long, value_enum, default_value = "wait")]
     scenario: Scenario,
-    /// Exact inference model available to the fixture's existing Codex account.
+    /// Exact KB checkout for declared plan provisioning.
     #[arg(long)]
-    model: String,
+    plan_kb: Option<PathBuf>,
+    /// Exact FSL executable for declared plan provisioning.
+    #[arg(long)]
+    plan_fsl: Option<PathBuf>,
+    /// Exact inference model available to the fixture's existing Codex account.
+    #[arg(long, required_unless_present = "plan_kb")]
+    model: Option<String>,
     /// Unique named Herdr session for this run.
     #[arg(long)]
     pub(super) session: String,
@@ -87,11 +98,11 @@ pub(crate) struct LiveArgs {
     #[arg(long)]
     pub(super) board: PathBuf,
     /// Absolute path to the same named-lane evaluator used for the real lanes.
-    #[arg(long)]
-    pub(super) table: PathBuf,
+    #[arg(long, required_unless_present = "plan_kb")]
+    pub(super) table: Option<PathBuf>,
     /// SHA-256 of that exact named-lane executable.
-    #[arg(long)]
-    pub(super) table_sha256: String,
+    #[arg(long, required_unless_present = "plan_kb")]
+    pub(super) table_sha256: Option<String>,
     /// Maximum bounded reads per fixture readiness step.
     #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u8).range(1..=60))]
     pub(super) samples: u8,
@@ -401,13 +412,25 @@ pub(crate) fn run(args: LiveArgs) -> Result<(), String> {
 
 fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
     let board = approved_board(&args.board)?;
+    if args.scenario == Scenario::DeclaredPlan {
+        return native_plan::provision(args, &board, root);
+    }
+    let model = args.model.as_deref().ok_or("live scenario has no model")?;
     let launcher = role_launcher()?;
     let blocked_case = args.scenario != Scenario::Wait;
     if blocked_case {
         verify_tracker_case(args.scenario, &board)?;
     }
-    let table = pinned_table(&args.table, &args.table_sha256)?;
-    let table_source = json!({"path": table, "sha256": args.table_sha256});
+    let table_path = args
+        .table
+        .as_deref()
+        .ok_or("live scenario has no table executable")?;
+    let table_sha256 = args
+        .table_sha256
+        .as_deref()
+        .ok_or("live scenario has no table pin")?;
+    let table = pinned_executable(table_path, table_sha256, "named-lane evaluator")?;
+    let table_source = json!({"path": table, "sha256": table_sha256});
     write_once(
         &root.join("table-source.json"),
         table_source.to_string().as_bytes(),
@@ -525,7 +548,7 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
         &lead_layout.pane_id,
         &lead_name,
         &checkout,
-        &args.model,
+        model,
         &private_env,
     )?;
     let watcher_log = root.join("board-watcher.jsonl");
@@ -563,7 +586,7 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
                 &watcher_layout.pane_id,
                 &watcher_name,
                 &checkout,
-                &args.model,
+                model,
                 &private_env,
             )?;
             trust_configured_role(
@@ -648,12 +671,12 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
             wait_for_continuation(args, &native_session, &watcher_log)
         }
     })();
-    let model_unavailable = fixture.is_err()
-        && native_model_unavailable(&herdr, &redis, &lead_layout.pane_id, &args.model);
+    let model_unavailable =
+        fixture.is_err() && native_model_unavailable(&herdr, &redis, &lead_layout.pane_id, model);
     let fixture = if model_unavailable {
         let reason = format!(
             "NO DATA for native inference. Codex reported that model '{}' is not supported when using Codex with a ChatGPT account",
-            args.model
+            model
         );
         require_fixture_proof([Err(reason), fixture])
     } else {
@@ -711,11 +734,25 @@ fn require_fixture_proof(
 }
 
 fn validate_args(args: &LiveArgs) -> Result<(), String> {
-    if args.model.is_empty()
-        || !args
-            .model
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    match (
+        args.scenario,
+        args.plan_kb.is_some(),
+        args.plan_fsl.is_some(),
+    ) {
+        (Scenario::DeclaredPlan, true, true)
+        | (Scenario::Wait | Scenario::D1 | Scenario::D2, false, false) => {}
+        (Scenario::DeclaredPlan, _, _) => {
+            return Err("declared plan provisioning needs both --plan-kb and --plan-fsl".into());
+        }
+        _ => return Err("--plan-kb and --plan-fsl belong to the declared-plan scenario".into()),
+    }
+    if args.scenario != Scenario::DeclaredPlan
+        && !args.model.as_deref().is_some_and(|model| {
+            !model.is_empty()
+                && model
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        })
     {
         return Err("model must be an exact Codex model identifier".into());
     }
@@ -737,7 +774,7 @@ fn validate_args(args: &LiveArgs) -> Result<(), String> {
         && (!args.program.starts_with("AIDLC_SW1500_")
             || !lane_parts(&args.lane)?[1].starts_with("swm1500-"))
     {
-        return Err("blocked scenarios require a dedicated SWM-1500 program and workspace".into());
+        return Err("this scenario requires a dedicated SWM-1500 program and workspace".into());
     }
     if lane_parts(&args.lane)?.len() != 3 {
         return Err("lane must be an exact three-part Herdr address".into());
@@ -951,13 +988,14 @@ fn seed_private_program(
         &envs,
     )?;
     let evidence_repo = match args.scenario {
-        Scenario::Wait => TICKET_REPOSITORY,
-        Scenario::D1 | Scenario::D2 => "agent-ix/ix-runtime",
+        Scenario::Wait => Some(TICKET_REPOSITORY),
+        Scenario::D1 | Scenario::D2 => Some("agent-ix/ix-runtime"),
+        Scenario::DeclaredPlan => None,
     };
-    for (repo, purpose) in [
-        (FIXTURE_REPOSITORY, "Disposable qualification checkout"),
-        (evidence_repo, "Read the exact fixture's linked PR evidence"),
-    ] {
+    for (repo, purpose) in
+        std::iter::once((FIXTURE_REPOSITORY, "Disposable qualification checkout"))
+            .chain(evidence_repo.map(|repo| (repo, "Read the exact fixture's linked PR evidence")))
+    {
         run_checked(
             board,
             [
@@ -972,7 +1010,8 @@ fn seed_private_program(
             &envs,
         )?;
     }
-    for (selector, owner) in [("--program", &args.program), ("--lane", &args.lane)] {
+    let lane_scope = (args.scenario != Scenario::DeclaredPlan).then_some(("--lane", &args.lane));
+    for (selector, owner) in std::iter::once(("--program", &args.program)).chain(lane_scope) {
         run_checked(
             board,
             ["scope", "set", selector, owner.as_str()]
@@ -2027,19 +2066,17 @@ fn approved_board(path: &Path) -> Result<PathBuf, String> {
     Ok(path.to_path_buf())
 }
 
-fn pinned_table(path: &Path, expected: &str) -> Result<PathBuf, String> {
+fn pinned_executable(path: &Path, expected: &str, label: &str) -> Result<PathBuf, String> {
     if !path.is_absolute() || !is_executable(path) {
-        return Err("--table must name an absolute executable named-lane evaluator".into());
+        return Err(format!("{label} must be an absolute executable"));
     }
     let path = path
         .canonicalize()
-        .map_err(|error| format!("resolve named-lane evaluator: {error}"))?;
-    let bytes = fs::read(&path).map_err(|error| format!("read named-lane evaluator: {error}"))?;
+        .map_err(|error| format!("resolve {label}: {error}"))?;
+    let bytes = fs::read(&path).map_err(|error| format!("read {label}: {error}"))?;
     let sha256 = format!("{:x}", Sha256::digest(&bytes));
     if sha256 != expected {
-        return Err(format!(
-            "named-lane evaluator SHA-256 is {sha256}, expected {expected}"
-        ));
+        return Err(format!("{label} SHA-256 is {sha256}, expected {expected}"));
     }
     Ok(path)
 }
@@ -2249,14 +2286,16 @@ mod tests {
             lane: "titan:fixture:lead".into(),
             ticket: FIXTURE_TICKET.into(),
             scenario: Scenario::Wait,
-            model: "gpt-6-luna".into(),
+            plan_kb: None,
+            plan_fsl: None,
+            model: Some("gpt-6-luna".into()),
             session: "new-fixture".into(),
             rollout: root.join("rollout.jsonl"),
             role_definition: root.join("role.json"),
             fixture_source: root.join("checkout"),
             board: root.join("board"),
-            table: root.join("table"),
-            table_sha256: String::new(),
+            table: Some(root.join("table")),
+            table_sha256: Some(String::new()),
             samples: 1,
             interval_ms: 100,
         }
