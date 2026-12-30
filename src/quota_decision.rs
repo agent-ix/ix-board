@@ -60,7 +60,8 @@ pub struct QuotaBlocker {
     pub state: QuotaState,
     /// Absent for backoff, invalid input or unavailable provenance.
     pub dimension: Option<QuotaDimension>,
-    /// Absolute owning deadline; no deadline means transition is unknown.
+    /// Absolute time at which this hold can end; no deadline means transition is unknown.
+    /// Server evidence that does not block carries its own expiry here.
     pub deadline: Option<i64>,
     /// Capacity used for this evaluation, absent for nondimensional holds.
     pub capacity: Option<u64>,

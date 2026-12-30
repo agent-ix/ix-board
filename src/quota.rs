@@ -126,6 +126,7 @@ pub(crate) fn command_label(args: &[String]) -> String {
         "logjam",
         "skills",
         "agents",
+        "auth",
     ];
     let Some(index) = args.iter().position(|arg| roots.contains(&arg.as_str())) else {
         return "other".to_owned();
@@ -215,7 +216,7 @@ fn command_subcommands(root: &str) -> Option<&'static [&'static str]> {
         "coordinator" => Some(&["check", "hook", "retry"]),
         "cache" => Some(&["status"]),
         "auth" => Some(&["login", "status", "logout"]),
-        "fleet" => Some(&["tick", "assign", "cycle"]),
+        "fleet" => Some(&["tick", "assign", "cycle", "status", "capacity"]),
         "cadence" => Some(&["due", "run"]),
         "hygiene" => Some(&["check", "clean"]),
         "host" => Some(&["check"]),
@@ -460,6 +461,13 @@ impl QuotaConfig {
         (capacity as f64 * self.share * self.reserve_fraction).ceil() as u64
     }
 
+    /// Fallback accounting window in milliseconds.
+    fn window_millis(&self) -> i64 {
+        i64::try_from(self.window_seconds)
+            .unwrap_or(i64::MAX / 1000)
+            .saturating_mul(1000)
+    }
+
     /// Part of a pool a call of this class must leave for operator calls.
     fn kept_for_operators(&self, pool: u64, class: RequestClass) -> u64 {
         match class {
@@ -533,6 +541,64 @@ pub struct Reservation {
     server_complexity_generation: i64,
     /// Time of the reservation, which orders its response against other observations.
     reserved_at: i64,
+}
+
+/// One observation of Linear's leaky bucket, which refills by its capacity every window.
+#[derive(Clone, Copy)]
+struct Refill {
+    /// Zero when unknown: such an observation gets no refill.
+    capacity: u64,
+    window: i64,
+    remaining: i64,
+    observed_at: i64,
+    expires_at: i64,
+}
+
+impl Refill {
+    /// Observed remaining plus the refill since then, never raised above the capacity.
+    #[implements("FR-032-AC-15")]
+    fn credited(&self, now: i64) -> i64 {
+        let elapsed = i128::from(now.saturating_sub(self.observed_at).max(0));
+        let refill = i128::from(self.capacity) * elapsed / i128::from(self.window.max(1));
+        let refilled = (i128::from(self.remaining) + refill).min(i128::from(self.capacity));
+        i64::try_from(refilled)
+            .unwrap_or(i64::MAX)
+            .max(self.remaining)
+    }
+
+    /// First time the credited remaining covers `threshold` and `charge`; the expiry when
+    /// the refill cannot reach that below the capacity.
+    #[implements("FR-032-AC-15")]
+    fn covers_at(&self, threshold: u64, charge: i64) -> i64 {
+        let target = i128::from(threshold) + i128::from(charge);
+        if target > i128::from(self.capacity) {
+            return self.expires_at;
+        }
+        let missing = (target - i128::from(self.remaining)).max(0);
+        let capacity = i128::from(self.capacity.max(1));
+        let wait = (missing * i128::from(self.window.max(1)) + capacity - 1) / capacity;
+        i64::try_from(i128::from(self.observed_at) + wait)
+            .unwrap_or(i64::MAX)
+            .min(self.expires_at)
+    }
+}
+
+/// Refill rate behind a credited observation, for status text.
+fn refill_per_minute(evidence: &QuotaBlocker, fallback_window: i64) -> u64 {
+    let (Some(capacity), Some(observed), Some(expiry)) =
+        (evidence.capacity, evidence.observed_at, evidence.deadline)
+    else {
+        return 0;
+    };
+    if observed == 0 {
+        return 0;
+    }
+    let window = if evidence.paired_reset {
+        expiry.saturating_sub(observed)
+    } else {
+        fallback_window
+    };
+    u64::try_from(i128::from(capacity) * 60_000 / i128::from(window.max(1))).unwrap_or(u64::MAX)
 }
 
 /// Local accounting of one dimension, used when no live server observation governs it.
@@ -655,9 +721,7 @@ impl QuotaGate {
             // The first migration adds the guard inside this transaction; later
             // opens already enter through the same guarded transaction boundary.
             transaction.execute("UPDATE linear_shared_quota SET paired_writer=1 WHERE singleton=1",[]).map_err(Error::Cache)?;
-            let window = i64::try_from(gate.config.window_seconds)
-                .unwrap_or(i64::MAX / 1000)
-                .saturating_mul(1000);
+            let window = gate.config.window_millis();
             let reset = gate.clock.now_epoch_millis().saturating_add(window);
             transaction
                 .execute(
@@ -683,6 +747,10 @@ impl QuotaGate {
                 // Existing tokens belong to a pre-fence writer, whose late response
                 // cannot publish cooldown/actual cost after the fence is installed.
                 transaction.execute_batch("ALTER TABLE linear_quota_reservations ADD COLUMN paired_owner INTEGER NOT NULL DEFAULT 0").map_err(Error::Cache)?;
+            }
+            let timed: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('linear_quota_reservations') WHERE name='reserved_at')",[],|row|row.get(0)).map_err(Error::Cache)?;
+            if !timed {
+                transaction.execute_batch("ALTER TABLE linear_quota_reservations ADD COLUMN reserved_at INTEGER NOT NULL DEFAULT 0").map_err(Error::Cache)?;
             }
             transaction.execute_batch("CREATE TABLE IF NOT EXISTS linear_quota_observations (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, dimension TEXT NOT NULL,
@@ -826,9 +894,7 @@ impl QuotaGate {
     }
 
     fn advance(&self, connection: &Connection, now: i64) -> Result<(), Error> {
-        let window = i64::try_from(self.config.window_seconds)
-            .unwrap_or(i64::MAX / 1000)
-            .saturating_mul(1000);
+        let window = self.config.window_millis();
         let Some(reset) = now.checked_add(window) else {
             connection
                 .execute(
@@ -863,7 +929,46 @@ impl QuotaGate {
                 [now],
             )
             .map_err(Error::Cache)?;
+        self.retire_unanswered(connection, now, window)?;
         self.project_observations(connection)?;
+        Ok(())
+    }
+
+    /// Stops charging reservations that got no answer for a whole quota window. Every live
+    /// observation includes every pending reservation, so each gives the charge back once.
+    #[implements("FR-032-AC-16")]
+    fn retire_unanswered(
+        &self,
+        connection: &Connection,
+        now: i64,
+        window: i64,
+    ) -> Result<(), Error> {
+        // A client without the reserved_at column leaves 0; two generations back is at
+        // least one whole window ago.
+        const RETIRED: &str = "paired_owner=1 AND CASE WHEN reserved_at>0 THEN ?1-reserved_at>?2
+            ELSE generation<(SELECT local_generation FROM linear_shared_quota WHERE singleton=1)-1 END";
+        let (count, cost): (i64, i64) = connection
+            .query_row(
+                &format!("SELECT COUNT(*),COALESCE(SUM(estimate),0) FROM linear_quota_reservations WHERE {RETIRED}"),
+                [now, window],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(Error::Cache)?;
+        if count == 0 {
+            return Ok(());
+        }
+        connection
+            .execute(
+                "UPDATE linear_quota_observations SET charge=MAX(0,charge-CASE WHEN dimension='complexity' THEN ?1 ELSE ?2 END)",
+                [cost, count],
+            )
+            .map_err(Error::Cache)?;
+        connection
+            .execute(
+                &format!("DELETE FROM linear_quota_reservations WHERE {RETIRED}"),
+                [now, window],
+            )
+            .map_err(Error::Cache)?;
         Ok(())
     }
 
@@ -989,8 +1094,8 @@ impl QuotaGate {
                  endpoint_used=endpoint_used+1, request_budget=?2, complexity_budget=?3 WHERE singleton=1",
                 params![cost,state.request_budget,state.complexity_budget]).map_err(Error::Cache)?;
             transaction.execute("UPDATE linear_quota_observations SET charge=charge+CASE WHEN dimension='complexity' THEN ?1 ELSE 1 END", [cost]).map_err(Error::Cache)?;
-            transaction.execute("INSERT INTO linear_quota_reservations(generation,estimate,server_complexity_generation,paired_owner)
-                SELECT local_generation,?1,server_complexity_generation,1 FROM linear_shared_quota WHERE singleton=1",[cost]).map_err(Error::Cache)?;
+            transaction.execute("INSERT INTO linear_quota_reservations(generation,estimate,server_complexity_generation,paired_owner,reserved_at)
+                SELECT local_generation,?1,server_complexity_generation,1,?2 FROM linear_shared_quota WHERE singleton=1",params![cost,now]).map_err(Error::Cache)?;
             let reservation_id = transaction.last_insert_rowid();
             transaction.execute(
                 "INSERT INTO linear_request_events(occurred_at,command,program,lane) VALUES(?1,?2,?3,?4)",
@@ -1224,11 +1329,21 @@ impl QuotaGate {
                 .and_then(|capacity| u64::try_from(capacity).ok())
                 .unwrap_or(capacity);
             let reserve = self.config.reserved_headroom(capacity);
-            let effective =
-                u64::try_from(remaining.saturating_sub(charge).max(0)).map_err(|_| {
-                    Error::InvalidQuotaReservation {
-                        reason: "observation arithmetic invalid",
-                    }
+            // Legacy evidence has no observation time, and an endpoint can lack a limit.
+            let refill = Refill {
+                capacity: if provenance == "legacy" { 0 } else { capacity },
+                window: if paired {
+                    expiry - observed
+                } else {
+                    self.config.window_millis()
+                },
+                remaining,
+                observed_at: observed,
+                expires_at: expiry,
+            };
+            let effective = u64::try_from(refill.credited(now).saturating_sub(charge).max(0))
+                .map_err(|_| Error::InvalidQuotaReservation {
+                    reason: "observation arithmetic invalid",
                 })?;
             let mut evidence = QuotaBlocker::dimensional(
                 QuotaState::ServerReserveHeld,
@@ -1269,12 +1384,13 @@ impl QuotaGate {
             } else {
                 decision.evidence.push(evidence.clone());
             }
-            let kept = self.config.kept_for_operators(capacity, class);
-            if effective < reserve.saturating_add(estimate) {
-                decision.blockers.push(evidence);
-            } else if effective < reserve.saturating_add(kept).saturating_add(estimate) {
-                evidence.state = QuotaState::OperatorShareHeld;
-                evidence.reserve = Some(reserve.saturating_add(kept));
+            let floor = reserve.saturating_add(self.config.kept_for_operators(capacity, class));
+            if effective < floor.saturating_add(estimate) {
+                if effective >= reserve.saturating_add(estimate) {
+                    evidence.state = QuotaState::OperatorShareHeld;
+                    evidence.reserve = Some(floor);
+                }
+                evidence.deadline = Some(refill.covers_at(floor.saturating_add(estimate), charge));
                 decision.blockers.push(evidence);
             }
         }
@@ -1324,6 +1440,7 @@ impl QuotaGate {
             return Some(DimensionGate::Server {
                 dimension: local.dimension,
                 capacity: evidence.capacity,
+                refill_per_minute: refill_per_minute(evidence, self.config.window_millis()),
                 effective_remaining: evidence.effective_remaining.unwrap_or(0),
                 outstanding_charge: evidence.outstanding_charge.unwrap_or(0),
                 observation_age_seconds: decision
@@ -1444,7 +1561,7 @@ impl QuotaGate {
             let requested_at = reservation.as_ref().map_or(now, |reservation| reservation.reserved_at);
             let provenance = reservation.as_ref().map_or_else(|| "headers".to_owned(), |reservation| format!("reservation:{}", reservation.id));
             if let Some(reservation)=reservation {
-                self.settle(transaction,reservation,header_integer(headers,"x-complexity"),header_integer(headers,"x-ratelimit-complexity-remaining").is_some())?;
+                self.settle(transaction,now,reservation,header_integer(headers,"x-complexity"),header_integer(headers,"x-ratelimit-complexity-remaining").is_some())?;
             }
             for (kind, dimension, limit_column) in [
                 ("requests", "requests", "request_limit"),
@@ -1469,9 +1586,6 @@ impl QuotaGate {
                 transaction.execute("DELETE FROM linear_quota_observations WHERE dimension=?1 AND observed_at<?2",params![dimension,requested_at]).map_err(Error::Cache)?;
                 // All still-pending reservations are owned by every newly observed
                 // complexity constraint; later settlement adjusts only those estimates.
-                let dominated: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM linear_quota_observations WHERE dimension=?1 AND remaining-charge<=?2-?3 AND expires_at>=?4 AND COALESCE(capacity,0)>=?5)",params![dimension,remaining,charge,expiry,capacity.unwrap_or(0)], |row| row.get(0)).map_err(Error::Cache)?;
-                if dominated { continue; }
-                transaction.execute("DELETE FROM linear_quota_observations WHERE dimension=?1 AND remaining-charge>=?2-?3 AND expires_at<=?4 AND COALESCE(capacity,0)<=?5",params![dimension,remaining,charge,expiry,capacity.unwrap_or(0)]).map_err(Error::Cache)?;
                 let count: u64 = transaction.query_row("SELECT COUNT(*) FROM linear_quota_observations",[],|row|row.get(0)).map_err(Error::Cache)?;
                 if count>=OBSERVATION_CAPACITY {
                     transaction.execute("UPDATE linear_shared_quota SET evidence_error_until=CASE WHEN evidence_error_until=-1 THEN -1 ELSE MAX(evidence_error_until,?1) END WHERE singleton=1",[expiry]).map_err(Error::Cache)?;
@@ -1505,6 +1619,7 @@ impl QuotaGate {
     fn settle(
         &self,
         transaction: &rusqlite::Transaction<'_>,
+        now: i64,
         reservation: Reservation,
         actual: Option<u64>,
         has_remaining: bool,
@@ -1520,6 +1635,12 @@ impl QuotaGate {
         let stored:Option<(i64,u64,i64)>=transaction.query_row(
             "SELECT generation,estimate,server_complexity_generation FROM linear_quota_reservations WHERE id=?1",[reservation.id],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))
         ).optional().map_err(Error::Cache)?;
+        if stored.is_none()
+            && now.saturating_sub(reservation.reserved_at) > self.config.window_millis()
+        {
+            // Retired after a whole window without an answer: its charge is already gone.
+            return Ok(());
+        }
         if stored
             != Some((
                 reservation.generation,

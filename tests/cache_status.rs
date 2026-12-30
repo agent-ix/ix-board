@@ -20,6 +20,7 @@ fn cli(directory: &tempfile::TempDir) -> Command {
         .env_remove("IX_BOARD_LINEAR_PLAN_TIER")
         .env_remove("IX_BOARD_LINEAR_QUOTA_SHARE")
         .env_remove("IX_BOARD_LINEAR_QUOTA_RESERVE")
+        .env_remove("IX_BOARD_LINEAR_QUOTA_OPERATOR_SHARE")
         .env_remove("IX_BOARD_LINEAR_AUTH_MODE")
         .env("LINEAR_API_KEY", "");
     command
@@ -121,7 +122,7 @@ fn offline_status_names_zero_usage_server_reserve_hold_with_owned_deadline() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis();
-    let reset = i64::try_from(now).unwrap() + 60_000;
+    let reset = i64::try_from(now).unwrap() + 3_600_000;
     let mut headers = HeaderMap::new();
     for (name, value) in [
         ("x-ratelimit-requests-limit", "10000".to_owned()),
@@ -146,7 +147,12 @@ fn offline_status_names_zero_usage_server_reserve_hold_with_owned_deadline() {
     assert_eq!(status["decision"]["endpoint"], "graphql");
     assert_eq!(status["decision"]["estimated_complexity"], 10000);
     assert_eq!(status["decision"]["blockers"][0]["dimension"], "requests");
-    assert_eq!(status["decision"]["blockers"][0]["deadline"], reset);
+    // 251 of 10,000 refill over the observed hour in 90.36 s, long before the reset.
+    let clears = status["decision"]["blockers"][0]["deadline"]
+        .as_i64()
+        .unwrap();
+    assert!((reset - 3_600_000 + 80_000..reset - 3_600_000 + 100_000).contains(&clears));
+    assert_eq!(status["decision"]["evidence"][0]["deadline"], reset);
     assert_eq!(status["decision"]["blockers"][0]["reserve"], 500);
     let output = cli(&directory)
         .args(["cache", "status"])
@@ -161,14 +167,16 @@ fn offline_status_names_zero_usage_server_reserve_hold_with_owned_deadline() {
         "{text}"
     );
     assert!(
-        text.contains(&format!("owning deadline Some({reset})")),
+        text.contains(&format!("owning deadline Some({clears})")),
         "{text}"
     );
     assert!(text.contains("admission not guaranteed"));
     for part in [
         "gate: HELD for operator calls: Linear's own remaining requests are down to the reserve",
         "gate: HELD for background calls: ",
-        "Gate for requests: Linear's server, 250 of 10000 left",
+        "Gate for requests: Linear's server, 25",
+        " of 10000 left",
+        "166 refill a minute",
         "operator calls stop at 500 (the reserve)",
         "background calls stop at 1500 (reserve 500 + operator share 1000)",
         "Gate for complexity units: local fallback, because there is no live server observation",
@@ -185,4 +193,89 @@ fn offline_status_names_zero_usage_server_reserve_hold_with_owned_deadline() {
         "local_fallback"
     );
     assert!(!text.contains("Linear rate limited"));
+}
+
+#[trace("FR-032-AC-14")]
+#[test]
+fn status_shows_the_class_of_every_caller_row() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("cache.sqlite3");
+    cli(&directory).args(["cache", "status"]).assert().success();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let callers = [
+        ("fleet.assign", "operator"),
+        ("lead.recover", "operator"),
+        ("plan.controller", "background"),
+        ("review.post", "background"),
+    ];
+    for (command, _) in callers {
+        db.execute(
+            "INSERT INTO linear_request_events(occurred_at,command) VALUES(?1,?2)",
+            rusqlite::params![i64::try_from(now).unwrap(), command],
+        )
+        .unwrap();
+    }
+    let run = |json: bool| {
+        let mut command = cli(&directory);
+        command.args(["cache", "status"]);
+        if json {
+            command.arg("--json");
+        }
+        command.assert().success().get_output().stdout.clone()
+    };
+    let status: Value = serde_json::from_slice(&run(true)).unwrap();
+    let rows = status["caller_requests_last_hour"].as_array().unwrap();
+    assert_eq!(rows.len(), callers.len());
+    let text = String::from_utf8(run(false)).unwrap();
+    for (command, class) in callers {
+        let row = rows.iter().find(|row| row["command"] == command).unwrap();
+        assert_eq!(row["class"], class, "{command}");
+        assert!(
+            text.contains(&format!("{command} | class: {class} |")),
+            "{command} in {text}"
+        );
+    }
+}
+
+#[trace("FR-032-AC-14")]
+#[test]
+fn operator_share_comes_from_the_file_and_the_environment_wins() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = directory.path().join("config.toml");
+    std::fs::write(
+        &config,
+        "[linear]\nplan_tier = 'business'\nquota_operator_share = 0.2\n",
+    )
+    .unwrap();
+    // The business fallback allocation is 2,250 requests.
+    for (environment, kept) in [(None, 450), (Some("0.4"), 900)] {
+        let mut command = cli(&directory);
+        command.env("IX_BOARD_CONFIG_PATH", &config);
+        if let Some(value) = environment {
+            command.env("IX_BOARD_LINEAR_QUOTA_OPERATOR_SHARE", value);
+        }
+        let output = command
+            .args(["cache", "status", "--json"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        let status: Value = serde_json::from_slice(&output).unwrap();
+        let gate = &status["admission"][1]["gates"][0];
+        assert_eq!(gate["allocation"], 2250);
+        assert_eq!(gate["operator_share"], kept);
+        assert_eq!(status["quota"]["request_budget"], 2250, "share unchanged");
+    }
+    cli(&directory)
+        .env("IX_BOARD_CONFIG_PATH", &config)
+        .env("IX_BOARD_LINEAR_QUOTA_OPERATOR_SHARE", "0.6")
+        .args(["cache", "status"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("quota operator share must be"));
 }

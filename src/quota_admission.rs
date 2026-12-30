@@ -28,15 +28,15 @@ impl RequestClass {
     pub fn of(command: &str) -> Self {
         match command {
             // Fleet and scope control.
-            "fleet.assign" | "fleet.cycle" | "fleet.tick" | "scope" | "scope.set"
-            | "scope.show" | "scope.resolve" | "scope.clear" | "scope.status" | "scope.plan"
-            | "scope.hygiene" => Self::Operator,
+            "fleet.assign" | "fleet.cycle" | "fleet.tick" | "fleet.status" | "fleet.capacity"
+            | "scope" | "scope.set" | "scope.show" | "scope.resolve" | "scope.clear"
+            | "scope.status" | "scope.plan" | "scope.hygiene" => Self::Operator,
             // Program records and approvals.
             "program" | "program.list" | "program.show" | "program.create" | "program.set"
             | "program.delete" | "program.check" => Self::Operator,
             // Case adoption, coordinator and lead checks.
-            "lead.case-adopt" | "lead.check" | "lead.list" | "coordinator.check"
-            | "coordinator.retry" => Self::Operator,
+            "lead.case-adopt" | "lead.check" | "lead.list" | "lead.recover"
+            | "coordinator.check" | "coordinator.retry" => Self::Operator,
             // Review readbacks. Posting and merge readiness are background calls.
             "review.gate" | "review.stats" | "review.approval" => Self::Operator,
             // Plan commands other than the controller.
@@ -55,6 +55,10 @@ impl RequestClass {
             | "plan.release"
             | "plan.eject"
             | "plan.radius" => Self::Operator,
+            // Agent, factory and credential commands.
+            "agents" | "factory" | "factory.ingest" | "factory.log" | "factory.replay"
+            | "factory.advance" | "factory.view" | "factory.forecast" | "auth" | "auth.login"
+            | "auth.status" | "auth.logout" => Self::Operator,
             // Direct questions and single tracker writes.
             "next"
             | "project-chunk"
@@ -98,8 +102,10 @@ pub enum DimensionGate {
         dimension: QuotaDimension,
         /// Server capacity, absent when the server never reported it.
         capacity: Option<u64>,
-        /// Observed remaining minus the charges since that observation.
+        /// Observed remaining plus the refill, minus the charges, since that observation.
         effective_remaining: u64,
+        /// Refill Linear's bucket gets each minute; zero when it is not known.
+        refill_per_minute: u64,
         /// Charges since the observation.
         outstanding_charge: u64,
         /// Seconds since the observation.
@@ -221,6 +227,7 @@ fn describe(class: RequestClass, gate: &DimensionGate, now: i64) -> String {
             dimension,
             capacity,
             effective_remaining,
+            refill_per_minute,
             outstanding_charge,
             observation_age_seconds,
             reserve,
@@ -239,7 +246,8 @@ fn describe(class: RequestClass, gate: &DimensionGate, now: i64) -> String {
             };
             format!(
                 "Gate for {name}: Linear's server, {effective_remaining} of {capacity} left \
-                 (observed {observation_age_seconds}s ago, {outstanding_charge} charged since); \
+                 (observed {observation_age_seconds}s ago, {outstanding_charge} charged since, \
+                 {refill_per_minute} refill a minute); \
                  {} stop at {floor}.",
                 class.label()
             )
@@ -302,7 +310,7 @@ mod tests {
     }
 
     struct Fixture {
-        _directory: tempfile::TempDir,
+        directory: tempfile::TempDir,
         clock: Arc<FixtureClock>,
         gate: QuotaGate,
     }
@@ -317,7 +325,7 @@ mod tests {
         };
         let gate = open(&directory.path().join("quota.sqlite"), &config, &clock);
         Fixture {
-            _directory: directory,
+            directory,
             clock,
             gate,
         }
@@ -525,6 +533,193 @@ mod tests {
         }
     }
 
+    #[trace("FR-032-AC-15")]
+    #[test]
+    fn a_hold_ends_when_the_refill_clears_it_long_before_the_reset() {
+        let fixture = fixture();
+        let at = |time: i64| fixture.clock.0.store(time, Ordering::SeqCst);
+        fixture.observe(250);
+        // One request of 5,000 an hour refills in 720 ms; 501 of them in 360,720 ms.
+        for (command, clears) in [("fleet.assign", 720), ("plan.controller", 360_720)] {
+            at(NOW);
+            let held = fixture
+                .gate
+                .admission(100, RequestClass::of(command))
+                .expect("evaluation")
+                .decision;
+            assert_ne!(held.state, QuotaState::Available);
+            assert_eq!(held.next_reevaluation_at, Some(NOW + clears), "{command}");
+            at(NOW + clears - 1);
+            fixture.refused(command);
+        }
+        // The stored clock never runs backwards, so use a fresh gate for admission.
+        for (command, clears) in [("fleet.assign", 720), ("plan.controller", 360_720)] {
+            let fixture = self::fixture();
+            fixture.observe(250);
+            fixture.clock.0.store(NOW + clears, Ordering::SeqCst);
+            fixture
+                .send(command)
+                .unwrap_or_else(|error| panic!("{command} refused: {error}"));
+            fixture.refused(command);
+        }
+    }
+
+    #[trace("FR-032-AC-15")]
+    #[test]
+    fn refill_uses_the_observed_window_and_each_capacity_and_stops_at_the_capacity() {
+        let effective = |fixture: &Fixture, dimension| {
+            fixture
+                .gate
+                .decision(100)
+                .expect("decision")
+                .evidence
+                .into_iter()
+                .find(|evidence| evidence.dimension == Some(dimension))
+                .and_then(|evidence| evidence.effective_remaining)
+        };
+        // Thirty minutes refill half of each capacity in an hour window, all in half an hour.
+        for (window, requests, complexity) in
+            [(HOUR, 3500, 4_000_000), (HOUR * 3 / 4, 4333, 5_000_000)]
+        {
+            let fixture = fixture();
+            let mut answer = headers(1000, NOW + window);
+            answer.insert("x-ratelimit-complexity-remaining", 1_000_000.into());
+            fixture
+                .gate
+                .observe_headers(200, &answer, None)
+                .expect("answer");
+            fixture.clock.0.store(NOW + HOUR / 2, Ordering::SeqCst);
+            assert_eq!(
+                effective(&fixture, QuotaDimension::Requests),
+                Some(requests)
+            );
+            assert_eq!(
+                effective(&fixture, QuotaDimension::Complexity),
+                Some(complexity)
+            );
+        }
+        let fixture = fixture();
+        fixture.observe(4900);
+        fixture.send("fleet.assign").expect("one charge");
+        fixture.clock.0.store(NOW + HOUR / 2, Ordering::SeqCst);
+        assert_eq!(
+            effective(&fixture, QuotaDimension::Requests),
+            Some(4999),
+            "the bucket holds 5,000 and one request is charged"
+        );
+    }
+
+    #[trace("FR-032-AC-16")]
+    #[test]
+    fn unanswered_reservations_stop_charging_after_one_window() {
+        let fixture = fixture();
+        let unknown_cost = |command: &str| {
+            let caller = RequestCaller {
+                command: command.to_owned(),
+                program: None,
+                lane: None,
+            };
+            fixture.gate.reserve_evaluated_for(10_000, &caller, None)
+        };
+        fixture.observe(5000);
+        // 570 unknown costs of 10,000 bring 6,000,000 complexity down to its reserve.
+        let mut unanswered = Vec::new();
+        for _ in 0..570 {
+            unanswered.push(unknown_cost("fleet.assign").expect("above the reserve"));
+        }
+        unknown_cost("fleet.assign").expect_err("the unanswered charges hold everyone");
+
+        fixture.clock.0.store(NOW + HOUR, Ordering::SeqCst);
+        fixture.observe(5000);
+        unknown_cost("fleet.assign").expect_err("still charged for one whole window");
+
+        fixture.clock.0.store(NOW + HOUR + 1, Ordering::SeqCst);
+        unknown_cost("plan.controller").expect("the live answer gave the charges back");
+        fixture.observe(5000);
+        let charged = |fixture: &Fixture| {
+            fixture
+                .gate
+                .decision(100)
+                .expect("decision")
+                .evidence
+                .iter()
+                .map(|evidence| evidence.outstanding_charge)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(charged(&fixture), [Some(1), Some(10_000)]);
+
+        let used = fixture.gate.status().expect("status").complexity_used;
+        let late = unanswered.pop().expect("one retired reservation");
+        let mut cost_only = HeaderMap::new();
+        cost_only.insert("x-complexity", 5.into());
+        fixture
+            .gate
+            .observe(late, 200, &cost_only, None)
+            .expect("a retired completion is accepted");
+        assert_eq!(charged(&fixture), [Some(1), Some(10_000)]);
+        assert_eq!(fixture.gate.status().expect("status").complexity_used, used);
+    }
+
+    #[trace("FR-032-AC-16")]
+    #[test]
+    fn untimed_reservations_of_an_older_client_retire_by_local_generation() {
+        let fixture = fixture();
+        fixture.send("fleet.assign").expect("unanswered request");
+        let db = rusqlite::Connection::open(fixture.directory.path().join("quota.sqlite"))
+            .expect("fixture database");
+        db.execute_batch(
+            "BEGIN IMMEDIATE; UPDATE linear_shared_quota SET paired_writer=1;
+             UPDATE linear_quota_reservations SET reserved_at=0;
+             UPDATE linear_shared_quota SET paired_writer=0; COMMIT",
+        )
+        .expect("row of a client without the column");
+        for (windows, rows) in [(1, 1), (2, 0)] {
+            fixture
+                .clock
+                .0
+                .store(NOW + windows * HOUR, Ordering::SeqCst);
+            fixture.gate.status().expect("advance");
+            let left: i64 = db
+                .query_row(
+                    "SELECT COUNT(*) FROM linear_quota_reservations",
+                    [],
+                    |row| row.get(0),
+                )
+                .expect("rows");
+            assert_eq!(left, rows, "after {windows} windows");
+        }
+    }
+
+    #[trace("FR-032-AC-2")]
+    #[test]
+    fn a_used_up_allocation_outranks_the_operator_share() {
+        let fixture = fixture();
+        // Requests reach the full 2,250; complexity stays between 2,430,000 and 2,700,000.
+        for _ in 0..2250 {
+            fixture
+                .gate
+                .reserve_evaluated(1100, None)
+                .expect("operator fallback allocation");
+        }
+        let held = fixture.refused("plan.controller");
+        assert_eq!(held.state, QuotaState::LocalWindowHeld);
+        let blockers = held
+            .blockers
+            .iter()
+            .map(|blocker| (blocker.state, blocker.dimension))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            blockers,
+            [
+                (QuotaState::LocalWindowHeld, Some(QuotaDimension::Requests)),
+                (
+                    QuotaState::OperatorShareHeld,
+                    Some(QuotaDimension::Complexity)
+                ),
+            ]
+        );
+    }
+
     #[trace("FR-032-AC-14")]
     #[test]
     fn every_named_command_has_its_declared_class() {
@@ -538,6 +733,12 @@ mod tests {
             "review.stats",
             "review.approval",
             "coordinator.check",
+            "fleet.status",
+            "fleet.capacity",
+            "lead.recover",
+            "agents",
+            "factory.view",
+            "auth.status",
         ] {
             assert_eq!(
                 RequestClass::of(command),

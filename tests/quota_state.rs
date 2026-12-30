@@ -77,9 +77,10 @@ fn paired_constraints_expire_independently_in_both_arrival_orders() {
             for (left, reset) in observations {
                 request_observation(&gate, left, reset);
             }
+            // The lower answer needs 251 more of 10,000 refilled over its 1,000 ms window.
+            let clears = NOW + 26;
             let decision = gate.decision(10).unwrap();
             assert_eq!(decision.state, QuotaState::ServerReserveHeld);
-            assert_eq!(decision.next_reevaluation_at, Some(NOW + 1000));
             assert_eq!(gate.status().unwrap().requests_used, 0);
             assert_eq!(gate.status().unwrap().rate_limit_until, None);
             assert!(
@@ -87,30 +88,26 @@ fn paired_constraints_expire_independently_in_both_arrival_orders() {
                     .blockers
                     .iter()
                     .any(|b| b.dimension == Some(QuotaDimension::Requests)
-                        && b.deadline == Some(NOW + 1000)
+                        && b.deadline == Some(clears)
                         && b.reserve == Some(500))
             );
             assert!(gate.reserve_evaluated(10, None).is_err());
-            clock.0.store(NOW + 1000, Ordering::SeqCst);
-            let decision = gate.decision(10).unwrap();
+            clock.0.store(clears - 1, Ordering::SeqCst);
             assert_eq!(
-                decision.state,
-                if newer_remaining == 1000 {
-                    QuotaState::Available
-                } else {
-                    QuotaState::ServerReserveHeld
-                },
+                gate.decision(10).unwrap().state,
+                QuotaState::ServerReserveHeld,
                 "remaining={newer_remaining}, reverse={reverse}"
             );
-            assert!(
-                decision
-                    .evidence
-                    .iter()
-                    .all(|b| b.effective_remaining != Some(250))
+            clock.0.store(clears, Ordering::SeqCst);
+            assert_eq!(gate.decision(10).unwrap().state, QuotaState::Available);
+            clock.0.store(NOW + 1000, Ordering::SeqCst);
+            let decision = gate.decision(10).unwrap();
+            assert_eq!(decision.state, QuotaState::Available);
+            assert_eq!(
+                decision.evidence[0].deadline,
+                Some(NOW + 2000),
+                "only the lower answer expired"
             );
-            if newer_remaining == 400 {
-                assert_eq!(decision.next_reevaluation_at, Some(NOW + 2000));
-            }
             clock.0.store(NOW + 2000, Ordering::SeqCst);
             let decision = gate.decision(10).unwrap();
             assert_eq!(decision.state, QuotaState::Available);
@@ -152,7 +149,8 @@ fn partial_headers_never_slide_owned_deadlines_and_backward_clock_never_resurrec
         gate.observe_headers(200, &headers(&pairs), None).unwrap();
         assert_eq!(
             gate.decision(10).unwrap().next_reevaluation_at,
-            Some(NOW + 500)
+            Some(NOW + 13),
+            "251 of 10,000 refill over the owned 500 ms window"
         );
     }
     clock.0.store(NOW + 500, Ordering::SeqCst);
@@ -182,7 +180,7 @@ fn partial_headers_never_slide_owned_deadlines_and_backward_clock_never_resurrec
         )
         .unwrap();
         assert_eq!(
-            gate.decision(10).unwrap().next_reevaluation_at,
+            gate.decision(10).unwrap().evidence[0].deadline,
             Some(NOW + 1600)
         );
     }
@@ -250,7 +248,19 @@ fn precedence_keeps_every_blocker_and_unknown_transition() {
             "missing {dimension:?}"
         );
     }
-    assert_eq!(decision.next_reevaluation_at, Some(NOW + 1000));
+    assert_eq!(
+        decision.next_reevaluation_at,
+        Some(NOW + 51),
+        "the request refill clears first"
+    );
+    assert!(
+        decision
+            .blockers
+            .iter()
+            .any(|b| b.dimension == Some(QuotaDimension::EndpointRequests)
+                && b.deadline == Some(NOW + 1000)),
+        "an endpoint without a known limit gets no refill"
+    );
     assert_eq!(decision.to_string(), "Linear rate limited; retry in 3s");
     assert!(gate.reserve_evaluated(10, None).is_err());
     clock.0.store(NOW + 5000, Ordering::SeqCst);
@@ -290,7 +300,8 @@ struct Oracle {
     requests: u64,
     complexity: u64,
     constraints: Vec<Observation>,
-    pending: Vec<u64>,
+    /// Cost and reservation time.
+    pending: Vec<(u64, i64)>,
     retired: usize,
 }
 impl Oracle {
@@ -305,13 +316,25 @@ impl Oracle {
         self.constraints
             .retain(|observation| observation.expiry > self.now);
         self.retired += before - self.constraints.len();
+        // A reservation that waited longer than one window gives its charges back.
+        for (cost, at) in &mut self.pending {
+            if *cost > 0 && self.now - *at > 1000 {
+                for o in &mut self.constraints {
+                    o.charged -= i128::from(if o.complexity { *cost } else { 1 });
+                }
+                *cost = 0;
+            }
+        }
     }
     fn available(&self, cost: u64) -> bool {
         let live = |complexity| self.constraints.iter().any(|o| o.complexity == complexity);
         (live(false) || self.requests < 4500)
             && (live(true) || self.complexity + cost <= 45000)
             && self.constraints.iter().all(|o| {
-                o.left - o.charged >= i128::from(if o.complexity { 5000 + cost } else { 501 })
+                let capacity = if o.complexity { 100_000 } else { 10_000 };
+                let refill = capacity * i128::from(self.now - o.at) / i128::from(o.expiry - o.at);
+                (o.left + refill).min(capacity).max(o.left) - o.charged
+                    >= i128::from(if o.complexity { 5000 + cost } else { 501 })
             })
     }
     fn observe(&mut self, complexity: bool, left: u64, expiry: i64) {
@@ -324,9 +347,9 @@ impl Oracle {
             .retain(|o| o.complexity != complexity || o.at >= self.now);
         self.retired += before - self.constraints.len();
         let charged = if complexity {
-            self.pending.iter().sum::<u64>()
+            self.pending.iter().map(|(cost, _)| cost).sum::<u64>()
         } else {
-            u64::try_from(self.pending.len()).unwrap()
+            u64::try_from(self.pending.iter().filter(|(cost, _)| *cost > 0).count()).unwrap()
         };
         self.constraints.push(Observation {
             complexity,
@@ -402,7 +425,7 @@ fn generated_interleavings_match_independent_uncompacted_accounting_oracle() {
                         for o in &mut model.constraints {
                             o.charged += i128::from(if o.complexity { cost } else { 1 });
                         }
-                        model.pending.push(cost);
+                        model.pending.push((cost, model.now));
                         tokens.push((token, model.reset));
                     }
                 }
@@ -439,7 +462,8 @@ fn generated_interleavings_match_independent_uncompacted_accounting_oracle() {
                     let index =
                         usize::try_from(rng % u64::try_from(tokens.len()).unwrap()).unwrap();
                     let (token, reset) = tokens.remove(index);
-                    let estimate = model.pending.remove(index);
+                    let (estimate, _) = model.pending.remove(index);
+                    let retired = estimate == 0;
                     let actual = if rng & 1 == 0 { 5 } else { estimate + 70 };
                     sequence.push(format!("settle({index},{actual})"));
                     gate.observe(
@@ -449,11 +473,11 @@ fn generated_interleavings_match_independent_uncompacted_accounting_oracle() {
                         None,
                     )
                     .unwrap();
-                    if reset == model.reset {
+                    if reset == model.reset && !retired {
                         model.complexity = model.complexity - estimate + actual;
                     }
                     for o in &mut model.constraints {
-                        if o.complexity {
+                        if o.complexity && !retired {
                             o.charged += i128::from(actual) - i128::from(estimate);
                         }
                     }
@@ -625,7 +649,7 @@ fn bounded_observation_storage_fails_closed_without_sliding_or_discarding_live_o
         decision.evidence.first().unwrap().deadline,
         Some(NOW + 1000)
     );
-    assert_eq!(decision.next_reevaluation_at, Some(NOW + 1000));
+    assert_eq!(decision.next_reevaluation_at, Some(NOW + 1));
     clock.0.store(NOW + 1000 + CAPACITY - 1, Ordering::SeqCst);
     assert_eq!(
         gate.decision(10).unwrap().state,
@@ -657,8 +681,8 @@ fn short_fallback_and_invalid_arithmetic_keep_fixed_expiry_and_owned_debt() {
     .unwrap();
     assert_eq!(
         gate.decision(10).unwrap().next_reevaluation_at,
-        Some(NOW + 1000),
-        "missing reset cannot exceed configured fallback duration"
+        Some(NOW + 51),
+        "without a reset, 126 of 2,500 refill over the configured window"
     );
     clock.0.store(NOW + 1000, Ordering::SeqCst);
     let reservation = gate.reserve_evaluated(10, None).unwrap();
@@ -707,7 +731,7 @@ fn legacy_actual_server_error_uses_backoff_owner_not_earlier_reserve_reevaluatio
     gate.observe_headers(429, &headers(&[("retry-after", "3".to_owned())]), None)
         .unwrap();
     let decision = gate.decision(10).unwrap();
-    assert_eq!(decision.next_reevaluation_at, Some(NOW + 1000));
+    assert_eq!(decision.next_reevaluation_at, Some(NOW + 26));
     let error = gate.reserve(10, None).unwrap_err();
     assert!(
         matches!(error,ix_board::Error::LinearRateLimited {retry_after} if retry_after==Duration::from_secs(3))

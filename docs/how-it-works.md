@@ -50,18 +50,22 @@ Local accounting uses a fixed window and generation, independent of rolling serv
 reset headers. Late responses cannot refund charges from a newer local window.
 
 Linear's own remaining quota decides admission. A call is admitted when the latest observed
-remaining value, minus the charges since that observation, stays at or above the reserve.
+remaining value, plus the refill since then, minus the charges since then, stays at or above
+the reserve. Linear's limit is a leaky bucket: it refills all the time, by the full limit in
+one window. The window is the reset time of the answer minus the time it was observed. A hold
+ends when the refill clears it, not at that reset time. The credit never exceeds the limit.
 Every host and tool that spends the same allowance is counted by that number, so no host is
 held by a fixed slice of it. A newer response replaces an older observation. Responses to
 overlapping requests have no known server order, so the lower one governs until it expires
-or is replaced. A reset from another response cannot prolong a hold.
+or is replaced. A reset from another response cannot prolong a hold. A request that never got
+an answer stays charged for one window and is then dropped.
 
 The local allocation is a fallback. It limits a dimension only when no live server
 observation exists for it: none was recorded, or the last one expired.
 
 Operator calls keep a share of the quota. A command that a person or a coordinator runs by
-hand is an operator call: `fleet assign`, `scope`, `program`, `lead case-adopt`,
-`coordinator check`, the review readbacks and the plan commands other than the controller.
+hand is an operator call: `fleet assign`, `fleet status`, `fleet capacity`, `scope`,
+`program`, `lead case-adopt`, `lead recover`, `coordinator check`, `agents`, `factory`, `auth`, the review readbacks and the plan commands other than the controller.
 Every other command is a background call, including `plan controller`, `flow`, `review post`,
 `review merge-ready`, `cadence` and any command the list does not name. With a 5,000-request
 limit and default settings, operator calls stop at 250 remaining (the reserve) and background
