@@ -112,24 +112,48 @@ fn ticket_in_generation(
     if generation.directories.is_empty() {
         return None;
     }
-    let attribution = match ticket_attribution(&generation.directories, budget) {
-        Ok(attribution) => attribution?,
-        Err(()) => return Some(TicketBindingEvidence::Conflict),
-    };
-    if let Some(ticket) = attribution.ticket {
-        return Some(match generation.observed_at.filter(|at| *at > 0) {
-            Some(verified_at) => TicketBindingEvidence::Verified {
-                ticket,
-                verified_at,
-                carried,
-            },
-            None => TicketBindingEvidence::Conflict,
-        });
+    let mut found: Option<(Attribution, String, u64)> = None;
+    for directory in &generation.directories {
+        let attribution = match ticket_attribution(&BTreeSet::from([directory.clone()]), budget) {
+            Ok(Some(attribution)) => attribution,
+            Ok(None) => continue,
+            Err(()) => return Some(TicketBindingEvidence::Conflict),
+        };
+        let Some(ticket) = attribution.ticket.clone() else {
+            if attribution.block.is_some()
+                || attribution.dir_ticket.is_some()
+                || attribution.branch_ticket.is_some()
+            {
+                return Some(TicketBindingEvidence::Conflict);
+            }
+            continue;
+        };
+        let Some(verified_at) = generation
+            .directory_times
+            .get(directory)
+            .copied()
+            .filter(|at| *at > 0)
+        else {
+            return Some(TicketBindingEvidence::Conflict);
+        };
+        if found
+            .as_ref()
+            .is_some_and(|(old, old_ticket, _)| old != &attribution || old_ticket != &ticket)
+        {
+            return Some(TicketBindingEvidence::Conflict);
+        }
+        if found
+            .as_ref()
+            .is_none_or(|(_, _, old_at)| verified_at > *old_at)
+        {
+            found = Some((attribution, ticket, verified_at));
+        }
     }
-    if attribution.dir_ticket.is_some() || attribution.branch_ticket.is_some() {
-        return Some(TicketBindingEvidence::Conflict);
-    }
-    None
+    found.map(|(_, ticket, verified_at)| TicketBindingEvidence::Verified {
+        ticket,
+        verified_at,
+        carried,
+    })
 }
 
 #[implements("FR-057-AC-12")]
@@ -240,6 +264,9 @@ pub(super) fn attribution(dirs: &BTreeSet<String>, budget: &mut Budget) -> Optio
         let Some(worktree) = root(dir).ok()? else {
             continue;
         };
+        if fs::symlink_metadata(worktree.join(".git")).is_ok_and(|meta| meta.is_dir()) {
+            continue;
+        }
         let attribution = verified(worktree, budget).filter(|a| !a.is_empty())?;
         if found.as_ref().is_some_and(|old| old != &attribution) {
             return None;
@@ -334,6 +361,18 @@ mod tests {
             ticket_of(&life.tool_directories, &mut budget).as_deref(),
             Some("QSL-4419")
         );
+        assert_eq!(
+            ticket_of(
+                &BTreeSet::from([
+                    root.path().to_string_lossy().into_owned(),
+                    dir.to_string_lossy().into_owned(),
+                ]),
+                &mut budget(),
+            )
+            .as_deref(),
+            Some("QSL-4419"),
+            "the linked ticket worktree remains attributable beside the neutral repository root"
+        );
         assert!(!serde_json::to_string(&life).unwrap().contains("qsl-4419"));
         fs::write(admin.join("HEAD"), "ref: refs/heads/qsl-4420").unwrap();
         assert_eq!(ticket_of(&life.tool_directories, &mut budget), None);
@@ -405,8 +444,14 @@ mod tests {
             "peter/swm-1388-supervised-readiness",
         );
         let history = [ToolDirectoryGeneration {
-            observed_at: Some(1_800_000_000),
             directories: BTreeSet::from([old]),
+            directory_times: std::collections::BTreeMap::from([(
+                root.path()
+                    .join("swm-1388-supervised-readiness")
+                    .to_string_lossy()
+                    .into_owned(),
+                1_800_000_000,
+            )]),
         }];
         let root_only = ToolDirectoryGeneration::default();
         assert!(matches!(
@@ -424,8 +469,14 @@ mod tests {
             "peter/swm-1387-production-recovery",
         );
         let current = ToolDirectoryGeneration {
-            observed_at: Some(1_800_000_100),
             directories: BTreeSet::from([new]),
+            directory_times: std::collections::BTreeMap::from([(
+                root.path()
+                    .join("swm-1387-production-recovery")
+                    .to_string_lossy()
+                    .into_owned(),
+                1_800_000_100,
+            )]),
         };
         assert!(matches!(
             ticket_binding(&history, &current, true, &mut budget()),
@@ -436,13 +487,50 @@ mod tests {
             } if ticket == "SWM-1387"
         ));
 
+        let block = linked(root.path(), "limits-work", "block/limits/tidy");
+        let block_generation = ToolDirectoryGeneration {
+            directories: BTreeSet::from([block.clone()]),
+            directory_times: std::collections::BTreeMap::from([(block, 1_800_000_200)]),
+        };
+        assert!(matches!(
+            ticket_binding(&history, &block_generation, true, &mut budget()),
+            TicketBindingEvidence::Conflict
+        ));
+
         let malformed = ToolDirectoryGeneration {
-            observed_at: Some(1_800_000_200),
             directories: BTreeSet::from([String::new()]),
+            directory_times: std::collections::BTreeMap::from([(String::new(), 1_800_000_200)]),
         };
         assert!(matches!(
             ticket_binding(&history, &malformed, true, &mut budget()),
             TicketBindingEvidence::Conflict
+        ));
+    }
+
+    #[test]
+    #[trace("FR-057-AC-12")]
+    fn later_neutral_root_command_does_not_renew_ticket_binding_age() {
+        let root = tempfile::tempdir().unwrap();
+        let ticket_cwd = linked(
+            root.path(),
+            "swm-1388-supervised-readiness",
+            "peter/swm-1388-supervised-readiness",
+        );
+        let neutral_cwd = root.path().join("workspace").to_string_lossy().into_owned();
+        let generation = ToolDirectoryGeneration {
+            directories: BTreeSet::from([ticket_cwd.clone(), neutral_cwd.clone()]),
+            directory_times: std::collections::BTreeMap::from([
+                (ticket_cwd, 1_800_000_000),
+                (neutral_cwd, 1_800_000_100),
+            ]),
+        };
+        assert!(matches!(
+            ticket_binding(&[], &generation, true, &mut budget()),
+            TicketBindingEvidence::Verified {
+                ticket,
+                verified_at: 1_800_000_000,
+                carried: false,
+            } if ticket == "SWM-1388"
         ));
     }
 }

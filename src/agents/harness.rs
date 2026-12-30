@@ -101,8 +101,15 @@ fn tool_directory(state: &mut Lifecycle, value: &Value, at: Option<u64>) {
             .then(|| cwd.to_owned())
     };
     // A malformed location makes attribution fail closed for this generation.
-    state.tool_directories.insert(path.unwrap_or_default());
-    state.tool_directory_observed_at = state.tool_directory_observed_at.into_iter().chain(at).max();
+    let path = path.unwrap_or_default();
+    state.tool_directories.insert(path.clone());
+    if let Some(at) = at {
+        state
+            .tool_directory_times
+            .entry(path)
+            .and_modify(|old| *old = (*old).max(at))
+            .or_insert(at);
+    }
 }
 
 const MAX_TOOL_DIRECTORY_GENERATIONS: usize = 128;
@@ -111,10 +118,8 @@ fn begin_codex_generation(state: &mut Lifecycle, at: Option<u64>) {
     if !state.tool_directories.is_empty() {
         if state.tool_directory_history.len() < MAX_TOOL_DIRECTORY_GENERATIONS {
             state.tool_directory_history.push(ToolDirectoryGeneration {
-                observed_at: state
-                    .tool_directory_observed_at
-                    .or(state.execution_started_at),
                 directories: std::mem::take(&mut state.tool_directories),
+                directory_times: std::mem::take(&mut state.tool_directory_times),
             });
         } else {
             state.tool_directory_history.clear();
@@ -122,7 +127,7 @@ fn begin_codex_generation(state: &mut Lifecycle, at: Option<u64>) {
         }
     }
     state.tool_directories.clear();
-    state.tool_directory_observed_at = None;
+    state.tool_directory_times.clear();
     state.execution_started_at = at;
 }
 
@@ -232,7 +237,7 @@ impl Harness for Claude {
                     state.pending_execution_started_at = None;
                     if claude_assignment(record) {
                         state.tool_directories.clear();
-                        state.tool_directory_observed_at = None;
+                        state.tool_directory_times.clear();
                         state.assignment_starts = state.assignment_starts.saturating_add(1);
                     }
                     state.execution_started_at = at;
@@ -764,13 +769,12 @@ mod tests {
             std::collections::BTreeSet::from([worktree.to_string_lossy().into_owned()])
         );
         assert_eq!(
-            life.tool_directory_history[0].observed_at,
-            crate::fleet::contract::unix_seconds("2026-12-29T01:16:05Z")
+            life.tool_directory_history[0]
+                .directory_times
+                .get(&worktree.to_string_lossy().into_owned()),
+            crate::fleet::contract::unix_seconds("2026-12-29T01:16:05Z").as_ref()
         );
         assert_eq!(life.tool_directories.len(), 1);
-        assert_eq!(
-            life.tool_directory_observed_at,
-            crate::fleet::contract::unix_seconds("2026-12-29T02:28:01Z")
-        );
+        assert_eq!(life.tool_directory_times.len(), 1);
     }
 }

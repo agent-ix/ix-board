@@ -12,9 +12,9 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-const CACHE_NAME: &str = ".ix-board-codex-terminal-cache-v3.json";
+const CACHE_NAME: &str = ".ix-board-codex-terminal-cache-v4.json";
 const CACHE_LIMIT: u64 = 16 * 1024 * 1024;
-const CACHE_VERSION: u8 = 3;
+const CACHE_VERSION: u8 = 4;
 const MAX_TICKET_BINDINGS: usize = 4096;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -41,6 +41,10 @@ impl FileStamp {
             ctime: meta.ctime(),
             ctime_nsec: meta.ctime_nsec(),
         })
+    }
+
+    pub(super) fn same_file(&self, other: &Self) -> bool {
+        self.dev == other.dev && self.ino == other.ino
     }
 }
 
@@ -222,6 +226,8 @@ pub(super) struct TicketBinding {
     child: String,
     ticket: String,
     verified_at: u64,
+    rollout_dev: u64,
+    rollout_ino: u64,
 }
 
 impl TicketBinding {
@@ -235,6 +241,7 @@ impl TicketBinding {
             && self.ticket.len() <= 64
             && crate::work_scope::is_ticket_identifier(&self.ticket)
             && self.verified_at > 0
+            && self.rollout_ino > 0
     }
 }
 
@@ -344,12 +351,34 @@ impl CodexTerminalCache {
         self.dirty |= self.entries.len() != before;
     }
 
-    pub(super) fn ticket_binding(&self, parent: &str, child: &str) -> Option<(String, u64)> {
+    pub(super) fn ticket_binding(
+        &self,
+        parent: &str,
+        child: &str,
+        stamp: &FileStamp,
+    ) -> Option<(String, u64)> {
+        let binding = self
+            .ticket_bindings
+            .get(&ticket_binding_key(parent, child))?;
+        (binding.parent == parent
+            && binding.child == child
+            && binding.valid()
+            && binding.rollout_dev == stamp.dev
+            && binding.rollout_ino == stamp.ino)
+            .then(|| (binding.ticket.clone(), binding.verified_at))
+    }
+
+    pub(super) fn ticket_binding_matches_file(
+        &self,
+        parent: &str,
+        child: &str,
+        stamp: &FileStamp,
+    ) -> Option<bool> {
         let binding = self
             .ticket_bindings
             .get(&ticket_binding_key(parent, child))?;
         (binding.parent == parent && binding.child == child && binding.valid())
-            .then(|| (binding.ticket.clone(), binding.verified_at))
+            .then(|| binding.rollout_dev == stamp.dev && binding.rollout_ino == stamp.ino)
     }
 
     pub(super) fn remember_ticket_binding(
@@ -358,12 +387,15 @@ impl CodexTerminalCache {
         child: &str,
         ticket: &str,
         verified_at: u64,
+        stamp: &FileStamp,
     ) {
         let binding = TicketBinding {
             parent: parent.to_owned(),
             child: child.to_owned(),
             ticket: ticket.to_ascii_uppercase(),
             verified_at,
+            rollout_dev: stamp.dev,
+            rollout_ino: stamp.ino,
         };
         if !binding.valid() {
             return;
@@ -617,10 +649,19 @@ mod tests {
             &mut budget(1024 * 1024),
         )
         .unwrap();
-        cache.remember_ticket_binding("parent-1", "child-1", "SWM-1388", 1_800_000_000);
+        let stamp = FileStamp {
+            dev: 10,
+            ino: 20,
+            len: 100,
+            mtime: 1,
+            mtime_nsec: 0,
+            ctime: 1,
+            ctime_nsec: 0,
+        };
+        cache.remember_ticket_binding("parent-1", "child-1", "SWM-1388", 1_800_000_000, &stamp);
         cache.save(&mut budget(1024 * 1024));
-        cache.remember_ticket_binding("parent-1", "child-1", "SWM-1300", 1_799_999_000);
-        cache.remember_ticket_binding("parent-1", "child-1", "SWM-1388", 1_800_000_000);
+        cache.remember_ticket_binding("parent-1", "child-1", "SWM-1300", 1_799_999_000, &stamp);
+        cache.remember_ticket_binding("parent-1", "child-1", "SWM-1388", 1_800_000_000, &stamp);
         assert!(
             !cache.dirty,
             "same or older evidence does not rewrite the cache"
@@ -638,10 +679,37 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            reloaded.ticket_binding("parent-1", "child-1"),
+            reloaded.ticket_binding("parent-1", "child-1", &stamp),
             Some(("SWM-1388".into(), 1_800_000_000))
         );
-        assert_eq!(reloaded.ticket_binding("parent-2", "child-1"), None);
+        let appended = FileStamp {
+            len: 200,
+            mtime: 2,
+            ..stamp.clone()
+        };
+        assert_eq!(
+            reloaded.ticket_binding("parent-1", "child-1", &appended),
+            Some(("SWM-1388".into(), 1_800_000_000)),
+            "append on the same rollout keeps its identity"
+        );
+        assert_eq!(
+            reloaded.ticket_binding_matches_file("parent-1", "child-1", &appended),
+            Some(true)
+        );
+        let replacement = FileStamp {
+            ino: 21,
+            ..stamp.clone()
+        };
+        assert_eq!(
+            reloaded.ticket_binding("parent-1", "child-1", &replacement),
+            None,
+            "replacement rollout cannot inherit the old child's binding"
+        );
+        assert_eq!(
+            reloaded.ticket_binding_matches_file("parent-1", "child-1", &replacement),
+            Some(false)
+        );
+        assert_eq!(reloaded.ticket_binding("parent-2", "child-1", &stamp), None);
         reloaded.forget_ticket_binding("parent-1", "child-1");
         reloaded.save(&mut budget(1024 * 1024));
         let cleared = CodexTerminalCache::open(
@@ -652,7 +720,7 @@ mod tests {
             &mut budget(1024 * 1024),
         )
         .unwrap();
-        assert_eq!(cleared.ticket_binding("parent-1", "child-1"), None);
+        assert_eq!(cleared.ticket_binding("parent-1", "child-1", &stamp), None);
     }
 
     #[test]

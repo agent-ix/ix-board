@@ -319,14 +319,14 @@ pub struct Lifecycle {
     /// Bounded current-generation tool directories for local git verification only.
     #[serde(skip)]
     pub tool_directories: BTreeSet<String>,
+    /// Latest structured command timestamp for each current-generation directory.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub tool_directory_times: BTreeMap<String, u64>,
     /// Earlier Codex turn work directories retained only while replaying this local transcript.
     #[serde(skip)]
     #[schemars(skip)]
     pub tool_directory_history: Vec<ToolDirectoryGeneration>,
-    /// Last timestamped structured command that supplied a current-generation work directory.
-    #[serde(skip)]
-    #[schemars(skip)]
-    pub tool_directory_observed_at: Option<u64>,
     /// Whether the local, transient generation history exceeded its bounded capacity.
     #[serde(skip)]
     #[schemars(skip)]
@@ -336,10 +336,10 @@ pub struct Lifecycle {
 /// One local Codex turn's structured working-directory evidence. Never serialized.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ToolDirectoryGeneration {
-    /// Timestamp of the latest structured command in the turn.
-    pub observed_at: Option<u64>,
     /// CWDs from structured command records in this turn.
     pub directories: BTreeSet<String>,
+    /// Latest structured command timestamp for each CWD.
+    pub directory_times: BTreeMap<String, u64>,
 }
 
 /// Bounded correlation metadata for one lifecycle tool call.
