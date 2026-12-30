@@ -290,16 +290,50 @@ impl Watch {
             Ok(authority) => authority,
             Err(reason) => return recovery::RecoveryRow::state(lane, "UNKNOWN", Some(reason)),
         };
-        match has_assigned_build(row, crate::work_scope::now_ms()) {
-            Ok(false) => {
+        let now = crate::work_scope::now_ms();
+        let assigned_builds = match assigned_builds(row, now) {
+            Ok(assigned_builds) => assigned_builds,
+            Err(reason) => return recovery::RecoveryRow::state(lane, "UNKNOWN", Some(reason)),
+        };
+        if assigned_builds == AssignedBuilds::None {
+            return recovery::RecoveryRow::state(
+                lane,
+                "SKIPPED",
+                Some("no attributed running build"),
+            );
+        }
+        let cached_lease_active = self
+            .lease
+            .as_ref()
+            .is_some_and(|lease| lease.expires_at_ms > now);
+        if assigned_builds == AssignedBuilds::TerminalOnly && !cached_lease_active {
+            let Some(session) = row
+                .session_id
+                .as_deref()
+                .filter(|session| !session.trim().is_empty())
+            else {
+                return recovery::RecoveryRow::state(
+                    lane,
+                    "UNKNOWN",
+                    Some("verified lane session unavailable"),
+                );
+            };
+            let stop = match saved_stop(&StopContext {
+                program: program.name(),
+                lane: &row.lane,
+                session,
+                child: None,
+            }) {
+                Ok(stop) => stop,
+                Err(reason) => return recovery::RecoveryRow::state(lane, "UNKNOWN", Some(reason)),
+            };
+            if may_skip_terminal_build(stop.as_ref()) {
                 return recovery::RecoveryRow::state(
                     lane,
                     "SKIPPED",
                     Some("no attributed running build"),
                 );
             }
-            Ok(true) => {}
-            Err(reason) => return recovery::RecoveryRow::state(lane, "UNKNOWN", Some(reason)),
         }
         let Some(snapshot) = recovery::codex_tracker_snapshot(&[row]) else {
             return recovery::RecoveryRow::state(
@@ -430,8 +464,15 @@ impl Watch {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AssignedBuilds {
+    None,
+    Unfinished,
+    TerminalOnly,
+}
+
 #[implements("FR-058-AC-2", "FR-062-AC-2")]
-fn has_assigned_build(row: &LaneRow, now: i64) -> Result<bool, &'static str> {
+fn assigned_builds(row: &LaneRow, now: i64) -> Result<AssignedBuilds, &'static str> {
     let activity = row
         .activity
         .as_ref()
@@ -466,10 +507,40 @@ fn has_assigned_build(row: &LaneRow, now: i64) -> Result<bool, &'static str> {
             return Err("current ticket assignment unavailable");
         }
     }
-    Ok(builds
+    let mut matching = builds
         .tickets
         .iter()
-        .any(|build| assigned.contains(&build.ticket)))
+        .filter(|build| assigned.contains(&build.ticket.to_ascii_uppercase()));
+    let Some(first) = matching.next() else {
+        return Ok(AssignedBuilds::None);
+    };
+    Ok(
+        if first.finished.is_none() || matching.any(|build| build.finished.is_none()) {
+            AssignedBuilds::Unfinished
+        } else {
+            AssignedBuilds::TerminalOnly
+        },
+    )
+}
+
+fn stop_may_have_codex_wake(record: &StopRecord) -> bool {
+    let decision = &record.decision;
+    decision["outcome"] == "allowed"
+        && decision["action"] == "allow"
+        && decision["facts"]["source_evidence"]
+            .as_array()
+            .is_some_and(|items| {
+                items.iter().any(|item| {
+                    item["source_evidence"]["kind"] == "wake"
+                        && item["source_evidence"]["registry"]["requested_id"]
+                            .as_str()
+                            .is_some_and(|id| id.starts_with(ID_PREFIX))
+                })
+            })
+}
+
+fn may_skip_terminal_build(stop: Option<&StopRecord>) -> bool {
+    !stop.is_some_and(stop_may_have_codex_wake)
 }
 
 #[implements("FR-058-AC-2", "FR-058-AC-3")]

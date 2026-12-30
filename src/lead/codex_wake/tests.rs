@@ -146,7 +146,7 @@ fn observer_skips_only_fresh_inventory_without_an_assigned_ticket_build() {
         },
         Some(NOW),
     );
-    assert_eq!(has_assigned_build(&empty, NOW), Ok(false));
+    assert_eq!(assigned_builds(&empty, NOW), Ok(AssignedBuilds::None));
 
     let unrelated = inventory_row(
         Observation {
@@ -158,7 +158,7 @@ fn observer_skips_only_fresh_inventory_without_an_assigned_ticket_build() {
         },
         Some(NOW),
     );
-    assert_eq!(has_assigned_build(&unrelated, NOW), Ok(false));
+    assert_eq!(assigned_builds(&unrelated, NOW), Ok(AssignedBuilds::None));
 
     let assigned_running = inventory_row(
         Observation {
@@ -170,7 +170,10 @@ fn observer_skips_only_fresh_inventory_without_an_assigned_ticket_build() {
         },
         Some(NOW),
     );
-    assert_eq!(has_assigned_build(&assigned_running, NOW), Ok(true));
+    assert_eq!(
+        assigned_builds(&assigned_running, NOW),
+        Ok(AssignedBuilds::Unfinished)
+    );
 
     let assigned_terminal = inventory_row(
         Observation {
@@ -182,7 +185,10 @@ fn observer_skips_only_fresh_inventory_without_an_assigned_ticket_build() {
         },
         Some(NOW),
     );
-    assert_eq!(has_assigned_build(&assigned_terminal, NOW), Ok(true));
+    assert_eq!(
+        assigned_builds(&assigned_terminal, NOW),
+        Ok(AssignedBuilds::TerminalOnly)
+    );
 
     let unavailable = inventory_row(
         Observation {
@@ -192,7 +198,7 @@ fn observer_skips_only_fresh_inventory_without_an_assigned_ticket_build() {
         Some(NOW),
     );
     assert_eq!(
-        has_assigned_build(&unavailable, NOW),
+        assigned_builds(&unavailable, NOW),
         Err("attributed build inventory unavailable")
     );
 
@@ -204,7 +210,7 @@ fn observer_skips_only_fresh_inventory_without_an_assigned_ticket_build() {
         Some(NOW - SOURCE_AGE_MS - 1),
     );
     assert_eq!(
-        has_assigned_build(&stale, NOW),
+        assigned_builds(&stale, NOW),
         Err("ix-build status observation is stale or future")
     );
 
@@ -259,10 +265,39 @@ fn observer_skips_only_fresh_inventory_without_an_assigned_ticket_build() {
             ..empty.clone()
         };
         assert_eq!(
-            has_assigned_build(&row, NOW),
+            assigned_builds(&row, NOW),
             Err("current ticket assignment unavailable")
         );
     }
+}
+
+#[test]
+#[trace("FR-058-AC-2", "FR-062-AC-2")]
+fn terminal_build_without_wait_skips_but_accepted_wait_keeps_full_reconciliation() {
+    let terminal = inventory_row(
+        Observation {
+            value: Some(Builds {
+                tickets: status_for(LANE, TICKET, "succeeded", NOW - 2000, "terminal-only"),
+                ..Builds::default()
+            }),
+            unknown: None,
+        },
+        Some(NOW),
+    );
+    assert_eq!(
+        assigned_builds(&terminal, NOW),
+        Ok(AssignedBuilds::TerminalOnly)
+    );
+    assert!(may_skip_terminal_build(None));
+
+    let fixture = Fixture::delivery(None);
+    let running = fixture.classify("running");
+    let lease = fixture.register(&running);
+    let stop = stop_record(&running, &lease);
+    let terminal_report = fixture.classify("succeeded");
+    assert!(accepted_wait(&stop, &terminal_report).is_some());
+    assert!(stop_may_have_codex_wake(&stop));
+    assert!(!may_skip_terminal_build(Some(&stop)));
 }
 
 fn stop_record(report: &Report, lease: &CodexWakeLease) -> StopRecord {
