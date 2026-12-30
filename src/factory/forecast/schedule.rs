@@ -305,6 +305,16 @@ pub(super) struct End {
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub(super) struct Chain(Option<Rc<(Binding, Chain)>>);
 
+/// A chain can be longer than the stack is deep.
+impl Drop for Chain {
+    fn drop(&mut self) {
+        let mut next = self.0.take();
+        while let Some(link) = next {
+            next = Rc::into_inner(link).and_then(|(_, mut before)| before.0.take());
+        }
+    }
+}
+
 impl Chain {
     fn then(&self, binding: Binding) -> Self {
         Self(Some(Rc::new((binding, self.clone()))))
@@ -365,15 +375,25 @@ struct Booking<'a> {
     turn: usize,
 }
 
-/// The reservations of one resource by their start.
+/// The reservations of one resource.
 #[derive(Default)]
-struct Slots<'a>(Vec<Booking<'a>>);
+struct Slots<'a> {
+    /// By their start.
+    booked: Vec<Booking<'a>>,
+    /// The ends in order, with the amount that each frees.
+    ends: Vec<(i64, u64)>,
+}
 
 impl<'a> Slots<'a> {
     fn book(&mut self, mut booking: Booking<'a>) {
-        booking.turn = self.0.len();
-        let at = self.0.partition_point(|slot| slot.start <= booking.start);
-        self.0.insert(at, booking);
+        booking.turn = self.booked.len();
+        let (end, amount) = (booking.end.at, booking.amount);
+        let at = self.ends.partition_point(|(other, _)| *other <= end);
+        self.ends.insert(at, (end, amount));
+        let at = self
+            .booked
+            .partition_point(|slot| slot.start <= booking.start);
+        self.booked.insert(at, booking);
     }
 }
 
@@ -392,34 +412,22 @@ fn wait(end: &mut End, item: &ItemId, on: &ItemId, prior: &End, kind: Constraint
     }
 }
 
-/// The reservation whose end is the next moment worth trying, when the demand does not fit now.
+/// The reservation that the item waits for next, when the demand does not fit now: the first to end
+/// of those in the way, and of equal ones the first booked.
 fn blocker<'c, 'a>(
-    slots: &'c [Booking<'a>],
+    slots: &'c Slots<'a>,
     item: &ItemId,
     start: i64,
     ms: i64,
     demand: &Demand,
 ) -> Option<Option<&'c Booking<'a>>> {
-    let mut finish = start.checked_add(ms)?;
-    if demand.amount == demand.capacity {
-        // Any reservation is in the way, so one walk leads past all of them.
-        let (mut at, mut last) = (start, None);
-        for slot in slots {
-            if slot.start > at && slot.start >= finish {
-                break;
-            }
-            let empty = slot.amount == 0 || slot.end.at <= slot.start;
-            if slot.owner != item && slot.end.at > at && !empty {
-                at = slot.end.at;
-                finish = at.checked_add(ms)?;
-                last = Some(slot);
-            }
-        }
-        return Some(last);
-    }
+    let slots = &slots.booked;
+    let finish = start.checked_add(ms)?;
     let later = slots.partition_point(|slot| slot.start <= start);
     let until = later + slots[later..].partition_point(|slot| slot.start < finish);
-    for at in std::iter::once(start).chain(slots[later..until].iter().map(|slot| slot.start)) {
+    let mut within: Vec<_> = slots[later..until].iter().collect();
+    within.sort_by_key(|slot| slot.turn);
+    for at in std::iter::once(start).chain(within.into_iter().map(|slot| slot.start)) {
         let begun = slots.partition_point(|slot| slot.start <= at);
         let busy = slots[..begun]
             .iter()
@@ -434,6 +442,79 @@ fn blocker<'c, 'a>(
     Some(None)
 }
 
+/// Where one demand fits first.
+enum Fit<'c, 'a> {
+    /// At once.
+    Now,
+    /// When this reservation ends.
+    After(&'c Booking<'a>),
+    /// When several end at one moment, so that the order of the waits decides which one is named.
+    Several,
+}
+
+/// The first moment from which the demand fits for the whole time, in one walk over the
+/// reservations by time. The plain search takes one step for each of them.
+fn first_fit<'c, 'a>(
+    slots: &'c Slots<'a>,
+    item: &ItemId,
+    ready: i64,
+    ms: i64,
+    demand: &Demand,
+) -> Option<Fit<'c, 'a>> {
+    let own = |slot: &Booking<'_>| slot.owner == item && slot.end.at > ready;
+    if slots.booked.iter().any(own) {
+        return Some(Fit::Several);
+    }
+    let room = demand.capacity - demand.amount;
+    let begun = slots.booked.partition_point(|slot| slot.start <= ready);
+    let over = slots.ends.partition_point(|(end, _)| *end <= ready);
+    let mut used = 0_u64;
+    for slot in slots.booked[..begun]
+        .iter()
+        .filter(|slot| slot.end.at > ready)
+    {
+        used = used.checked_add(slot.amount)?;
+    }
+    let mut at = (used <= room).then_some(ready);
+    let (mut starts, mut ends) = (
+        slots.booked[begun..].iter().peekable(),
+        slots.ends[over..].iter().peekable(),
+    );
+    loop {
+        let next = match (starts.peek(), ends.peek()) {
+            (Some(slot), Some((end, _))) => slot.start.min(*end),
+            (Some(slot), None) => slot.start,
+            (None, Some((end, _))) => *end,
+            (None, None) => break,
+        };
+        if let Some(at) = at
+            && next >= at.checked_add(ms)?
+        {
+            break;
+        }
+        while let Some(slot) = starts.next_if(|slot| slot.start == next) {
+            used = used.checked_add(slot.amount)?;
+        }
+        while let Some((_, amount)) = ends.next_if(|(end, _)| *end == next) {
+            used -= amount;
+        }
+        at = if used > room { None } else { at.or(Some(next)) };
+    }
+    let at = at?;
+    at.checked_add(ms)?;
+    if at == ready {
+        return Some(Fit::Now);
+    }
+    let mut ending = slots
+        .booked
+        .iter()
+        .filter(|slot| slot.end.at == at && slot.start < at);
+    Some(match (ending.next(), ending.next()) {
+        (Some(slot), None) => Fit::After(slot),
+        _ => Fit::Several,
+    })
+}
+
 // Usage can increase only at the requested start or at another reservation's start.
 // On a violation, advance to the first release and recheck every simultaneous demand.
 fn earliest(
@@ -446,6 +527,7 @@ fn earliest(
     let mut start = ready.clone();
     // Only the last wait decides the chain.
     let mut last: Option<(&Booking<'_>, &Demand)> = None;
+    let mut at_once = demands.len() == 1;
     'search: loop {
         for demand in demands {
             if demand.amount > demand.capacity {
@@ -454,26 +536,36 @@ fn earliest(
             let Some(slots) = calendar.get(&demand.index) else {
                 continue;
             };
-            let slots = &slots.0;
+            if std::mem::take(&mut at_once) {
+                match first_fit(slots, item, start.at, ms, demand)? {
+                    Fit::Now => break 'search,
+                    Fit::After(on) => {
+                        last = Some((on, demand));
+                        break 'search;
+                    }
+                    Fit::Several => {}
+                }
+            }
             if let Some(on) = blocker(slots, item, start.at, ms, demand)? {
                 start.at = on.end.at;
                 last = Some((on, demand));
                 continue 'search;
             }
         }
-        if let Some((on, demand)) = last {
-            start.at = ready.at;
-            wait(
-                &mut start,
-                item,
-                on.owner,
-                &on.end,
-                demand.kind,
-                &demand.name,
-            );
-        }
-        return Some(start);
+        break;
     }
+    if let Some((on, demand)) = last {
+        start.at = ready.at;
+        wait(
+            &mut start,
+            item,
+            on.owner,
+            &on.end,
+            demand.kind,
+            &demand.name,
+        );
+    }
+    Some(start)
 }
 
 type Run<'a> = BTreeMap<&'a str, Result<End, Finish>>;
@@ -776,62 +868,84 @@ mod tests {
 
     use super::*;
 
-    /// Moves to the first release at each violation, with nothing left out.
-    fn plain(slots: &[(i64, i64, u64)], ready: i64, ms: i64, demands: &[Demand]) -> i64 {
-        let mut start = ready;
+    /// The search before it was made faster: every reservation in the order of booking, one release
+    /// at a time. Gives the start, and the reservation and the demand waited for last.
+    fn plain(
+        slots: &[Vec<(i64, i64, u64)>],
+        ready: i64,
+        ms: i64,
+        demands: &[Demand],
+    ) -> (i64, Option<(usize, usize)>) {
+        let (mut start, mut last) = (ready, None);
         'search: loop {
-            for demand in demands {
+            for (nth, demand) in demands.iter().enumerate() {
+                let slots = &slots[demand.index];
                 let starts = slots.iter().map(|slot| slot.0);
                 for at in
                     std::iter::once(start).chain(starts.filter(|t| *t > start && *t < start + ms))
                 {
-                    let busy = slots.iter().filter(|slot| slot.0 <= at && at < slot.1);
-                    if demand.amount + busy.clone().map(|slot| slot.2).sum::<u64>()
-                        > demand.capacity
-                    {
-                        start = busy.map(|slot| slot.1).min().unwrap();
+                    let busy = (0..slots.len()).filter(|n| slots[*n].0 <= at && at < slots[*n].1);
+                    let used: u64 = busy.clone().map(|n| slots[n].2).sum();
+                    if demand.amount + used > demand.capacity {
+                        let first = busy.min_by_key(|n| slots[*n].1).unwrap();
+                        start = slots[first].1;
+                        last = Some((nth, first));
                         continue 'search;
                     }
                 }
             }
-            return start;
+            return (start, last);
         }
     }
 
     #[test]
-    #[trace("FR-091-AC-3", "FR-091-AC-4")]
-    fn the_next_free_moment_is_that_of_a_plain_search() {
+    #[trace("FR-091-AC-3", "FR-091-AC-4", "FR-091-AC-7")]
+    fn the_faster_search_finds_the_same_start_and_names_the_same_wait() {
         let mut seed = 5;
         let mut number = |low: usize, high: usize| low + draw(&mut seed, high - low + 1);
         let long = |n: usize| i64::try_from(n).unwrap();
-        let (item, other) = (ItemId::new("item").unwrap(), ItemId::new("other").unwrap());
-        let mut waited = 0;
-        for _ in 0..4000 {
-            let capacity = number(1, 4) as u64;
-            let mut slots = Vec::new();
+        let item = ItemId::new("item").unwrap();
+        let owners: Vec<_> = (0..20)
+            .map(|n| ItemId::new(format!("other-{n}")).unwrap())
+            .collect();
+        let (mut waited, mut walked) = (0, 0);
+        for round in 0..20_000 {
+            let mut slots = vec![Vec::new(), Vec::new()];
             let mut calendar = Calendar::new();
-            for _ in 0..number(0, 9) {
-                let start = long(number(0, 40));
-                let slot = (start, start + long(number(0, 12)), number(1, 3) as u64);
-                slots.push(slot);
-                calendar.entry(0).or_default().book(Booking {
-                    start: slot.0,
-                    end: End {
-                        at: slot.1,
-                        ..End::default()
-                    },
-                    owner: &other,
-                    amount: slot.2,
-                    turn: 0,
-                });
+            for (resource, slots) in slots.iter_mut().enumerate() {
+                let mut free = 0;
+                for turn in 0..number(0, 9) {
+                    // Every other round the reservations of a resource follow each other.
+                    let start = if round % 2 == 0 {
+                        free + long(number(0, 4))
+                    } else {
+                        long(number(0, 30))
+                    };
+                    let slot = (start, start + long(number(0, 9)), number(1, 3) as u64);
+                    free = slot.1;
+                    slots.push(slot);
+                    calendar.entry(resource).or_default().book(Booking {
+                        start: slot.0,
+                        end: End {
+                            at: slot.1,
+                            ..End::default()
+                        },
+                        owner: &owners[turn + 10 * resource],
+                        amount: slot.2,
+                        turn: 0,
+                    });
+                }
             }
             let demands: Vec<_> = (0..number(1, 2))
-                .map(|_| Demand {
-                    index: 0,
-                    amount: number(1, usize::try_from(capacity).unwrap()) as u64,
-                    capacity,
-                    kind: Constraint::Lane,
-                    name: "lane".into(),
+                .map(|index| {
+                    let capacity = number(1, 4);
+                    Demand {
+                        index,
+                        amount: number(1, capacity) as u64,
+                        capacity: capacity as u64,
+                        kind: [Constraint::Host, Constraint::MergeSlot][index],
+                        name: format!("resource {index}"),
+                    }
                 })
                 .collect();
             let (at, ms) = (long(number(0, 30)), long(number(0, 9)));
@@ -840,18 +954,37 @@ mod tests {
                 ..End::default()
             };
             let found = earliest(&calendar, &item, &ready, ms, &demands).unwrap();
+            let (start, last) = plain(&slots, at, ms, &demands);
+            let wait = last.map(|(nth, slot)| Binding {
+                item: item.clone(),
+                on: owners[slot + 10 * nth].clone(),
+                kind: demands[nth].kind,
+                name: demands[nth].name.clone(),
+                until_ms: start,
+            });
             assert_eq!(
-                found.at,
-                plain(&slots, at, ms, &demands),
+                (found.at, found.chain.list()),
+                (start, wait.into_iter().collect()),
                 "{slots:?} {at} {ms} {demands:?}"
             );
-            // The wait it names is the one that ends at its start.
-            assert_eq!(
-                found.chain.back().next().map(|wait| wait.until_ms),
-                (found.at > at).then_some(found.at)
-            );
-            waited += usize::from(found.at > at);
+            waited += usize::from(start > at);
+            let one = calendar.get(&0).filter(|_| demands.len() == 1);
+            let fit = one.and_then(|slots| first_fit(slots, &item, at, ms, &demands[0]));
+            walked += usize::from(matches!(fit, Some(Fit::After(_))));
         }
-        assert!(waited > 500, "{waited}");
+        assert!(waited > 2_000 && walked > 500, "{waited} {walked}");
+    }
+
+    #[test]
+    fn a_chain_may_be_longer_than_the_stack_is_deep() {
+        let link = Binding {
+            item: ItemId::new("a").unwrap(),
+            on: ItemId::new("b").unwrap(),
+            kind: Constraint::Lane,
+            name: String::new(),
+            until_ms: 0,
+        };
+        let long = (0..300_000).fold(Chain::default(), |chain, _| chain.then(link.clone()));
+        assert_eq!(long.back().count(), 300_000);
     }
 }

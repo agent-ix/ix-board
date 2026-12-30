@@ -44,11 +44,14 @@ tickets hold it.
 
 Every plan SHALL be scheduled from the same evidence, cut, seed and number of replays. In each replay
 a ticket has the same durations in every plan, so what differs between two plans is their capacity
-and order. A comparison is never issued.
+and order. A comparison is never issued. An ordinary forecast draws its
+durations in the order of placement, so its median can differ a little from that of the plan as it is
+in a comparison.
 
 An added worker takes any work that is assigned to no lane. An added build machine is as large as the
 largest one observed, and free. An added reviewer serves each repository that has a reviewer. If no
-worker, build machine or reviewer is known, then none can be added, and the answer says so.
+worker, build machine or reviewer is known, then none can be added, and the answer says so. At most
+1000 of each can be added.
 
 ### What each plan gives
 
@@ -62,17 +65,22 @@ finish much sooner than this.
 
 ### Where adding stops helping
 
-For workers, build machines and reviewers, each with the others as they are, the comparison
-SHALL try 1, 2, 3, 4, 6, 8, 12 and 16 more. The answer gives the fewest after which more bring nothing. Two
-medians count as the same when they differ by at most a fiftieth of the time that is left in the plan
-as it is. The answer says what holds the finish from there on: the needs between tickets when the
-median is that of `needs_only`, else the kind of wait that led to the finish in the most replays.
+For workers, build machines and reviewers, each with the others as they are, the comparison SHALL
+look for the fewest to add, up to 64, whose median is close to that of 64 more. Two medians are close
+when they differ by at most a fiftieth of the time that is left in the plan as it is. 0 means that
+more bring little.
+
+The answer says what holds the finish from there on. That is the needs between tickets when the
+median is close to that of `needs_only`, else the kind of wait other than those needs that led to the
+finish in the most replays. It can be the resource itself: the tickets are assigned to particular
+workers, or 64 more are not enough.
 
 If the plan as it is has no estimate, then this part is left out.
 
 ### Unknown capacity
 
-The answer names each resource whose capacity was not observed. Such a resource limits no plan, so
+The answer names each worker, build machine, environment and group of reviewers whose capacity was not
+observed. Such a resource limits no plan, so
 more of it changes nothing.
 
 ## Acceptance Criteria
@@ -81,9 +89,10 @@ more of it changes nothing.
 |----|----------|--------------|
 | FR-101-AC-1 | A plan that changes nothing has the finish of the plan as it is. In another order each ticket keeps its durations in every replay. | Test |
 | FR-101-AC-2 | An added build machine has the whole size of the largest observed one, and added reviewers raise the count of a repository that has one and of no other. | Test |
-| FR-101-AC-3 | With one worker and four free tickets, two more bring the finish sooner. The answer gives the fewest more after which the needs between tickets hold it, and says that no build machine and no reviewer is known. | Test |
+| FR-101-AC-3 | With one worker and four free tickets, two more bring the finish sooner. The answer gives the fewest more after which the needs between tickets hold it: one fewer is not close to many more. It says that no build machine and no reviewer is known. | Test |
 | FR-101-AC-4 | For a target the answer gives the chance of its date in each plan. A name that the plan does not have open, an unknown lane and capacity that cannot be added are refused with the name. | Test |
-| FR-101-AC-5 | The same log, question, seed and run count give the same answer, and nothing is stored. | Test |
+| FR-101-AC-5 | The same log, question, seed and run count give the same answer. | Test |
+| FR-101-AC-6 | With many workers and one reviewer, more workers bring little and the answer names reviewers. With all tickets assigned to one worker it names workers. Without history it gives the reason and nothing about more capacity. | Test |
 
 ## Dependencies
 
