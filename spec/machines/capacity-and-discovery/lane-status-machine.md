@@ -5,38 +5,38 @@ type: state_machine
 object: state_machine
 relationships:
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E080
+    target: ix://agent-ix/ix-build/E080
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E130
+    target: ix://agent-ix/ix-runtime/E130
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E141
+    target: ix://agent-ix/dev-team/E141
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E208
+    target: ix://agent-ix/ix-board/E208
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E207
+    target: ix://agent-ix/dev-team/E207
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E082
+    target: ix://agent-ix/ix-board/E082
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E002
+    target: ix://agent-ix/dev-team/E002
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E063
+    target: ix://agent-ix/ix-board/E063
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E061
+    target: ix://agent-ix/ix-board/E061
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E064
+    target: ix://agent-ix/ix-board/E064
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E060
+    target: ix://agent-ix/ix-board/E060
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E206
+    target: ix://agent-ix/dev-team/E206
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E062
+    target: ix://agent-ix/ix-board/E062
   - type: raises
-    target: ix://agent-ix/ix-board-events/E081
+    target: ix://agent-ix/ix-board/E081
 operating_contract:
   owner: ix://agent-ix/ix-board/FR-1573
   subject: ix://agent-ix/ix-board/M13-LaneResourceStatus
   common_contract: ix://agent-ix/dev-team/FR-020
-  common_revision: "2e72f7cbee97e5135a7c0db2da60fccd33b204ea"
+  common_revision: "aba3ce767b18eb268c1bbbb18876d9297d0da7a9"
   initial_state: Unmeasured
   terminal_states: []
   actors:
@@ -62,252 +62,252 @@ operating_contract:
     - id: M13-T01S
       operation: m13_t01s
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E080
+      event: ix://agent-ix/ix-build/E080
       actor: host_metrics
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E081]
+      emitted_events: [ix://agent-ix/ix-board/E081]
     - id: M13-T02S
       operation: m13_t02s
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E080
+      event: ix://agent-ix/ix-build/E080
       actor: host_metrics
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E081]
+      emitted_events: [ix://agent-ix/ix-board/E081]
     - id: M13-T01I
       operation: m13_t01i
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E130
+      event: ix://agent-ix/ix-runtime/E130
       actor: local_inventory
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E081]
+      emitted_events: [ix://agent-ix/ix-board/E081]
     - id: M13-T02I
       operation: m13_t02i
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E130
+      event: ix://agent-ix/ix-runtime/E130
       actor: local_inventory
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E081]
+      emitted_events: [ix://agent-ix/ix-board/E081]
     - id: M13-T04S
       operation: m13_t04s
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E141
+      event: ix://agent-ix/dev-team/E141
       actor: role_launcher
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E081]
+      emitted_events: [ix://agent-ix/ix-board/E081]
     - id: M13-T04I
       operation: m13_t04i
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E130
+      event: ix://agent-ix/ix-runtime/E130
       actor: local_inventory
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E081]
+      emitted_events: [ix://agent-ix/ix-board/E081]
     - id: M13-T05R
       operation: m13_t05r
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E208
+      event: ix://agent-ix/ix-board/E208
       actor: release_owner
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E081]
+      emitted_events: [ix://agent-ix/ix-board/E081]
     - id: M13-T05I
       operation: m13_t05i
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E130
+      event: ix://agent-ix/ix-runtime/E130
       actor: local_inventory
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E081]
+      emitted_events: [ix://agent-ix/ix-board/E081]
     - id: M13-T05C
       operation: m13_t05c
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E207
+      event: ix://agent-ix/dev-team/E207
       actor: resource_owner
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E081]
+      emitted_events: [ix://agent-ix/ix-board/E081]
     - id: M13-T06A
       operation: m13_t06a
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E082
+      event: ix://agent-ix/ix-board/E082
       actor: capacity
       permitted_effects: []
       emitted_events: []
     - id: M13-T14A
       operation: m13_t14a
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E002
+      event: ix://agent-ix/dev-team/E002
       actor: source_clock
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E081]
+      emitted_events: [ix://agent-ix/ix-board/E081]
     - id: M13-T06F
       operation: m13_t06f
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E082
+      event: ix://agent-ix/ix-board/E082
       actor: capacity
       permitted_effects: []
       emitted_events: []
     - id: M13-T14F
       operation: m13_t14f
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E002
+      event: ix://agent-ix/dev-team/E002
       actor: source_clock
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E081]
+      emitted_events: [ix://agent-ix/ix-board/E081]
     - id: M13-T07
       operation: m13_t07
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E080
+      event: ix://agent-ix/ix-build/E080
       actor: host_metrics
       permitted_effects: []
       emitted_events: []
     - id: M13-T08
       operation: m13_t08
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E080
+      event: ix://agent-ix/ix-build/E080
       actor: host_metrics
       permitted_effects: []
       emitted_events: []
     - id: M13-T10
       operation: m13_t10
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E063
+      event: ix://agent-ix/ix-board/E063
       actor: lane_control
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E081]
+      emitted_events: [ix://agent-ix/ix-board/E081]
     - id: M13-T11
       operation: m13_t11
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E061
+      event: ix://agent-ix/ix-board/E061
       actor: lane_control
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E081]
+      emitted_events: [ix://agent-ix/ix-board/E081]
     - id: M13-T13
       operation: m13_t13
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E061
+      event: ix://agent-ix/ix-board/E061
       actor: lane_control
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E081]
+      emitted_events: [ix://agent-ix/ix-board/E081]
     - id: M13-T16
       operation: m13_t16
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E064
+      event: ix://agent-ix/ix-board/E064
       actor: lane_control
       permitted_effects: []
       emitted_events: []
     - id: M13-T12MP
       operation: m13_t12mp
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E060
+      event: ix://agent-ix/ix-board/E060
       actor: lane_control
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E081]
+      emitted_events: [ix://agent-ix/ix-board/E081]
     - id: M13-T12MR
       operation: m13_t12mr
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E064
+      event: ix://agent-ix/ix-board/E064
       actor: lane_control
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E081]
+      emitted_events: [ix://agent-ix/ix-board/E081]
     - id: M13-T15M
       operation: m13_t15m
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E206
+      event: ix://agent-ix/dev-team/E206
       actor: cleanup_requester
       permitted_effects: []
       emitted_events: []
     - id: M13-T09A
       operation: m13_t09a
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E062
+      event: ix://agent-ix/ix-board/E062
       actor: lane_control
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E081]
+      emitted_events: [ix://agent-ix/ix-board/E081]
     - id: M13-T12AP
       operation: m13_t12ap
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E060
+      event: ix://agent-ix/ix-board/E060
       actor: lane_control
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E081]
+      emitted_events: [ix://agent-ix/ix-board/E081]
     - id: M13-T12AR
       operation: m13_t12ar
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E064
+      event: ix://agent-ix/ix-board/E064
       actor: lane_control
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E081]
+      emitted_events: [ix://agent-ix/ix-board/E081]
     - id: M13-T15A
       operation: m13_t15a
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E206
+      event: ix://agent-ix/dev-team/E206
       actor: cleanup_requester
       permitted_effects: []
       emitted_events: []
     - id: M13-T09F
       operation: m13_t09f
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E062
+      event: ix://agent-ix/ix-board/E062
       actor: lane_control
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E081]
+      emitted_events: [ix://agent-ix/ix-board/E081]
     - id: M13-T12FP
       operation: m13_t12fp
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E060
+      event: ix://agent-ix/ix-board/E060
       actor: lane_control
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E081]
+      emitted_events: [ix://agent-ix/ix-board/E081]
     - id: M13-T12FR
       operation: m13_t12fr
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E064
+      event: ix://agent-ix/ix-board/E064
       actor: lane_control
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E081]
+      emitted_events: [ix://agent-ix/ix-board/E081]
     - id: M13-T15F
       operation: m13_t15f
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E206
+      event: ix://agent-ix/dev-team/E206
       actor: cleanup_requester
       permitted_effects: []
       emitted_events: []
     - id: M13-T09O
       operation: m13_t09o
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E062
+      event: ix://agent-ix/ix-board/E062
       actor: lane_control
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E081]
+      emitted_events: [ix://agent-ix/ix-board/E081]
     - id: M13-T12OP
       operation: m13_t12op
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E060
+      event: ix://agent-ix/ix-board/E060
       actor: lane_control
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E081]
+      emitted_events: [ix://agent-ix/ix-board/E081]
     - id: M13-T12OR
       operation: m13_t12or
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E064
+      event: ix://agent-ix/ix-board/E064
       actor: lane_control
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E081]
+      emitted_events: [ix://agent-ix/ix-board/E081]
     - id: M13-T15O
       operation: m13_t15o
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E206
+      event: ix://agent-ix/dev-team/E206
       actor: cleanup_requester
       permitted_effects: []
       emitted_events: []
     - id: M13-T15D
       operation: m13_t15d
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E206
+      event: ix://agent-ix/dev-team/E206
       actor: cleanup_requester
       permitted_effects: []
       emitted_events: []
     - id: M13-T15U
       operation: m13_t15u
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E206
+      event: ix://agent-ix/dev-team/E206
       actor: cleanup_requester
       permitted_effects: []
       emitted_events: []

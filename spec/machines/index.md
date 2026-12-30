@@ -5,7 +5,7 @@ description: Draft machine and decision specifications for the planning and coor
 ---
 # Board planning and coordination machines
 
-The specifications use the shared [factory operating contract](ix://agent-ix/dev-team/FR-020). Numbered event links in the draft resolve against a private catalogue projection for validation. The accepted owning event declarations will supply the final producer, consumer and payload binding. Actor authority, limits and clock values belong to the owning repository specifications.
+The specifications use the shared [factory operating contract](ix://agent-ix/dev-team/FR-020). Numbered event links use the FR-1546 canonical owner URIs. The owning repositories' typed event definitions supply producer, consumer and payload bindings. Actor authority, limits and clock values belong to the owning repository specifications.
 
 ## Contents
 

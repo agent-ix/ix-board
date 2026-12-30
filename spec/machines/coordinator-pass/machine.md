@@ -5,50 +5,50 @@ type: state_machine
 object: state_machine
 relationships:
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E050
+    target: ix://agent-ix/ix-board/E050
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E059
+    target: ix://agent-ix/ix-board/E059
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E092
+    target: ix://agent-ix/ix-board/E092
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E006
+    target: ix://agent-ix/dev-team/E006
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E009
+    target: ix://agent-ix/dev-team/E009
   - type: consumes
     target: ix://agent-ix/ix-board/M07-BeginRequested
   - type: consumes
     target: ix://agent-ix/ix-board/M07-ProgressRequested
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E122
+    target: ix://agent-ix/ix-runtime/E122
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E126
+    target: ix://agent-ix/ix-runtime/E126
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E127
+    target: ix://agent-ix/ix-runtime/E127
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E377
+    target: ix://agent-ix/ix-runtime/E377
   - type: consumes
     target: ix://agent-ix/ix-board/M07-SettlementRequested
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E024
+    target: ix://agent-ix/ix-board/E024
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E025
+    target: ix://agent-ix/ix-board/E025
   - type: consumes
     target: ix://agent-ix/ix-board/M07-RetirementSettlementRequested
   - type: raises
-    target: ix://agent-ix/ix-board-events/E051
+    target: ix://agent-ix/ix-board/E051
   - type: raises
-    target: ix://agent-ix/ix-board-events/E052
+    target: ix://agent-ix/ix-board/E052
   - type: raises
-    target: ix://agent-ix/ix-board-events/E053
+    target: ix://agent-ix/ix-board/E053
   - type: raises
-    target: ix://agent-ix/ix-board-events/E054
+    target: ix://agent-ix/ix-board/E054
   - type: raises
-    target: ix://agent-ix/ix-board-events/E055
+    target: ix://agent-ix/ix-board/E055
 operating_contract:
   owner: ix://agent-ix/ix-board/BoardCaseController
   subject: ix://agent-ix/ix-board/BoardCoordinatorPass
   common_contract: ix://agent-ix/dev-team/FR-020
-  common_revision: "2e72f7cbee97e5135a7c0db2da60fccd33b204ea"
+  common_revision: "aba3ce767b18eb268c1bbbb18876d9297d0da7a9"
   initial_state: Opened
   terminal_states: [Settled]
   actors:
@@ -63,46 +63,46 @@ operating_contract:
       event: ix://agent-ix/ix-board/M07-BeginRequested
       actor: coordinator
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E051]
+      emitted_events: [ix://agent-ix/ix-board/E051]
     - id: M07-T05
       operation: RecordProgress
       guard_mode: clause
       event: ix://agent-ix/ix-board/M07-ProgressRequested
       actor: coordinator
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E052]
+      emitted_events: [ix://agent-ix/ix-board/E052]
     - id: M07-T06
       operation: RecordWait
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E122
+      event: ix://agent-ix/ix-runtime/E122
       actor: controller
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E053]
+      emitted_events: [ix://agent-ix/ix-board/E053]
     - id: M07-T08
       operation: RecordResume
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E126
+      event: ix://agent-ix/ix-runtime/E126
       actor: controller
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E054]
+      emitted_events: [ix://agent-ix/ix-board/E054]
     - id: M07-T09
       operation: RecordWithdrawal
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E127
+      event: ix://agent-ix/ix-runtime/E127
       actor: controller
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E054]
+      emitted_events: [ix://agent-ix/ix-board/E054]
     - id: M07-T10
       operation: RecordWaitLoss
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E127
+      event: ix://agent-ix/ix-runtime/E127
       actor: controller
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E054]
+      emitted_events: [ix://agent-ix/ix-board/E054]
     - id: M07-T16B
       operation: RecordWaitRebind
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E377
+      event: ix://agent-ix/ix-runtime/E377
       actor: controller
       permitted_effects: []
       emitted_events: []
@@ -112,46 +112,46 @@ operating_contract:
       event: ix://agent-ix/ix-board/M07-SettlementRequested
       actor: coordinator
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E055]
+      emitted_events: [ix://agent-ix/ix-board/E055]
     - id: M07-T13A
       operation: HoldOpenedForPause
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E024
+      event: ix://agent-ix/ix-board/E024
       actor: controller
       permitted_effects: []
       emitted_events: []
     - id: M07-T13B
       operation: HoldWorkingForPause
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E024
+      event: ix://agent-ix/ix-board/E024
       actor: controller
       permitted_effects: []
       emitted_events: []
     - id: M07-T13C
       operation: HoldWaitingForPause
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E024
+      event: ix://agent-ix/ix-board/E024
       actor: controller
       permitted_effects: []
       emitted_events: []
     - id: M07-T14A
       operation: ObserveRetirementWorking
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E025
+      event: ix://agent-ix/ix-board/E025
       actor: controller
       permitted_effects: []
       emitted_events: []
     - id: M07-T14B
       operation: ObserveRetirementWaiting
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E025
+      event: ix://agent-ix/ix-board/E025
       actor: controller
       permitted_effects: []
       emitted_events: []
     - id: M07-T15
       operation: OpenRetirementReconciliation
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E025
+      event: ix://agent-ix/ix-board/E025
       actor: controller
       permitted_effects: []
       emitted_events: []
@@ -161,74 +161,74 @@ operating_contract:
       event: ix://agent-ix/ix-board/M07-RetirementSettlementRequested
       actor: controller
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E055]
+      emitted_events: [ix://agent-ix/ix-board/E055]
   guards:
     - clause: BeginReady
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E059
+        - fact: ix://agent-ix/ix-board/E059
           authority: ix://agent-ix/ix-board/BoardCaseController
       on_unknown: wait-for-evidence
     - clause: ProgressReady
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E006
+        - fact: ix://agent-ix/dev-team/E006
           authority: ix://agent-ix/ix-board/BoardCaseController
       on_unknown: wait-for-evidence
     - clause: WaitNeedsResume
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E122
+        - fact: ix://agent-ix/ix-runtime/E122
           authority: ix://agent-ix/ix-board/RuntimeResumeAuthority
       on_unknown: wait-for-evidence
     - clause: ResumeMatches
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E126
+        - fact: ix://agent-ix/ix-runtime/E126
           authority: ix://agent-ix/ix-board/RuntimeResumeAuthority
       on_unknown: wait-for-evidence
     - clause: WithdrawnWaitMatches
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E127
+        - fact: ix://agent-ix/ix-runtime/E127
           authority: ix://agent-ix/ix-board/RuntimeResumeAuthority
       on_unknown: wait-for-evidence
     - clause: LostWaitMatches
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E127
+        - fact: ix://agent-ix/ix-runtime/E127
           authority: ix://agent-ix/ix-board/RuntimeResumeAuthority
       on_unknown: wait-for-evidence
     - clause: ReboundWaitMatches
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E377
+        - fact: ix://agent-ix/ix-runtime/E377
           authority: ix://agent-ix/ix-board/RuntimeResumeAuthority
       on_unknown: wait-for-evidence
     - clause: SettleNeedsEvidence
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E092
+        - fact: ix://agent-ix/ix-board/E092
           authority: ix://agent-ix/ix-board/BoardCaseController
       on_unknown: wait-for-evidence
     - clause: ProgramPaused
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E024
+        - fact: ix://agent-ix/ix-board/E024
           authority: ix://agent-ix/ix-board/BoardProgramStore
       on_unknown: wait-for-evidence
     - clause: RetirementMatches
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E025
+        - fact: ix://agent-ix/ix-board/E025
           authority: ix://agent-ix/ix-board/BoardProgramStore
       on_unknown: wait-for-evidence
     - clause: RetirementSettlementReady
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E025
+        - fact: ix://agent-ix/ix-board/E025
           authority: ix://agent-ix/ix-board/BoardCaseController
       on_unknown: wait-for-evidence
   clocks:
     - id: wait_lease
       authority: ix://agent-ix/ix-board/RuntimeResumeAuthority
-      starts_on: ix://agent-ix/ix-board-events/E122
-      expires_as: ix://agent-ix/ix-board-events/E127
+      starts_on: ix://agent-ix/ix-runtime/E122
+      expires_as: ix://agent-ix/ix-runtime/E127
       duration_rule: ix://agent-ix/ix-board/M07-ClockWait
-      cancel_on: [ix://agent-ix/ix-board-events/E126]
+      cancel_on: [ix://agent-ix/ix-runtime/E126]
 ---
 # M07 · Coordinator pass
 
-Specification draft for SWM-1567. FR-020 supplies the common operating contract. FR-1546 supplies the proposed numbered event fields. Event URIs under ix-board-events resolve only in the draft review corpus and establish no provider or event-publishing authority. The empty external effect lists grant no provider actuation. Operations describe Board records and verified readback.
+Specification draft for SWM-1567. FR-020 supplies the common operating contract. FR-1546 supplies the numbered event fields and canonical owner URIs. The owning repository's typed event definition is required to resolve each URI. Event URIs establish no provider or event-publishing authority. The empty external effect lists grant no provider actuation. Operations describe Board records and verified readback.
 
 Decisions D-029/D-030 and cross-check X-005/X-010 govern the proposed cadence and rebind interpretations.
 

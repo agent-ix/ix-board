@@ -5,80 +5,80 @@ type: state_machine
 object: state_machine
 relationships:
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E001
+    target: ix://agent-ix/dev-team/E001
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E012
+    target: ix://agent-ix/ix-board/E012
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E018
+    target: ix://agent-ix/quoin/E018
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E029
+    target: ix://agent-ix/ix-board/E029
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E030
+    target: ix://agent-ix/ix-board/E030
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E033
+    target: ix://agent-ix/ix-board/E033
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E038
+    target: ix://agent-ix/ix-board/E038
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E039
+    target: ix://agent-ix/ix-board/E039
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E040
+    target: ix://agent-ix/ix-board/E040
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E041
+    target: ix://agent-ix/ix-board/E041
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E042
+    target: ix://agent-ix/ix-board/E042
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E043
+    target: ix://agent-ix/ix-board/E043
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E044
+    target: ix://agent-ix/ix-board/E044
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E045
+    target: ix://agent-ix/ix-board/E045
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E046
+    target: ix://agent-ix/ix-board/E046
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E047
+    target: ix://agent-ix/ix-board/E047
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E048
+    target: ix://agent-ix/ix-board/E048
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E049
+    target: ix://agent-ix/ix-board/E049
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E076
+    target: ix://agent-ix/ix-board/E076
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E077
+    target: ix://agent-ix/ix-board/E077
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E078
+    target: ix://agent-ix/ix-board/E078
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E085
+    target: ix://agent-ix/ix-board/E085
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E163
+    target: ix://agent-ix/ix-build/E163
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E164
+    target: ix://agent-ix/ix-build/E164
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E184
+    target: ix://agent-ix/dev-team/E184
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E185
+    target: ix://agent-ix/ix-board/E185
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E186
+    target: ix://agent-ix/ix-board/E186
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E187
+    target: ix://agent-ix/ix-board/E187
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E188
+    target: ix://agent-ix/ix-board/E188
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E191
+    target: ix://agent-ix/ix-board/E191
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E195
+    target: ix://agent-ix/ix-board/E195
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E201
+    target: ix://agent-ix/ix-board/E201
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E205
+    target: ix://agent-ix/ix-board/E205
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E329
+    target: ix://agent-ix/ix-board/E329
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E330
+    target: ix://agent-ix/ix-board/E330
 operating_contract:
   owner: ix://agent-ix/ix-board/board-case-controller
   subject: ix://agent-ix/ix-board/case-identity
   common_contract: ix://agent-ix/dev-team/FR-020
-  common_revision: "2e72f7cbee97e5135a7c0db2da60fccd33b204ea"
+  common_revision: "aba3ce767b18eb268c1bbbb18876d9297d0da7a9"
   initial_state: Planned
   terminal_states: [Closed, Cancelled]
   actors:
@@ -134,1386 +134,1386 @@ operating_contract:
     - id: M06-T02
       operation: m06_t02
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E038
+      event: ix://agent-ix/ix-board/E038
       actor: board_planning_controller
       permitted_effects: []
       emitted_events: []
     - id: M06-T03-01
       operation: m06_t03_01
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E012
+      event: ix://agent-ix/ix-board/E012
       actor: planner
       permitted_effects: []
       emitted_events: []
     - id: M06-T03-02
       operation: m06_t03_02
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E018
+      event: ix://agent-ix/quoin/E018
       actor: authorized_design_owner
       permitted_effects: []
       emitted_events: []
     - id: M06-T03-03
       operation: m06_t03_03
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E033
+      event: ix://agent-ix/ix-board/E033
       actor: planner
       permitted_effects: []
       emitted_events: []
     - id: M06-T03-04
       operation: m06_t03_04
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E029
+      event: ix://agent-ix/ix-board/E029
       actor: board_planning_controller
       permitted_effects: []
       emitted_events: []
     - id: M06-T03-05
       operation: m06_t03_05
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E030
+      event: ix://agent-ix/ix-board/E030
       actor: planner_or_authorized_controller
       permitted_effects: []
       emitted_events: []
     - id: M06-T03-06
       operation: m06_t03_06
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E205
+      event: ix://agent-ix/ix-board/E205
       actor: linear_adapter
       permitted_effects: []
       emitted_events: []
     - id: M06-T04
       operation: m06_t04
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E329
+      event: ix://agent-ix/ix-board/E329
       actor: board_planning_controller
       permitted_effects: []
       emitted_events: []
     - id: M06-T05
       operation: m06_t05
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E039
+      event: ix://agent-ix/ix-board/E039
       actor: board_assignment_controller
       permitted_effects: []
       emitted_events: []
     - id: M06-T07
       operation: m06_t07
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E040
+      event: ix://agent-ix/ix-board/E040
       actor: board_projection_reader
       permitted_effects: []
       emitted_events: []
     - id: M06-T08
       operation: m06_t08
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E040
+      event: ix://agent-ix/ix-board/E040
       actor: board_projection_reader
       permitted_effects: []
       emitted_events: []
     - id: M06-T09
       operation: m06_t09
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E041
+      event: ix://agent-ix/ix-board/E041
       actor: code_lead_through_board
       permitted_effects: []
       emitted_events: []
     - id: M06-T11-01
       operation: m06_t11_01
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E163
+      event: ix://agent-ix/ix-build/E163
       actor: build_queue_acceptance_authority
       permitted_effects: []
       emitted_events: []
     - id: M06-T11-02
       operation: m06_t11_02
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E164
+      event: ix://agent-ix/ix-build/E164
       actor: build_local_scheduler
       permitted_effects: []
       emitted_events: []
     - id: M06-T11-03
       operation: m06_t11_03
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E184
+      event: ix://agent-ix/dev-team/E184
       actor: worktree_controller
       permitted_effects: []
       emitted_events: []
     - id: M06-T12-01
       operation: m06_t12_01
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E049
+      event: ix://agent-ix/ix-board/E049
       actor: board_assignment_controller
       permitted_effects: []
       emitted_events: []
     - id: M06-T12-02
       operation: m06_t12_02
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E078
+      event: ix://agent-ix/ix-board/E078
       actor: board_assignment_controller
       permitted_effects: []
       emitted_events: []
     - id: M06-T13
       operation: m06_t13
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E041
+      event: ix://agent-ix/ix-board/E041
       actor: code_lead_through_board
       permitted_effects: []
       emitted_events: []
     - id: M06-T15-01
       operation: m06_t15_01
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E185
+      event: ix://agent-ix/ix-board/E185
       actor: github_adapter
       permitted_effects: []
       emitted_events: []
     - id: M06-T15-02
       operation: m06_t15_02
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E186
+      event: ix://agent-ix/ix-board/E186
       actor: github_adapter
       permitted_effects: []
       emitted_events: []
     - id: M06-T15-03
       operation: m06_t15_03
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E187
+      event: ix://agent-ix/ix-board/E187
       actor: github_adapter
       permitted_effects: []
       emitted_events: []
     - id: M06-T15-04
       operation: m06_t15_04
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E188
+      event: ix://agent-ix/ix-board/E188
       actor: github_adapter
       permitted_effects: []
       emitted_events: []
     - id: M06-T16
       operation: m06_t16
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E191
+      event: ix://agent-ix/ix-board/E191
       actor: board_after_linear_readback
       permitted_effects: []
       emitted_events: []
     - id: M06-T17
       operation: m06_t17
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E042
+      event: ix://agent-ix/ix-board/E042
       actor: board_review_authority
       permitted_effects: []
       emitted_events: []
     - id: M06-T18
       operation: m06_t18
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E187
+      event: ix://agent-ix/ix-board/E187
       actor: github_adapter
       permitted_effects: []
       emitted_events: []
     - id: M06-T19
       operation: m06_t19
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E195
+      event: ix://agent-ix/ix-board/E195
       actor: authorized_independent_reviewer
       permitted_effects: []
       emitted_events: []
     - id: M06-T20
       operation: m06_t20
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E201
+      event: ix://agent-ix/ix-board/E201
       actor: github_adapter
       permitted_effects: []
       emitted_events: []
     - id: M06-T21
       operation: m06_t21
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E201
+      event: ix://agent-ix/ix-board/E201
       actor: github_adapter
       permitted_effects: []
       emitted_events: []
     - id: M06-T22
       operation: m06_t22
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E195
+      event: ix://agent-ix/ix-board/E195
       actor: authorized_independent_reviewer
       permitted_effects: []
       emitted_events: []
     - id: M06-T23
       operation: m06_t23
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E043
+      event: ix://agent-ix/ix-board/E043
       actor: code_lead_through_board
       permitted_effects: []
       emitted_events: []
     - id: M06-T24
       operation: m06_t24
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E043
+      event: ix://agent-ix/ix-board/E043
       actor: code_lead_through_board
       permitted_effects: []
       emitted_events: []
     - id: M06-T26
       operation: m06_t26
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E187
+      event: ix://agent-ix/ix-board/E187
       actor: github_adapter
       permitted_effects: []
       emitted_events: []
     - id: M06-T27-01
       operation: m06_t27_01
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E201
+      event: ix://agent-ix/ix-board/E201
       actor: github_adapter
       permitted_effects: []
       emitted_events: []
     - id: M06-T27-02
       operation: m06_t27_02
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E201
+      event: ix://agent-ix/ix-board/E201
       actor: github_adapter
       permitted_effects: []
       emitted_events: []
     - id: M06-T27-03
       operation: m06_t27_03
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E201
+      event: ix://agent-ix/ix-board/E201
       actor: github_adapter
       permitted_effects: []
       emitted_events: []
     - id: M06-T27-04
       operation: m06_t27_04
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E201
+      event: ix://agent-ix/ix-board/E201
       actor: github_adapter
       permitted_effects: []
       emitted_events: []
     - id: M06-T27-05
       operation: m06_t27_05
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E201
+      event: ix://agent-ix/ix-board/E201
       actor: github_adapter
       permitted_effects: []
       emitted_events: []
     - id: M06-T27-06
       operation: m06_t27_06
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E201
+      event: ix://agent-ix/ix-board/E201
       actor: github_adapter
       permitted_effects: []
       emitted_events: []
     - id: M06-T27-07
       operation: m06_t27_07
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E201
+      event: ix://agent-ix/ix-board/E201
       actor: github_adapter
       permitted_effects: []
       emitted_events: []
     - id: M06-T27-08
       operation: m06_t27_08
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E201
+      event: ix://agent-ix/ix-board/E201
       actor: github_adapter
       permitted_effects: []
       emitted_events: []
     - id: M06-T27-09
       operation: m06_t27_09
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E201
+      event: ix://agent-ix/ix-board/E201
       actor: github_adapter
       permitted_effects: []
       emitted_events: []
     - id: M06-T27-10
       operation: m06_t27_10
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E201
+      event: ix://agent-ix/ix-board/E201
       actor: github_adapter
       permitted_effects: []
       emitted_events: []
     - id: M06-T28-01
       operation: m06_t28_01
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E201
+      event: ix://agent-ix/ix-board/E201
       actor: github_adapter
       permitted_effects: []
       emitted_events: []
     - id: M06-T28-02
       operation: m06_t28_02
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E201
+      event: ix://agent-ix/ix-board/E201
       actor: github_adapter
       permitted_effects: []
       emitted_events: []
     - id: M06-T29
       operation: m06_t29
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E205
+      event: ix://agent-ix/ix-board/E205
       actor: linear_adapter
       permitted_effects: []
       emitted_events: []
     - id: M06-T30
       operation: m06_t30
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E205
+      event: ix://agent-ix/ix-board/E205
       actor: linear_adapter
       permitted_effects: []
       emitted_events: []
     - id: M06-T31-01
       operation: m06_t31_01
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E205
+      event: ix://agent-ix/ix-board/E205
       actor: linear_adapter
       permitted_effects: []
       emitted_events: []
     - id: M06-T31-02
       operation: m06_t31_02
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E205
+      event: ix://agent-ix/ix-board/E205
       actor: linear_adapter
       permitted_effects: []
       emitted_events: []
     - id: M06-T31-03
       operation: m06_t31_03
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E205
+      event: ix://agent-ix/ix-board/E205
       actor: linear_adapter
       permitted_effects: []
       emitted_events: []
     - id: M06-T31-04
       operation: m06_t31_04
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E205
+      event: ix://agent-ix/ix-board/E205
       actor: linear_adapter
       permitted_effects: []
       emitted_events: []
     - id: M06-T31-05
       operation: m06_t31_05
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E205
+      event: ix://agent-ix/ix-board/E205
       actor: linear_adapter
       permitted_effects: []
       emitted_events: []
     - id: M06-T31-06
       operation: m06_t31_06
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E205
+      event: ix://agent-ix/ix-board/E205
       actor: linear_adapter
       permitted_effects: []
       emitted_events: []
     - id: M06-T31-07
       operation: m06_t31_07
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E205
+      event: ix://agent-ix/ix-board/E205
       actor: linear_adapter
       permitted_effects: []
       emitted_events: []
     - id: M06-T31-08
       operation: m06_t31_08
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E205
+      event: ix://agent-ix/ix-board/E205
       actor: linear_adapter
       permitted_effects: []
       emitted_events: []
     - id: M06-T32
       operation: m06_t32
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E085
+      event: ix://agent-ix/ix-board/E085
       actor: board_clock
       permitted_effects: []
       emitted_events: []
     - id: M06-T33-01
       operation: m06_t33_01
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E044
+      event: ix://agent-ix/ix-board/E044
       actor: authorized_case_owner
       permitted_effects: []
       emitted_events: []
     - id: M06-T33-02
       operation: m06_t33_02
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E044
+      event: ix://agent-ix/ix-board/E044
       actor: authorized_case_owner
       permitted_effects: []
       emitted_events: []
     - id: M06-T33-03
       operation: m06_t33_03
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E044
+      event: ix://agent-ix/ix-board/E044
       actor: authorized_case_owner
       permitted_effects: []
       emitted_events: []
     - id: M06-T33-04
       operation: m06_t33_04
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E044
+      event: ix://agent-ix/ix-board/E044
       actor: authorized_case_owner
       permitted_effects: []
       emitted_events: []
     - id: M06-T35-01
       operation: m06_t35_01
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E045
+      event: ix://agent-ix/ix-board/E045
       actor: board_after_verified_trigger
       permitted_effects: []
       emitted_events: []
     - id: M06-T35-02
       operation: m06_t35_02
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E045
+      event: ix://agent-ix/ix-board/E045
       actor: board_after_verified_trigger
       permitted_effects: []
       emitted_events: []
     - id: M06-T35-03
       operation: m06_t35_03
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E045
+      event: ix://agent-ix/ix-board/E045
       actor: board_after_verified_trigger
       permitted_effects: []
       emitted_events: []
     - id: M06-T35-04
       operation: m06_t35_04
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E045
+      event: ix://agent-ix/ix-board/E045
       actor: board_after_verified_trigger
       permitted_effects: []
       emitted_events: []
     - id: M06-T37
       operation: m06_t37
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E085
+      event: ix://agent-ix/ix-board/E085
       actor: board_clock
       permitted_effects: []
       emitted_events: []
     - id: M06-T38-01
       operation: m06_t38_01
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E046
+      event: ix://agent-ix/ix-board/E046
       actor: authorized_lead
       permitted_effects: []
       emitted_events: []
     - id: M06-T38-02
       operation: m06_t38_02
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E046
+      event: ix://agent-ix/ix-board/E046
       actor: authorized_lead
       permitted_effects: []
       emitted_events: []
     - id: M06-T38-03
       operation: m06_t38_03
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E046
+      event: ix://agent-ix/ix-board/E046
       actor: authorized_lead
       permitted_effects: []
       emitted_events: []
     - id: M06-T38-04
       operation: m06_t38_04
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E046
+      event: ix://agent-ix/ix-board/E046
       actor: authorized_lead
       permitted_effects: []
       emitted_events: []
     - id: M06-T39
       operation: m06_t39
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E046
+      event: ix://agent-ix/ix-board/E046
       actor: authorized_lead
       permitted_effects: []
       emitted_events: []
     - id: M06-T40-01
       operation: m06_t40_01
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E047
+      event: ix://agent-ix/ix-board/E047
       actor: board
       permitted_effects: []
       emitted_events: []
     - id: M06-T40-02
       operation: m06_t40_02
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E047
+      event: ix://agent-ix/ix-board/E047
       actor: board
       permitted_effects: []
       emitted_events: []
     - id: M06-T40-03
       operation: m06_t40_03
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E047
+      event: ix://agent-ix/ix-board/E047
       actor: board
       permitted_effects: []
       emitted_events: []
     - id: M06-T40-04
       operation: m06_t40_04
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E047
+      event: ix://agent-ix/ix-board/E047
       actor: board
       permitted_effects: []
       emitted_events: []
     - id: M06-T41
       operation: m06_t41
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E047
+      event: ix://agent-ix/ix-board/E047
       actor: board
       permitted_effects: []
       emitted_events: []
     - id: M06-T42
       operation: m06_t42
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E048
+      event: ix://agent-ix/ix-board/E048
       actor: board_for_the_owner
       permitted_effects: []
       emitted_events: []
     - id: M06-T43
       operation: m06_t43
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E085
+      event: ix://agent-ix/ix-board/E085
       actor: board_clock
       permitted_effects: []
       emitted_events: []
     - id: M06-T44-01
       operation: m06_t44_01
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E076
+      event: ix://agent-ix/ix-board/E076
       actor: coordinator
       permitted_effects: []
       emitted_events: []
     - id: M06-T44-02
       operation: m06_t44_02
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E076
+      event: ix://agent-ix/ix-board/E076
       actor: coordinator
       permitted_effects: []
       emitted_events: []
     - id: M06-T44-03
       operation: m06_t44_03
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E076
+      event: ix://agent-ix/ix-board/E076
       actor: coordinator
       permitted_effects: []
       emitted_events: []
     - id: M06-T44-04
       operation: m06_t44_04
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E076
+      event: ix://agent-ix/ix-board/E076
       actor: coordinator
       permitted_effects: []
       emitted_events: []
     - id: M06-T44-05
       operation: m06_t44_05
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E076
+      event: ix://agent-ix/ix-board/E076
       actor: coordinator
       permitted_effects: []
       emitted_events: []
     - id: M06-T44-06
       operation: m06_t44_06
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E076
+      event: ix://agent-ix/ix-board/E076
       actor: coordinator
       permitted_effects: []
       emitted_events: []
     - id: M06-T45-01
       operation: m06_t45_01
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E077
+      event: ix://agent-ix/ix-board/E077
       actor: board_after_fencing
       permitted_effects: []
       emitted_events: []
     - id: M06-T45-02
       operation: m06_t45_02
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E077
+      event: ix://agent-ix/ix-board/E077
       actor: board_after_fencing
       permitted_effects: []
       emitted_events: []
     - id: M06-T45-03
       operation: m06_t45_03
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E077
+      event: ix://agent-ix/ix-board/E077
       actor: board_after_fencing
       permitted_effects: []
       emitted_events: []
     - id: M06-T45-04
       operation: m06_t45_04
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E077
+      event: ix://agent-ix/ix-board/E077
       actor: board_after_fencing
       permitted_effects: []
       emitted_events: []
     - id: M06-T45-05
       operation: m06_t45_05
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E077
+      event: ix://agent-ix/ix-board/E077
       actor: board_after_fencing
       permitted_effects: []
       emitted_events: []
     - id: M06-T45-06
       operation: m06_t45_06
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E077
+      event: ix://agent-ix/ix-board/E077
       actor: board_after_fencing
       permitted_effects: []
       emitted_events: []
     - id: M06-T46-01
       operation: m06_t46_01
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E049
+      event: ix://agent-ix/ix-board/E049
       actor: board_assignment_controller
       permitted_effects: []
       emitted_events: []
     - id: M06-T46-02
       operation: m06_t46_02
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E078
+      event: ix://agent-ix/ix-board/E078
       actor: board_assignment_controller
       permitted_effects: []
       emitted_events: []
     - id: M06-T46-03
       operation: m06_t46_03
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E049
+      event: ix://agent-ix/ix-board/E049
       actor: board_assignment_controller
       permitted_effects: []
       emitted_events: []
     - id: M06-T46-04
       operation: m06_t46_04
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E078
+      event: ix://agent-ix/ix-board/E078
       actor: board_assignment_controller
       permitted_effects: []
       emitted_events: []
     - id: M06-T46-05
       operation: m06_t46_05
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E049
+      event: ix://agent-ix/ix-board/E049
       actor: board_assignment_controller
       permitted_effects: []
       emitted_events: []
     - id: M06-T46-06
       operation: m06_t46_06
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E078
+      event: ix://agent-ix/ix-board/E078
       actor: board_assignment_controller
       permitted_effects: []
       emitted_events: []
     - id: M06-T46-07
       operation: m06_t46_07
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E049
+      event: ix://agent-ix/ix-board/E049
       actor: board_assignment_controller
       permitted_effects: []
       emitted_events: []
     - id: M06-T46-08
       operation: m06_t46_08
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E078
+      event: ix://agent-ix/ix-board/E078
       actor: board_assignment_controller
       permitted_effects: []
       emitted_events: []
     - id: M06-T48-01
       operation: m06_t48_01
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E048
+      event: ix://agent-ix/ix-board/E048
       actor: planner_or_owner
       permitted_effects: []
       emitted_events: []
     - id: M06-T48-02
       operation: m06_t48_02
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E048
+      event: ix://agent-ix/ix-board/E048
       actor: planner_or_owner
       permitted_effects: []
       emitted_events: []
     - id: M06-T49-01
       operation: m06_t49_01
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E048
+      event: ix://agent-ix/ix-board/E048
       actor: authorized_case_owner
       permitted_effects: []
       emitted_events: []
     - id: M06-T49-02
       operation: m06_t49_02
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E048
+      event: ix://agent-ix/ix-board/E048
       actor: authorized_case_owner
       permitted_effects: []
       emitted_events: []
     - id: M06-T49-03
       operation: m06_t49_03
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E048
+      event: ix://agent-ix/ix-board/E048
       actor: authorized_case_owner
       permitted_effects: []
       emitted_events: []
     - id: M06-T49-04
       operation: m06_t49_04
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E048
+      event: ix://agent-ix/ix-board/E048
       actor: authorized_case_owner
       permitted_effects: []
       emitted_events: []
     - id: M06-T49-05
       operation: m06_t49_05
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E048
+      event: ix://agent-ix/ix-board/E048
       actor: authorized_case_owner
       permitted_effects: []
       emitted_events: []
     - id: M06-T52
       operation: m06_t52
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E001
+      event: ix://agent-ix/dev-team/E001
       actor: linear_adapter
       permitted_effects: []
       emitted_events: []
   guards:
     - clause: M06Guard02
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E038
+        - fact: ix://agent-ix/ix-board/E038
           authority: ix://agent-ix/ix-board/M06-board-planning-controller
           freshness_rule: ix://agent-ix/ix-board/M06-T02-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard03Branch1
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E012
+        - fact: ix://agent-ix/ix-board/E012
           authority: ix://agent-ix/ix-board/M06-planner
           freshness_rule: ix://agent-ix/ix-board/M06-T03-01-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard03Branch2
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E018
+        - fact: ix://agent-ix/quoin/E018
           authority: ix://agent-ix/ix-board/M06-authorized-design-owner
           freshness_rule: ix://agent-ix/ix-board/M06-T03-02-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard03Branch3
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E033
+        - fact: ix://agent-ix/ix-board/E033
           authority: ix://agent-ix/ix-board/M06-planner
           freshness_rule: ix://agent-ix/ix-board/M06-T03-03-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard03Branch4
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E029
+        - fact: ix://agent-ix/ix-board/E029
           authority: ix://agent-ix/ix-board/M06-board-planning-controller
           freshness_rule: ix://agent-ix/ix-board/M06-T03-04-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard03Branch5
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E030
+        - fact: ix://agent-ix/ix-board/E030
           authority: ix://agent-ix/ix-board/M06-planner-or-authorized-controller
           freshness_rule: ix://agent-ix/ix-board/M06-T03-05-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard03Branch6
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E205
+        - fact: ix://agent-ix/ix-board/E205
           authority: ix://agent-ix/ix-board/M06-linear-adapter
           freshness_rule: ix://agent-ix/ix-board/M06-T03-06-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard04
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E329
+        - fact: ix://agent-ix/ix-board/E329
           authority: ix://agent-ix/ix-board/M06-board-planning-controller
           freshness_rule: ix://agent-ix/ix-board/M06-T04-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard05
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E039
+        - fact: ix://agent-ix/ix-board/E039
           authority: ix://agent-ix/ix-board/M06-board-assignment-controller
           freshness_rule: ix://agent-ix/ix-board/M06-T05-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard07
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E040
+        - fact: ix://agent-ix/ix-board/E040
           authority: ix://agent-ix/ix-board/M06-board-after-verified-coder-or-managed-submission
           freshness_rule: ix://agent-ix/ix-board/M06-T07-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard08
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E040
+        - fact: ix://agent-ix/ix-board/E040
           authority: ix://agent-ix/ix-board/M06-board-after-verified-coder-or-managed-submission
           freshness_rule: ix://agent-ix/ix-board/M06-T08-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard09
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E041
+        - fact: ix://agent-ix/ix-board/E041
           authority: ix://agent-ix/ix-board/M06-code-lead-through-board
           freshness_rule: ix://agent-ix/ix-board/M06-T09-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard11Branch1
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E163
+        - fact: ix://agent-ix/ix-build/E163
           authority: ix://agent-ix/ix-board/M06-build-queue-acceptance-authority
           freshness_rule: ix://agent-ix/ix-board/M06-T11-01-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard11Branch2
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E164
+        - fact: ix://agent-ix/ix-build/E164
           authority: ix://agent-ix/ix-board/M06-build-local-scheduler
           freshness_rule: ix://agent-ix/ix-board/M06-T11-02-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard11Branch3
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E184
+        - fact: ix://agent-ix/dev-team/E184
           authority: ix://agent-ix/ix-board/M06-worktree-controller
           freshness_rule: ix://agent-ix/ix-board/M06-T11-03-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard12Branch1
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E049
+        - fact: ix://agent-ix/ix-board/E049
           authority: ix://agent-ix/ix-board/M06-board-assignment-controller
           freshness_rule: ix://agent-ix/ix-board/M06-T12-01-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard12Branch2
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E078
+        - fact: ix://agent-ix/ix-board/E078
           authority: ix://agent-ix/ix-board/M06-board-assignment-controller
           freshness_rule: ix://agent-ix/ix-board/M06-T12-02-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard13
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E041
+        - fact: ix://agent-ix/ix-board/E041
           authority: ix://agent-ix/ix-board/M06-code-lead-through-board
           freshness_rule: ix://agent-ix/ix-board/M06-T13-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard15Branch1
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E185
+        - fact: ix://agent-ix/ix-board/E185
           authority: ix://agent-ix/ix-board/M06-github-adapter
           freshness_rule: ix://agent-ix/ix-board/M06-T15-01-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard15Branch2
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E186
+        - fact: ix://agent-ix/ix-board/E186
           authority: ix://agent-ix/ix-board/M06-github-adapter
           freshness_rule: ix://agent-ix/ix-board/M06-T15-02-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard15Branch3
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E187
+        - fact: ix://agent-ix/ix-board/E187
           authority: ix://agent-ix/ix-board/M06-github-adapter
           freshness_rule: ix://agent-ix/ix-board/M06-T15-03-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard15Branch4
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E188
+        - fact: ix://agent-ix/ix-board/E188
           authority: ix://agent-ix/ix-board/M06-github-adapter
           freshness_rule: ix://agent-ix/ix-board/M06-T15-04-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard16
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E191
+        - fact: ix://agent-ix/ix-board/E191
           authority: ix://agent-ix/ix-board/M06-board-after-linear-readback
           freshness_rule: ix://agent-ix/ix-board/M06-T16-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard17
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E042
+        - fact: ix://agent-ix/ix-board/E042
           authority: ix://agent-ix/ix-board/M06-board-review-authority
           freshness_rule: ix://agent-ix/ix-board/M06-T17-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard18
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E187
+        - fact: ix://agent-ix/ix-board/E187
           authority: ix://agent-ix/ix-board/M06-github-adapter
           freshness_rule: ix://agent-ix/ix-board/M06-T18-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard19
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E195
+        - fact: ix://agent-ix/ix-board/E195
           authority: ix://agent-ix/ix-board/M06-authorized-independent-reviewer
           freshness_rule: ix://agent-ix/ix-board/M06-T19-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard20
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E201
+        - fact: ix://agent-ix/ix-board/E201
           authority: ix://agent-ix/ix-board/M06-github-adapter
           freshness_rule: ix://agent-ix/ix-board/M06-T20-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard21
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E201
+        - fact: ix://agent-ix/ix-board/E201
           authority: ix://agent-ix/ix-board/M06-github-adapter
           freshness_rule: ix://agent-ix/ix-board/M06-T21-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard22
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E195
+        - fact: ix://agent-ix/ix-board/E195
           authority: ix://agent-ix/ix-board/M06-authorized-independent-reviewer
           freshness_rule: ix://agent-ix/ix-board/M06-T22-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard23
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E043
+        - fact: ix://agent-ix/ix-board/E043
           authority: ix://agent-ix/ix-board/M06-code-lead-through-board
           freshness_rule: ix://agent-ix/ix-board/M06-T23-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard24
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E043
+        - fact: ix://agent-ix/ix-board/E043
           authority: ix://agent-ix/ix-board/M06-code-lead-through-board
           freshness_rule: ix://agent-ix/ix-board/M06-T24-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard26
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E187
+        - fact: ix://agent-ix/ix-board/E187
           authority: ix://agent-ix/ix-board/M06-github-adapter
           freshness_rule: ix://agent-ix/ix-board/M06-T26-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard27Branch1
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E201
+        - fact: ix://agent-ix/ix-board/E201
           authority: ix://agent-ix/ix-board/M06-github-adapter
           freshness_rule: ix://agent-ix/ix-board/M06-T27-01-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard27Branch2
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E201
+        - fact: ix://agent-ix/ix-board/E201
           authority: ix://agent-ix/ix-board/M06-github-adapter
           freshness_rule: ix://agent-ix/ix-board/M06-T27-02-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard27Branch3
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E201
+        - fact: ix://agent-ix/ix-board/E201
           authority: ix://agent-ix/ix-board/M06-github-adapter
           freshness_rule: ix://agent-ix/ix-board/M06-T27-03-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard27Branch4
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E201
+        - fact: ix://agent-ix/ix-board/E201
           authority: ix://agent-ix/ix-board/M06-github-adapter
           freshness_rule: ix://agent-ix/ix-board/M06-T27-04-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard27Branch5
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E201
+        - fact: ix://agent-ix/ix-board/E201
           authority: ix://agent-ix/ix-board/M06-github-adapter
           freshness_rule: ix://agent-ix/ix-board/M06-T27-05-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard27Branch6
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E201
+        - fact: ix://agent-ix/ix-board/E201
           authority: ix://agent-ix/ix-board/M06-github-adapter
           freshness_rule: ix://agent-ix/ix-board/M06-T27-06-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard27Branch7
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E201
+        - fact: ix://agent-ix/ix-board/E201
           authority: ix://agent-ix/ix-board/M06-github-adapter
           freshness_rule: ix://agent-ix/ix-board/M06-T27-07-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard27Branch8
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E201
+        - fact: ix://agent-ix/ix-board/E201
           authority: ix://agent-ix/ix-board/M06-github-adapter
           freshness_rule: ix://agent-ix/ix-board/M06-T27-08-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard27Branch9
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E201
+        - fact: ix://agent-ix/ix-board/E201
           authority: ix://agent-ix/ix-board/M06-github-adapter
           freshness_rule: ix://agent-ix/ix-board/M06-T27-09-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard27Branch10
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E201
+        - fact: ix://agent-ix/ix-board/E201
           authority: ix://agent-ix/ix-board/M06-github-adapter
           freshness_rule: ix://agent-ix/ix-board/M06-T27-10-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard28Branch1
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E201
+        - fact: ix://agent-ix/ix-board/E201
           authority: ix://agent-ix/ix-board/M06-github-adapter
           freshness_rule: ix://agent-ix/ix-board/M06-T28-01-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard28Branch2
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E201
+        - fact: ix://agent-ix/ix-board/E201
           authority: ix://agent-ix/ix-board/M06-github-adapter
           freshness_rule: ix://agent-ix/ix-board/M06-T28-02-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard29
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E205
+        - fact: ix://agent-ix/ix-board/E205
           authority: ix://agent-ix/ix-board/M06-linear-adapter
           freshness_rule: ix://agent-ix/ix-board/M06-T29-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard30
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E205
+        - fact: ix://agent-ix/ix-board/E205
           authority: ix://agent-ix/ix-board/M06-linear-adapter
           freshness_rule: ix://agent-ix/ix-board/M06-T30-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard31Branch1
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E205
+        - fact: ix://agent-ix/ix-board/E205
           authority: ix://agent-ix/ix-board/M06-linear-adapter
           freshness_rule: ix://agent-ix/ix-board/M06-T31-01-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard31Branch2
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E205
+        - fact: ix://agent-ix/ix-board/E205
           authority: ix://agent-ix/ix-board/M06-linear-adapter
           freshness_rule: ix://agent-ix/ix-board/M06-T31-02-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard31Branch3
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E205
+        - fact: ix://agent-ix/ix-board/E205
           authority: ix://agent-ix/ix-board/M06-linear-adapter
           freshness_rule: ix://agent-ix/ix-board/M06-T31-03-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard31Branch4
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E205
+        - fact: ix://agent-ix/ix-board/E205
           authority: ix://agent-ix/ix-board/M06-linear-adapter
           freshness_rule: ix://agent-ix/ix-board/M06-T31-04-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard31Branch5
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E205
+        - fact: ix://agent-ix/ix-board/E205
           authority: ix://agent-ix/ix-board/M06-linear-adapter
           freshness_rule: ix://agent-ix/ix-board/M06-T31-05-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard31Branch6
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E205
+        - fact: ix://agent-ix/ix-board/E205
           authority: ix://agent-ix/ix-board/M06-linear-adapter
           freshness_rule: ix://agent-ix/ix-board/M06-T31-06-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard31Branch7
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E205
+        - fact: ix://agent-ix/ix-board/E205
           authority: ix://agent-ix/ix-board/M06-linear-adapter
           freshness_rule: ix://agent-ix/ix-board/M06-T31-07-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard31Branch8
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E205
+        - fact: ix://agent-ix/ix-board/E205
           authority: ix://agent-ix/ix-board/M06-linear-adapter
           freshness_rule: ix://agent-ix/ix-board/M06-T31-08-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard32
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E085
+        - fact: ix://agent-ix/ix-board/E085
           authority: ix://agent-ix/ix-board/M06-board-clock
           freshness_rule: ix://agent-ix/ix-board/M06-T32-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard33Branch1
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E044
+        - fact: ix://agent-ix/ix-board/E044
           authority: ix://agent-ix/ix-board/M06-authorized-case-owner
           freshness_rule: ix://agent-ix/ix-board/M06-T33-01-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard33Branch2
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E044
+        - fact: ix://agent-ix/ix-board/E044
           authority: ix://agent-ix/ix-board/M06-authorized-case-owner
           freshness_rule: ix://agent-ix/ix-board/M06-T33-02-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard33Branch3
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E044
+        - fact: ix://agent-ix/ix-board/E044
           authority: ix://agent-ix/ix-board/M06-authorized-case-owner
           freshness_rule: ix://agent-ix/ix-board/M06-T33-03-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard33Branch4
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E044
+        - fact: ix://agent-ix/ix-board/E044
           authority: ix://agent-ix/ix-board/M06-authorized-case-owner
           freshness_rule: ix://agent-ix/ix-board/M06-T33-04-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard35Branch1
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E045
+        - fact: ix://agent-ix/ix-board/E045
           authority: ix://agent-ix/ix-board/M06-board-after-verified-trigger
           freshness_rule: ix://agent-ix/ix-board/M06-T35-01-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard35Branch2
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E045
+        - fact: ix://agent-ix/ix-board/E045
           authority: ix://agent-ix/ix-board/M06-board-after-verified-trigger
           freshness_rule: ix://agent-ix/ix-board/M06-T35-02-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard35Branch3
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E045
+        - fact: ix://agent-ix/ix-board/E045
           authority: ix://agent-ix/ix-board/M06-board-after-verified-trigger
           freshness_rule: ix://agent-ix/ix-board/M06-T35-03-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard35Branch4
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E045
+        - fact: ix://agent-ix/ix-board/E045
           authority: ix://agent-ix/ix-board/M06-board-after-verified-trigger
           freshness_rule: ix://agent-ix/ix-board/M06-T35-04-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard37
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E085
+        - fact: ix://agent-ix/ix-board/E085
           authority: ix://agent-ix/ix-board/M06-board-clock
           freshness_rule: ix://agent-ix/ix-board/M06-T37-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard38Branch1
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E046
+        - fact: ix://agent-ix/ix-board/E046
           authority: ix://agent-ix/ix-board/M06-authorized-lead
           freshness_rule: ix://agent-ix/ix-board/M06-T38-01-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard38Branch2
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E046
+        - fact: ix://agent-ix/ix-board/E046
           authority: ix://agent-ix/ix-board/M06-authorized-lead
           freshness_rule: ix://agent-ix/ix-board/M06-T38-02-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard38Branch3
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E046
+        - fact: ix://agent-ix/ix-board/E046
           authority: ix://agent-ix/ix-board/M06-authorized-lead
           freshness_rule: ix://agent-ix/ix-board/M06-T38-03-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard38Branch4
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E046
+        - fact: ix://agent-ix/ix-board/E046
           authority: ix://agent-ix/ix-board/M06-authorized-lead
           freshness_rule: ix://agent-ix/ix-board/M06-T38-04-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard39
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E046
+        - fact: ix://agent-ix/ix-board/E046
           authority: ix://agent-ix/ix-board/M06-authorized-lead
           freshness_rule: ix://agent-ix/ix-board/M06-T39-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard40Branch1
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E047
+        - fact: ix://agent-ix/ix-board/E047
           authority: ix://agent-ix/ix-board/M06-board
           freshness_rule: ix://agent-ix/ix-board/M06-T40-01-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard40Branch2
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E047
+        - fact: ix://agent-ix/ix-board/E047
           authority: ix://agent-ix/ix-board/M06-board
           freshness_rule: ix://agent-ix/ix-board/M06-T40-02-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard40Branch3
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E047
+        - fact: ix://agent-ix/ix-board/E047
           authority: ix://agent-ix/ix-board/M06-board
           freshness_rule: ix://agent-ix/ix-board/M06-T40-03-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard40Branch4
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E047
+        - fact: ix://agent-ix/ix-board/E047
           authority: ix://agent-ix/ix-board/M06-board
           freshness_rule: ix://agent-ix/ix-board/M06-T40-04-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard41
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E047
+        - fact: ix://agent-ix/ix-board/E047
           authority: ix://agent-ix/ix-board/M06-board
           freshness_rule: ix://agent-ix/ix-board/M06-T41-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard42
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E048
+        - fact: ix://agent-ix/ix-board/E048
           authority: ix://agent-ix/ix-board/M06-board-for-the-owner
           freshness_rule: ix://agent-ix/ix-board/M06-T42-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard43
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E085
+        - fact: ix://agent-ix/ix-board/E085
           authority: ix://agent-ix/ix-board/M06-board-clock
           freshness_rule: ix://agent-ix/ix-board/M06-T43-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard44Branch1
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E076
+        - fact: ix://agent-ix/ix-board/E076
           authority: ix://agent-ix/ix-board/M06-coordinator
           freshness_rule: ix://agent-ix/ix-board/M06-T44-01-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard44Branch2
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E076
+        - fact: ix://agent-ix/ix-board/E076
           authority: ix://agent-ix/ix-board/M06-coordinator
           freshness_rule: ix://agent-ix/ix-board/M06-T44-02-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard44Branch3
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E076
+        - fact: ix://agent-ix/ix-board/E076
           authority: ix://agent-ix/ix-board/M06-coordinator
           freshness_rule: ix://agent-ix/ix-board/M06-T44-03-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard44Branch4
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E076
+        - fact: ix://agent-ix/ix-board/E076
           authority: ix://agent-ix/ix-board/M06-coordinator
           freshness_rule: ix://agent-ix/ix-board/M06-T44-04-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard44Branch5
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E076
+        - fact: ix://agent-ix/ix-board/E076
           authority: ix://agent-ix/ix-board/M06-coordinator
           freshness_rule: ix://agent-ix/ix-board/M06-T44-05-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard44Branch6
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E076
+        - fact: ix://agent-ix/ix-board/E076
           authority: ix://agent-ix/ix-board/M06-coordinator
           freshness_rule: ix://agent-ix/ix-board/M06-T44-06-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard45Branch1
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E077
+        - fact: ix://agent-ix/ix-board/E077
           authority: ix://agent-ix/ix-board/M06-board-after-fencing
           freshness_rule: ix://agent-ix/ix-board/M06-T45-01-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard45Branch2
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E077
+        - fact: ix://agent-ix/ix-board/E077
           authority: ix://agent-ix/ix-board/M06-board-after-fencing
           freshness_rule: ix://agent-ix/ix-board/M06-T45-02-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard45Branch3
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E077
+        - fact: ix://agent-ix/ix-board/E077
           authority: ix://agent-ix/ix-board/M06-board-after-fencing
           freshness_rule: ix://agent-ix/ix-board/M06-T45-03-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard45Branch4
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E077
+        - fact: ix://agent-ix/ix-board/E077
           authority: ix://agent-ix/ix-board/M06-board-after-fencing
           freshness_rule: ix://agent-ix/ix-board/M06-T45-04-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard45Branch5
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E077
+        - fact: ix://agent-ix/ix-board/E077
           authority: ix://agent-ix/ix-board/M06-board-after-fencing
           freshness_rule: ix://agent-ix/ix-board/M06-T45-05-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard45Branch6
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E077
+        - fact: ix://agent-ix/ix-board/E077
           authority: ix://agent-ix/ix-board/M06-board-after-fencing
           freshness_rule: ix://agent-ix/ix-board/M06-T45-06-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard46Branch1
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E049
+        - fact: ix://agent-ix/ix-board/E049
           authority: ix://agent-ix/ix-board/M06-board-assignment-controller
           freshness_rule: ix://agent-ix/ix-board/M06-T46-01-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard46Branch2
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E078
+        - fact: ix://agent-ix/ix-board/E078
           authority: ix://agent-ix/ix-board/M06-board-assignment-controller
           freshness_rule: ix://agent-ix/ix-board/M06-T46-02-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard46Branch3
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E049
+        - fact: ix://agent-ix/ix-board/E049
           authority: ix://agent-ix/ix-board/M06-board-assignment-controller
           freshness_rule: ix://agent-ix/ix-board/M06-T46-03-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard46Branch4
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E078
+        - fact: ix://agent-ix/ix-board/E078
           authority: ix://agent-ix/ix-board/M06-board-assignment-controller
           freshness_rule: ix://agent-ix/ix-board/M06-T46-04-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard46Branch5
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E049
+        - fact: ix://agent-ix/ix-board/E049
           authority: ix://agent-ix/ix-board/M06-board-assignment-controller
           freshness_rule: ix://agent-ix/ix-board/M06-T46-05-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard46Branch6
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E078
+        - fact: ix://agent-ix/ix-board/E078
           authority: ix://agent-ix/ix-board/M06-board-assignment-controller
           freshness_rule: ix://agent-ix/ix-board/M06-T46-06-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard46Branch7
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E049
+        - fact: ix://agent-ix/ix-board/E049
           authority: ix://agent-ix/ix-board/M06-board-assignment-controller
           freshness_rule: ix://agent-ix/ix-board/M06-T46-07-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard46Branch8
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E078
+        - fact: ix://agent-ix/ix-board/E078
           authority: ix://agent-ix/ix-board/M06-board-assignment-controller
           freshness_rule: ix://agent-ix/ix-board/M06-T46-08-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard48Branch1
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E048
+        - fact: ix://agent-ix/ix-board/E048
           authority: ix://agent-ix/ix-board/M06-planner-or-owner
           freshness_rule: ix://agent-ix/ix-board/M06-T48-01-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard48Branch2
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E048
+        - fact: ix://agent-ix/ix-board/E048
           authority: ix://agent-ix/ix-board/M06-planner-or-owner
           freshness_rule: ix://agent-ix/ix-board/M06-T48-02-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard49Branch1
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E048
+        - fact: ix://agent-ix/ix-board/E048
           authority: ix://agent-ix/ix-board/M06-authorized-case-owner
           freshness_rule: ix://agent-ix/ix-board/M06-T49-01-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard49Branch2
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E048
+        - fact: ix://agent-ix/ix-board/E048
           authority: ix://agent-ix/ix-board/M06-authorized-case-owner
           freshness_rule: ix://agent-ix/ix-board/M06-T49-02-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard49Branch3
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E048
+        - fact: ix://agent-ix/ix-board/E048
           authority: ix://agent-ix/ix-board/M06-authorized-case-owner
           freshness_rule: ix://agent-ix/ix-board/M06-T49-03-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard49Branch4
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E048
+        - fact: ix://agent-ix/ix-board/E048
           authority: ix://agent-ix/ix-board/M06-authorized-case-owner
           freshness_rule: ix://agent-ix/ix-board/M06-T49-04-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard49Branch5
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E048
+        - fact: ix://agent-ix/ix-board/E048
           authority: ix://agent-ix/ix-board/M06-authorized-case-owner
           freshness_rule: ix://agent-ix/ix-board/M06-T49-05-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard52
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E001
+        - fact: ix://agent-ix/dev-team/E001
           authority: ix://agent-ix/ix-board/M06-linear-adapter
           freshness_rule: ix://agent-ix/ix-board/M06-T52-evidence
       on_unknown: wait-for-evidence
   clocks:
     - id: change_inactivity
       authority: ix://agent-ix/ix-board/M06-deadline-owner
-      starts_on: ix://agent-ix/ix-board-events/E040
-      expires_as: ix://agent-ix/ix-board-events/E085
+      starts_on: ix://agent-ix/ix-board/E040
+      expires_as: ix://agent-ix/ix-board/E085
       duration_rule: ix://agent-ix/ix-board/M06-clock-change-inactivity
-      cancel_on: [ix://agent-ix/ix-board-events/E205]
+      cancel_on: [ix://agent-ix/ix-board/E205]
     - id: block_due
       authority: ix://agent-ix/ix-board/M06-deadline-owner
-      starts_on: ix://agent-ix/ix-board-events/E044
-      expires_as: ix://agent-ix/ix-board-events/E085
+      starts_on: ix://agent-ix/ix-board/E044
+      expires_as: ix://agent-ix/ix-board/E085
       duration_rule: ix://agent-ix/ix-board/M06-clock-block-due
-      cancel_on: [ix://agent-ix/ix-board-events/E045]
+      cancel_on: [ix://agent-ix/ix-board/E045]
     - id: decision_due
       authority: ix://agent-ix/ix-board/M06-deadline-owner
-      starts_on: ix://agent-ix/ix-board-events/E046
-      expires_as: ix://agent-ix/ix-board-events/E085
+      starts_on: ix://agent-ix/ix-board/E046
+      expires_as: ix://agent-ix/ix-board/E085
       duration_rule: ix://agent-ix/ix-board/M06-clock-decision-due
-      cancel_on: [ix://agent-ix/ix-board-events/E047]
+      cancel_on: [ix://agent-ix/ix-board/E047]
     - id: closure_due
       authority: ix://agent-ix/ix-board/M06-deadline-owner
-      starts_on: ix://agent-ix/ix-board-events/E201
-      expires_as: ix://agent-ix/ix-board-events/E085
+      starts_on: ix://agent-ix/ix-board/E201
+      expires_as: ix://agent-ix/ix-board/E085
       duration_rule: ix://agent-ix/ix-board/M06-clock-closure-due
-      cancel_on: [ix://agent-ix/ix-board-events/E205]
+      cancel_on: [ix://agent-ix/ix-board/E205]
 ---
 # [M06] Change
 
 Design ticket SWM-1559. Board owner `board-case-controller` governs `case-identity`.
-The installed draft SWM-1545 reader validates this state machine against the FR-020 design at `2e72f7cbee97e5135a7c0db2da60fccd33b204ea`. The event audit uses the provisional FR-1546 catalogue in the private Board-events audit namespace. The approved catalogue publication and owner codec bindings replace that namespace before enforcement. Neither this candidate nor tracker prose is a live rule source.
+The operating contract for this machine is pinned to FR-020 at `aba3ce767b18eb268c1bbbb18876d9297d0da7a9`. Numbered event references follow the FR-1546 canonical owner index. Event resolution requires the owning repository's typed event definition. Owner codec bindings remain required before enforcement. Neither this candidate nor tracker prose is a live rule source.
 
 ## Responsibility and boundaries
 
@@ -3395,7 +3395,7 @@ Provider operations listed here are routed through the exact owning adapter. An 
 
 | Draft row | Boundary | Basis |
 | --- | --- | --- |
-| M06-T01 | Creation or pre-creation refusal | Only a Board-issued E330 recording the exact current Linear ticket readback and a verified intake or plan membership origin may establish Planned. Compare-and-set one case identity per ticket. If E330 records intake origin before plan membership, the case cannot reach Ready until G06-start verifies committed membership. |
+| M06-T01 | Creation or pre-creation refusal | Only a Board-issued E330 binding the exact current Linear ticket readback and a verified origin may establish Planned. Intake origin cites E012. Plan origin cites E026 and carries the matching plan item under that immutable revision. Compare-and-set one case identity per ticket. If E330 records intake origin before plan membership, the case cannot reach Ready until G06-start verifies committed membership. |
 
 | Diagnostic row | State | Input | Disposition |
 | --- | --- | --- | --- |
@@ -3463,7 +3463,7 @@ The source descriptions of false or refusal apply only when the named authority 
 | Draft event reference | Publisher | Subject | Envelope coordinates | Logical payload fields (draft schema) |
 | --- | --- | --- | --- | --- |
 | E001 `evidence.observed` | Owning source adapter | `fact_key` | — | `fact_key:FactKey`, `value:FactValue`, `revision:Revision`, `coverage:Coverage` |
-| E012 `work.accepted` | Planner | `work_request` | — | `request:WorkRequest`, `ticket:Ticket`, `acceptance:DecisionRef` |
+| E012 `work.accepted` | Planner | `work_request` | — | `request:WorkRequest`, `ticket:Ticket?`, `acceptance:DecisionRef`. A ticket reference requires verified readback. |
 | E018 `design.approved` | Authorized design owner | `specification` | — | `revision:SpecRevision`, `acceptance_evidence:EvidenceRef[]` |
 | E029 `plan.committed` | Board planning controller | `plan` | — | `validated_revision:PlanRevision`, `plan:Plan`, `graph:DependencyGraphRef` |
 | E030 `plan.hold_changed` | Planner or authorized controller | `plan` | — | `hold:HoldRef`, `cause:Reason`, `affected_subjects:SubjectRef[]`, `release_condition:TriggerRef` |
@@ -3496,7 +3496,7 @@ The source descriptions of false or refusal apply only when the named authority 
 | E201 `repo.pull_merged` | GitHub adapter | `repository_candidate` | C? I? | `pr:RepositoryCandidate`, `head:GitCommit`, `target:GitRef`, `merge_commit:GitCommit` |
 | E205 `tracker.ticket_closed` | Linear adapter | `ticket` | C? I? | `ticket:Ticket`, `revision:TrackerRevision`, `status:TrackerState`, `receipt:ProviderReceipt` |
 | E329 `change.unready` | Board planning controller | `case` | P? C A? | `case:Case`, `failed_start_condition:RuleRef` |
-| E330 `change.created` | Board case controller | `case` | P? C A? | `case:Case`, `ticket:Ticket`, `plan_item:PlanItemRef` |
+| E330 `change.created` | Board case controller | `case` | P? C A? | `case:Case`, `ticket:Ticket`, `origin:Choice(intake:EventRef,plan:EventRef)`, `plan_item:PlanItemRef?`. `plan_item` is present exactly for plan origin. |
 
 These are logical fields and requiredness from the current catalogue draft. Decode by the owning versioned adapter, then verify identity, producer and scope. Unapproved field proposals, producer/consumer conflicts or failed cross-joins hold the affected row. Provider receipts and derived Board process events preserve separate issuer-qualified IDs.
 
@@ -3547,7 +3547,7 @@ Breadth-first enumeration of the normalized transition graph reaches 11 of 11 de
 
 | Source row | Declared disposition | Reason |
 | --- | --- | --- |
-| M06-T01 | Creation boundary | Only a Board-issued E330 recording the exact current Linear ticket readback and a verified intake or plan membership origin may establish Planned. Compare-and-set one case identity per ticket. If E330 records intake origin before plan membership, the case cannot reach Ready until G06-start verifies committed membership. |
+| M06-T01 | Creation boundary | Only a Board-issued E330 binding the exact current Linear ticket readback and a verified origin may establish Planned. Intake origin cites E012. Plan origin cites E026 and carries the matching plan item under that immutable revision. Compare-and-set one case identity per ticket. If E330 records intake origin before plan membership, the case cannot reach Ready until G06-start verifies committed membership. |
 | M06-T02 | M06-T02 | Retained as a typed, guarded operation. |
 | M06-T03 | M06-T03-01, M06-T03-02, M06-T03-03, M06-T03-04, M06-T03-05, M06-T03-06 | Split into explicit source, catalogue kind and/or outcome choices; bindings remain scoped. |
 | M06-T04 | M06-T04 | Retained as a typed, guarded operation. |
@@ -3611,7 +3611,7 @@ Breadth-first enumeration of the normalized transition graph reaches 11 of 11 de
 | M06-05 | Changed candidate and cancellation | D-026 sends a push during review to scoped Fixing even without a finding. Old-head results cannot authorize the new head without a declared correction assessment. D-027 provisionally retains T50 refusal and authorized escalation after a partial merge, subject to owner override. Preserve physical receipts and escalate unresolved repositories. |
 | M06-06 | Timing and issuer boundaries | D-028 retains T2's 30-minute inactivity threshold. Declare block, decision and closure timers without default durations, with any per-block due time authored by the authorized owner. A missing parameter establishes no elapsed deadline. Verify timestamp and owning clock separately from progress and closure. Review/merge timing stays M45/M47; delivery and closure obligation stays M48. |
 
-Confirm published logical codecs for exact E163 accepted receipt source/attempt and M06 consumer listing, E040 worktree vs request binding, E085 exact closure/block/decision clocks, and E201 all-repository receipt reconciliation. Review the split between unauthorized physical observation and authoritative merge policy with M47/M48. X-002 proposes E330 structured intake-request or existing-plan origin because mandatory plan_item conflicts with pre-plan creation. Proposed until catalogue owner approval.
+Confirm published logical codecs for exact E163 accepted receipt source/attempt and M06 consumer listing, E040 worktree vs request binding, E085 exact closure/block/decision clocks, and E201 all-repository receipt reconciliation. Review the split between unauthorized physical observation and authoritative merge policy with M47/M48.
 
 ## Verification status
 

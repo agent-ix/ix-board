@@ -5,28 +5,28 @@ type: state_machine
 object: state_machine
 relationships:
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E008
+    target: ix://agent-ix/dev-team/E008
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E010
+    target: ix://agent-ix/dev-team/E010
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E011
+    target: ix://agent-ix/ix-board/E011
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E012
+    target: ix://agent-ix/ix-board/E012
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E013
+    target: ix://agent-ix/ix-board/E013
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E014
+    target: ix://agent-ix/ix-board/E014
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E026
+    target: ix://agent-ix/ix-board/E026
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E320
+    target: ix://agent-ix/ix-board/E320
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E321
+    target: ix://agent-ix/ix-board/E321
 operating_contract:
   owner: ix://agent-ix/ix-board/board-planning
   subject: ix://agent-ix/ix-board/intake-identity
   common_contract: ix://agent-ix/dev-team/FR-020
-  common_revision: "2e72f7cbee97e5135a7c0db2da60fccd33b204ea"
+  common_revision: "aba3ce767b18eb268c1bbbb18876d9297d0da7a9"
   initial_state: Proposed
   terminal_states: [Folded, Duplicate, Declined, Planned]
   actors:
@@ -44,185 +44,185 @@ operating_contract:
     - id: M01-T03
       operation: m01_t03
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E011
+      event: ix://agent-ix/ix-board/E011
       actor: planner
       permitted_effects: [ix://agent-ix/ix-board/M01-T03-effect]
       emitted_events: []
     - id: M01-T04
       operation: m01_t04
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E320
+      event: ix://agent-ix/ix-board/E320
       actor: requester
       permitted_effects: []
       emitted_events: []
     - id: M01-T05
       operation: m01_t05
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E321
+      event: ix://agent-ix/ix-board/E321
       actor: board_clock
       permitted_effects: []
       emitted_events: []
     - id: M01-T06
       operation: m01_t06
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E014
+      event: ix://agent-ix/ix-board/E014
       actor: planner
       permitted_effects: [ix://agent-ix/ix-board/M01-T06-effect]
       emitted_events: []
     - id: M01-T07
       operation: m01_t07
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E014
+      event: ix://agent-ix/ix-board/E014
       actor: planner
       permitted_effects: [ix://agent-ix/ix-board/M01-T07-effect]
       emitted_events: []
     - id: M01-T08
       operation: m01_t08
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E014
+      event: ix://agent-ix/ix-board/E014
       actor: planner
       permitted_effects: [ix://agent-ix/ix-board/M01-T08-effect]
       emitted_events: []
     - id: M01-T09
       operation: m01_t09
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E013
+      event: ix://agent-ix/ix-board/E013
       actor: planner
       permitted_effects: [ix://agent-ix/ix-board/M01-T09-effect]
       emitted_events: []
     - id: M01-T10
       operation: m01_t10
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E012
+      event: ix://agent-ix/ix-board/E012
       actor: planner
       permitted_effects: [ix://agent-ix/ix-board/M01-T10-effect]
       emitted_events: []
     - id: M01-T12
       operation: m01_t12
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E026
+      event: ix://agent-ix/ix-board/E026
       actor: planner
       permitted_effects: []
       emitted_events: []
     - id: M01-T13
       operation: m01_t13
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E013
+      event: ix://agent-ix/ix-board/E013
       actor: planner
       permitted_effects: [ix://agent-ix/ix-board/M01-T13-effect]
       emitted_events: []
     - id: M01-T14
       operation: m01_t14
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E014
+      event: ix://agent-ix/ix-board/E014
       actor: planner_or_owner
       permitted_effects: [ix://agent-ix/ix-board/M01-T14-effect]
       emitted_events: []
     - id: M01-T15-01
       operation: m01_t15_01
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E008
+      event: ix://agent-ix/dev-team/E008
       actor: provider_adapter
       permitted_effects: []
       emitted_events: []
     - id: M01-T15-02
       operation: m01_t15_02
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E008
+      event: ix://agent-ix/dev-team/E008
       actor: provider_adapter
       permitted_effects: []
       emitted_events: []
   guards:
     - clause: M01Guard03
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E011
+        - fact: ix://agent-ix/ix-board/E011
           authority: ix://agent-ix/ix-board/M01-planner
           freshness_rule: ix://agent-ix/ix-board/M01-T03-evidence
       on_unknown: wait-for-evidence
     - clause: M01Guard04
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E320
+        - fact: ix://agent-ix/ix-board/E320
           authority: ix://agent-ix/ix-board/M01-requester
           freshness_rule: ix://agent-ix/ix-board/M01-T04-evidence
       on_unknown: wait-for-evidence
     - clause: M01Guard05
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E321
+        - fact: ix://agent-ix/ix-board/E321
           authority: ix://agent-ix/ix-board/M01-board-clock
           freshness_rule: ix://agent-ix/ix-board/M01-T05-evidence
       on_unknown: wait-for-evidence
     - clause: M01Guard06
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E014
+        - fact: ix://agent-ix/ix-board/E014
           authority: ix://agent-ix/ix-board/M01-planner
           freshness_rule: ix://agent-ix/ix-board/M01-T06-evidence
       on_unknown: wait-for-evidence
     - clause: M01Guard07
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E014
+        - fact: ix://agent-ix/ix-board/E014
           authority: ix://agent-ix/ix-board/M01-planner
           freshness_rule: ix://agent-ix/ix-board/M01-T07-evidence
       on_unknown: wait-for-evidence
     - clause: M01Guard08
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E014
+        - fact: ix://agent-ix/ix-board/E014
           authority: ix://agent-ix/ix-board/M01-planner
           freshness_rule: ix://agent-ix/ix-board/M01-T08-evidence
       on_unknown: wait-for-evidence
     - clause: M01Guard09
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E013
+        - fact: ix://agent-ix/ix-board/E013
           authority: ix://agent-ix/ix-board/M01-planner
           freshness_rule: ix://agent-ix/ix-board/M01-T09-evidence
       on_unknown: wait-for-evidence
     - clause: M01Guard10
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E012
+        - fact: ix://agent-ix/ix-board/E012
           authority: ix://agent-ix/ix-board/M01-planner
           freshness_rule: ix://agent-ix/ix-board/M01-T10-evidence
       on_unknown: wait-for-evidence
     - clause: M01Guard12
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E026
+        - fact: ix://agent-ix/ix-board/E026
           authority: ix://agent-ix/ix-board/M01-planner
           freshness_rule: ix://agent-ix/ix-board/M01-T12-evidence
       on_unknown: wait-for-evidence
     - clause: M01Guard13
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E013
+        - fact: ix://agent-ix/ix-board/E013
           authority: ix://agent-ix/ix-board/M01-planner
           freshness_rule: ix://agent-ix/ix-board/M01-T13-evidence
       on_unknown: wait-for-evidence
     - clause: M01Guard14
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E014
+        - fact: ix://agent-ix/ix-board/E014
           authority: ix://agent-ix/ix-board/M01-planner-or-owner
           freshness_rule: ix://agent-ix/ix-board/M01-T14-evidence
       on_unknown: wait-for-evidence
     - clause: M01Guard15Branch1
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E008
+        - fact: ix://agent-ix/dev-team/E008
           authority: ix://agent-ix/ix-board/M01-provider-adapter
           freshness_rule: ix://agent-ix/ix-board/M01-T15-01-evidence
       on_unknown: wait-for-evidence
     - clause: M01Guard15Branch2
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E008
+        - fact: ix://agent-ix/dev-team/E008
           authority: ix://agent-ix/ix-board/M01-provider-adapter
           freshness_rule: ix://agent-ix/ix-board/M01-T15-02-evidence
       on_unknown: wait-for-evidence
   clocks:
     - id: clarification
       authority: ix://agent-ix/ix-board/M01-deadline-owner
-      starts_on: ix://agent-ix/ix-board-events/E011
-      expires_as: ix://agent-ix/ix-board-events/E321
+      starts_on: ix://agent-ix/ix-board/E011
+      expires_as: ix://agent-ix/ix-board/E321
       duration_rule: ix://agent-ix/ix-board/M01-clock-clarification
-      cancel_on: [ix://agent-ix/ix-board-events/E320]
+      cancel_on: [ix://agent-ix/ix-board/E320]
 ---
 # [M01] Work intake
 
 Design ticket SWM-1554. Board owner `board-planning` governs `intake-identity`.
-The installed draft SWM-1545 reader validates this state machine against the FR-020 design at `2e72f7cbee97e5135a7c0db2da60fccd33b204ea`. The event audit uses the provisional FR-1546 catalogue in the private Board-events audit namespace. The approved catalogue publication and owner codec bindings replace that namespace before enforcement. Neither this candidate nor tracker prose is a live rule source.
+The operating contract for this machine is pinned to FR-020 at `aba3ce767b18eb268c1bbbb18876d9297d0da7a9`. Numbered event references follow the FR-1546 canonical owner index. Event resolution requires the owning repository's typed event definition. Owner codec bindings remain required before enforcement. Neither this candidate nor tracker prose is a live rule source.
 
 ## Responsibility and boundaries
 
@@ -508,7 +508,7 @@ Pre: M01Guard15Branch2
 | M01-T07 | Proposed | E014 `work.disposed` | Planner | `M01Guard07`. G01-planner, G01-existing-checked and named exact existing ticket; discriminator is duplicate | Duplicate | link to the existing item; notify requester | E093 from Relay after verified notification dispatch. |
 | M01-T08 | Proposed | E014 `work.disposed` | Planner | `M01Guard08`. G01-planner and G01-reason; discriminator is declined | Declined | notify requester | E093 from Relay after verified notification dispatch. |
 | M01-T09 | Proposed | E013 `work.folded` | Planner | `M01Guard09`. G01-planner, G01-destination-open | Folded | add the request to the destination ticket | None. |
-| M01-T10 | Proposed | E012 `work.accepted` | Planner | `M01Guard10`. G01-planner, G01-scope, G01-existing-checked, G01-acceptance and G01-project. Ticket readback is a postcondition | Accepted | Reserve a single exact protected tracker creation or binding intent through M31; perform with the original key only after permission, then retain the verified ticket receipt. | Request exact M06 case bootstrap after protected Linear readback. Proposed X-001/X-002 payload resolution makes E012 ticket conditional before creation and gives E330 an intake-or-plan origin. Board case controller commits and issues E330; no other owner emits it. |
+| M01-T10 | Proposed | E012 `work.accepted` | Planner | `M01Guard10`. G01-planner, G01-scope, G01-existing-checked, G01-acceptance and G01-project. Ticket readback is a postcondition | Accepted | Reserve a single exact protected tracker creation or binding intent through M31; perform with the original key only after permission, then retain the verified ticket receipt. | E012 carries a ticket only when acceptance includes verified ticket readback. Request exact M06 case bootstrap after protected Linear readback. The Board case controller commits and issues E330, with E012 as the intake origin. |
 | M01-T12 | Accepted | E026 `plan.item_added` | Planner | `M01Guard12`. G01-ticket-readback; current published plan membership resolves the exact intake ticket | Planned | none | None. |
 | M01-T13 | Accepted | E013 `work.folded` | Planner | `M01Guard13`. G01-planner and G01-destination-open; no committed plan membership; exact tracker fold/disposition readback | Folded | Complete the exact intake-created ticket disposition through M31 before committing Folded. | None. |
 | M01-T14 | Accepted | E014 `work.disposed` | Planner or owner | `M01Guard14`. G01-reason and verified owner or delegated planner authority; no committed plan membership; qualifier is declined | Declined | Complete the allowed tracker cancellation via M31, and reconcile any existing M06 case; retain the cancellation readback. | E048 is the authorized M06 cancellation, where a case already exists. |
@@ -562,7 +562,7 @@ The source descriptions of false or refusal apply only when the named authority 
 | E008 `effect.uncertain` | Provider adapter | `effect_intent` | C? A? I | `intent:EffectIntent`, `boundary:FailureBoundary`, `last_known_result:Outcome?` |
 | E010 `work.proposed` | Owner, requester or reporting lead | `work_request` | — | `request:WorkRequest`, `origin:SourceIdentity`, `scope:ScopeRef` |
 | E011 `work.clarification_requested` | Planner | `work_request` | — | `request:WorkRequest`, `missing_information:ClarificationQuestion[]` |
-| E012 `work.accepted` | Planner | `work_request` | — | `request:WorkRequest`, `ticket:Ticket`, `acceptance:DecisionRef` |
+| E012 `work.accepted` | Planner | `work_request` | — | `request:WorkRequest`, `ticket:Ticket?`, `acceptance:DecisionRef`. A ticket reference requires verified readback. |
 | E013 `work.folded` | Planner | `work_request` | — | `request:WorkRequest`, `destination_ticket:Ticket` |
 | E014 `work.disposed` | Planner | `work_request` | — | `request:WorkRequest`, `outcome:enum(duplicate,declined)`, `reason:Reason` |
 | E026 `plan.item_added` | Planner | `plan` | — | `ticket:Ticket`, `scope:ScopeRef`, `specification:SpecRef`, `order:Ordinal` |
@@ -626,7 +626,7 @@ Breadth-first enumeration of the normalized transition graph reaches 7 of 7 decl
 | M01-03 | Ticket and case ownership | Commit Accepted only after exact tracker ticket readback and attach one ticket to the intake. The Board case controller may create the single ticket case with an intake origin after that verified readback. Otherwise M04 membership can qualify a plan-origin case only when the same protected case-store comparison proves no intake-origin case was committed. Either path binds the exact Linear ticket, preserves the winning original origin, and issues E330 after commit. Plan placement is still required for Ready. M01 routes E093, E330 and E048 to their fact owners. |
 | M01-04 | Pre-commit uncertainty | T15 observes an original unresolved intent even before T10 can commit; reconcile it in Proposed. If replay after a committed acceptance has the same intent, reconcile in Accepted without issuing another create. |
 
-Confirm whether E010 `origin` can carry the M69 producer correlation without a separate registered kind and confirm ownership of the E321 draft codec with SWM-1546. E012's mandatory ticket field conflicts with pre-create acceptance. X-001 proposes conditional ticket identity and exact effect readback. E014's `duplicate` variant also needs the exact existing-item target required by T07. Keep affected provider rows held until the catalogue accepts the required shapes.
+Confirm whether E010 `origin` can carry the M69 producer correlation without a separate registered kind and confirm ownership of the E321 draft codec with SWM-1546. E014's `duplicate` variant needs the exact existing-item target required by T07. Keep affected provider rows held until the catalogue accepts the required shapes.
 
 ## Verification status
 

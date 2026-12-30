@@ -5,26 +5,26 @@ type: state_machine
 object: state_machine
 relationships:
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E080
+    target: ix://agent-ix/ix-build/E080
   - type: consumes
     target: ix://agent-ix/ix-board/M13-StepRequested
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E082
+    target: ix://agent-ix/ix-board/E082
   - type: consumes
     target: ix://agent-ix/ix-board/M13-CampaignEndRequested
   - type: consumes
     target: ix://agent-ix/ix-board/M13-CampaignDeadlineElapsed
   - type: raises
-    target: ix://agent-ix/ix-board-events/E343
+    target: ix://agent-ix/ix-board/E343
   - type: raises
-    target: ix://agent-ix/ix-board-events/E083
+    target: ix://agent-ix/ix-board/E083
   - type: raises
-    target: ix://agent-ix/ix-board-events/E079
+    target: ix://agent-ix/ix-board/E079
 operating_contract:
   owner: ix://agent-ix/ix-board/FR-1573
   subject: ix://agent-ix/ix-board/M13-CapacityDiscoveryCampaign
   common_contract: ix://agent-ix/dev-team/FR-020
-  common_revision: "2e72f7cbee97e5135a7c0db2da60fccd33b204ea"
+  common_revision: "aba3ce767b18eb268c1bbbb18876d9297d0da7a9"
   initial_state: Discovering
   terminal_states: [Ended]
   actors:
@@ -38,7 +38,7 @@ operating_contract:
     - id: M13-T19
       operation: m13_t19
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E080
+      event: ix://agent-ix/ix-build/E080
       actor: host_metrics
       permitted_effects: []
       emitted_events: []
@@ -48,11 +48,11 @@ operating_contract:
       event: ix://agent-ix/ix-board/M13-StepRequested
       actor: capacity
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E343]
+      emitted_events: [ix://agent-ix/ix-board/E343]
     - id: M13-T22
       operation: m13_t22
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E082
+      event: ix://agent-ix/ix-board/E082
       actor: capacity
       permitted_effects: []
       emitted_events: []
@@ -62,14 +62,14 @@ operating_contract:
       event: ix://agent-ix/ix-board/M13-CampaignEndRequested
       actor: capacity
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E083]
+      emitted_events: [ix://agent-ix/ix-board/E083]
     - id: M13-T23D
       operation: m13_t23d
       guard_mode: clause
       event: ix://agent-ix/ix-board/M13-CampaignDeadlineElapsed
       actor: campaign_clock
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E083]
+      emitted_events: [ix://agent-ix/ix-board/E083]
   guards:
     - clause: SampleInOpenWindow
       evidence:
@@ -99,10 +99,10 @@ operating_contract:
   clocks:
     - id: campaign_deadline
       authority: ix://agent-ix/ix-board/FR-1573
-      starts_on: ix://agent-ix/ix-board-events/E079
+      starts_on: ix://agent-ix/ix-board/E079
       expires_as: ix://agent-ix/ix-board/M13-CampaignDeadlineElapsed
       duration_rule: ix://agent-ix/ix-board/FR-1573
-      cancel_on: [ix://agent-ix/ix-board-events/E083]
+      cancel_on: [ix://agent-ix/ix-board/E083]
 ---
 # [M13-CapacityDiscoveryCampaign] M13 Capacity discovery campaign
 

@@ -5,17 +5,17 @@ type: state_machine
 object: state_machine
 relationships:
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E022
+    target: ix://agent-ix/ix-board/E022
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E024
+    target: ix://agent-ix/ix-board/E024
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E025
+    target: ix://agent-ix/ix-board/E025
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E066
+    target: ix://agent-ix/ix-runtime/E066
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E092
+    target: ix://agent-ix/ix-board/E092
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E130
+    target: ix://agent-ix/ix-runtime/E130
   - type: consumes
     target: ix://agent-ix/ix-board/M09-PauseRequested
   - type: consumes
@@ -31,20 +31,20 @@ relationships:
   - type: consumes
     target: ix://agent-ix/ix-board/M09-RetireRequested
   - type: raises
-    target: ix://agent-ix/ix-board-events/E060
+    target: ix://agent-ix/ix-board/E060
   - type: raises
-    target: ix://agent-ix/ix-board-events/E061
+    target: ix://agent-ix/ix-board/E061
   - type: raises
-    target: ix://agent-ix/ix-board-events/E062
+    target: ix://agent-ix/ix-board/E062
   - type: raises
-    target: ix://agent-ix/ix-board-events/E063
+    target: ix://agent-ix/ix-board/E063
   - type: raises
-    target: ix://agent-ix/ix-board-events/E064
+    target: ix://agent-ix/ix-board/E064
 operating_contract:
   owner: ix://agent-ix/ix-board/BoardCapacityController
   subject: ix://agent-ix/ix-board/BoardLaneControlRecord
   common_contract: ix://agent-ix/dev-team/FR-020
-  common_revision: "2e72f7cbee97e5135a7c0db2da60fccd33b204ea"
+  common_revision: "aba3ce767b18eb268c1bbbb18876d9297d0da7a9"
   initial_state: Enabled
   terminal_states: [Retired]
   actors:
@@ -61,77 +61,77 @@ operating_contract:
       event: ix://agent-ix/ix-board/M09-PauseRequested
       actor: operator
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E060]
+      emitted_events: [ix://agent-ix/ix-board/E060]
     - id: M09-T03
       operation: ResumePaused
       guard_mode: clause
       event: ix://agent-ix/ix-board/M09-ResumeRequested
       actor: operator
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E061]
+      emitted_events: [ix://agent-ix/ix-board/E061]
     - id: M09-T04
       operation: ResumePendingDrain
       guard_mode: clause
       event: ix://agent-ix/ix-board/M09-ResumeRequested
       actor: operator
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E061]
+      emitted_events: [ix://agent-ix/ix-board/E061]
     - id: M09-T03E
       operation: ExpirePause
       guard_mode: clause
       event: ix://agent-ix/ix-board/M09-PauseElapsed
       actor: clock
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E061]
+      emitted_events: [ix://agent-ix/ix-board/E061]
     - id: M09-T04E
       operation: ExpirePauseToDrain
       guard_mode: clause
       event: ix://agent-ix/ix-board/M09-PauseElapsed
       actor: clock
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E061]
+      emitted_events: [ix://agent-ix/ix-board/E061]
     - id: M09-T05A
       operation: RequestOperatorDrain
       guard_mode: clause
       event: ix://agent-ix/ix-board/M09-DrainRequested
       actor: operator
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E062]
+      emitted_events: [ix://agent-ix/ix-board/E062]
     - id: M09-T05B
       operation: RequestCapacityDrain
       guard_mode: clause
       event: ix://agent-ix/ix-board/M09-DrainRequested
       actor: capacity
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E062]
+      emitted_events: [ix://agent-ix/ix-board/E062]
     - id: M09-T06
       operation: PauseDraining
       guard_mode: clause
       event: ix://agent-ix/ix-board/M09-PauseRequested
       actor: operator
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E060]
+      emitted_events: [ix://agent-ix/ix-board/E060]
     - id: M09-T07
       operation: CancelDrain
       guard_mode: clause
       event: ix://agent-ix/ix-board/M09-ResumeRequested
       actor: operator
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E061]
+      emitted_events: [ix://agent-ix/ix-board/E061]
     - id: M09-T08
       operation: ParkAfterDrain
       guard_mode: clause
       event: ix://agent-ix/ix-board/M09-DrainProofReceived
       actor: capacity
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E063]
+      emitted_events: [ix://agent-ix/ix-board/E063]
     - id: M09-T09
       operation: AdvanceRetirement
       guard_mode: clause
       event: ix://agent-ix/ix-board/M09-DrainProofReceived
       actor: capacity
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E063]
+      emitted_events: [ix://agent-ix/ix-board/E063]
     - id: M09-T10
       operation: RecordDrainDeadline
       guard_mode: clause
@@ -145,21 +145,21 @@ operating_contract:
       event: ix://agent-ix/ix-board/M09-RetireRequested
       actor: operator
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E064]
+      emitted_events: [ix://agent-ix/ix-board/E064]
     - id: M09-T13
       operation: CancelRetirement
       guard_mode: clause
       event: ix://agent-ix/ix-board/M09-ResumeRequested
       actor: operator
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E061]
+      emitted_events: [ix://agent-ix/ix-board/E061]
     - id: M09-T14
       operation: QueueRetirementWhilePaused
       guard_mode: clause
       event: ix://agent-ix/ix-board/M09-DrainRequested
       actor: operator
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E062]
+      emitted_events: [ix://agent-ix/ix-board/E062]
   guards:
     - clause: OperatorPause
       evidence:
@@ -229,20 +229,20 @@ operating_contract:
   clocks:
     - id: pause_deadline
       authority: ix://agent-ix/ix-board/BoardLaneControlClock
-      starts_on: ix://agent-ix/ix-board-events/E060
+      starts_on: ix://agent-ix/ix-board/E060
       expires_as: ix://agent-ix/ix-board/M09-PauseElapsed
       duration_rule: ix://agent-ix/ix-board/M09-ClockPause
-      cancel_on: [ix://agent-ix/ix-board-events/E061]
+      cancel_on: [ix://agent-ix/ix-board/E061]
     - id: drain_deadline
       authority: ix://agent-ix/ix-board/BoardLaneControlClock
-      starts_on: ix://agent-ix/ix-board-events/E062
+      starts_on: ix://agent-ix/ix-board/E062
       expires_as: ix://agent-ix/ix-board/M09-DrainElapsed
       duration_rule: ix://agent-ix/ix-board/M09-ClockDrain
-      cancel_on: [ix://agent-ix/ix-board-events/E063, ix://agent-ix/ix-board-events/E061]
+      cancel_on: [ix://agent-ix/ix-board/E063, ix://agent-ix/ix-board/E061]
 ---
 # M09 · Lane control
 
-Specification draft for SWM-1569. FR-020 supplies the common operating contract. FR-1546 supplies the proposed numbered event fields. Event URIs under ix-board-events resolve only in the draft review corpus and establish no provider or event-publishing authority. The empty external effect lists grant no provider actuation. Operations describe Board records and verified readback.
+Specification draft for SWM-1569. FR-020 supplies the common operating contract. FR-1546 supplies the numbered event fields and canonical owner URIs. The owning repository's typed event definition is required to resolve each URI. Event URIs establish no provider or event-publishing authority. The empty external effect lists grant no provider actuation. Operations describe Board records and verified readback.
 
 Decisions D-020/D-033/D-034 and cross-check X-007 govern program pause, drained-lane re-enable and missing session evidence.
 

@@ -5,26 +5,26 @@ type: state_machine
 object: state_machine
 relationships:
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E021
+    target: ix://agent-ix/ix-board/E021
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E022
+    target: ix://agent-ix/ix-board/E022
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E023
+    target: ix://agent-ix/ix-board/E023
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E024
+    target: ix://agent-ix/ix-board/E024
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E025
+    target: ix://agent-ix/ix-board/E025
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E323
+    target: ix://agent-ix/ix-board/E323
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E324
+    target: ix://agent-ix/ix-board/E324
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E326
+    target: ix://agent-ix/ix-board/E326
 operating_contract:
   owner: ix://agent-ix/ix-board/board-program-store
   subject: ix://agent-ix/ix-board/program-identity
   common_contract: ix://agent-ix/dev-team/FR-020
-  common_revision: "2e72f7cbee97e5135a7c0db2da60fccd33b204ea"
+  common_revision: "aba3ce767b18eb268c1bbbb18876d9297d0da7a9"
   initial_state: Draft
   terminal_states: [Completed, Retired]
   actors:
@@ -48,235 +48,235 @@ operating_contract:
     - id: M03-T02
       operation: m03_t02
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E323
+      event: ix://agent-ix/ix-board/E323
       actor: planner
       permitted_effects: []
       emitted_events: []
     - id: M03-T03
       operation: m03_t03
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E022
+      event: ix://agent-ix/ix-board/E022
       actor: board
       permitted_effects: []
       emitted_events: []
     - id: M03-T04
       operation: m03_t04
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E022
+      event: ix://agent-ix/ix-board/E022
       actor: board
       permitted_effects: []
       emitted_events: []
     - id: M03-T05
       operation: m03_t05
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E023
+      event: ix://agent-ix/ix-board/E023
       actor: planner
       permitted_effects: [ix://agent-ix/ix-board/M03-T05-effect]
       emitted_events: []
     - id: M03-T07
       operation: m03_t07
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E323
+      event: ix://agent-ix/ix-board/E323
       actor: planner
       permitted_effects: []
       emitted_events: []
     - id: M03-T08
       operation: m03_t08
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E022
+      event: ix://agent-ix/ix-board/E022
       actor: board
       permitted_effects: [ix://agent-ix/ix-board/M03-T08-effect]
       emitted_events: []
     - id: M03-T09
       operation: m03_t09
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E022
+      event: ix://agent-ix/ix-board/E022
       actor: board
       permitted_effects: []
       emitted_events: []
     - id: M03-T10
       operation: m03_t10
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E024
+      event: ix://agent-ix/ix-board/E024
       actor: authorized_owner
       permitted_effects: []
       emitted_events: []
     - id: M03-T11
       operation: m03_t11
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E024
+      event: ix://agent-ix/ix-board/E024
       actor: authorized_owner
       permitted_effects: []
       emitted_events: []
     - id: M03-T12
       operation: m03_t12
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E024
+      event: ix://agent-ix/ix-board/E024
       actor: authorized_owner_or_planner
       permitted_effects: []
       emitted_events: []
     - id: M03-T13
       operation: m03_t13
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E024
+      event: ix://agent-ix/ix-board/E024
       actor: authorized_owner
       permitted_effects: []
       emitted_events: []
     - id: M03-T14
       operation: m03_t14
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E324
+      event: ix://agent-ix/ix-board/E324
       actor: board_program_projection_reader
       permitted_effects: []
       emitted_events: []
     - id: M03-T15
       operation: m03_t15
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E326
+      event: ix://agent-ix/ix-board/E326
       actor: board_planning_controller
       permitted_effects: []
       emitted_events: []
     - id: M03-T16-01
       operation: m03_t16_01
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E025
+      event: ix://agent-ix/ix-board/E025
       actor: board_program_projection_reader
       permitted_effects: []
       emitted_events: []
     - id: M03-T16-02
       operation: m03_t16_02
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E025
+      event: ix://agent-ix/ix-board/E025
       actor: board_program_projection_reader
       permitted_effects: []
       emitted_events: []
     - id: M03-T17-01
       operation: m03_t17_01
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E025
+      event: ix://agent-ix/ix-board/E025
       actor: board_program_projection_reader
       permitted_effects: []
       emitted_events: []
     - id: M03-T17-02
       operation: m03_t17_02
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E025
+      event: ix://agent-ix/ix-board/E025
       actor: board_program_projection_reader
       permitted_effects: []
       emitted_events: []
     - id: M03-T17-03
       operation: m03_t17_03
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E025
+      event: ix://agent-ix/ix-board/E025
       actor: board_program_projection_reader
       permitted_effects: []
       emitted_events: []
   guards:
     - clause: M03Guard02
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E323
+        - fact: ix://agent-ix/ix-board/E323
           authority: ix://agent-ix/ix-board/M03-planner
           freshness_rule: ix://agent-ix/ix-board/M03-T02-evidence
       on_unknown: wait-for-evidence
     - clause: M03Guard03
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E022
+        - fact: ix://agent-ix/ix-board/E022
           authority: ix://agent-ix/ix-board/M03-board
           freshness_rule: ix://agent-ix/ix-board/M03-T03-evidence
       on_unknown: wait-for-evidence
     - clause: M03Guard04
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E022
+        - fact: ix://agent-ix/ix-board/E022
           authority: ix://agent-ix/ix-board/M03-board
           freshness_rule: ix://agent-ix/ix-board/M03-T04-evidence
       on_unknown: wait-for-evidence
     - clause: M03Guard05
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E023
+        - fact: ix://agent-ix/ix-board/E023
           authority: ix://agent-ix/ix-board/M03-planner
           freshness_rule: ix://agent-ix/ix-board/M03-T05-evidence
       on_unknown: wait-for-evidence
     - clause: M03Guard07
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E323
+        - fact: ix://agent-ix/ix-board/E323
           authority: ix://agent-ix/ix-board/M03-planner
           freshness_rule: ix://agent-ix/ix-board/M03-T07-evidence
       on_unknown: wait-for-evidence
     - clause: M03Guard08
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E022
+        - fact: ix://agent-ix/ix-board/E022
           authority: ix://agent-ix/ix-board/M03-board
           freshness_rule: ix://agent-ix/ix-board/M03-T08-evidence
       on_unknown: wait-for-evidence
     - clause: M03Guard09
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E022
+        - fact: ix://agent-ix/ix-board/E022
           authority: ix://agent-ix/ix-board/M03-board
           freshness_rule: ix://agent-ix/ix-board/M03-T09-evidence
       on_unknown: wait-for-evidence
     - clause: M03Guard10
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E024
+        - fact: ix://agent-ix/ix-board/E024
           authority: ix://agent-ix/ix-board/M03-authorized-owner
           freshness_rule: ix://agent-ix/ix-board/M03-T10-evidence
       on_unknown: wait-for-evidence
     - clause: M03Guard11
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E024
+        - fact: ix://agent-ix/ix-board/E024
           authority: ix://agent-ix/ix-board/M03-authorized-owner
           freshness_rule: ix://agent-ix/ix-board/M03-T11-evidence
       on_unknown: wait-for-evidence
     - clause: M03Guard12
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E024
+        - fact: ix://agent-ix/ix-board/E024
           authority: ix://agent-ix/ix-board/M03-authorized-owner-or-planner
           freshness_rule: ix://agent-ix/ix-board/M03-T12-evidence
       on_unknown: wait-for-evidence
     - clause: M03Guard13
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E024
+        - fact: ix://agent-ix/ix-board/E024
           authority: ix://agent-ix/ix-board/M03-authorized-owner
           freshness_rule: ix://agent-ix/ix-board/M03-T13-evidence
       on_unknown: wait-for-evidence
     - clause: M03Guard14
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E324
+        - fact: ix://agent-ix/ix-board/E324
           authority: ix://agent-ix/ix-board/M03-board-program-store
           freshness_rule: ix://agent-ix/ix-board/M03-T14-evidence
       on_unknown: wait-for-evidence
     - clause: M03Guard15
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E326
+        - fact: ix://agent-ix/ix-board/E326
           authority: ix://agent-ix/ix-board/M03-board-planning-controller
           freshness_rule: ix://agent-ix/ix-board/M03-T15-evidence
       on_unknown: wait-for-evidence
     - clause: M03Guard16Branch1
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E025
+        - fact: ix://agent-ix/ix-board/E025
           authority: ix://agent-ix/ix-board/M03-program-owner
           freshness_rule: ix://agent-ix/ix-board/M03-T16-01-evidence
       on_unknown: wait-for-evidence
     - clause: M03Guard16Branch2
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E025
+        - fact: ix://agent-ix/ix-board/E025
           authority: ix://agent-ix/ix-board/M03-program-owner
           freshness_rule: ix://agent-ix/ix-board/M03-T16-02-evidence
       on_unknown: wait-for-evidence
     - clause: M03Guard17Branch1
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E025
+        - fact: ix://agent-ix/ix-board/E025
           authority: ix://agent-ix/ix-board/M03-program-owner
           freshness_rule: ix://agent-ix/ix-board/M03-T17-01-evidence
       on_unknown: wait-for-evidence
     - clause: M03Guard17Branch2
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E025
+        - fact: ix://agent-ix/ix-board/E025
           authority: ix://agent-ix/ix-board/M03-program-owner
           freshness_rule: ix://agent-ix/ix-board/M03-T17-02-evidence
       on_unknown: wait-for-evidence
     - clause: M03Guard17Branch3
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E025
+        - fact: ix://agent-ix/ix-board/E025
           authority: ix://agent-ix/ix-board/M03-program-owner
           freshness_rule: ix://agent-ix/ix-board/M03-T17-03-evidence
       on_unknown: wait-for-evidence
@@ -285,7 +285,7 @@ operating_contract:
 # [M03] Program and scope
 
 Design ticket SWM-1556. Board owner `board-program-store` governs `program-identity`.
-The installed draft SWM-1545 reader validates this state machine against the FR-020 design at `2e72f7cbee97e5135a7c0db2da60fccd33b204ea`. The event audit uses the provisional FR-1546 catalogue in the private Board-events audit namespace. The approved catalogue publication and owner codec bindings replace that namespace before enforcement. Neither this candidate nor tracker prose is a live rule source.
+The operating contract for this machine is pinned to FR-020 at `aba3ce767b18eb268c1bbbb18876d9297d0da7a9`. Numbered event references follow the FR-1546 canonical owner index. Event resolution requires the owning repository's typed event definition. Owner codec bindings remain required before enforcement. Neither this candidate nor tracker prose is a live rule source.
 
 ## Responsibility and boundaries
 

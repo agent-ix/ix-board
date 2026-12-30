@@ -9,84 +9,84 @@ relationships:
   - type: consumes
     target: ix://agent-ix/ix-board/M12-CommitRequested
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E008
+    target: ix://agent-ix/dev-team/E008
   - type: consumes
     target: ix://agent-ix/ix-board/M12-WithdrawalRequested
   - type: consumes
     target: ix://agent-ix/ix-board/M12-ReservationElapsed
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E094
+    target: ix://agent-ix/ix-relay/E094
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E095
+    target: ix://agent-ix/ix-relay/E095
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E098
+    target: ix://agent-ix/ix-relay/E098
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E101
+    target: ix://agent-ix/ix-relay/E101
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E107
+    target: ix://agent-ix/ix-relay/E107
   - type: consumes
     target: ix://agent-ix/ix-board/M12-DispatchTerminalObserved
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E105
+    target: ix://agent-ix/ix-relay/E105
   - type: consumes
     target: ix://agent-ix/ix-board/M12-AdoptionRequested
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E039
+    target: ix://agent-ix/ix-board/E039
   - type: consumes
     target: ix://agent-ix/ix-board/M12-MemberActivationQualified
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E049
+    target: ix://agent-ix/ix-board/E049
   - type: consumes
     target: ix://agent-ix/ix-board/M12-TransferSettlement
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E208
+    target: ix://agent-ix/ix-board/E208
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E116
+    target: ix://agent-ix/ix-relay/E116
   - type: consumes
     target: ix://agent-ix/ix-board/M12-AppendRequested
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E076
+    target: ix://agent-ix/ix-board/E076
   - type: consumes
     target: ix://agent-ix/ix-board/M12-TransferCancellationRequested
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E106
+    target: ix://agent-ix/ix-relay/E106
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E034
+    target: ix://agent-ix/ix-board/E034
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E035
+    target: ix://agent-ix/ix-board/E035
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E036
+    target: ix://agent-ix/ix-board/E036
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E071
+    target: ix://agent-ix/ix-board/E071
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E127
+    target: ix://agent-ix/ix-runtime/E127
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E207
+    target: ix://agent-ix/dev-team/E207
   - type: raises
-    target: ix://agent-ix/ix-board-events/E072
+    target: ix://agent-ix/ix-board/E072
   - type: raises
-    target: ix://agent-ix/ix-board-events/E340
+    target: ix://agent-ix/ix-board/E340
   - type: raises
-    target: ix://agent-ix/ix-board-events/E073
+    target: ix://agent-ix/ix-board/E073
   - type: raises
-    target: ix://agent-ix/ix-board-events/E078
+    target: ix://agent-ix/ix-board/E078
   - type: raises
-    target: ix://agent-ix/ix-board-events/E342
+    target: ix://agent-ix/ix-board/E342
   - type: raises
-    target: ix://agent-ix/ix-board-events/E075
+    target: ix://agent-ix/ix-board/E075
   - type: raises
-    target: ix://agent-ix/ix-board-events/E077
+    target: ix://agent-ix/ix-board/E077
   - type: raises
-    target: ix://agent-ix/ix-board-events/E074
+    target: ix://agent-ix/ix-board/E074
   - type: raises
-    target: ix://agent-ix/ix-board-events/E341
+    target: ix://agent-ix/ix-board/E341
   - type: raises
-    target: ix://agent-ix/ix-board-events/E071
+    target: ix://agent-ix/ix-board/E071
 operating_contract:
   owner: ix://agent-ix/ix-board/FR-1572
   subject: ix://agent-ix/ix-board/M12-AssignmentOwnershipEpoch
   common_contract: ix://agent-ix/dev-team/FR-020
-  common_revision: "2e72f7cbee97e5135a7c0db2da60fccd33b204ea"
+  common_revision: "aba3ce767b18eb268c1bbbb18876d9297d0da7a9"
   initial_state: Proposed
   terminal_states: [Released, Superseded, Refused, Cancelled]
   actors:
@@ -109,25 +109,25 @@ operating_contract:
       event: ix://agent-ix/ix-board/M12-ReservationRequested
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E072]
+      emitted_events: [ix://agent-ix/ix-board/E072]
     - id: M12-T03
       operation: m12_t03
       guard_mode: clause
       event: ix://agent-ix/ix-board/M12-ReservationRequested
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E340]
+      emitted_events: [ix://agent-ix/ix-board/E340]
     - id: M12-T05
       operation: m12_t05
       guard_mode: clause
       event: ix://agent-ix/ix-board/M12-CommitRequested
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E073]
+      emitted_events: [ix://agent-ix/ix-board/E073]
     - id: M12-T06
       operation: m12_t06
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E008
+      event: ix://agent-ix/dev-team/E008
       actor: board
       permitted_effects: []
       emitted_events: []
@@ -137,60 +137,60 @@ operating_contract:
       event: ix://agent-ix/ix-board/M12-WithdrawalRequested
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E078]
+      emitted_events: [ix://agent-ix/ix-board/E078]
     - id: M12-T07E
       operation: m12_t07e
       guard_mode: clause
       event: ix://agent-ix/ix-board/M12-ReservationElapsed
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E078]
+      emitted_events: [ix://agent-ix/ix-board/E078]
     - id: M12-T08
       operation: m12_t08
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E094
+      event: ix://agent-ix/ix-relay/E094
       actor: relay
       permitted_effects: []
       emitted_events: []
     - id: M12-T09
       operation: m12_t09
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E095
+      event: ix://agent-ix/ix-relay/E095
       actor: relay
       permitted_effects: []
       emitted_events: []
     - id: M12-T10
       operation: m12_t10
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E098
+      event: ix://agent-ix/ix-relay/E098
       actor: relay
       permitted_effects: []
       emitted_events: []
     - id: M12-T11P
       operation: m12_t11p
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E101
+      event: ix://agent-ix/ix-relay/E101
       actor: native
       permitted_effects: []
       emitted_events: []
     - id: M12-T11D
       operation: m12_t11d
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E101
+      event: ix://agent-ix/ix-relay/E101
       actor: native
       permitted_effects: []
       emitted_events: []
     - id: M12-T12P
       operation: m12_t12p
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E107
+      event: ix://agent-ix/ix-relay/E107
       actor: relay
       permitted_effects: []
       emitted_events: []
     - id: M12-T12D
       operation: m12_t12d
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E107
+      event: ix://agent-ix/ix-relay/E107
       actor: relay
       permitted_effects: []
       emitted_events: []
@@ -200,18 +200,18 @@ operating_contract:
       event: ix://agent-ix/ix-board/M12-DispatchTerminalObserved
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E342]
+      emitted_events: [ix://agent-ix/ix-board/E342]
     - id: M12-T13D
       operation: m12_t13d
       guard_mode: clause
       event: ix://agent-ix/ix-board/M12-DispatchTerminalObserved
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E342]
+      emitted_events: [ix://agent-ix/ix-board/E342]
     - id: M12-T14
       operation: m12_t14
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E105
+      event: ix://agent-ix/ix-relay/E105
       actor: native
       permitted_effects: []
       emitted_events: []
@@ -221,7 +221,7 @@ operating_contract:
       event: ix://agent-ix/ix-board/M12-AdoptionRequested
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E075]
+      emitted_events: [ix://agent-ix/ix-board/E075]
     - id: M12-T17
       operation: m12_t17
       guard_mode: clause
@@ -239,7 +239,7 @@ operating_contract:
     - id: M12-T22
       operation: m12_t22
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E049
+      event: ix://agent-ix/ix-board/E049
       actor: case_owner
       permitted_effects: []
       emitted_events: []
@@ -249,32 +249,32 @@ operating_contract:
       event: ix://agent-ix/ix-board/M12-TransferSettlement
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E077, ix://agent-ix/ix-board-events/E073]
+      emitted_events: [ix://agent-ix/ix-board/E077, ix://agent-ix/ix-board/E073]
     - id: M12-T30
       operation: m12_t30
       guard_mode: clause
       event: ix://agent-ix/ix-board/M12-WithdrawalRequested
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E078]
+      emitted_events: [ix://agent-ix/ix-board/E078]
     - id: M12-T32
       operation: m12_t32
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E208
+      event: ix://agent-ix/ix-board/E208
       actor: release_owner
       permitted_effects: []
       emitted_events: []
     - id: M12-T34A
       operation: m12_t34a
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E116
+      event: ix://agent-ix/ix-relay/E116
       actor: relay
       permitted_effects: []
       emitted_events: []
     - id: M12-T34C
       operation: m12_t34c
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E116
+      event: ix://agent-ix/ix-relay/E116
       actor: relay
       permitted_effects: []
       emitted_events: []
@@ -284,11 +284,11 @@ operating_contract:
       event: ix://agent-ix/ix-board/M12-AppendRequested
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E074]
+      emitted_events: [ix://agent-ix/ix-board/E074]
     - id: M12-T23C
       operation: m12_t23c
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E076
+      event: ix://agent-ix/ix-board/E076
       actor: coordinator
       permitted_effects: []
       emitted_events: []
@@ -298,18 +298,18 @@ operating_contract:
       event: ix://agent-ix/ix-board/M12-TransferSettlement
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E077, ix://agent-ix/ix-board-events/E073]
+      emitted_events: [ix://agent-ix/ix-board/E077, ix://agent-ix/ix-board/E073]
     - id: M12-T27C
       operation: m12_t27c
       guard_mode: clause
       event: ix://agent-ix/ix-board/M12-TransferCancellationRequested
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E341]
+      emitted_events: [ix://agent-ix/ix-board/E341]
     - id: M12-T28C
       operation: m12_t28c
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E106
+      event: ix://agent-ix/ix-relay/E106
       actor: relay
       permitted_effects: []
       emitted_events: []
@@ -319,18 +319,18 @@ operating_contract:
       event: ix://agent-ix/ix-board/M12-WithdrawalRequested
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E078]
+      emitted_events: [ix://agent-ix/ix-board/E078]
     - id: M12-T19P
       operation: m12_t19p
       guard_mode: clause
       event: ix://agent-ix/ix-board/M12-AppendRequested
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E074]
+      emitted_events: [ix://agent-ix/ix-board/E074]
     - id: M12-T23P
       operation: m12_t23p
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E076
+      event: ix://agent-ix/ix-board/E076
       actor: coordinator
       permitted_effects: []
       emitted_events: []
@@ -340,18 +340,18 @@ operating_contract:
       event: ix://agent-ix/ix-board/M12-TransferSettlement
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E077, ix://agent-ix/ix-board-events/E073]
+      emitted_events: [ix://agent-ix/ix-board/E077, ix://agent-ix/ix-board/E073]
     - id: M12-T27P
       operation: m12_t27p
       guard_mode: clause
       event: ix://agent-ix/ix-board/M12-TransferCancellationRequested
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E341]
+      emitted_events: [ix://agent-ix/ix-board/E341]
     - id: M12-T28P
       operation: m12_t28p
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E106
+      event: ix://agent-ix/ix-relay/E106
       actor: relay
       permitted_effects: []
       emitted_events: []
@@ -361,18 +361,18 @@ operating_contract:
       event: ix://agent-ix/ix-board/M12-WithdrawalRequested
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E078]
+      emitted_events: [ix://agent-ix/ix-board/E078]
     - id: M12-T19D
       operation: m12_t19d
       guard_mode: clause
       event: ix://agent-ix/ix-board/M12-AppendRequested
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E074]
+      emitted_events: [ix://agent-ix/ix-board/E074]
     - id: M12-T23D
       operation: m12_t23d
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E076
+      event: ix://agent-ix/ix-board/E076
       actor: coordinator
       permitted_effects: []
       emitted_events: []
@@ -382,18 +382,18 @@ operating_contract:
       event: ix://agent-ix/ix-board/M12-TransferSettlement
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E077, ix://agent-ix/ix-board-events/E073]
+      emitted_events: [ix://agent-ix/ix-board/E077, ix://agent-ix/ix-board/E073]
     - id: M12-T27D
       operation: m12_t27d
       guard_mode: clause
       event: ix://agent-ix/ix-board/M12-TransferCancellationRequested
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E341]
+      emitted_events: [ix://agent-ix/ix-board/E341]
     - id: M12-T28D
       operation: m12_t28d
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E106
+      event: ix://agent-ix/ix-relay/E106
       actor: relay
       permitted_effects: []
       emitted_events: []
@@ -403,18 +403,18 @@ operating_contract:
       event: ix://agent-ix/ix-board/M12-WithdrawalRequested
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E078]
+      emitted_events: [ix://agent-ix/ix-board/E078]
     - id: M12-T19A
       operation: m12_t19a
       guard_mode: clause
       event: ix://agent-ix/ix-board/M12-AppendRequested
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E074]
+      emitted_events: [ix://agent-ix/ix-board/E074]
     - id: M12-T23A
       operation: m12_t23a
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E076
+      event: ix://agent-ix/ix-board/E076
       actor: coordinator
       permitted_effects: []
       emitted_events: []
@@ -424,32 +424,32 @@ operating_contract:
       event: ix://agent-ix/ix-board/M12-TransferSettlement
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E077, ix://agent-ix/ix-board-events/E073]
+      emitted_events: [ix://agent-ix/ix-board/E077, ix://agent-ix/ix-board/E073]
     - id: M12-T27A
       operation: m12_t27a
       guard_mode: clause
       event: ix://agent-ix/ix-board/M12-TransferCancellationRequested
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E341]
+      emitted_events: [ix://agent-ix/ix-board/E341]
     - id: M12-T29A
       operation: m12_t29a
       guard_mode: clause
       event: ix://agent-ix/ix-board/M12-WithdrawalRequested
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E078]
+      emitted_events: [ix://agent-ix/ix-board/E078]
     - id: M12-T19V
       operation: m12_t19v
       guard_mode: clause
       event: ix://agent-ix/ix-board/M12-AppendRequested
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E074]
+      emitted_events: [ix://agent-ix/ix-board/E074]
     - id: M12-T23V
       operation: m12_t23v
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E076
+      event: ix://agent-ix/ix-board/E076
       actor: coordinator
       permitted_effects: []
       emitted_events: []
@@ -459,14 +459,14 @@ operating_contract:
       event: ix://agent-ix/ix-board/M12-TransferSettlement
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E077, ix://agent-ix/ix-board-events/E073]
+      emitted_events: [ix://agent-ix/ix-board/E077, ix://agent-ix/ix-board/E073]
     - id: M12-T27V
       operation: m12_t27v
       guard_mode: clause
       event: ix://agent-ix/ix-board/M12-TransferCancellationRequested
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E341]
+      emitted_events: [ix://agent-ix/ix-board/E341]
   guards:
     - clause: ReservationAdmitted
       evidence:
@@ -631,10 +631,10 @@ operating_contract:
   clocks:
     - id: reservation_hold
       authority: ix://agent-ix/ix-board/FR-1572
-      starts_on: ix://agent-ix/ix-board-events/E072
+      starts_on: ix://agent-ix/ix-board/E072
       expires_as: ix://agent-ix/ix-board/M12-ReservationElapsed
       duration_rule: ix://agent-ix/ix-board/FR-1572
-      cancel_on: [ix://agent-ix/ix-board-events/E073, ix://agent-ix/ix-board-events/E078]
+      cancel_on: [ix://agent-ix/ix-board/E073, ix://agent-ix/ix-board/E078]
 ---
 # [M12-AssignmentOwnershipEpoch] M12 Assignment and ownership epoch
 

@@ -5,78 +5,78 @@ type: state_machine
 object: state_machine
 relationships:
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E084
+    target: ix://agent-ix/dev-team/E084
   - type: consumes
     target: ix://agent-ix/ix-board/M14-DueDeadlineElapsed
   - type: consumes
     target: ix://agent-ix/ix-board/M14-ClaimRequested
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E087
+    target: ix://agent-ix/ix-board/E087
   - type: consumes
     target: ix://agent-ix/ix-board/M14-ClaimDeadlineElapsed
   - type: consumes
     target: ix://agent-ix/ix-board/M14-UnusedReturnVerified
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E095
+    target: ix://agent-ix/ix-relay/E095
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E007
+    target: ix://agent-ix/dev-team/E007
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E008
+    target: ix://agent-ix/dev-team/E008
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E094
+    target: ix://agent-ix/ix-relay/E094
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E098
+    target: ix://agent-ix/ix-relay/E098
   - type: consumes
     target: ix://agent-ix/ix-board/M14-OperationReceiptVerified
   - type: consumes
     target: ix://agent-ix/ix-board/M14-DeliveryTerminalVerified
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E342
+    target: ix://agent-ix/ix-board/E342
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E101
+    target: ix://agent-ix/ix-relay/E101
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E105
+    target: ix://agent-ix/ix-relay/E105
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E088
+    target: ix://agent-ix/ix-board/E088
   - type: consumes
     target: ix://agent-ix/ix-board/M14-RecoveryDeadlineElapsed
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E108
+    target: ix://agent-ix/dev-team/E108
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E109
+    target: ix://agent-ix/ix-relay/E109
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E111
+    target: ix://agent-ix/ix-relay/E111
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E110
+    target: ix://agent-ix/ix-relay/E110
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E091
+    target: ix://agent-ix/ix-board/E091
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E089
+    target: ix://agent-ix/ix-board/E089
   - type: consumes
     target: ix://agent-ix/ix-board/M14-EndingEvidence
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E002
+    target: ix://agent-ix/dev-team/E002
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E003
+    target: ix://agent-ix/dev-team/E003
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E393
+    target: ix://agent-ix/ix-board/E393
   - type: raises
-    target: ix://agent-ix/ix-board-events/E085
+    target: ix://agent-ix/ix-board/E085
   - type: raises
-    target: ix://agent-ix/ix-board-events/E086
+    target: ix://agent-ix/ix-board/E086
   - type: raises
-    target: ix://agent-ix/ix-board-events/E344
+    target: ix://agent-ix/ix-board/E344
   - type: raises
-    target: ix://agent-ix/ix-board-events/E092
+    target: ix://agent-ix/ix-board/E092
   - type: raises
-    target: ix://agent-ix/ix-board-events/E090
+    target: ix://agent-ix/ix-board/E090
   - type: raises
-    target: ix://agent-ix/ix-board-events/E084
+    target: ix://agent-ix/dev-team/E084
 operating_contract:
   owner: ix://agent-ix/ix-board/FR-1574
   subject: ix://agent-ix/ix-board/M14-OperationalIntervention
   common_contract: ix://agent-ix/dev-team/FR-020
-  common_revision: "2e72f7cbee97e5135a7c0db2da60fccd33b204ea"
+  common_revision: "aba3ce767b18eb268c1bbbb18876d9297d0da7a9"
   initial_state: Observed
   terminal_states: [Resolved, Withdrawn, Superseded]
   actors:
@@ -100,7 +100,7 @@ operating_contract:
     - id: M14-T02
       operation: m14_t02
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E084
+      event: ix://agent-ix/dev-team/E084
       actor: board
       permitted_effects: []
       emitted_events: []
@@ -110,18 +110,18 @@ operating_contract:
       event: ix://agent-ix/ix-board/M14-DueDeadlineElapsed
       actor: clock
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E085]
+      emitted_events: [ix://agent-ix/ix-board/E085]
     - id: M14-T04
       operation: m14_t04
       guard_mode: clause
       event: ix://agent-ix/ix-board/M14-ClaimRequested
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E086]
+      emitted_events: [ix://agent-ix/ix-board/E086]
     - id: M14-T08
       operation: m14_t08
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E087
+      event: ix://agent-ix/ix-board/E087
       actor: executor
       permitted_effects: []
       emitted_events: []
@@ -131,46 +131,46 @@ operating_contract:
       event: ix://agent-ix/ix-board/M14-ClaimDeadlineElapsed
       actor: clock
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E344]
+      emitted_events: [ix://agent-ix/ix-board/E344]
     - id: M14-T09R
       operation: m14_t09r
       guard_mode: clause
       event: ix://agent-ix/ix-board/M14-UnusedReturnVerified
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E344]
+      emitted_events: [ix://agent-ix/ix-board/E344]
     - id: M14-T10M
       operation: m14_t10m
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E095
+      event: ix://agent-ix/ix-relay/E095
       actor: provider
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E344]
+      emitted_events: [ix://agent-ix/ix-board/E344]
     - id: M14-T10O
       operation: m14_t10o
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E007
+      event: ix://agent-ix/dev-team/E007
       actor: provider
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E344]
+      emitted_events: [ix://agent-ix/ix-board/E344]
     - id: M14-T11
       operation: m14_t11
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E008
+      event: ix://agent-ix/dev-team/E008
       actor: provider
       permitted_effects: []
       emitted_events: []
     - id: M14-T12
       operation: m14_t12
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E094
+      event: ix://agent-ix/ix-relay/E094
       actor: provider
       permitted_effects: []
       emitted_events: []
     - id: M14-T13
       operation: m14_t13
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E098
+      event: ix://agent-ix/ix-relay/E098
       actor: provider
       permitted_effects: []
       emitted_events: []
@@ -191,28 +191,28 @@ operating_contract:
     - id: M14-T15B
       operation: m14_t15b
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E342
+      event: ix://agent-ix/ix-board/E342
       actor: board
       permitted_effects: []
       emitted_events: []
     - id: M14-T16C
       operation: m14_t16c
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E101
+      event: ix://agent-ix/ix-relay/E101
       actor: recipient
       permitted_effects: []
       emitted_events: []
     - id: M14-T16A
       operation: m14_t16a
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E105
+      event: ix://agent-ix/ix-relay/E105
       actor: recipient
       permitted_effects: []
       emitted_events: []
     - id: M14-T17
       operation: m14_t17
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E088
+      event: ix://agent-ix/ix-board/E088
       actor: evidence
       permitted_effects: []
       emitted_events: []
@@ -226,119 +226,119 @@ operating_contract:
     - id: M14-T21O
       operation: m14_t21o
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E084
+      event: ix://agent-ix/dev-team/E084
       actor: board
       permitted_effects: []
       emitted_events: []
     - id: M14-T25F
       operation: m14_t25f
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E108
+      event: ix://agent-ix/dev-team/E108
       actor: operator
       permitted_effects: []
       emitted_events: []
     - id: M14-T25I
       operation: m14_t25i
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E109
+      event: ix://agent-ix/ix-relay/E109
       actor: operator
       permitted_effects: []
       emitted_events: []
     - id: M14-T25C
       operation: m14_t25c
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E111
+      event: ix://agent-ix/ix-relay/E111
       actor: provider
       permitted_effects: []
       emitted_events: []
     - id: M14-T26
       operation: m14_t26
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E110
+      event: ix://agent-ix/ix-relay/E110
       actor: operator
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E085]
+      emitted_events: [ix://agent-ix/ix-board/E085]
     - id: M14-T27
       operation: m14_t27
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E110
+      event: ix://agent-ix/ix-relay/E110
       actor: operator
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E092]
+      emitted_events: [ix://agent-ix/ix-board/E092]
     - id: M14-T28
       operation: m14_t28
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E091
+      event: ix://agent-ix/ix-board/E091
       actor: operator
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E085]
+      emitted_events: [ix://agent-ix/ix-board/E085]
     - id: M14-T18U
       operation: m14_t18u
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E089
+      event: ix://agent-ix/ix-board/E089
       actor: clock
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E085]
+      emitted_events: [ix://agent-ix/ix-board/E085]
     - id: M14-T19U
       operation: m14_t19u
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E089
+      event: ix://agent-ix/ix-board/E089
       actor: clock
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E090]
+      emitted_events: [ix://agent-ix/ix-board/E090]
     - id: M14-T18C
       operation: m14_t18c
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E089
+      event: ix://agent-ix/ix-board/E089
       actor: clock
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E085]
+      emitted_events: [ix://agent-ix/ix-board/E085]
     - id: M14-T19C
       operation: m14_t19c
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E089
+      event: ix://agent-ix/ix-board/E089
       actor: clock
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E090]
+      emitted_events: [ix://agent-ix/ix-board/E090]
     - id: M14-T22O
       operation: m14_t22o
       guard_mode: clause
       event: ix://agent-ix/ix-board/M14-EndingEvidence
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E092]
+      emitted_events: [ix://agent-ix/ix-board/E092]
     - id: M14-T23O
       operation: m14_t23o
       guard_mode: clause
       event: ix://agent-ix/ix-board/M14-EndingEvidence
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E092]
+      emitted_events: [ix://agent-ix/ix-board/E092]
     - id: M14-T24O
       operation: m14_t24o
       guard_mode: clause
       event: ix://agent-ix/ix-board/M14-EndingEvidence
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E092]
+      emitted_events: [ix://agent-ix/ix-board/E092]
     - id: M14-T29OE
       operation: m14_t29oe
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E002
+      event: ix://agent-ix/dev-team/E002
       actor: source
       permitted_effects: []
       emitted_events: []
     - id: M14-T29OC
       operation: m14_t29oc
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E003
+      event: ix://agent-ix/dev-team/E003
       actor: source
       permitted_effects: []
       emitted_events: []
     - id: M14-T02D
       operation: m14_t02d
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E084
+      event: ix://agent-ix/dev-team/E084
       actor: board
       permitted_effects: []
       emitted_events: []
@@ -348,39 +348,39 @@ operating_contract:
       event: ix://agent-ix/ix-board/M14-EndingEvidence
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E092]
+      emitted_events: [ix://agent-ix/ix-board/E092]
     - id: M14-T23D
       operation: m14_t23d
       guard_mode: clause
       event: ix://agent-ix/ix-board/M14-EndingEvidence
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E092]
+      emitted_events: [ix://agent-ix/ix-board/E092]
     - id: M14-T24D
       operation: m14_t24d
       guard_mode: clause
       event: ix://agent-ix/ix-board/M14-EndingEvidence
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E092]
+      emitted_events: [ix://agent-ix/ix-board/E092]
     - id: M14-T29DE
       operation: m14_t29de
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E002
+      event: ix://agent-ix/dev-team/E002
       actor: source
       permitted_effects: []
       emitted_events: []
     - id: M14-T29DC
       operation: m14_t29dc
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E003
+      event: ix://agent-ix/dev-team/E003
       actor: source
       permitted_effects: []
       emitted_events: []
     - id: M14-T02L
       operation: m14_t02l
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E084
+      event: ix://agent-ix/dev-team/E084
       actor: board
       permitted_effects: []
       emitted_events: []
@@ -390,25 +390,25 @@ operating_contract:
       event: ix://agent-ix/ix-board/M14-EndingEvidence
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E092]
+      emitted_events: [ix://agent-ix/ix-board/E092]
     - id: M14-T23L
       operation: m14_t23l
       guard_mode: clause
       event: ix://agent-ix/ix-board/M14-EndingEvidence
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E092]
+      emitted_events: [ix://agent-ix/ix-board/E092]
     - id: M14-T24L
       operation: m14_t24l
       guard_mode: clause
       event: ix://agent-ix/ix-board/M14-EndingEvidence
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E092]
+      emitted_events: [ix://agent-ix/ix-board/E092]
     - id: M14-T02S
       operation: m14_t02s
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E084
+      event: ix://agent-ix/dev-team/E084
       actor: board
       permitted_effects: []
       emitted_events: []
@@ -418,25 +418,25 @@ operating_contract:
       event: ix://agent-ix/ix-board/M14-EndingEvidence
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E092]
+      emitted_events: [ix://agent-ix/ix-board/E092]
     - id: M14-T23S
       operation: m14_t23s
       guard_mode: clause
       event: ix://agent-ix/ix-board/M14-EndingEvidence
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E092]
+      emitted_events: [ix://agent-ix/ix-board/E092]
     - id: M14-T24S
       operation: m14_t24s
       guard_mode: clause
       event: ix://agent-ix/ix-board/M14-EndingEvidence
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E092]
+      emitted_events: [ix://agent-ix/ix-board/E092]
     - id: M14-T02U
       operation: m14_t02u
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E084
+      event: ix://agent-ix/dev-team/E084
       actor: board
       permitted_effects: []
       emitted_events: []
@@ -446,39 +446,39 @@ operating_contract:
       event: ix://agent-ix/ix-board/M14-EndingEvidence
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E092]
+      emitted_events: [ix://agent-ix/ix-board/E092]
     - id: M14-T23U
       operation: m14_t23u
       guard_mode: clause
       event: ix://agent-ix/ix-board/M14-EndingEvidence
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E092]
+      emitted_events: [ix://agent-ix/ix-board/E092]
     - id: M14-T24U
       operation: m14_t24u
       guard_mode: clause
       event: ix://agent-ix/ix-board/M14-EndingEvidence
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E092]
+      emitted_events: [ix://agent-ix/ix-board/E092]
     - id: M14-T29UE
       operation: m14_t29ue
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E002
+      event: ix://agent-ix/dev-team/E002
       actor: source
       permitted_effects: []
       emitted_events: []
     - id: M14-T29UC
       operation: m14_t29uc
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E003
+      event: ix://agent-ix/dev-team/E003
       actor: source
       permitted_effects: []
       emitted_events: []
     - id: M14-T02C
       operation: m14_t02c
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E084
+      event: ix://agent-ix/dev-team/E084
       actor: board
       permitted_effects: []
       emitted_events: []
@@ -488,39 +488,39 @@ operating_contract:
       event: ix://agent-ix/ix-board/M14-EndingEvidence
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E092]
+      emitted_events: [ix://agent-ix/ix-board/E092]
     - id: M14-T23C
       operation: m14_t23c
       guard_mode: clause
       event: ix://agent-ix/ix-board/M14-EndingEvidence
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E092]
+      emitted_events: [ix://agent-ix/ix-board/E092]
     - id: M14-T24C
       operation: m14_t24c
       guard_mode: clause
       event: ix://agent-ix/ix-board/M14-EndingEvidence
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E092]
+      emitted_events: [ix://agent-ix/ix-board/E092]
     - id: M14-T29CE
       operation: m14_t29ce
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E002
+      event: ix://agent-ix/dev-team/E002
       actor: source
       permitted_effects: []
       emitted_events: []
     - id: M14-T29CC
       operation: m14_t29cc
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E003
+      event: ix://agent-ix/dev-team/E003
       actor: source
       permitted_effects: []
       emitted_events: []
     - id: M14-T02E
       operation: m14_t02e
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E084
+      event: ix://agent-ix/dev-team/E084
       actor: board
       permitted_effects: []
       emitted_events: []
@@ -530,32 +530,32 @@ operating_contract:
       event: ix://agent-ix/ix-board/M14-EndingEvidence
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E092]
+      emitted_events: [ix://agent-ix/ix-board/E092]
     - id: M14-T23E
       operation: m14_t23e
       guard_mode: clause
       event: ix://agent-ix/ix-board/M14-EndingEvidence
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E092]
+      emitted_events: [ix://agent-ix/ix-board/E092]
     - id: M14-T24E
       operation: m14_t24e
       guard_mode: clause
       event: ix://agent-ix/ix-board/M14-EndingEvidence
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E092]
+      emitted_events: [ix://agent-ix/ix-board/E092]
     - id: M14-T29EE
       operation: m14_t29ee
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E002
+      event: ix://agent-ix/dev-team/E002
       actor: source
       permitted_effects: []
       emitted_events: []
     - id: M14-T29EC
       operation: m14_t29ec
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E003
+      event: ix://agent-ix/dev-team/E003
       actor: source
       permitted_effects: []
       emitted_events: []
@@ -565,32 +565,32 @@ operating_contract:
       event: ix://agent-ix/ix-board/M14-EndingEvidence
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E092]
+      emitted_events: [ix://agent-ix/ix-board/E092]
     - id: M14-T23R
       operation: m14_t23r
       guard_mode: clause
       event: ix://agent-ix/ix-board/M14-EndingEvidence
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E092]
+      emitted_events: [ix://agent-ix/ix-board/E092]
     - id: M14-T24R
       operation: m14_t24r
       guard_mode: clause
       event: ix://agent-ix/ix-board/M14-EndingEvidence
       actor: board
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E092]
+      emitted_events: [ix://agent-ix/ix-board/E092]
     - id: M14-T29RE
       operation: m14_t29re
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E002
+      event: ix://agent-ix/dev-team/E002
       actor: source
       permitted_effects: []
       emitted_events: []
     - id: M14-T29RC
       operation: m14_t29rc
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E003
+      event: ix://agent-ix/dev-team/E003
       actor: source
       permitted_effects: []
       emitted_events: []
@@ -713,16 +713,16 @@ operating_contract:
   clocks:
     - id: claim_expiry
       authority: ix://agent-ix/ix-board/FR-1574
-      starts_on: ix://agent-ix/ix-board-events/E086
+      starts_on: ix://agent-ix/ix-board/E086
       expires_as: ix://agent-ix/ix-board/M14-ClaimDeadlineElapsed
       duration_rule: ix://agent-ix/ix-board/FR-1574
-      cancel_on: [ix://agent-ix/ix-board-events/E087, ix://agent-ix/ix-board-events/E344]
+      cancel_on: [ix://agent-ix/ix-board/E087, ix://agent-ix/ix-board/E344]
     - id: recovery_window
       authority: ix://agent-ix/ix-board/FR-1574
-      starts_on: ix://agent-ix/ix-board-events/E088
+      starts_on: ix://agent-ix/ix-board/E088
       expires_as: ix://agent-ix/ix-board/M14-RecoveryDeadlineElapsed
       duration_rule: ix://agent-ix/ix-board/FR-1574
-      cancel_on: [ix://agent-ix/ix-board-events/E092]
+      cancel_on: [ix://agent-ix/ix-board/E092]
 ---
 # [M14-OperationalIntervention] M14 Operational intervention and escalation
 

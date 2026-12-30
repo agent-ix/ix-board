@@ -5,32 +5,32 @@ type: state_machine
 object: state_machine
 relationships:
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E056
+    target: ix://agent-ix/ix-board/E056
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E001
+    target: ix://agent-ix/dev-team/E001
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E002
+    target: ix://agent-ix/dev-team/E002
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E057
+    target: ix://agent-ix/ix-board/E057
   - type: consumes
     target: ix://agent-ix/ix-board/M08-DeadlineElapsed
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E058
+    target: ix://agent-ix/ix-board/E058
   - type: consumes
     target: ix://agent-ix/ix-board/M08-EvaluationRequested
   - type: consumes
-    target: ix://agent-ix/ix-board-events/E228
+    target: ix://agent-ix/ix-board/E228
   - type: consumes
     target: ix://agent-ix/ix-board/M08-CollectorEnded
   - type: raises
-    target: ix://agent-ix/ix-board-events/E059
+    target: ix://agent-ix/ix-board/E059
   - type: raises
-    target: ix://agent-ix/ix-board-events/E058
+    target: ix://agent-ix/ix-board/E058
 operating_contract:
   owner: ix://agent-ix/ix-board/BoardCoordinatorCheck
   subject: ix://agent-ix/ix-board/BoardCoordinatorObservation
   common_contract: ix://agent-ix/dev-team/FR-020
-  common_revision: "2e72f7cbee97e5135a7c0db2da60fccd33b204ea"
+  common_revision: "aba3ce767b18eb268c1bbbb18876d9297d0da7a9"
   initial_state: Opened
   terminal_states: [ACTION_REQUIRED, WAITING, CLEAR, NO_READY_WORK, UNKNOWN]
   actors:
@@ -44,7 +44,7 @@ operating_contract:
     - id: M08-T03
       operation: RecordObservationStarted
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E057
+      event: ix://agent-ix/ix-board/E057
       actor: collector
       permitted_effects: []
       emitted_events: []
@@ -54,11 +54,11 @@ operating_contract:
       event: ix://agent-ix/ix-board/M08-DeadlineElapsed
       actor: supervisor
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E059]
+      emitted_events: [ix://agent-ix/ix-board/E059]
     - id: M08-T05
       operation: ReadSealedCut
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E058
+      event: ix://agent-ix/ix-board/E058
       actor: collector
       permitted_effects: []
       emitted_events: []
@@ -68,39 +68,39 @@ operating_contract:
       event: ix://agent-ix/ix-board/M08-EvaluationRequested
       actor: evaluator
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E059]
+      emitted_events: [ix://agent-ix/ix-board/E059]
     - id: M08-T07
       operation: ReportDueActions
       guard_mode: clause
       event: ix://agent-ix/ix-board/M08-EvaluationRequested
       actor: evaluator
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E059]
+      emitted_events: [ix://agent-ix/ix-board/E059]
     - id: M08-T08
       operation: ReportPending
       guard_mode: clause
       event: ix://agent-ix/ix-board/M08-EvaluationRequested
       actor: evaluator
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E059]
+      emitted_events: [ix://agent-ix/ix-board/E059]
     - id: M08-T09
       operation: ReportExhaustion
       guard_mode: clause
       event: ix://agent-ix/ix-board/M08-EvaluationRequested
       actor: evaluator
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E059]
+      emitted_events: [ix://agent-ix/ix-board/E059]
     - id: M08-T10
       operation: ReportClear
       guard_mode: clause
       event: ix://agent-ix/ix-board/M08-EvaluationRequested
       actor: evaluator
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E059]
+      emitted_events: [ix://agent-ix/ix-board/E059]
     - id: M08-T11
       operation: RecordSourceFailure
       guard_mode: clause
-      event: ix://agent-ix/ix-board-events/E228
+      event: ix://agent-ix/ix-board/E228
       actor: collector
       permitted_effects: []
       emitted_events: []
@@ -110,18 +110,18 @@ operating_contract:
       event: ix://agent-ix/ix-board/M08-DeadlineElapsed
       actor: supervisor
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E058]
+      emitted_events: [ix://agent-ix/ix-board/E058]
     - id: M08-T13
       operation: RecordCollectorLoss
       guard_mode: clause
       event: ix://agent-ix/ix-board/M08-CollectorEnded
       actor: supervisor
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board-events/E059]
+      emitted_events: [ix://agent-ix/ix-board/E059]
   guards:
     - clause: BudgetEstablished
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E057
+        - fact: ix://agent-ix/ix-board/E057
           authority: ix://agent-ix/ix-board/BoardCollector
       on_unknown: wait-for-evidence
     - clause: StartDeadlineMatches
@@ -131,7 +131,7 @@ operating_contract:
       on_unknown: wait-for-evidence
     - clause: CutMatches
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E058
+        - fact: ix://agent-ix/ix-board/E058
           authority: ix://agent-ix/ix-board/BoardCollector
       on_unknown: wait-for-evidence
     - clause: VerdictUnknown
@@ -161,7 +161,7 @@ operating_contract:
       on_unknown: wait-for-evidence
     - clause: SourceFailureMatches
       evidence:
-        - fact: ix://agent-ix/ix-board-events/E228
+        - fact: ix://agent-ix/ix-board/E228
           authority: ix://agent-ix/ix-board/BoardCollector
       on_unknown: wait-for-evidence
     - clause: CollectionDeadlineMatches
@@ -177,14 +177,14 @@ operating_contract:
   clocks:
     - id: source_run_deadline
       authority: ix://agent-ix/ix-board/BoardObservationSupervisor
-      starts_on: ix://agent-ix/ix-board-events/E056
+      starts_on: ix://agent-ix/ix-board/E056
       expires_as: ix://agent-ix/ix-board/M08-DeadlineElapsed
       duration_rule: ix://agent-ix/ix-board/M08-ClockBudget
-      cancel_on: [ix://agent-ix/ix-board-events/E059]
+      cancel_on: [ix://agent-ix/ix-board/E059]
 ---
 # M08 · Coordinator observation
 
-Specification draft for SWM-1568. FR-020 supplies the common operating contract. FR-1546 supplies the proposed numbered event fields. Event URIs under ix-board-events resolve only in the draft review corpus and establish no provider or event-publishing authority. The empty external effect lists grant no provider actuation. Operations describe Board records and verified readback.
+Specification draft for SWM-1568. FR-020 supplies the common operating contract. FR-1546 supplies the numbered event fields and canonical owner URIs. The owning repository's typed event definition is required to resolve each URI. Event URIs establish no provider or event-publishing authority. The empty external effect lists grant no provider actuation. Operations describe Board records and verified readback.
 
 Decisions D-031/D-032 and cross-check X-006 govern the global gap and remote producer qualifications.
 
