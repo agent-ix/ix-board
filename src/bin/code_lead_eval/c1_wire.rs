@@ -34,7 +34,7 @@ pub(in crate::code_lead_eval) fn matches_request(wake: &Value, id: &str) -> bool
         full_request_id(id) && wake["request"]["request_id"] == id && wake["job"] == id
     } else {
         let digest = digest(id);
-        wake["attempt_sha256"] == digest && wake["request"]["attempt_sha256"] == digest
+        v1_attempt_matches(wake, &digest)
     }
 }
 
@@ -52,12 +52,17 @@ pub(in crate::code_lead_eval) fn same_request(left: &Value, right: &Value) -> bo
         right.observed_at_ms = left.observed_at_ms;
         left == right
     } else {
-        left["attempt_sha256"].as_str().is_some_and(|id| {
-            right["attempt_sha256"] == id
-                && left["request"]["attempt_sha256"] == id
-                && right["request"]["attempt_sha256"] == id
-        })
+        left["attempt_sha256"]
+            .as_str()
+            .is_some_and(|id| v1_attempt_matches(left, id) && v1_attempt_matches(right, id))
     }
+}
+
+fn v1_attempt_matches(wake: &Value, digest: &str) -> bool {
+    wake["attempt_sha256"] == digest
+        && wake["request"]
+            .get("attempt_sha256")
+            .is_none_or(|value| value == digest)
 }
 
 pub(in crate::code_lead_eval) fn verify_v2_request(

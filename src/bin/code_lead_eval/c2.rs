@@ -49,6 +49,7 @@ pub(crate) fn evaluate_with_wait(
     if request["program"] != program
         || request["lane"] != lane
         || request["ticket"] != ticket
+        || (!wire::v2(wake) && request["attempt_sha256"] != wake["attempt_sha256"])
         || (!wire::v2(wake)
             && !registration_start_matches(request, proof.request_started_at_ms, phase))
         || recipient["address"] != lane
