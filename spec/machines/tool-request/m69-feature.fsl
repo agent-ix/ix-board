@@ -49,11 +49,12 @@ function readVerdict using v(before: Snapshot, partA: Criterion, partB: Criterio
 }
 
 function closeFeature using v(before: Snapshot, requested: Disposition, exactOwner: Boolean,
-                              exactOriginalEvidence: Boolean): Snapshot pure {
+                              exactOriginalEvidence: Boolean, committedWaiver: Boolean): Snapshot pure {
   if not exactOwner or not exactOriginalEvidence then before
   else if (requested = Disposition::FeatureConfirmed and before.phase = Phase::Confirmed)
     or (requested = Disposition::FeatureRejected and before.phase = Phase::Returned)
-    or (requested = Disposition::OwnerWaiver and (before.phase = Phase::Checking or before.phase = Phase::Ready))
+    or (requested = Disposition::OwnerWaiver and committedWaiver
+      and (before.phase = Phase::Checking or before.phase = Phase::Ready))
   then featureSnapshot(Phase::Closed, before.provedDelivery, before.hasOriginalAssessment, requested)
   else before
 }
@@ -62,27 +63,36 @@ function namedDeadline using v(before: Snapshot, exactElapsedInstance: Boolean):
   before
 }
 
+function enterRework using v(before: Snapshot, intakePlanned: Boolean, exactPlanItem: Boolean): Snapshot pure {
+  if before.phase = Phase::Returned and intakePlanned and exactPlanItem
+  then featureSnapshot(Phase::Planned, false, false, Disposition::NoDisposition)
+  else before
+}
+
 function checkEvidence using v(proof: DeliveryProof, currentScope: Boolean, partA: Criterion, partB: Criterion,
-                               exactChecker: Boolean, originalCloseEvidence: Boolean): Boolean pure {
+                               exactChecker: Boolean, originalCloseEvidence: Boolean, committedWaiver: Boolean): Boolean pure {
   let unverified: Snapshot = featureSnapshot(Phase::Planned, false, false, Disposition::NoDisposition) in
   let delivered: Snapshot = deliveryRead(unverified, proof, currentScope) in
   let ready: Snapshot = readyForCheck(delivered, true) in
   let checking: Snapshot = openAssessment(ready, true) in
   let outcome: Snapshot = readVerdict(checking, partA, partB, exactChecker) in
-  let confirmed: Snapshot = closeFeature(outcome, Disposition::FeatureConfirmed, true, originalCloseEvidence) in
-  let rejected: Snapshot = closeFeature(outcome, Disposition::FeatureRejected, true, originalCloseEvidence) in
-  let waived: Snapshot = closeFeature(checking, Disposition::OwnerWaiver, true, originalCloseEvidence) in
+  let confirmed: Snapshot = closeFeature(outcome, Disposition::FeatureConfirmed, true, originalCloseEvidence, committedWaiver) in
+  let rejected: Snapshot = closeFeature(outcome, Disposition::FeatureRejected, true, originalCloseEvidence, committedWaiver) in
+  let waived: Snapshot = closeFeature(checking, Disposition::OwnerWaiver, true, originalCloseEvidence, committedWaiver) in
   let qualified: Boolean = proof = DeliveryProof::Verified and currentScope and exactChecker in
   (delivered.phase = Phase::Declined) = (proof = DeliveryProof::CancelledBeforeDelivery and currentScope)
     and openAssessment(ready, false) = ready
     and (confirmed.phase = Phase::Closed) = (qualified and partA = Criterion::Passed and partB = Criterion::Passed and originalCloseEvidence)
     and (rejected.phase = Phase::Closed) = (qualified and partA != Criterion::Missing and partB != Criterion::Missing
       and (partA = Criterion::Failed or partB = Criterion::Failed) and originalCloseEvidence)
-    and (waived.phase = Phase::Closed) = (currentScope and proof = DeliveryProof::Verified and originalCloseEvidence)
+    and (waived.phase = Phase::Closed) = (currentScope and proof = DeliveryProof::Verified and originalCloseEvidence and committedWaiver)
     and (confirmed.phase = Phase::Closed implies confirmed.provedDelivery and confirmed.hasOriginalAssessment)
-    and closeFeature(outcome, Disposition::FeatureConfirmed, false, originalCloseEvidence) = outcome
+    and closeFeature(outcome, Disposition::FeatureConfirmed, false, originalCloseEvidence, committedWaiver) = outcome
     and namedDeadline(checking, true) = checking and namedDeadline(checking, false) = checking
-    and closeFeature(confirmed, Disposition::FeatureConfirmed, true, originalCloseEvidence) = confirmed
+    and closeFeature(confirmed, Disposition::FeatureConfirmed, true, originalCloseEvidence, committedWaiver) = confirmed
+    and enterRework(outcome, true, false) = outcome
+    and enterRework(outcome, false, true) = outcome
+    and (outcome.phase = Phase::Returned implies enterRework(outcome, true, true).phase = Phase::Planned)
 }
 
 function RequiresOriginalFeatureOutcome using v(): Boolean pure {
@@ -91,8 +101,8 @@ function RequiresOriginalFeatureOutcome using v(): Boolean pure {
   let criteria: Sequence<Criterion>[3, 3] = sequence[Criterion::Passed, Criterion::Failed, Criterion::Missing] in
   let flags: Sequence<Boolean>[2, 2] = sequence[true, false] in
   forall(proof in proofs: forall(currentScope in flags: forall(partA in criteria: forall(partB in criteria:
-    forall(checker in flags: forall(evidenceRef in flags:
-      checkEvidence(proof, currentScope, partA, partB, checker, evidenceRef)
-    ))
+    forall(checker in flags: forall(evidenceRef in flags: forall(waived in flags:
+      checkEvidence(proof, currentScope, partA, partB, checker, evidenceRef, waived)
+    )))
   ))))
 }

@@ -11,6 +11,8 @@ relationships:
   - type: consumes
     target: ix://agent-ix/ix-board/E274
   - type: consumes
+    target: ix://agent-ix/ix-board/M69-CheckDutyArmed
+  - type: consumes
     target: ix://agent-ix/dev-team/E271
   - type: consumes
     target: ix://agent-ix/dev-team/E272
@@ -18,6 +20,8 @@ relationships:
     target: ix://agent-ix/ix-board/E278
   - type: consumes
     target: ix://agent-ix/ix-board/E276
+  - type: consumes
+    target: ix://agent-ix/ix-board/M69-CheckDutySettled
   - type: consumes
     target: ix://agent-ix/ix-board/E012
   - type: consumes
@@ -98,6 +102,20 @@ operating_contract:
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
+    - id: M69-T14-Clock-1
+      operation: m69_t14_clock_1
+      event: ix://agent-ix/ix-board/M69-CheckDutyArmed
+      actor: duty_owner
+      guard_mode: clause
+      permitted_effects: []
+      emitted_events: []
+    - id: M69-T14-Clock-2
+      operation: m69_t14_clock_2
+      event: ix://agent-ix/ix-board/M69-CheckDutyArmed
+      actor: duty_owner
+      guard_mode: clause
+      permitted_effects: []
+      emitted_events: []
     - id: M69-T15
       operation: m69_t15
       event: ix://agent-ix/dev-team/E271
@@ -147,6 +165,20 @@ operating_contract:
       guard_mode: clause
       permitted_effects: []
       emitted_events: [ix://agent-ix/ix-board/E279]
+    - id: M69-T20-Waived-Read-1
+      operation: m69_t20_waived_read_1
+      event: ix://agent-ix/ix-board/M69-CheckDutySettled
+      actor: duty_owner
+      guard_mode: clause
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/E279]
+    - id: M69-T20-Waived-Read-2
+      operation: m69_t20_waived_read_2
+      event: ix://agent-ix/ix-board/M69-CheckDutySettled
+      actor: duty_owner
+      guard_mode: clause
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/E279]
     - id: M69-T21
       operation: m69_t21
       event: ix://agent-ix/ix-board/M69-FeatureDecision
@@ -158,6 +190,13 @@ operating_contract:
       operation: m69_t22
       event: ix://agent-ix/ix-board/E012
       actor: planner
+      guard_mode: clause
+      permitted_effects: []
+      emitted_events: []
+    - id: M69-T22-Read
+      operation: m69_t22_read
+      event: ix://agent-ix/ix-board/M69-FeatureDecision
+      actor: board
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
@@ -263,13 +302,28 @@ operating_contract:
         - fact: ix://agent-ix/ix-board/M69-CheckDueReadback
           authority: ix://agent-ix/ix-board/M68
       on_unknown: wait-for-evidence
+    - clause: DutyArmed
+      evidence:
+        - fact: ix://agent-ix/ix-board/M69-CheckDutyArmed
+          authority: ix://agent-ix/ix-board/M68
+      on_unknown: wait-for-evidence
+    - clause: WaiverReadback
+      evidence:
+        - fact: ix://agent-ix/ix-board/M69-CheckDutySettled
+          authority: ix://agent-ix/ix-board/M68
+      on_unknown: wait-for-evidence
+    - clause: ReworkPlanned
+      evidence:
+        - fact: ix://agent-ix/ix-board/M69-FeatureDecision
+          authority: ix://agent-ix/ix-board/M04
+      on_unknown: wait-for-evidence
   clocks:
     - id: feature_check_due
       authority: ix://agent-ix/ix-board/M68
-      starts_on: ix://agent-ix/ix-board/E274
+      starts_on: ix://agent-ix/ix-board/M69-CheckDutyArmed
       expires_as: ix://agent-ix/ix-board/M69-CheckDueReadback
       duration_rule: ix://agent-ix/ix-board/M69
-      cancel_on: [ix://agent-ix/ix-board/E275, ix://agent-ix/ix-board/E276, ix://agent-ix/ix-board/E279]
+      cancel_on: [ix://agent-ix/ix-board/M69-CheckDutySettled]
 ---
 # [M69] Tool request and feature acceptance
 
@@ -315,6 +369,9 @@ stateDiagram-v2
 | reworklinked_established | Boolean | 1..1 | |
 | confirmrejected_established | Boolean | 1..1 | |
 | checkduereadback_established | Boolean | 1..1 | |
+| dutyarmed_established | Boolean | 1..1 | |
+| waiverreadback_established | Boolean | 1..1 | |
+| reworkplanned_established | Boolean | 1..1 | |
 
 ## Invariants
 
@@ -362,7 +419,7 @@ self.checkreadiness_established = true
 
 ### DutyBound
 
-The original exact M68 duty exists for this WorkRequest, delivered revision, checking scope and named role. Compare the configured deadline and expected policy in the owning record before starting the matched clock. Preserve the original obligation identity on replay.
+The original exact M68 duty exists for this WorkRequest, delivered revision, checking scope and named role. Preserve its original obligation identity and authoritative due attribution.
 
 ```filament
 self.dutybound_established = true
@@ -410,7 +467,7 @@ self.verdictincomplete_established = true
 
 ### WaiverMatches
 
-Original authorized M68 waiver exactly covers this feature verification duty, request and delivered revision. The owner scope, reason and current waiver policy are independently verified.
+Original authorized E276 and an independent exact durable M68 Waived disposition agree for this feature verification duty, request and delivered revision. The source compares original reason, authority and current duty revision. Raw E276 or an M68 refusal while Submitted or Accepted cannot close the feature.
 
 ```filament
 self.waivermatches_established = true
@@ -426,7 +483,7 @@ self.confirmaccepted_established = true
 
 ### ReworkLinked
 
-The original verified planner decision names the actual correct-project rework ticket, requester identity, current request revision, named owner and acceptance conditions. The exact prior failed delivery and assessment evidence stay attributed to the same WorkRequest.
+The original E012 planner decision names an actual verified rework ticket, correct project, owner and acceptance conditions. The same linked intake has reached current M01 Planned through its protected plan admission and current M04 membership resolves the exact original E026. Retain the unchanged WorkRequest identity and original prior verdict.
 
 ```filament
 self.reworklinked_established = true
@@ -446,6 +503,30 @@ Independent M68 readback establishes expiry of the original configured timer for
 
 ```filament
 self.checkduereadback_established = true
+```
+
+### DutyArmed
+
+Independent M68 clock-owner readback verifies the actual original configured timer, duration policy, exact duty and delivered revision. Only this owning disposition can arm the matched clock.
+
+```filament
+self.dutyarmed_established = true
+```
+
+### WaiverReadback
+
+An original exact E276 and subsequent durable corresponding M68 Waived disposition now match this still-current feature, request, delivery and duty. No current equivalent feature close was already committed. Neither missing timer configuration nor late delivery of an earlier receipt substitutes for the authorized waiver.
+
+```filament
+self.waiverreadback_established = true
+```
+
+### ReworkPlanned
+
+The rework_plan_confirmed step independently reads the exact original E012 and the now verified current M01 Planned and M04 PlanItem membership for this same linked rework. The original WorkRequest remains the stable feature identity.
+
+```filament
+self.reworkplanned_established = true
 ```
 
 ## Operations
@@ -482,7 +563,7 @@ Pre: CheckReadiness
 
 ### m69_t14_dutyready
 
-M69-T14-DutyReady applies E274 from ReadyForCheck. Bind the original scoped M68 check duty; the owning timer starts only for its verified configured deadline.
+M69-T14-DutyReady applies E274 from ReadyForCheck. Bind the original scoped M68 check duty. A separately verified configured timer may be projected by its owner.
 
 Pre: DutyBound
 
@@ -491,6 +572,18 @@ Pre: DutyBound
 M69-T14-DutyChecking applies E274 from Checking. Account for the exact current scoped duty without reissuing readiness or resetting an original assessment.
 
 Pre: DutyBound
+
+### m69_t14_clock_1
+
+M69-T14-Clock-1 applies M69-CheckDutyArmed from ReadyForCheck. Bind the exact configured clock once through its original M68 authority.
+
+Pre: DutyArmed
+
+### m69_t14_clock_2
+
+M69-T14-Clock-2 applies M69-CheckDutyArmed from Checking. Bind the exact configured clock once through its original M68 authority.
+
+Pre: DutyArmed
 
 ### m69_t15
 
@@ -534,6 +627,18 @@ M69-T20-Checking applies E276 from Checking. Persist the original authorized wai
 
 Pre: WaiverMatches
 
+### m69_t20_waived_read_1
+
+M69-T20-Waived-Read-1 applies M69-CheckDutySettled from ReadyForCheck. Close once after exact independent M68 Waived readback; preserve original E276 and the separately owned clock disposition.
+
+Pre: WaiverReadback
+
+### m69_t20_waived_read_2
+
+M69-T20-Waived-Read-2 applies M69-CheckDutySettled from Checking. Close once after exact independent M68 Waived readback; preserve original E276 and the separately owned clock disposition.
+
+Pre: WaiverReadback
+
 ### m69_t21
 
 M69-T21 applies M69-FeatureDecision from AcceptedByRequester. Record the original accepted closure decision with exact delivery and claimant evidence.
@@ -545,6 +650,12 @@ Pre: ConfirmAccepted
 M69-T22 applies E012 from Returned. Bind original M01/M04 rework evidence to the same request while retaining the previous delivery result.
 
 Pre: ReworkLinked
+
+### m69_t22_read
+
+M69-T22-Read applies M69-FeatureDecision from Returned. Join late verified current plan membership to the original rework decision and preserve prior feature outcomes.
+
+Pre: ReworkPlanned
 
 ### m69_t23
 
@@ -588,6 +699,8 @@ Pre: CheckDueReadback
 | Implemented | ReadyForCheck | m69_t14 | CheckReadiness | |
 | ReadyForCheck | ReadyForCheck | m69_t14_dutyready | DutyBound | |
 | Checking | Checking | m69_t14_dutychecking | DutyBound | |
+| ReadyForCheck | ReadyForCheck | m69_t14_clock_1 | DutyArmed | |
+| Checking | Checking | m69_t14_clock_2 | DutyArmed | |
 | ReadyForCheck | Checking | m69_t15 | CheckOpened | |
 | Checking | Checking | m69_t16 | CriterionEvidence | |
 | Checking | AcceptedByRequester | m69_t17 | VerdictAllPassed | |
@@ -595,8 +708,11 @@ Pre: CheckDueReadback
 | Checking | Checking | m69_t19 | VerdictIncomplete | |
 | ReadyForCheck | Closed | m69_t20_ready | WaiverMatches | |
 | Checking | Closed | m69_t20_checking | WaiverMatches | |
+| ReadyForCheck | Closed | m69_t20_waived_read_1 | WaiverReadback | |
+| Checking | Closed | m69_t20_waived_read_2 | WaiverReadback | |
 | AcceptedByRequester | Closed | m69_t21 | ConfirmAccepted | |
 | Returned | Planned | m69_t22 | ReworkLinked | |
+| Returned | Planned | m69_t22_read | ReworkPlanned | |
 | Returned | Closed | m69_t23 | ConfirmRejected | |
 | ReadyForCheck | ReadyForCheck | m69_t24_dueready | CheckDueReadback | |
 | Checking | Checking | m69_t24_duechecking | CheckDueReadback | |
@@ -617,11 +733,11 @@ Pre: CheckDueReadback
 
 ### Shared intake and original authority
 
-D-112 assigns shared intake through Planned to M01 and planning to the exact M04 plan record. Board creates this feature verification record once after an independently qualified current M01 Planned handoff and exact E026 source readback. E026 is a review candidate for this consumer and the original planning record remains sufficient through the qualified local creation boundary. T01–T11 intake rows and E010–E014 and E500 are owned by M01. E012 here only joins the original verified rework decision to an existing Returned request with a real linked ticket; M69 neither creates a second intake identity nor issues a tracker mutation.
+D-112 assigns shared intake through Planned to M01 and planning to the exact M04 plan record. Board creates this feature verification record once after an independently qualified current M01 Planned handoff and exact E026 source readback. E026 is a review candidate for this consumer and the original planning record remains sufficient through the qualified local creation boundary. T01–T11 intake rows and E010–E014 and E500 are owned by M01. E012 here joins the original verified rework decision to an existing Returned request with a real linked ticket only after exact current M01 Planned and M04 membership are independently verified; M69 neither creates a second intake identity nor issues a tracker mutation.
 
 E205 is the original Linear fact and M48 owns the verified delivery decision. T12–T13 distinguish current verified delivery and explicitly verified cancellation before delivery. Revised M48 proof can qualify the original receipt through T12-Read. An early or unreadable tracker signal retains Planned. E277 readiness is the original M69 protected decision. M68 owns any scoped checker duty, E274 assignment, E275 obligation evidence acceptance and E276 waiver; the justifying actor compare uses the actual duty or authorized requester. Existing capability definitions can name other role and task kinds without changing the machine.
 
-E271–E272 carry the original scoped assessment receipts. The E278 result cites a current original checked evidence snapshot. Each terminal verdict binds every named criterion to its true attributable result at the exact current delivered revision. Missing results stay incomplete. Only the protected M69 close or an exact authorized waiver may commit original E279, and one committed decision has one event identity. Assessment and feature verdicts are distinct from the acknowledgement of a binding coordinator assignment.
+E271–E272 carry the original scoped assessment receipts. The E278 result cites a current original checked evidence snapshot. Each terminal verdict binds every named criterion to its true attributable result at the exact current delivered revision. Missing results stay incomplete. Only a protected M69 close or a durable exact M68 Waived outcome following the authorized E276 may commit original E279, and one committed decision has one event identity. Assessment and feature verdicts are distinct from the acknowledgement of a binding coordinator assignment.
 
 ### Unknown, replays and cancellation
 
@@ -631,7 +747,7 @@ Compare and commit the selected move against one current request revision and or
 
 | Clock | Owner and phase | Expiry |
 |---|---|---|
-| Feature check due | The M68 schedule policy declares `feature_check_due` after binding the original exact E274 duty and current feature verification scope. Use the original clock domain, duration, owner and revision, configured per duty; the design supplies no universal number. | M68 owns E248. Read the original exact elapsed occurrence with M69-CheckDueReadback. ReadyForCheck or Checking retains its protected state. Only an exact existing duty completion, waiver or close retires the matched timer. |
+| Feature check due | The M68 schedule policy declares `feature_check_due` after binding the exact E274 duty; the original configured owner timer is established separately by M69-CheckDutyArmed. Use the original clock domain, duration, owner and revision, configured per duty; the design supplies no universal number. | The Scheduler owns the original E248 occurrence, which M68 independently qualifies for this duty. Read that exact scope through M69-CheckDueReadback. ReadyForCheck or Checking retain their state. Only the original qualified owner disposition read through M69-CheckDutySettled can retire a previously matched timer. |
 
 A duration missing its declared policy still leaves the readiness or assessment decision available. A qualified newer duty has its own scope and cannot overwrite an earlier deadline or fabricate a timer. A report of infrastructure failure or delivery timeout does not establish the feature's verdict.
 
@@ -646,4 +762,4 @@ A duration missing its declared policy still leaves the readiness or assessment 
 
 ### Verification
 
-The normalized graph contains eight reachable states, six nonterminal states with exits, and 19 transition bindings. T12, T14, T15, T17 and T21 give the ordinary closure path. T13 reaches Declined, T18 reaches Returned with T22 or T23 exits, and T20 records an explicit waiver. The [bounded feature acceptance model](m69-feature.fsl) checks 288 combinations of verified delivery, exact scope, two representative criterion results, checker authority and original closure evidence. A foreign delivery, incomplete criterion set or expired check deadline cannot close a feature through an unqualified route. All three seeded controls return false. [Run manifest](m69-feature.run.json)
+The normalized graph contains eight reachable states, six nonterminal states with exits, and 24 transition bindings. T12, T14, T15, T17 and T21 give the ordinary closure path. T13 reaches Declined, T18 reaches Returned with T22/T22-Read or T23 exits, and T20 records a durable M68 waiver. The [bounded feature acceptance model](m69-feature.fsl) checks 576 combinations of verified delivery, exact scope, two representative criterion results, checker authority and original closure evidence. A foreign delivery, incomplete criterion set or expired check deadline cannot close a feature through an unqualified route. Five seeded controls return false, including an E276 without its durable waiver and rework without a current plan item. [Run manifest](m69-feature.run.json)

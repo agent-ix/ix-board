@@ -26,7 +26,7 @@ The Board feature reader verifies the original M68 duty, exact request and deliv
 
 | Binding | Value |
 |---|---|
-| Source issuer | M69 reads the original M68 clock owner's scoped publication |
+| Source issuer | M69 reads the original Scheduler E248 occurrence and the independent exact M68 duty and timer disposition |
 | Subject | `work_request` |
 
 The occurrence expresses the shared envelope's original Timestamp. The verified owner and original causal evidence retain their identity across a replay. This input is local to the owning machine and carries no numbered subscription or external effect.
