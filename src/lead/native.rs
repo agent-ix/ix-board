@@ -511,7 +511,12 @@ mod tests {
         ))
         .unwrap();
         let (program, work, snapshot) = lead_fixture();
-        let reason = fixture["C6"]["observer_gap"].as_str().unwrap();
+        let reason = match fixture["C6"]["observer_gap"].as_str() {
+            Some("incomplete or conflicting native graph") => {
+                "incomplete or conflicting native graph"
+            }
+            other => panic!("unexpected C6 observer fixture: {other:?}"),
+        };
         let observed_native = Evidence::missing(&work, reason);
         let report = crate::lead::evaluate_with_workers(
             &work.binding.address,
