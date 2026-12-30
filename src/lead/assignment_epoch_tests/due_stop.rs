@@ -58,6 +58,7 @@ fn scoped_stop_refusals_name_the_actual_due_ticket() {
             let server = PrivateRedis::start(root.path());
             let path = root.path();
             let role = path.join("role");
+            fs::create_dir_all(path.join(".codex/sessions")).unwrap();
             for directory in [
                 role.clone(),
                 role.join("sessions"),
