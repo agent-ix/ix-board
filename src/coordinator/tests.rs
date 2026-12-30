@@ -74,6 +74,7 @@ fn observation(at: i64, lanes: Vec<LaneObservation>, ready: &[&str]) -> Observat
             observed_ms: at,
             actionable_tickets: member_tickets.clone(),
             member_tickets,
+            membership_read: false,
             ready: ready.iter().map(|ticket| (*ticket).to_owned()).collect(),
             open_tickets: ready
                 .iter()

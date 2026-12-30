@@ -169,6 +169,10 @@ pub struct Inventory {
     pub open_tickets: BTreeMap<String, String>,
     /// Every ticket positively resolved inside the configured project scope.
     pub member_tickets: BTreeSet<String>,
+    /// Membership and lifecycle came from a fresh workspace, whatever else is missing. Decides
+    /// within one refresh and is not stored.
+    #[serde(default, skip_serializing)]
+    pub membership_read: bool,
     /// Started duties and authorized coding starts, including those already owned.
     #[serde(default)]
     pub actionable_tickets: BTreeSet<String>,

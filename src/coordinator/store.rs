@@ -265,6 +265,9 @@ impl Store {
                 "scoped inventory expired or is future dated at observation completion".into(),
             );
         }
+        // Membership comes from the workspace alone; missing ownership evidence leaves it.
+        let members_known =
+            observation.inventory.evidence_complete || observation.inventory.membership_read;
         for lane in &mut observation.lanes {
             if lane.pause.is_some() {
                 // A parked lane keeps its queue and order reservations but raises nothing.
@@ -303,7 +306,7 @@ impl Store {
                     .faults
                     .insert(format!("lane:{}", lane.lane), reason);
             }
-            if observation.inventory.evidence_complete
+            if members_known
                 && lane.assignments.as_ref().is_some_and(|tickets| {
                     tickets.iter().any(|ticket| {
                         !observation
@@ -623,7 +626,17 @@ impl Store {
             ResultKind::Unknown
         } else if actionable {
             ResultKind::ActionRequired
-        } else if !complete {
+        } else if !complete
+            // Lanes that are all working or waiting take no unowned ready work, and one unread
+            // lane leaves the others verified.
+            && !(waiting
+                && observation.inventory.membership_read
+                && only_contained_faults(&observation.faults, &observation.lanes)
+                && observation
+                    .lanes
+                    .iter()
+                    .all(|lane| lane.pause.is_some() || lane.unavailable.is_none()))
+        {
             ResultKind::Unknown
         } else if waiting {
             ResultKind::Waiting
@@ -867,6 +880,20 @@ fn condition_id(
 enum FaultGroup<'a> {
     Lane(Vec<(&'a str, &'a str)>),
     Source(&'a str),
+}
+
+/// Whether there are faults and each is contained: a gap in GitHub ownership evidence, or one
+/// lane whose continuation could not be read.
+#[implements("FR-054-AC-24", "FR-054-AC-27")]
+fn only_contained_faults(
+    faults: &BTreeMap<String, String>,
+    lanes: &[super::LaneObservation],
+) -> bool {
+    !faults.is_empty()
+        && faults.keys().all(|source| {
+            source.starts_with("github.")
+                || (source.starts_with("annotation:") && fault_lane(source, lanes).is_some())
+        })
 }
 
 #[implements("FR-054-AC-13")]
@@ -1266,6 +1293,7 @@ mod generation_race_tests {
                         ready: Vec::new(),
                         open_tickets: BTreeMap::new(),
                         member_tickets: Default::default(),
+                        membership_read: false,
                         actionable_tickets: Default::default(),
                         terminal_tickets: BTreeMap::new(),
                         evidence_complete: false,
@@ -1301,6 +1329,7 @@ mod generation_race_tests {
                 ready: Vec::new(),
                 open_tickets: BTreeMap::new(),
                 member_tickets: Default::default(),
+                membership_read: false,
                 actionable_tickets: Default::default(),
                 terminal_tickets: BTreeMap::new(),
                 evidence_complete: false,
