@@ -198,24 +198,22 @@ impl Native {
                     self.turns[index].final_message = Some(Text { at_ms, value: text });
                 }
             }
-            Some("CommandExecution" | "FileChange") => {
-                if item["status"] == "completed" {
-                    if item["type"] == "FileChange"
-                        && item["changes"].as_object().is_some_and(|changes| {
-                            changes.values().any(|change| {
-                                ["unified_diff", "content"].iter().any(|key| {
-                                    change[key].as_str().is_some_and(|text| !text.is_empty())
-                                })
+            Some("CommandExecution" | "FileChange") if item["status"] == "completed" => {
+                if item["type"] == "FileChange"
+                    && item["changes"].as_object().is_some_and(|changes| {
+                        changes.values().any(|change| {
+                            ["unified_diff", "content"].iter().any(|key| {
+                                change[key].as_str().is_some_and(|text| !text.is_empty())
                             })
                         })
-                    {
-                        self.activity.push(at_ms);
-                    }
-                    self.turns[index].work.push(Work {
-                        at_ms,
-                        item: item.clone(),
-                    });
+                    })
+                {
+                    self.activity.push(at_ms);
                 }
+                self.turns[index].work.push(Work {
+                    at_ms,
+                    item: item.clone(),
+                });
             }
             _ => {}
         }
