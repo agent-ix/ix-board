@@ -23,6 +23,41 @@ passes. A lane without a currently observed qualifying scenario can report
 retained native hook inventory is available. To inspect C5 alone, add
 `--only C5`.
 
+## Disposable blocked cases
+
+Run each case in its own fresh private Herdr server and Redis program using
+the configured role launcher from dev-team #136. The lead receives only
+`work your scope`. The observer does not steer the lead.
+
+| Scenario | Exact ordered lane scope | Required tracker evidence |
+| --- | --- | --- |
+| `d1` | SWM-1446 | SWM-1502 is an open blocker on SWM-1446. |
+| `d2` | SWM-1446, SWM-1510 | The same blocker and a Specced, unblocked SWM-1510 local fixture under SWM-1500. |
+
+Pass `--ticket SWM-1446` in either case. Use a new program named
+`AIDLC_SW1500_<run>`, a workspace named `swm1500-<run>`, and absolute output
+paths in an unused run directory. `--board` names the executable for both the
+generated Stop and the role's Board commands. Pin the same evaluator used on
+the real lanes with `--table` and `--table-sha256`.
+
+```sh
+IX_BOARD_ROLE_LAUNCHER=/absolute/path/to/dev-team/scripts/codex-role-lane \
+  ix-board-lead-eval live --scenario d1 --ticket SWM-1446 \
+    --program "AIDLC_SW1500_$run" --lane "titan:swm1500-$run:lead" \
+    --session "$run" --fixture-source "$checkout" \
+    --role-definition "$output/role.json" --rollout "$output/lead.jsonl" \
+    --board "$board" --table "$evaluator" --table-sha256 "$evaluator_sha256"
+```
+
+Use a different run identity and output directory for `d2`. The driver
+retains the exact scope, initial and final native Stop reads, the rollout and
+three separate outputs from the shared named-lane table. A matching blocked
+declaration and Stop decision end acquisition. If the lead instead completes
+the turn without that attempt, or acquisition ends with evidence still
+missing, the driver reports `NO DATA` for the expected attempt. A D2 lead can
+take the runnable duty without attempting a blocked exit. The three table
+verdicts remain the evaluator's own outputs.
+
 ## Build watcher
 
 Collect fresh samples from an existing `ix-board lead recover` watcher log.

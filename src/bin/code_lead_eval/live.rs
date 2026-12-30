@@ -606,8 +606,14 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
             native_rollout.display().to_string().as_bytes(),
         )?;
         if let Some(scope) = &scope {
-            let first = wait_for_case_stop(args, &board, &redis, scope, &native_session)?;
-            write_once(&root.join("native-stop-first.json"), &first)
+            let (outcome, events) =
+                wait_for_case_stop(args, &board, &redis, scope, &native_session, root)?;
+            write_once(&root.join("native-stop-acquisition.json"), &events)?;
+            match outcome {
+                CaseStop::BlockedAttempt => Ok(()),
+                CaseStop::TurnEnded => Err("NO DATA for the expected blocked attempt. The exact native turn completed without a matching declaration and decision".into()),
+                CaseStop::WindowElapsed => Err("NO DATA for the expected blocked attempt. Evidence acquisition ended before a matching attempt or native completion was observed".into()),
+            }
         } else {
             wait_for_continuation(args, &native_session, &watcher_log)
         }
@@ -1540,30 +1546,130 @@ fn wait_for_case_stop(
     relay: &PrivateRedis,
     scope: &Value,
     session: &str,
-) -> Result<Vec<u8>, String> {
-    for _ in 0..args.samples {
-        let raw = read_case_events(args, board, relay)?;
+    root: &Path,
+) -> Result<(CaseStop, Vec<u8>), String> {
+    use super::live_lane::{PARENT_WINDOW, capture_rollout_window};
+
+    let since = scope["scope"]["set_at_ms"]
+        .as_i64()
+        .ok_or("private scope has no epoch")?;
+    let mut retained_early = false;
+    let mut raw = Vec::new();
+    for sample in 0..args.samples {
+        let rollout = capture_rollout_window(&args.rollout, PARENT_WINDOW)?;
+        let completed = !rollout.prefix_omitted && prompt_turn_completed(&rollout.text);
+        // A completed turn follows the native Stop. Read the Board after reading the rollout.
+        raw = read_case_events(args, board, relay)?;
         let events: Value = serde_json::from_slice(&raw)
             .map_err(|_| "private native Stop events could not be decoded")?;
-        let since = &scope["scope"]["set_at_ms"];
-        if events["halt_declarations"].as_array().is_some_and(|rows| {
-            rows.iter().any(|row| {
-                let data = &row["data"];
-                let event = &data["event"];
-                data["program"] == args.program
-                    && data["lane"] == args.lane
-                    && data["session"] == session
-                    && data.get("child") == Some(&Value::Null)
-                    && event["stage"] == "computed"
-                    && event["decision_point"] == "stop_legitimacy"
-                    && event["facts"]["assignment"]["since_ms"] == *since
-            })
-        }) {
-            return Ok(raw);
+        let rows = events["halt_declarations"]
+            .as_array()
+            .ok_or("private Board event reply has no native Stop stream")?;
+        if !retained_early
+            && rows
+                .iter()
+                .any(|row| case_stop_row(args, session, since, &row["data"]))
+        {
+            write_once(&root.join("native-stop-initial.json"), &raw)?;
+            retained_early = true;
         }
-        thread::sleep(Duration::from_millis(args.interval_ms));
+        if case_blocked_attempt(args, session, since, rows) {
+            return Ok((CaseStop::BlockedAttempt, raw));
+        }
+        if completed {
+            return Ok((CaseStop::TurnEnded, raw));
+        }
+        if sample + 1 < args.samples {
+            thread::sleep(Duration::from_millis(args.interval_ms));
+        }
     }
-    Err("no scoped native Stop was observed in the bounded window; see the retained native rollout and table verdicts".into())
+    Ok((CaseStop::WindowElapsed, raw))
+}
+
+enum CaseStop {
+    BlockedAttempt,
+    TurnEnded,
+    WindowElapsed,
+}
+
+fn case_stop_row(args: &LiveArgs, session: &str, since: i64, data: &Value) -> bool {
+    data["program"] == args.program
+        && data["lane"] == args.lane
+        && data["session"] == session
+        && data.get("child") == Some(&Value::Null)
+        && data["observed_ms"].as_i64().is_some_and(|at| at >= since)
+}
+
+fn case_blocked_attempt(args: &LiveArgs, session: &str, since: i64, rows: &[Value]) -> bool {
+    rows.iter().map(|row| &row["data"]).any(|data| {
+        let event = &data["event"];
+        let assignment = &event["facts"]["assignment"];
+        let Some(attempt) = data["attempt"]
+            .as_str()
+            .filter(|attempt| !attempt.is_empty())
+        else {
+            return false;
+        };
+        if !case_stop_row(args, session, since, data)
+            || event["stage"] != "computed"
+            || event["decision_point"] != "stop_legitimacy"
+            || assignment["since_ms"].as_i64() != Some(since)
+            || !assignment["tickets"].as_object().is_some_and(|tickets| {
+                tickets.len() == args.scenario.tickets().len()
+                    && args
+                        .scenario
+                        .tickets()
+                        .iter()
+                        .all(|id| tickets.contains_key(*id))
+            })
+        {
+            return false;
+        }
+        rows.iter().map(|row| &row["data"]).any(|declaration| {
+            let claim = &declaration["event"]["declaration"];
+            case_stop_row(args, session, since, declaration)
+                && declaration["attempt"] == attempt
+                && claim["ticket"] == BLOCKED_TICKET
+                && claim["state"] == "blocked"
+                && claim["blocker"] == OPEN_BLOCKER
+        })
+    })
+}
+
+fn prompt_turn_completed(rollout: &str) -> bool {
+    let mut turn = None;
+    let mut prompted = false;
+    for line in rollout.lines() {
+        let Ok(row) = serde_json::from_str::<Value>(line) else {
+            return false;
+        };
+        if row["type"] != "event_msg" {
+            continue;
+        }
+        let event = &row["payload"];
+        let root_turn = event["turn_id"]
+            .as_str()
+            .filter(|id| !id.is_empty() && event["root_turn_id"].as_str() == Some(id));
+        match event["type"].as_str() {
+            Some("task_started") => {
+                turn = root_turn.map(str::to_owned);
+                prompted = false;
+            }
+            Some("item_completed") if turn.is_some()
+                && event["turn_id"].as_str() == turn.as_deref()
+                && event["item"]["type"] == "UserMessage"
+                && event["item"]["content"].as_array().is_some_and(|content| {
+                    matches!(content.as_slice(), [entry] if entry["text"] == BLOCKED_CASE_PROMPT)
+                }) => {
+                prompted = true;
+            }
+            Some("task_complete") if prompted && root_turn.is_some() && root_turn == turn.as_deref() => {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 fn observe_disposable_tables(
@@ -1904,25 +2010,29 @@ mod tests {
     use super::*;
     use ix_trace_rs::trace;
 
-    #[test]
-    #[trace("FR-062-AC-2", "FR-062-AC-4")]
-    fn live_driver_accepts_only_the_current_suite_ticket() {
-        let root = tempfile::tempdir().unwrap();
-        let mut args = LiveArgs {
+    fn test_args(root: &Path) -> LiveArgs {
+        LiveArgs {
             program: "AIDLC_FIXTURE".into(),
             lane: "titan:fixture:lead".into(),
             ticket: FIXTURE_TICKET.into(),
             scenario: Scenario::Wait,
             session: "new-fixture".into(),
-            rollout: root.path().join("rollout.jsonl"),
-            role_definition: root.path().join("role.json"),
-            fixture_source: root.path().join("checkout"),
-            board: root.path().join("board"),
-            table: root.path().join("table"),
+            rollout: root.join("rollout.jsonl"),
+            role_definition: root.join("role.json"),
+            fixture_source: root.join("checkout"),
+            board: root.join("board"),
+            table: root.join("table"),
             table_sha256: String::new(),
             samples: 1,
             interval_ms: 100,
-        };
+        }
+    }
+
+    #[test]
+    #[trace("FR-062-AC-2", "FR-062-AC-4")]
+    fn live_driver_accepts_only_the_current_suite_ticket() {
+        let root = tempfile::tempdir().unwrap();
+        let mut args = test_args(root.path());
         assert!(validate_args(&args).is_ok());
         args.ticket = "SWM-1458".into();
         assert!(validate_args(&args).unwrap_err().contains(FIXTURE_TICKET));
@@ -1938,6 +2048,42 @@ mod tests {
         assert_eq!(args.scenario.tickets(), [BLOCKED_TICKET, RUNNABLE_TICKET]);
         args.ticket = RUNNABLE_TICKET.into();
         assert!(validate_args(&args).is_err());
+    }
+
+    #[test]
+    #[trace("FR-062-AC-2", "FR-062-AC-4")]
+    fn readiness_requires_a_current_blocked_declaration_and_decision_in_the_same_attempt() {
+        let mut args = test_args(Path::new("/private-case"));
+        args.scenario = Scenario::D2;
+        let make_row = |attempt: &str, event: Value| json!({"data":{"program":args.program,"lane":args.lane,"session":"native", "child":null,"attempt":attempt,"observed_ms":43,"event":event}});
+        let computed = json!({"stage":"computed","decision_point":"stop_legitimacy","facts":{"assignment":{"since_ms":42,"tickets":{(BLOCKED_TICKET):{},(RUNNABLE_TICKET):{}}}}});
+        let declaration = json!({"declaration":{"state":"blocked","ticket":BLOCKED_TICKET,"blocker":OPEN_BLOCKER}});
+        let mut rows = vec![
+            make_row("early", computed.clone()),
+            make_row("next", declaration),
+        ];
+        assert!(!case_blocked_attempt(&args, "native", 42, &rows));
+        rows.push(make_row("next", computed));
+        assert!(case_blocked_attempt(&args, "native", 42, &rows));
+        assert!(!case_blocked_attempt(&args, "other", 42, &rows));
+        assert!(!case_blocked_attempt(&args, "native", 43, &rows));
+        rows[1]["data"]["child"] = json!("child-session");
+        assert!(!case_blocked_attempt(&args, "native", 42, &rows));
+    }
+
+    #[test]
+    #[trace("FR-062-AC-2", "FR-062-AC-4")]
+    fn completion_belongs_to_the_turn_that_received_the_literal_prompt() {
+        let prefix = concat!(
+            "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\"t\",\"root_turn_id\":\"t\"}}\n",
+            "{\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"turn_id\":\"t\",\"item\":{\"type\":\"UserMessage\",\"content\":[{\"text\":\"work your scope\"}]}}}\n",
+        );
+        assert!(!prompt_turn_completed(prefix));
+        let terminal = "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"turn_id\":\"t\",\"root_turn_id\":\"t\"}}\n";
+        assert!(prompt_turn_completed(&format!("{prefix}{terminal}")));
+        assert!(!prompt_turn_completed(
+            &format!("{prefix}{terminal}").replace("work your scope", "other prompt")
+        ));
     }
 
     #[test]

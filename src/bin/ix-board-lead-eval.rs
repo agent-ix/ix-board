@@ -468,7 +468,7 @@ fn run(cli: Cli) -> ExitCode {
             return match code_lead_eval::live::run(args) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
-                    println!("FAIL disposable live: {error}");
+                    eprintln!("Disposable live run incomplete: {error}");
                     ExitCode::FAILURE
                 }
             };
