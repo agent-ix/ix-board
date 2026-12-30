@@ -55,7 +55,7 @@ impl Input {
 }
 
 /// The exact identities observed by the independent build and registration sources.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct BuildIdentity {
     pub(crate) case_id: String,
