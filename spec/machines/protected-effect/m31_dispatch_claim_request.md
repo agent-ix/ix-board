@@ -8,6 +8,8 @@ object: event
 
 The designated provider adapter compares and durably spends the one-use admission on this request. Expiry and claim compare in the same protected store. An E005 delivery is never this request.
 
+For merge, `adapter_admission_ref` resolves the original authenticated admission and its E004/intent/E198/protected E199 decision chain; its evidence references resolve the exact M47-MergeGuardEvidence cut retained by `qualified_guard_snapshot`. Resolve the current qualified owner revisions/fences independently and compare them with that immutable map at `claim_store_revision` before the first spend, as defined by M31 protected operating records. `authority_ref` and `owner_revision` authenticate the claim owner record; a local record revision alone is not proof of remote currentness. Missing, changed or unknown evidence/fence support holds with a named owner and zero fresh calls. Relevant invalidation must serialize with the claim: a winning invalidation denies it, while an already durable claim retains original custody without another invocation. Duplicate requests return the original spend, attempt and recovery lookup.
+
 ## Properties
 
 | Field | Type | Multiplicity | Constraints |

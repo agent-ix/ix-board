@@ -38,9 +38,9 @@ A reference to this contract is qualified by the exact operating transition_bind
 | M66-T14 | Refuse: a verdict needs the minimum coverage. Inconclusive is the legal exit |
 | M66-T15 | Refuse, except withdrawn |
 | M66-T16 | Record the reason (change reverted, superseded, baseline invalid); local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240 |
-| M66-T17 | No move. Opens the duty to judge on the assessment owner (M68 instance; M14 if it goes overdue) |
+| M66-T17 | E488 captures one original local judgement intent under M55 append/checkpoint with no E240/E274. Only the explicit qualified T17 issue continuation freezes complete immutable terms and one original outbox for M68-one-shot-duty; no deadline/grant is inferred. M68 independently owns admission/assignment/acceptance/settlement. See M66-judgement-request. |
 | M66-T18 | Refuse; nothing is applied |
-| M66-T19 | None |
+| M66-T19 | No effects. Exact duplicate/original-judgement-read returns the original intent/request/M68 owner-key disposition under current native handling authority; it cannot complete terms, issue, admit, assign or send. |
 | M66-T20 | Refuse the move; keep E269 as late evidence |
 | M66-T21 | The first commit wins; the second is refused as stale |
 | M66-T22 | Refuse verdict; require comparable evidence or choose Inconclusive after window close |

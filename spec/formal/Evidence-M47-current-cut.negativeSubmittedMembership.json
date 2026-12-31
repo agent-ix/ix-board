@@ -1,0 +1,19 @@
+{
+  "format": "native-run/1",
+  "request": {
+    "models": [],
+    "program": {
+      "source": {
+        "file": "Evidence-M47-current-cut.fsl",
+        "authority": "agent-ix",
+        "identity": "agent-ix/ix-board/M47/Evidence-M47-current-cut",
+        "document": "M47",
+        "formal_revision": 1
+      }
+    },
+    "call": {
+      "function": "negativeSubmittedMembership",
+      "arguments": []
+    }
+  }
+}

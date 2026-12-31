@@ -8,6 +8,8 @@ object: event
 
 The owning adapter issues this local readback only after the protected one-use claim is durable, before provider invocation becomes possible. It supplies the original readback recovery clock and no additional invocation.
 
+For a merge, `spend_receipt_ref` resolves the original protected claim and its exact admission, E004/intent/E198/protected E199 decision and M47-MergeGuardEvidence cut, including the source revisions/fences actually compared. The authenticated `authority_ref`/`owner_revision` establish this readback's owner record. Join `first_e160_ref`, `reservation_ref`, `original_attempt_ref` and `provider_recovery_lookup_ref` to that same spend; a foreign or unresolved join cannot establish a usable claim. Replay or reply loss returns this original readback, never a second invocation. Later evidence withdrawal does not erase the compared cut, prove nonapplication or release its possibly dispatched custody.
+
 ## Properties
 
 | Field | Type | Multiplicity | Constraints |

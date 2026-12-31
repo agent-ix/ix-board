@@ -212,7 +212,7 @@ operating_contract:
       actor: board_case_controller
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-1"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t09_reserved_1_1
       operation: m31_t09_reserved_1_1
       event: ix://agent-ix/ix-board/m31_k31_2
@@ -646,252 +646,252 @@ operating_contract:
       actor: authorized_native_dispatcher
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_dispatching_1_2
       operation: m31_t32_dispatching_1_2
       event: ix://agent-ix/ix-runtime/E384
       actor: authorized_launcher
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_dispatching_1_3
       operation: m31_t32_dispatching_1_3
       event: ix://agent-ix/ix-runtime/E384
       actor: authorized_operator
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_dispatching_2_1
       operation: m31_t32_dispatching_2_1
       event: ix://agent-ix/ix-runtime/E149
       actor: runtime_authority
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_dispatching_3_1
       operation: m31_t32_dispatching_3_1
       event: ix://agent-ix/ix-runtime/E162
       actor: native_harness
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_dispatching_3_2
       operation: m31_t32_dispatching_3_2
       event: ix://agent-ix/ix-runtime/E162
       actor: runtime
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_submitted_1_1
       operation: m31_t32_submitted_1_1
       event: ix://agent-ix/ix-runtime/E384
       actor: authorized_native_dispatcher
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_submitted_1_2
       operation: m31_t32_submitted_1_2
       event: ix://agent-ix/ix-runtime/E384
       actor: authorized_launcher
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_submitted_1_3
       operation: m31_t32_submitted_1_3
       event: ix://agent-ix/ix-runtime/E384
       actor: authorized_operator
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_submitted_2_1
       operation: m31_t32_submitted_2_1
       event: ix://agent-ix/ix-runtime/E149
       actor: runtime_authority
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_submitted_3_1
       operation: m31_t32_submitted_3_1
       event: ix://agent-ix/ix-runtime/E162
       actor: native_harness
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_submitted_3_2
       operation: m31_t32_submitted_3_2
       event: ix://agent-ix/ix-runtime/E162
       actor: runtime
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_readingback_1_1
       operation: m31_t32_readingback_1_1
       event: ix://agent-ix/ix-runtime/E384
       actor: authorized_native_dispatcher
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_readingback_1_2
       operation: m31_t32_readingback_1_2
       event: ix://agent-ix/ix-runtime/E384
       actor: authorized_launcher
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_readingback_1_3
       operation: m31_t32_readingback_1_3
       event: ix://agent-ix/ix-runtime/E384
       actor: authorized_operator
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_readingback_2_1
       operation: m31_t32_readingback_2_1
       event: ix://agent-ix/ix-runtime/E149
       actor: runtime_authority
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_readingback_3_1
       operation: m31_t32_readingback_3_1
       event: ix://agent-ix/ix-runtime/E162
       actor: native_harness
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_readingback_3_2
       operation: m31_t32_readingback_3_2
       event: ix://agent-ix/ix-runtime/E162
       actor: runtime
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_commitunknown_1_1
       operation: m31_t32_commitunknown_1_1
       event: ix://agent-ix/ix-runtime/E384
       actor: authorized_native_dispatcher
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_commitunknown_1_2
       operation: m31_t32_commitunknown_1_2
       event: ix://agent-ix/ix-runtime/E384
       actor: authorized_launcher
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_commitunknown_1_3
       operation: m31_t32_commitunknown_1_3
       event: ix://agent-ix/ix-runtime/E384
       actor: authorized_operator
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_commitunknown_2_1
       operation: m31_t32_commitunknown_2_1
       event: ix://agent-ix/ix-runtime/E149
       actor: runtime_authority
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_commitunknown_3_1
       operation: m31_t32_commitunknown_3_1
       event: ix://agent-ix/ix-runtime/E162
       actor: native_harness
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_commitunknown_3_2
       operation: m31_t32_commitunknown_3_2
       event: ix://agent-ix/ix-runtime/E162
       actor: runtime
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_verified_1_1
       operation: m31_t32_verified_1_1
       event: ix://agent-ix/ix-runtime/E384
       actor: authorized_native_dispatcher
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_verified_1_2
       operation: m31_t32_verified_1_2
       event: ix://agent-ix/ix-runtime/E384
       actor: authorized_launcher
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_verified_1_3
       operation: m31_t32_verified_1_3
       event: ix://agent-ix/ix-runtime/E384
       actor: authorized_operator
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_verified_2_1
       operation: m31_t32_verified_2_1
       event: ix://agent-ix/ix-runtime/E149
       actor: runtime_authority
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_verified_3_1
       operation: m31_t32_verified_3_1
       event: ix://agent-ix/ix-runtime/E162
       actor: native_harness
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_verified_3_2
       operation: m31_t32_verified_3_2
       event: ix://agent-ix/ix-runtime/E162
       actor: runtime
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_reconciling_1_1
       operation: m31_t32_reconciling_1_1
       event: ix://agent-ix/ix-runtime/E384
       actor: authorized_native_dispatcher
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_reconciling_1_2
       operation: m31_t32_reconciling_1_2
       event: ix://agent-ix/ix-runtime/E384
       actor: authorized_launcher
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_reconciling_1_3
       operation: m31_t32_reconciling_1_3
       event: ix://agent-ix/ix-runtime/E384
       actor: authorized_operator
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_reconciling_2_1
       operation: m31_t32_reconciling_2_1
       event: ix://agent-ix/ix-runtime/E149
       actor: runtime_authority
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_reconciling_3_1
       operation: m31_t32_reconciling_3_1
       event: ix://agent-ix/ix-runtime/E162
       actor: native_harness
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_reconciling_3_2
       operation: m31_t32_reconciling_3_2
       event: ix://agent-ix/ix-runtime/E162
       actor: runtime
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
   guards:
     - clause: exact_committed_e391_readback
       evidence:
@@ -921,6 +921,8 @@ operating_contract:
       evidence:
         - fact: ix://agent-ix/ix-board/m31_dispatch_claim_request
           authority: ix://agent-ix/ix-board/FR-1592
+        - fact: ix://agent-ix/ix-board/m31_adapter_admission
+          authority: ix://agent-ix/ix-board/M31
         - fact: ix://agent-ix/ix-board/E391
           authority: ix://agent-ix/ix-board/FR-1592
       on_unknown: refuse
@@ -1262,7 +1264,7 @@ self.condition_acknowledgement_matches_exact_attempt = true
 
 ### atomic_current_and_unused_dispatch_claim
 
-Verified condition for M31-T10. G31-8.
+Verified condition for M31-T10. G31-8, including the exact M47-MergeGuardEvidence owner revision/fence comparison for a merge claim; the protected operating-record join below must resolve before this condition is true.
 
 ```filament
 self.condition_atomic_current_and_unused_dispatch_claim = true
@@ -1462,7 +1464,7 @@ self.condition_new_case_revision = true
 
 ### no_dispatch_claim_for_unverified_actor
 
-Verified condition for M31-T08. G31-4 false or unknown, complete claim store confirms no dispatch.
+Verified condition for M31-T08. G31-4 false or unknown, complete claim store confirms no dispatch. An unreadable authority or legitimate grant fence is not a lifecycle/provider contradiction and cannot establish M32 divergence. If no-claim/undispatched custody is unknown, this release condition is not true.
 
 ```filament
 self.condition_no_dispatch_claim_for_unverified_actor = true
@@ -1650,7 +1652,7 @@ Pre: exact_e391_original_e160_e004_active_grant_and_unused_admission
 
 ### m31_t08_reserved_1_1
 
-M31-T08. Read Board local pre-admission decision informed by exact Runtime grant/fence proof. release its reservation; write `ProtectedEffectDecision` with `grant_fenced` or `authority_unverified`
+M31-T08. Read the original Board local pre-admission decision informed by exact Runtime grant/fence proof. Only with a complete verified no-claim/undispatched comparison, release its reservation and retain the original `ProtectedEffectDecision` with `grant_fenced` or `authority_unverified`; permit zero provider calls and emit no E211. Unknown no-claim retains possible dispatch custody. Exact replay returns that same local decision, with no new effect. A separately authenticated contradiction routes through M32's original occurrence and G32-1/G32-2 qualification under its owning publisher; unreadability or a legitimate revocation alone is not divergence. Other qualified rows retain their existing E211 bindings.
 
 Pre: no_dispatch_claim_for_unverified_actor
 
@@ -1662,7 +1664,7 @@ Pre: exact_reservation_expiry_with_no_dispatch_claim_and_seal
 
 ### m31_t10_dispatching_1_1
 
-M31-T10. Before any provider call, the designated adapter compares and spends the one-use claim for the original admission, native generation, epoch and unexpired authority. Persist the original provider recovery lookup and receipt before allowing one invocation. The owner emits E005 only for attributable dispatch. The durable claim starts K31-3 even when E005 is missing; lost acknowledgement or uncertainty holds the original claim and forbids retry.
+M31-T10. Before any provider call, the designated adapter compares and spends the one-use claim for the original admission, native generation, epoch and unexpired authority. For merge, resolve and compare the exact M47-MergeGuardEvidence cut and qualified current owner revisions/fences through the protected operating-record join below. A failed or unknown comparison retains the original custody, names the guard/owner and permits zero fresh calls. Persist the original provider recovery lookup and spend receipt, including the compared decision/cut, before allowing one invocation. The owner emits E005 only for attributable dispatch. The durable claim starts K31-3 even when E005 is missing; lost acknowledgement, later invalidation or uncertainty holds the original claim and forbids retry.
 
 Pre: atomic_current_and_unused_dispatch_claim
 
@@ -2391,7 +2393,7 @@ An assigned caller holds the exact role and task-kind declarations named by the 
 - **G31-5**. Provider readback proves the operation did not take effect. provider adapter. CommitUnknown (T16)
 - **G31-6**. Provider readback matches the intent exactly (same subject, head, target, record). provider adapter. CommitUnknown (T16)
 - **G31-7**. Case revision and selected move are still the reserved ones, and exact first E160/intent/claim and original authenticated provider evidence are attached to the compare. Board. T20
-- **G31-8**. A durable compare-and-claim verifies the exact current authorization, unused attempt and provider arguments. A process or network interruption after this write never establishes that the call did or did not happen. Board ledger and owning provider adapter. no second call; preserve existing claim and reconcile
+- **G31-8**. A durable compare-and-claim verifies the exact current authorization, unused attempt and provider arguments. A merge claim also resolves the original protected E199 decision and its M47-MergeGuardEvidence cut, comparing each qualified current owner revision/fence as defined below; a cached Boolean or E198 alone is insufficient. A false, unknown or changed member holds with zero fresh calls. A process or network interruption after this write never establishes that the call did or did not happen. Board ledger and owning provider adapter. no second call; preserve existing claim and reconcile
 - **G31-9**. E391 is current and its designated adapter namespace, original E160/E004, attempt, conflict key and immutable argument digest match the admission; its per-reservation acceptance is unused. Board durable outbox and adapter compare. stay Reserved and return a named missing/mismatched admission finding; no claim or send
 
 ## Operating clocks
@@ -2414,6 +2416,12 @@ For M06 managed start, the original ix-build accepted request and E163 are the a
 The contention key is the tenant, business subject, operation scope and conflicting-effect class named in the published policy revision. A protected intent binds that key, exact case and revision, role definition and task-kind declaration, assignment epoch, native generation, actor/grant, transition, provider instance, target, expected head/revision, policy revision and deadlines. Each dispatch uses one attempt ID and immutable operation arguments. Equal event ID plus equal snapshot and payload returns the original disposition. Conflicting data under the same identity is E003 and cannot spend an intent.
 
 `AdapterAdmission` and `ProtectedEffectDecision` are protected Board/adapter records rather than new public event-catalogue items. Admission is stored in the reservation outbox as one immutable record keyed by E391 and original E160. It binds E004, intent/attempt, full protected case cut (tenant, case/revision, assignment epoch, turn/native generation, grant), conflict key, designated provider instance, target and canonical argument digest, policy revision and effective deadline. The durable T07 admission and T10 one-use claim compare these references against the original intent and current authority. Replaying a message returns the existing record; losing the T10 writer cannot make its possibly-spent admission usable again. The Board decision binds the same original E160/intent/attempt and relevant revision, named guard findings, issuer, and its no-dispatch proof or unresolved ownership. A missing decision leaves the original custody unsettled.
+
+For a merge, these existing references carry the one [M47-MergeGuardEvidence](../merge/M47-MergeGuardEvidence.md) cut without adding a public payload field. The authenticated adapter admission's `authority_ref` and `owner_revision` resolve its actual owning record; `authorization_ref` resolves the exact original E004, whose intent resolves the original M47 E198 authorization and protected E199 decision. The admission's `evidence_refs` resolve that E199 decision and its `M47-ConditionalMergeEffect.qualified_guard_snapshot`, not a caller-supplied substitute. Compare the same intent, first E160, E391 reservation, original attempt, case/Assignment/generation, target and argument digest along the entire chain. E199's existing `intent` and envelope remain unchanged; the protected owner record retains the resolvable decision/cut and its full source revision/fence map.
+
+The T10 `m31_dispatch_claim_request.adapter_admission_ref` resolves that immutable admission. Its `authority_ref`/`owner_revision` establish the authenticated claim owner and original record revision, and `claim_store_revision` selects the expected protected claim-store cut. Before spending, the owner independently reads every required source and obtains the qualified owner revision or invalidation fence named by the cut. The protected comparison must compare those exact current revisions/fences and serialize relevant invalidation with the first claim. If withdrawal wins after the read but before claim, the revision/fence compare fails and no call is allowed. If the first claim wins, its original spend receipt retains the compared decision/cut and custody even if withdrawal follows. This is a required owner interface, not an assumption that remote reads are atomic: an unsupported, unreadable or unqualified fence is unknown and holds. Production qualification of the owner readback/fence path remains an implementation obligation.
+
+`m31_dispatch_claim_readback.spend_receipt_ref` resolves the same durable spend with its admission, original decision/cut, provider recovery lookup and attempt. Duplicate E199, admission, claim or lost-reply recovery reads that original result; it cannot acquire another claim. A changed current readback needs a separately qualified M47 decision while the original intent is still unused, and never edits the old cut in place. Failed or unknown comparisons retain the named guard findings and original custody; after possible dispatch, invalidation cannot establish final nonapplication or release authority for retry.
 
 D-067 closes the operation list above. Pure reads belong to their existing evidence boundaries. D-086 assigns mutation readback to M31, with T1 M50–M53 providing provider admission, cache and request accounting. M32 routes unresolved custody and never makes competing operation truth. The proof needs exact provider receipts, bounded retries for reads and a serializable effect reservation on the conflict key; it does not assume all providers are idempotent.
 
@@ -2463,3 +2471,9 @@ D-067 closes the operation list above. Pure reads belong to their existing evide
 ## Verification
 
 Run FSL 0.4.0 using the [structural prove inputs](formal/prove.json) and the [authority and adverse boundary inputs](formal/role-turn-boundary/prove.json). They check finite reachability, possible terminal paths and the named safety conditions. The [projection-order proof](formal/projection-order/prove.json) separates committed reservation, adapter claim, invocation, original E005 readback and M14 settlement. Provider and native qualification require independent evidence.
+
+## T32 reconciliation versus confirmed discrepancy
+
+Every T32 variant (six original custody states times the six authenticated E384/E149/E162 principal bindings) retains its existing ordinary guard, original conflict key/intent/attempt/generation, Reconciling move, independently verified readback and no-second-provider-call effect. A cancellation request, legitimate generation fence, interruption, possibly spent claim or unreadable outcome alone creates no E211. Do not require a confirmed discrepancy before ordinary reconciliation; unknown remains a named source diagnostic/hold with original custody.
+
+A separately qualified [original Board/Runtime FR-019 observation/publication](m31_original_divergence_observation.md) may publish E211 only after independently authenticated expected/observed original intent/provider/case records establish the supported classified discrepancy, with the immutable evidence, exact scope and stable original occurrence. The actual Board/Runtime owner and FR-019/M32 G32-1/G32-2 supply that comparison and original record/outbox publication, not an unconditional T32 output or a new divergence taxonomy. Exact replay returns the same occurrence/outbox without another event, intent or provider call. This does not prohibit Board/Runtime publication: a confirmed original provider effect without its applicable recorded move still qualifies effect divergence, with any other independently supported types. T18's known conflicting receipt and T20's known failed exact compare remain unchanged.

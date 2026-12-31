@@ -1,0 +1,144 @@
+// M47-MergeGuardEvidence and M31 G31-8: retained authorization/admission cuts.
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+
+enum Phase { Candidate, Authorized, Reserved, Admitted, Held, Claimed, Uncertain }
+enum Hold { Clear, WithdrawnMethod, BlockingFinding, FailedQualification, ReviewerRevoked, StaleTree, UnreadableOwner, IncompleteMethods, ChangedDefinition, UnknownPolicy, ChangedPolicy, UnknownFence, ForeignSubject }
+record Cut {
+ observedAt:Int[0,2]; subject:String; head:String; policyRev:Int[1,2]; planRev:Int[1,2];
+ methodARev:Int[1,2]; methodBRev:Int[1,2]; acceptanceRev:Int[1,2]; reviewRev:Int[1,2];
+ findingRev:Int[1,2]; qualificationRev:Int[1,2]; grantRev:Int[1,2]; treeRev:Int[1,2];
+ requiresA:Boolean; requiresB:Boolean; requiresC:Boolean; passA:Boolean; passB:Boolean; passC:Boolean;
+ policyKnown:Boolean; planAccepted:Boolean; methodsExact:Boolean; reviewIndependent:Boolean;
+ findingsClear:Boolean; testsSuccessful:Boolean; qualificationPassed:Boolean; reviewerGrant:Boolean;
+ treeExact:Boolean; ownersReadable:Boolean; fencesQualified:Boolean; actorCurrent:Boolean;
+ targetExact:Boolean; blockersClear:Boolean; unexpired:Boolean; why:Hold;
+}
+record State {
+ phase:Phase; authorization:Cut; admission:Cut; spentCut:Cut; calls:Int[0,2];
+ intent:String; reservation:String; attemptId:String; arguments:String; spend:String; hold:Hold;
+}
+function qualified using v(c:Cut,mut:Int[0,3]):Boolean pure {
+ c.subject = "case-1" and c.head = "head-1" and c.policyKnown and c.planAccepted and c.methodsExact
+ and (if mut = 2 then true else ((not c.requiresA or c.passA) and (not c.requiresB or c.passB) and (not c.requiresC or c.passC)))
+ and c.reviewIndependent and c.findingsClear and c.testsSuccessful and c.qualificationPassed
+ and c.reviewerGrant and c.treeExact and c.ownersReadable and c.fencesQualified and c.actorCurrent
+ and c.targetExact and c.blockersClear and c.unexpired
+}
+function sameRevisions using v(a:Cut,b:Cut):Boolean pure {
+ a.subject = b.subject and a.head = b.head and a.policyRev = b.policyRev and a.planRev = b.planRev
+ and a.methodARev = b.methodARev and a.methodBRev = b.methodBRev and a.acceptanceRev = b.acceptanceRev
+ and a.reviewRev = b.reviewRev and a.findingRev = b.findingRev and a.qualificationRev = b.qualificationRev
+ and a.grantRev = b.grantRev and a.treeRev = b.treeRev
+ and a.requiresA = b.requiresA and a.requiresB = b.requiresB and a.requiresC = b.requiresC
+}
+function cut using v():Cut pure {
+ Cut {observedAt:0,subject:"case-1",head:"head-1",policyRev:1,planRev:1,methodARev:1,methodBRev:1,
+ acceptanceRev:1,reviewRev:1,findingRev:1,qualificationRev:1,grantRev:1,treeRev:1,
+ requiresA:true,requiresB:true,requiresC:false,passA:true,passB:true,passC:false,
+ policyKnown:true,planAccepted:true,methodsExact:true,reviewIndependent:true,findingsClear:true,
+ testsSuccessful:true,qualificationPassed:true,reviewerGrant:true,treeExact:true,ownersReadable:true,
+ fencesQualified:true,actorCurrent:true,targetExact:true,blockersClear:true,unexpired:true,why:Hold::Clear}
+}
+function observe using v(c:Cut,observation:Int[0,2],fault:Int[0,12]):Cut pure {
+ Cut {observedAt:observation,subject:if fault = 12 then "foreign-case" else c.subject,head:c.head,policyRev:if fault = 7 or fault = 9 or fault = 10 then 2 else c.policyRev,
+ planRev:if fault = 7 then 2 else c.planRev,methodARev:c.methodARev,methodBRev:if fault = 8 then 2 else c.methodBRev,
+ acceptanceRev:if fault = 1 then 2 else c.acceptanceRev,reviewRev:c.reviewRev,
+ findingRev:if fault = 2 then 2 else c.findingRev,qualificationRev:if fault = 3 then 2 else c.qualificationRev,
+ grantRev:if fault = 4 then 2 else c.grantRev,treeRev:if fault = 5 then 2 else c.treeRev,
+ requiresA:c.requiresA,requiresB:c.requiresB,requiresC:if fault = 7 then true else c.requiresC,
+ passA:c.passA,passB:if fault = 1 then false else c.passB,passC:c.passC,
+ policyKnown:if fault = 9 then false else c.policyKnown,planAccepted:c.planAccepted,
+ methodsExact:if fault = 8 then false else c.methodsExact,reviewIndependent:c.reviewIndependent,
+ findingsClear:if fault = 2 then false else c.findingsClear,testsSuccessful:c.testsSuccessful,
+ qualificationPassed:if fault = 3 then false else c.qualificationPassed,
+ reviewerGrant:if fault = 4 then false else c.reviewerGrant,treeExact:if fault = 5 then false else c.treeExact,
+ ownersReadable:if fault = 6 then false else c.ownersReadable,fencesQualified:if fault = 11 then false else c.fencesQualified,
+ actorCurrent:c.actorCurrent,targetExact:c.targetExact,blockersClear:c.blockersClear,unexpired:c.unexpired,
+ why:if fault = 1 then Hold::WithdrawnMethod else if fault = 2 then Hold::BlockingFinding
+ else if fault = 3 then Hold::FailedQualification else if fault = 4 then Hold::ReviewerRevoked
+ else if fault = 5 then Hold::StaleTree else if fault = 6 then Hold::UnreadableOwner
+ else if fault = 7 then Hold::IncompleteMethods else if fault = 8 then Hold::ChangedDefinition
+ else if fault = 9 then Hold::UnknownPolicy else if fault = 10 then Hold::ChangedPolicy
+ else if fault = 11 then Hold::UnknownFence else if fault = 12 then Hold::ForeignSubject else c.why}
+}
+function empty using v():State pure {
+ State {phase:Phase::Candidate,authorization:cut(),admission:cut(),spentCut:cut(),calls:0,
+ intent:"intent-1",reservation:"reservation-1",attemptId:"attemptId-1",arguments:"conditional-head-1",spend:"",hold:Hold::Clear}
+}
+function move using v(s:State,p:Phase,auth:Cut,admitted:Cut,spent:Cut,calls:Int[0,2],receipt:String,why:Hold):State pure {
+ State {phase:p,authorization:auth,admission:admitted,spentCut:spent,calls:calls,
+ intent:s.intent,reservation:s.reservation,attemptId:s.attemptId,arguments:s.arguments,spend:receipt,hold:why}
+}
+function authorize using v(s:State,ownerNow:Cut,mut:Int[0,3]):State pure {
+ if s.phase = Phase::Candidate then
+ move(s,if qualified(ownerNow,mut) then Phase::Authorized else Phase::Held,ownerNow,s.admission,s.spentCut,0,"",ownerNow.why)
+ else s
+}
+function reserve using v(s:State):State pure {
+ if s.phase = Phase::Authorized then move(s,Phase::Reserved,s.authorization,s.admission,s.spentCut,s.calls,s.spend,s.hold) else s
+}
+function admit using v(s:State,ownerNow:Cut,mut:Int[0,3]):State pure {
+ if s.phase = Phase::Reserved then
+ let read:Cut = if mut = 1 then s.authorization else ownerNow in
+ let ok:Boolean = qualified(read,mut) and sameRevisions(s.authorization,read) in
+ move(s,if ok then Phase::Admitted else Phase::Held,s.authorization,read,s.spentCut,s.calls,s.spend,if ok then Hold::Clear else ownerNow.why)
+ else s
+}
+function spendClaim using v(s:State,ownerNow:Cut,mut:Int[0,3]):State pure {
+ if (s.phase = Phase::Claimed or s.phase = Phase::Uncertain) then
+ (if mut = 3 and s.calls < 2 then move(s,s.phase,s.authorization,s.admission,s.spentCut,s.calls+1,s.spend,s.hold) else s)
+ else if s.phase = Phase::Admitted then
+ let read:Cut = if mut = 1 then s.admission else ownerNow in
+ let ok:Boolean = qualified(read,mut) and sameRevisions(s.admission,read) in
+ move(s,if ok then Phase::Claimed else Phase::Held,s.authorization,s.admission,if ok then read else s.spentCut,
+ if ok then 1 else 0,if ok then "spend-1" else "",if ok then Hold::Clear else ownerNow.why)
+ else s
+}
+function loseReply using v(s:State):State pure {
+ if s.phase = Phase::Claimed then move(s,Phase::Uncertain,s.authorization,s.admission,s.spentCut,s.calls,s.spend,s.hold) else s
+}
+function prepared using v(mut:Int[0,3]):State pure { admit(reserve(authorize(empty(),cut(),mut)),cut(),mut) }
+function original using v(a:State,b:State):Boolean pure {
+ a.intent = b.intent and a.reservation = b.reservation and a.attemptId = b.attemptId and a.arguments = b.arguments
+}
+function deniedHistory using v(fault:Int[1,12]):Boolean pure {
+ let c1:Cut = observe(cut(),1,fault) in
+ let beforeAdmission:State = admit(reserve(authorize(empty(),cut(),0)),c1,0) in
+ let afterRead:State = spendClaim(prepared(0),c1,0) in
+ beforeAdmission.phase = Phase::Held and beforeAdmission.calls = 0 and beforeAdmission.hold = c1.why
+ and afterRead.phase = Phase::Held and afterRead.calls = 0 and afterRead.hold = c1.why
+ and afterRead.authorization.observedAt = 0 and c1.observedAt = 1
+ and original(empty(),afterRead) and original(empty(),beforeAdmission)
+}
+function checkAll using v():Boolean pure {
+ let faults:Sequence<Int[1,12]>[12,12] = sequence[1,2,3,4,5,6,7,8,9,10,11,12] in
+ let unchanged:Cut = observe(cut(),1,0) in
+ let sent:State = spendClaim(prepared(0),unchanged,0) in
+ let lost:State = loseReply(sent) in
+ let withdrawn:Cut = observe(cut(),2,1) in
+ let replay:State = spendClaim(admit(lost,withdrawn,0),withdrawn,0) in
+ forall(f in faults: deniedHistory(f))
+ and qualified(observe(cut(),1,10),0) and not sameRevisions(cut(),observe(cut(),1,10))
+ and sent.calls = 1 and sent.phase = Phase::Claimed and sent.spend = "spend-1"
+ and sent.authorization.observedAt = 0 and sent.spentCut.observedAt = 1
+ and replay.phase = Phase::Uncertain and replay.calls = 1 and replay.spend = sent.spend
+ and original(sent,replay) and sameRevisions(replay.spentCut,sent.spentCut)
+ and spendClaim(spendClaim(sent,unchanged,0),unchanged,0).calls = 1
+ and admit(prepared(0),unchanged,0).phase = Phase::Admitted
+}
+// These mutations run the same state transitions and fail the same safety oracle.
+function negativeStaleSnapshot using v():Boolean pure {
+ let withdrawn:Cut = observe(cut(),1,1) in
+ let s:State = spendClaim(admit(reserve(authorize(empty(),cut(),1)),withdrawn,1),withdrawn,1) in
+ s.calls = 0
+}
+function negativeSubmittedMembership using v():Boolean pure {
+ let incomplete:Cut = observe(cut(),1,7) in
+ let s:State = spendClaim(admit(reserve(authorize(empty(),incomplete,2)),incomplete,2),incomplete,2) in
+ s.calls = 0
+}
+function negativeReplaySecondCall using v():Boolean pure {
+ let sent:State = spendClaim(prepared(0),observe(cut(),1,0),0) in
+ spendClaim(loseReply(sent),observe(cut(),2,1),3).calls <= 1
+}

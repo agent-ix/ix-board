@@ -37,5 +37,10 @@ Immutable issuer-qualified subject and captured context for M66. This record ref
 | minimum_samples | Integer | 0..1 | min: 0 |
 | after_coverage | JsonObject | 0..1 |  |
 | judgement_owner | String | 0..1 |  |
+| judgement_request_intent | JsonObject | 0..1 | |
+| judgement_request_command_class | String | 0..1 | |
+| judgement_request_issuance_qualified | Boolean | 0..1 | |
 | judgement_authority_current | Boolean | 1..1 | |
 | resolved_target | String | 1..1 | |
+
+judgement_request_intent resolves the protected [original intent/request](M66-judgement-request.md), permanent intervention/application/window/purpose key and original M55 journal receipt. Command class and issuance qualification are independently derived at the current protected compare, never caller flags. issue_unissued requires the named T17 controller continuation, exact open state/revision and complete new-action policy/grant/terms; issued/pending/read/replay cannot select it. T19 original-judgement-read is a recorded-fact no-effect lookup, including in terminal phases, and grants no issuance. Missing terms remain local unissued; measurement window_end is no judgement deadline.

@@ -1,0 +1,56 @@
+// M06 G06-tests at T13/T23; T24 preserves facts without adding credit.
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+enum Route { Freeze, ChangedHead, SameHead }
+enum Outcome { Success, Failed, Cancelled, Unknown }
+record Result {
+ receipt:Boolean; outcome:Outcome; exitZero:Boolean; requestExact:Boolean; sourceExact:Boolean;
+ operationExact:Boolean; placementExact:Boolean; attemptExact:Boolean; headExact:Boolean;
+ environmentExact:Boolean; outputPresent:Boolean;
+}
+record Policy { known:Boolean; requiresTest:Boolean; requiresOutput:Boolean; }
+record View { inReview:Boolean; newSuccessCredit:Int[0,1]; terminalFact:Boolean; }
+function success using v():Result pure {
+ Result {receipt:true,outcome:Outcome::Success,exitZero:true,requestExact:true,sourceExact:true,
+ operationExact:true,placementExact:true,attemptExact:true,headExact:true,environmentExact:true,outputPresent:true}
+}
+function runResult using v(fault:Int[0,12]):Result pure {
+ Result {receipt:fault != 12,outcome:if fault = 1 then Outcome::Failed else if fault = 2 then Outcome::Cancelled
+ else if fault = 3 then Outcome::Unknown else Outcome::Success,exitZero:fault != 1,
+ requestExact:fault != 4,sourceExact:fault != 5,operationExact:fault != 6,placementExact:fault != 7,
+ attemptExact:fault != 8,headExact:fault != 9,environmentExact:fault != 10,outputPresent:fault != 11}
+}
+function qualifies using v(p:Policy,r:Result,receiptOnly:Boolean):Boolean pure {
+ if receiptOnly then r.receipt else
+ p.known and (not p.requiresTest or (r.receipt and r.outcome = Outcome::Success and r.exitZero
+ and r.requestExact and r.sourceExact and r.operationExact and r.placementExact and r.attemptExact
+ and r.headExact and r.environmentExact and (not p.requiresOutput or r.outputPresent)))
+}
+function enter using v(route:Route,p:Policy,r:Result,headUnchanged:Boolean,findingsTerminal:Boolean,receiptOnly:Boolean):View pure {
+ let same:Boolean = route = Route::SameHead in
+ let allowed:Boolean = if same then headUnchanged and findingsTerminal else qualifies(p,r,receiptOnly) in
+ View {inReview:allowed,newSuccessCredit:if allowed and not same and p.requiresTest then 1 else 0,
+ terminalFact:r.receipt and r.outcome != Outcome::Unknown}
+}
+function checkAll using v():Boolean pure {
+ let routes:Sequence<Route>[2,2] = sequence[Route::Freeze,Route::ChangedHead] in
+ let faults:Sequence<Int[0,12]>[13,13] = sequence[0,1,2,3,4,5,6,7,8,9,10,11,12] in
+ let p:Policy = Policy {known:true,requiresTest:true,requiresOutput:true} in
+ forall(route in routes: forall(f in faults:
+ let answer:View = enter(route,p,runResult(f),false,false,false) in
+ answer.inReview = (f = 0) and answer.newSuccessCredit = (if f = 0 then 1 else 0)
+ and answer.terminalFact = (f != 3 and f != 12)))
+ and forall(route in routes:
+ enter(route,Policy {known:true,requiresTest:false,requiresOutput:false},runResult(12),false,false,false).inReview
+ and not enter(route,Policy {known:false,requiresTest:false,requiresOutput:false},success(),false,false,false).inReview)
+ and forall(f in faults:
+ let v:View = enter(Route::SameHead,p,runResult(f),true,true,false) in
+ v.inReview and v.newSuccessCredit = 0
+ and not enter(Route::SameHead,p,runResult(f),false,true,false).inReview
+ and not enter(Route::SameHead,p,runResult(f),true,false,false).inReview)
+}
+function negativeReceiptOnly using v():Boolean pure {
+ let p:Policy = Policy {known:true,requiresTest:true,requiresOutput:true} in
+ let routes:Sequence<Route>[2,2] = sequence[Route::Freeze,Route::ChangedHead] in
+ forall(route in routes: not enter(route,p,runResult(2),false,false,true).inReview)
+}

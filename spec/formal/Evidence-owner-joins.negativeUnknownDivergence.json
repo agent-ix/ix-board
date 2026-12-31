@@ -1,0 +1,19 @@
+{
+  "format": "native-run/1",
+  "request": {
+    "models": [],
+    "program": {
+      "source": {
+        "file": "Evidence-owner-joins.fsl",
+        "authority": "agent-ix",
+        "identity": "agent-ix/ix-board/Evidence-owner-joins",
+        "document": "Evidence-owner-joins",
+        "formal_revision": 1
+      }
+    },
+    "call": {
+      "function": "negativeUnknownDivergence",
+      "arguments": []
+    }
+  }
+}
