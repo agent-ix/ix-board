@@ -50,9 +50,9 @@ function stepDuty using v(d:Duty,key:String,step:Int[1,4],independent:Boolean):D
 function receiverStep using v(r:Receiver,key:String,step:Int[1,4],independent:Boolean):Receiver pure { Receiver {one:stepDuty(r.one,key,step,independent),two:stepDuty(r.two,key,step,independent)} }
 function assignments using v(r:Receiver):Integer pure { (if r.one.assigned then 1 else 0) + (if r.two.assigned then 1 else 0) }
 function readDuty using v(d:Duty,readable:Boolean,ownerExact:Boolean):Readback pure { Readback {readable:readable,ownerExact:ownerExact,key:d.key,requestId:d.requestId,core:d.core,deadline:d.deadline,instance:d.instance,settled:d.settled} }
-function bind using v(s:Intent,b:Readback,mut:Int[0,5]):Intent pure {
- let exact:Boolean = b.readable and b.ownerExact and b.instance != 0 and (mut = 2 or (sameCore(s.core,b.core) and s.key = b.key and s.requestId = b.requestId and s.deadline = b.deadline)) in
- if s.phase != Phase::Empty and s.phase != Phase::Unissued and exact then view(s,s.life,s.sample,if b.settled then Phase::Settled else Phase::Admitted,s.key,s.requestId,s.deadline,s.sends,s.localE274,s.journal)
+function recoverOriginal using v(s:Intent,b:Readback,mut:Int[0,5]):Intent pure {
+ let joined:Boolean = b.readable and b.ownerExact and b.instance != 0 and (mut = 2 or (sameCore(s.core,b.core) and s.key = b.key and s.requestId = b.requestId and s.deadline = b.deadline)) in
+ if s.phase != Phase::Empty and s.phase != Phase::Unissued and joined then view(s,s.life,s.sample,if b.settled then Phase::Settled else Phase::Admitted,s.key,s.requestId,s.deadline,s.sends,s.localE274,s.journal)
  else if s.phase = Phase::Pending and not b.readable and mut = 5 then view(s,s.life,s.sample,Phase::Pending,s.key,s.requestId,s.deadline,s.sends+1,s.localE274,s.journal)
  else s
 }
@@ -63,9 +63,9 @@ function history using v(id:Intervention,cause:Int[1,2],life:Life):Boolean pure 
  let c:Core = core(id,cause) in let local:Intent = recordIntent(empty(c,life),c,1,0) in
  let pending:Intent = issue(local,policy(0),0) in let r:Receiver = admit(receiver(),pending,true) in
  let assigned:Receiver = receiverStep(r,pending.key,1,true) in let done:Receiver = complete(assigned,pending.key) in
- let originalDuty:Duty = done.one in let recovered:Intent = bind(pending,readDuty(r.one,true,true),0) in
- let unknownRead:Intent = bind(pending,readDuty(r.one,false,true),0) in
- let terminal:Intent = endLife(pending) in let finalRead:Intent = bind(terminal,readDuty(originalDuty,true,true),0) in
+ let originalDuty:Duty = done.one in let recovered:Intent = recoverOriginal(pending,readDuty(r.one,true,true),0) in
+ let unknownRead:Intent = recoverOriginal(pending,readDuty(r.one,false,true),0) in
+ let terminal:Intent = endLife(pending) in let finalRead:Intent = recoverOriginal(terminal,readDuty(originalDuty,true,true),0) in
  local.phase = Phase::Unissued and local.sends = 0 and local.localE274 = 0
  and pending.sends = 1 and pending.localE274 = 0 and admissions(r) = 1 and assignments(r) = 0
  and assignments(assigned) = 1 and assignments(receiverStep(assigned,pending.key,1,true)) = 1
@@ -77,7 +77,7 @@ function history using v(id:Intervention,cause:Int[1,2],life:Life):Boolean pure 
  and endLife(local).phase = Phase::NeverSent and issue(endLife(local),policy(0),0).sends = 0
  and recordIntent(endLife(empty(c,life)),c,1,0).phase = Phase::NeverSent
  and terminal.phase = Phase::Pending and finalRead.life = Life::Terminal and finalRead.phase = Phase::Settled
- and bind(terminal,readDuty(assigned.one,true,true),0).phase = Phase::Admitted
+ and recoverOriginal(terminal,readDuty(assigned.one,true,true),0).phase = Phase::Admitted
  and not assigned.one.settled and unchanged(pending,finalRead)
  and receiverStep(receiverStep(assigned,pending.key,2,true),pending.key,4,true).one.settled = false
 }
@@ -91,8 +91,8 @@ function checkAll using v():Boolean pure {
  forall(id in ids: forall(c in causes: forall(life in lives: history(id,c,life))))
  and forall(f in faults: issue(local,policy(f),0).phase = Phase::Unissued and issue(local,policy(f),0).sends = 0)
  and issue(issue(local,policy(1),0),policy(0),0).sends = 1
- and bind(pending,readDuty(foreign.one,true,true),0).phase = Phase::Pending
- and bind(pending,readDuty(admit(receiver(),pending,true).one,true,false),0).phase = Phase::Pending
+ and recoverOriginal(pending,readDuty(foreign.one,true,true),0).phase = Phase::Pending
+ and recoverOriginal(pending,readDuty(admit(receiver(),pending,true).one,true,false),0).phase = Phase::Pending
  and recordIntent(empty(a,Life::Applied),b,1,0).phase = Phase::Empty
  and coreKey(a) != coreKey(b) and coreKey(a) != coreKey(core(Intervention::A,2))
 }
@@ -104,7 +104,7 @@ function negativeMutableRevisionKey using v():Boolean pure {
 function negativeForeignRoleAdmission using v():Boolean pure {
  let a:Intent = issue(recordIntent(empty(core(Intervention::A,1),Life::Applied),core(Intervention::A,1),1,0),policy(0),0) in
  let b:Intent = issue(recordIntent(empty(core(Intervention::B,1),Life::Measuring),core(Intervention::B,1),1,0),policy(0),0) in
- bind(a,readDuty(admit(receiver(),b,true).one,true,true),2).phase = Phase::Pending
+ recoverOriginal(a,readDuty(admit(receiver(),b,true).one,true,true),2).phase = Phase::Pending
 }
 function negativeWindowDeadline using v():Boolean pure {
  let c:Core = core(Intervention::A,1) in let local:Intent = recordIntent(empty(c,Life::Applied),c,1,0) in
@@ -115,5 +115,5 @@ function negativeLocalE274 using v():Boolean pure {
 }
 function negativeLostReplyResend using v():Boolean pure {
  let c:Core = core(Intervention::A,1) in let pending:Intent = issue(recordIntent(empty(c,Life::Applied),c,1,0),policy(0),0) in
- bind(pending,readDuty(admit(receiver(),pending,true).one,false,true),5).sends = 1
+ recoverOriginal(pending,readDuty(admit(receiver(),pending,true).one,false,true),5).sends = 1
 }
