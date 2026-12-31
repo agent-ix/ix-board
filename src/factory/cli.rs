@@ -348,7 +348,7 @@ fn ingest_sources(
 
 fn ingest_command(args: &IngestArgs, json: bool) -> Result<u8, Failure> {
     let program = ProgramId::new(args.program.as_str())?;
-    ingest_into(args, json, &program, &mut relay()?)
+    ingest_into(args, json, &program, &mut relay()?, TrackerEvents::from_env)
 }
 
 #[implements("FR-088-AC-6", "FR-088-AC-15", "FR-088-AC-23")]
@@ -357,6 +357,7 @@ fn ingest_into(
     json: bool,
     program: &ProgramId,
     store: &mut dyn crate::program_store::ProgramStore,
+    tracker: impl FnOnce(Vec<Ticket>, Option<crate::work_scope::Scope>) -> TrackerEvents,
 ) -> Result<u8, Failure> {
     let definition = program_registry::fetch(store, program.as_str()).map_err(lookup_failure)?;
     let mut ticket_names = definition
@@ -522,7 +523,7 @@ fn ingest_into(
                 })
             }));
     let tracker_events = (wanted.contains(&Source::Tracker) || needs_repo_issue_candidates)
-        .then(|| TrackerEvents::from_env(tickets.clone(), scope.clone()));
+        .then(|| tracker(tickets, scope).with_backfill(args.since.is_some()));
     let mut repo_issues = Vec::new();
     let mut repo_unavailable = None;
     if needs_repo_issue_candidates {
@@ -1606,6 +1607,238 @@ mod source_tests {
     }
 
     #[test]
+    #[trace(
+        "FR-088-AC-2",
+        "FR-088-AC-5",
+        "FR-088-AC-6",
+        "FR-088-AC-11",
+        "FR-031-AC-5"
+    )]
+    fn combined_ingest_counts_cold_warm_failed_and_backfill_reads() {
+        use clap::Parser;
+        use serde_json::{Value, json};
+
+        use super::{Action, FactoryLog, ProgramId, TrackerEvents, ingest_into};
+        use crate::factory::event::Payload;
+        use crate::linear::{MockResponse, mock_linear_http};
+        use crate::work_scope::{Scope, ScopeRef, ScopeRefKind};
+        use crate::{LinearGraphQlSource, WorkspaceSource, program_review::ProgramScope};
+        use crate::{program_store::MemoryStore, quota::QuotaGate};
+
+        #[derive(Parser)]
+        struct Factory {
+            #[command(subcommand)]
+            action: Action,
+        }
+
+        fn response(data: Value) -> MockResponse {
+            (
+                200,
+                vec![("X-Complexity", "187".to_owned())],
+                json!({ "data": data }),
+            )
+        }
+
+        let connection = |nodes| {
+            json!({
+                "nodes": nodes, "pageInfo": { "hasNextPage": false, "endCursor": null }
+            })
+        };
+        let issue = |suffix: u32, project| {
+            json!({
+                "id": format!("issue-{suffix}"), "identifier": format!("EX-{suffix}"),
+                "title": "Fixture issue", "description": null, "priority": 0, "sortOrder": 0,
+                "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:00:00Z",
+                "state": { "name": "Started", "type": "started" }, "team": { "key": "EX" },
+                "assignee": null, "project": project, "projectMilestone": null, "parent": null,
+                "relations": connection(json!([])), "inverseRelations": connection(json!([])),
+                "attachments": connection(json!([])), "labels": connection(json!([]))
+            })
+        };
+        let page = |id, nodes, end: Option<&str>| {
+            json!({
+                "id": id, "history": {
+                    "nodes": nodes, "pageInfo": { "hasNextPage": end.is_some(), "endCursor": end }
+                }
+            })
+        };
+        let event = |id: &str, at: &str, relations| {
+            json!({
+                "id": id, "createdAt": at, "toState": { "name": "Started", "type": "started" },
+                "relationChanges": relations
+            })
+        };
+        let recent = chrono::DateTime::from_timestamp(super::now_ms() / 1_000 - 86_400, 0)
+            .unwrap()
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let first = response(json!({
+            "issue0": page("issue-1", json!([event("started", &recent, json!([]))]), Some("older-1")),
+            "issue1": page("issue-2", json!([]), None)
+        }));
+        let old = event(
+            "old",
+            "2026-01-01T00:00:00Z",
+            json!([{ "identifier": "EX-2", "type": "ab" }]),
+        );
+        let last = response(json!({ "issue0": page("issue-1", json!([old]), None) }));
+        let workspace_failed = (
+            200,
+            vec![],
+            json!({ "errors": [{ "message": "fixture workspace unavailable" }] }),
+        );
+        let missed_history = response(json!({
+            "issue0": page("issue-1", json!([]), None), "issue1": null
+        }));
+        let late = event(
+            "late",
+            &recent,
+            json!([{ "identifier": "EX-1", "type": "rb" }]),
+        );
+        let out_of_range = event("too-old", "2000-01-01T00:00:00Z", json!([]));
+        let (endpoint, server) = mock_linear_http(vec![
+            response(json!({ "projects": connection(json!([])) })),
+            response(json!({ "issues": connection(json!([
+                issue(1, json!({ "id": "selected" })),
+                issue(2, json!({ "id": "selected" })),
+                issue(3, json!({ "id": "outside" }))
+            ])) })),
+            first.clone(),
+            last.clone(),
+            first,
+            last,
+            missed_history,
+            workspace_failed,
+            response(json!({ "projects": connection(json!([])) })),
+            response(json!({ "issues": connection(json!([])) })),
+            response(json!({ "initiatives": connection(json!([])) })),
+            response(json!({
+                "issue0": page("issue-1", json!([]), None),
+                "issue1": page("issue-2", json!([late, out_of_range]), None)
+            })),
+        ]);
+
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache.sqlite3");
+        let mut source = LinearGraphQlSource::with_endpoint("fixture-only", endpoint).unwrap();
+        source.configure_cache(&cache).unwrap();
+        let program = ProgramId::new("DEMO").unwrap();
+        let mut store = MemoryStore::default();
+        let mut scope = ProgramScope::new("DEMO");
+        scope.scope = Some(Scope {
+            refs: vec![ScopeRef {
+                kind: ScopeRefKind::Project,
+                id: "selected".into(),
+                label: None,
+            }],
+            ..Scope::default()
+        });
+        crate::program_registry::create(&mut store, &scope, "test").unwrap();
+        let mut run = |since: &[&str], expected_exit, expected_requests| {
+            let cmd = [
+                "factory",
+                "ingest",
+                "--program",
+                "DEMO",
+                "--source",
+                "repo",
+                "--source",
+                "tracker",
+            ];
+            let cli =
+                Factory::try_parse_from(cmd.into_iter().chain(since.iter().copied())).unwrap();
+            let Action::Ingest(args) = cli.action else {
+                panic!("expected ingest");
+            };
+            assert_eq!(
+                ingest_into(&args, true, &program, &mut store, |tickets, scope| {
+                    TrackerEvents::new(source.clone(), tickets, scope)
+                })
+                .unwrap(),
+                expected_exit
+            );
+            let gate = QuotaGate::open(&cache, &crate::quota::QuotaConfig::default()).unwrap();
+            assert_eq!(
+                gate.request_caller_counts_last_hour()
+                    .unwrap()
+                    .iter()
+                    .map(|row| row.requests)
+                    .sum::<u64>(),
+                expected_requests
+            );
+        };
+        run(&[], 0, 4);
+        run(&[], 0, 6);
+        run(&[], 1, 7);
+        run(&["--since", "7d"], 1, 8);
+        run(&["--since", "7d"], 0, 12);
+        let quota = QuotaGate::open(&cache, &crate::quota::QuotaConfig::default())
+            .unwrap()
+            .status()
+            .unwrap();
+        assert_eq!(quota.complexity_used, 11 * 187 + 10_000);
+
+        let requests = server.join().unwrap();
+        let query = requests[2]["query"]
+            .as_str()
+            .unwrap()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        // Check the wire selection against Linear's Issue.history schema. Aliases
+        // keep each issue's history connection and cursor independent.
+        assert_eq!(
+            query,
+            concat!(
+                "query FactoryIssueHistories($id0: String!, $after0: String, $id1: String!, $after1: String, ) { ",
+                "issue0: issue(id: $id0) { id history(first: 100, after: $after0) { nodes { id createdAt toState { name type } relationChanges { identifier type } } pageInfo { hasNextPage endCursor } } } ",
+                "issue1: issue(id: $id1) { id history(first: 100, after: $after1) { nodes { id createdAt toState { name type } relationChanges { identifier type } } pageInfo { hasNextPage endCursor } } } }"
+            )
+        );
+        assert_eq!(
+            requests[2]["variables"],
+            json!({
+                "id0": "issue-1", "after0": null, "id1": "issue-2", "after1": null
+            })
+        );
+        assert_eq!(
+            requests[3]["variables"],
+            json!({ "id0": "issue-1", "after0": "older-1" })
+        );
+        assert_eq!(requests[4], requests[2]);
+        assert_eq!(requests[5], requests[3]);
+        assert!(requests[8]["variables"]["filter"]["updatedAt"]["gte"].is_string());
+        assert!(requests[9]["variables"]["filter"]["updatedAt"]["gte"].is_string());
+        let events = FactoryLog::new(&mut store, &program).read().unwrap();
+        assert_eq!(events.len(), 9);
+        for source in [Source::Repo, Source::Tracker] {
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|event| {
+                        matches!(&event.payload, Payload::LogSourceGap(gap) if gap.source == source)
+                    })
+                    .count(),
+                1
+            );
+            assert_eq!(events.iter().filter(|event| {
+                matches!(&event.payload, Payload::LogSourceResumed(resumed) if resumed.source == source)
+            }).count(), 1);
+        }
+        let removed = events
+            .iter()
+            .find(|event| matches!(event.payload, Payload::TrackerBlockerRemoved(_)))
+            .unwrap();
+        assert_eq!(
+            removed.event_time,
+            Some(super::Timestamp::parse(&recent).unwrap())
+        );
+        assert_eq!(
+            removed.time_quality,
+            crate::factory::model::TimeQuality::Exact
+        );
+    }
+
+    #[test]
     #[trace("FR-088-AC-2", "FR-088-AC-6", "FR-088-AC-23", "FR-089-AC-1")]
     fn controller_cli_records_a_single_gap_and_recovers_in_the_program_log() {
         use clap::Parser;
@@ -1640,7 +1873,17 @@ mod source_tests {
         let mut store = MemoryStore::default();
         crate::program_registry::create(&mut store, &ProgramScope::new("DEMO"), "test").unwrap();
         for _ in 0..2 {
-            assert_eq!(ingest_into(&args, true, &program, &mut store).unwrap(), 1);
+            assert_eq!(
+                ingest_into(
+                    &args,
+                    true,
+                    &program,
+                    &mut store,
+                    super::TrackerEvents::from_env
+                )
+                .unwrap(),
+                1
+            );
         }
         std::fs::write(
             &path,
@@ -1648,7 +1891,17 @@ mod source_tests {
         )
         .unwrap();
         for _ in 0..2 {
-            assert_eq!(ingest_into(&args, true, &program, &mut store).unwrap(), 0);
+            assert_eq!(
+                ingest_into(
+                    &args,
+                    true,
+                    &program,
+                    &mut store,
+                    super::TrackerEvents::from_env
+                )
+                .unwrap(),
+                0
+            );
         }
         let events = FactoryLog::new(&mut store, &program).read().unwrap();
         assert_eq!(events.len(), 3);

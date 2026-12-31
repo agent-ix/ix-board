@@ -6,6 +6,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ffi::OsString,
+    fmt::Write as _,
     process::Command as ProcessCommand,
 };
 
@@ -211,6 +212,9 @@ query TicketIdentity($identifier: String!) {
 }"#;
 
 const HISTORY_PAGE_SIZE: i32 = 100;
+// Linear's 10,000-point request cap counts nested objects and multiplies each
+// history selection by its page size. Keep at most 800 history nodes per send.
+const FACTORY_HISTORY_BATCH_SIZE: usize = 8;
 
 const PROJECT_STATUSES_QUERY: &str = r#"
 query ProjectStatuses($first: Int!, $after: String) {
@@ -1165,27 +1169,99 @@ impl LinearGraphQlSource {
         })?;
         events
             .into_iter()
-            .map(|event| {
-                let at = crate::drift::timestamp_epoch(&event.created_at)
-                    .map_err(|error| error.to_string())?;
-                Ok(FactoryIssueHistory {
-                    at,
-                    to_state: event.to_state.map(|state| NamedWorkflowState {
-                        name: state.name,
-                        state_type: state.status_type,
-                    }),
-                    relations: event
-                        .relation_changes
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|change| NamedRelationChange {
-                            identifier: change.identifier,
-                            change: change.change,
-                        })
-                        .collect(),
-                })
-            })
+            .map(decode_factory_history_event)
             .collect()
+    }
+
+    /// Reads complete histories in input order, sharing a GraphQL request
+    /// between independent issue connections and tracking each cursor separately.
+    #[implements("FR-088-AC-6", "FR-088-AC-11", "FR-031-AC-5")]
+    pub(crate) fn fetch_factory_issue_histories(
+        &self,
+        issue_ids: &[&str],
+    ) -> Result<Vec<Vec<FactoryIssueHistory>>, String> {
+        let mut histories = vec![Vec::new(); issue_ids.len()];
+        for (ids, histories) in issue_ids
+            .chunks(FACTORY_HISTORY_BATCH_SIZE)
+            .zip(histories.chunks_mut(FACTORY_HISTORY_BATCH_SIZE))
+        {
+            let mut pending = ids
+                .iter()
+                .enumerate()
+                .map(|(index, _)| (index, None))
+                .collect::<Vec<_>>();
+            for _ in 0..PAGE_LIMIT {
+                let mut pages = self.factory_history_pages(ids, &pending)?;
+                let mut next = Vec::new();
+                for (index, cursor) in pending {
+                    let id = ids[index];
+                    let history = pages
+                        .remove(&format!("issue{index}"))
+                        .flatten()
+                        .filter(|issue| issue.id == id)
+                        .ok_or_else(|| {
+                            format!("Linear returned no matching history for issue {id}")
+                        })?
+                        .history;
+                    for event in history.nodes {
+                        histories[index].push(decode_factory_history_event(event)?);
+                    }
+                    if history.page_info.has_next_page {
+                        let after = history
+                            .page_info
+                            .end_cursor
+                            .filter(|after| !after.is_empty() && Some(after) != cursor.as_ref())
+                            .ok_or_else(|| {
+                                format!(
+                                    "Linear returned no advancing history cursor for issue {id}"
+                                )
+                            })?;
+                        next.push((index, Some(after)));
+                    }
+                }
+                if !pages.is_empty() {
+                    return Err("Linear returned unexpected issue history aliases".to_owned());
+                }
+                pending = next;
+                if pending.is_empty() {
+                    break;
+                }
+            }
+            if !pending.is_empty() {
+                return Err(format!(
+                    "Linear issue history exceeded the {PAGE_LIMIT}-page limit"
+                ));
+            }
+        }
+        Ok(histories)
+    }
+
+    fn factory_history_pages(
+        &self,
+        issue_ids: &[&str],
+        pending: &[(usize, Option<String>)],
+    ) -> Result<BTreeMap<String, Option<RawIssueHistory>>, String> {
+        let mut query = String::from("query FactoryIssueHistories(");
+        let mut fields = String::new();
+        let mut variables = BTreeMap::new();
+        for (index, cursor) in pending {
+            write!(query, "$id{index}: String!, $after{index}: String, ")
+                .map_err(|error| error.to_string())?;
+            write!(fields, "issue{index}: issue(id: $id{index}) {{
+                id
+                history(first: {HISTORY_PAGE_SIZE}, after: $after{index}) {{
+                    nodes {{ id createdAt toState {{ name type }} relationChanges {{ identifier type }} }}
+                    pageInfo {{ hasNextPage endCursor }}
+                }}
+            }} ")
+                .map_err(|error| error.to_string())?;
+            variables.insert(format!("id{index}"), Some(issue_ids[*index]));
+            variables.insert(format!("after{index}"), cursor.as_deref());
+        }
+        // One admission reserves the transport's maximum single-query
+        // complexity. Settlement charges Linear's reported cost for all aliases.
+        self.request(&format!("{query}) {{ {fields}}}"), variables)
+            .map_err(|error| error.to_string())
     }
 
     /// Reads native state-entry events for department residence and bounce metrics.
@@ -2984,8 +3060,7 @@ struct IssueHistoryData {
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
 struct RawIssueHistory {
-    #[serde(rename = "id")]
-    _id: String,
+    id: String,
     history: Connection<RawIssueHistoryEvent>,
 }
 
@@ -2999,6 +3074,28 @@ struct RawIssueHistoryEvent {
     to_state: Option<RawState>,
     #[serde(default)]
     relation_changes: Option<Vec<RawRelationChange>>,
+}
+
+fn decode_factory_history_event(
+    event: RawIssueHistoryEvent,
+) -> Result<FactoryIssueHistory, String> {
+    let at = crate::drift::timestamp_epoch(&event.created_at).map_err(|error| error.to_string())?;
+    Ok(FactoryIssueHistory {
+        at,
+        to_state: event.to_state.map(|state| NamedWorkflowState {
+            name: state.name,
+            state_type: state.status_type,
+        }),
+        relations: event
+            .relation_changes
+            .unwrap_or_default()
+            .into_iter()
+            .map(|change| NamedRelationChange {
+                identifier: change.identifier,
+                change: change.change,
+            })
+            .collect(),
+    })
 }
 
 #[derive(Deserialize)]
@@ -3275,6 +3372,9 @@ struct RawRelation {
 struct RawRelationIssue {
     id: String,
 }
+
+#[cfg(test)]
+pub(crate) use tests::{MockResponse, mock_linear_http};
 
 #[cfg(test)]
 mod tests {
@@ -4227,7 +4327,7 @@ mod tests {
         );
     }
 
-    type MockResponse = (u16, Vec<(&'static str, String)>, Value);
+    pub(crate) type MockResponse = (u16, Vec<(&'static str, String)>, Value);
 
     #[trace("FR-029-AC-4", "FR-029-AC-8", "FR-029-AC-9")]
     #[test]
@@ -4278,7 +4378,9 @@ mod tests {
         assert_eq!(server.join().unwrap().len(), 2);
     }
 
-    fn mock_linear_http(responses: Vec<MockResponse>) -> (String, JoinHandle<Vec<Value>>) {
+    pub(crate) fn mock_linear_http(
+        responses: Vec<MockResponse>,
+    ) -> (String, JoinHandle<Vec<Value>>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock Linear endpoint");
         let endpoint = format!(
             "http://{}/graphql",

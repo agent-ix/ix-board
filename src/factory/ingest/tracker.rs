@@ -3,18 +3,25 @@
 
 //! Linear ticket state and blocker facts for `factory ingest` (FR-088).
 
-use crate::{LinearGraphQlSource, WorkspaceSource};
+use std::cell::OnceCell;
+
+use ix_trace_rs::implements;
+
+use crate::{Issue, LinearGraphQlSource, ReadService};
 
 use super::super::event::{Empty, EventId, NewEvent, Payload};
 use super::super::model::{Source, Subject, Ticket, Timestamp};
 use super::{Adapter, Facts, Unreadable};
 
-/// Reads the configured tickets and their prerequisite links from Linear.
+/// Reads a factory ingest's tickets and their prerequisite links from Linear.
+/// Repo routing and tracker history share the same verified scope selection.
 pub struct TrackerEvents {
     source: Option<LinearGraphQlSource>,
     unavailable: Option<String>,
     tickets: Vec<Ticket>,
     scope: Option<crate::work_scope::Scope>,
+    candidates: OnceCell<Result<Vec<Issue>, Unreadable>>,
+    backfill: bool,
 }
 
 impl TrackerEvents {
@@ -30,6 +37,8 @@ impl TrackerEvents {
             unavailable: None,
             tickets,
             scope,
+            candidates: OnceCell::new(),
+            backfill: false,
         }
     }
 
@@ -41,6 +50,8 @@ impl TrackerEvents {
                 unavailable: None,
                 tickets,
                 scope,
+                candidates: OnceCell::new(),
+                backfill: false,
             };
         }
         match LinearGraphQlSource::from_env() {
@@ -50,25 +61,62 @@ impl TrackerEvents {
                 unavailable: Some(error.to_string()),
                 tickets,
                 scope,
+                candidates: OnceCell::new(),
+                backfill: false,
             },
         }
     }
 
+    /// Revalidates workspace membership before an explicit historical read.
+    pub(crate) fn with_backfill(mut self, backfill: bool) -> Self {
+        self.backfill = backfill;
+        self
+    }
+
     /// Reads the Linear issues that can route a scoped repository pull request.
-    pub fn repo_issue_candidates(&self) -> Result<Vec<crate::Issue>, Unreadable> {
-        if self.tickets.is_empty() && !scope_selects_project_or_initiative(self.scope.as_ref()) {
-            return Ok(Vec::new());
-        }
-        let source = self.source.as_ref().ok_or_else(|| {
+    pub fn repo_issue_candidates(&self) -> Result<Vec<Issue>, Unreadable> {
+        self.issue_candidates().map(<[Issue]>::to_vec)
+    }
+
+    fn issue_candidates(&self) -> Result<&[Issue], Unreadable> {
+        self.candidates
+            .get_or_init(|| self.read_issue_candidates())
+            .as_deref()
+            .map_err(Clone::clone)
+    }
+
+    fn source_client(&self) -> Result<&LinearGraphQlSource, Unreadable> {
+        self.source.as_ref().ok_or_else(|| {
             Unreadable(
                 self.unavailable
                     .clone()
                     .unwrap_or_else(|| "Linear is unavailable".to_owned()),
             )
-        })?;
-        let snapshot = source
-            .fetch_workspace()
+        })
+    }
+
+    #[implements("FR-088-AC-6")]
+    fn read_issue_candidates(&self) -> Result<Vec<Issue>, Unreadable> {
+        if self.tickets.is_empty() && !scope_selects_project_or_initiative(self.scope.as_ref()) {
+            return Ok(Vec::new());
+        }
+        let source = self.source_client()?;
+        let mut service = ReadService::open(source.clone(), source.cache_path())
             .map_err(|error| Unreadable(error.to_string()))?;
+        let snapshot = if self.backfill {
+            service.force_refresh_workspace()
+        } else {
+            service.workspace_snapshot()
+        }
+        .map_err(|error| Unreadable(error.to_string()))?;
+        if let Some(freshness) = service
+            .cache_freshness()
+            .filter(|freshness| freshness.stale)
+        {
+            return Err(Unreadable(freshness.failure_reason.clone().unwrap_or_else(
+                || "Linear workspace snapshot freshness could not be verified".to_owned(),
+            )));
+        }
         let wanted = self
             .tickets
             .iter()
@@ -94,42 +142,23 @@ impl Adapter for TrackerEvents {
         Source::Tracker
     }
 
+    #[implements("FR-088-AC-2", "FR-088-AC-6", "FR-088-AC-11")]
     fn read(&self, since: Option<Timestamp>) -> Result<Facts, Unreadable> {
-        if self.tickets.is_empty() && !scope_selects_project_or_initiative(self.scope.as_ref()) {
+        let issues = self.issue_candidates()?;
+        if issues.is_empty() {
             return Ok(Facts::default());
         }
-        let source = self.source.as_ref().ok_or_else(|| {
-            Unreadable(
-                self.unavailable
-                    .clone()
-                    .unwrap_or_else(|| "Linear is unavailable".to_owned()),
-            )
-        })?;
-        let snapshot = source
-            .fetch_workspace()
-            .map_err(|error| Unreadable(error.to_string()))?;
-        let wanted = self
-            .tickets
+        let issue_ids = issues
             .iter()
-            .map(|ticket| ticket.as_str())
-            .collect::<std::collections::BTreeSet<_>>();
-        let issues = snapshot
-            .issues
-            .iter()
-            .filter(|issue| {
-                wanted.contains(issue.identifier.as_str())
-                    || self
-                        .scope
-                        .as_ref()
-                        .is_some_and(|scope| issue_in_scope(issue, &snapshot, scope))
-            })
+            .map(|issue| issue.id.0.as_str())
             .collect::<Vec<_>>();
+        let histories = self
+            .source_client()?
+            .fetch_factory_issue_histories(&issue_ids)
+            .map_err(Unreadable)?;
         let mut facts = Facts::default();
-        for issue in issues {
+        for (issue, history) in issues.iter().zip(histories) {
             let ticket = Ticket::new(issue.identifier.clone())
-                .map_err(|error| Unreadable(error.to_string()))?;
-            let history = source
-                .fetch_factory_issue_history(&issue.id.0)
                 .map_err(|error| Unreadable(error.to_string()))?;
             for change in &history {
                 let at = unix_seconds(change.at).map_err(Unreadable)?;
