@@ -20,3 +20,8 @@ pub(super) mod live_wait;
 pub(super) mod scope;
 pub(super) mod stop;
 pub(super) mod stop_cli;
+fn approved_d2_blocker(ticket: &str, owner_id: &str, owner_name: &str) -> bool {
+    ticket == "SWM-1500"
+        && owner_id == "4ba79bb5-9c97-4517-8efe-762d20d34d0d"
+        && owner_name == "Peter Krenesky"
+}

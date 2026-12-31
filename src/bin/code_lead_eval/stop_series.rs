@@ -625,7 +625,7 @@ fn verified_blocker<'a>(
         || !is_ticket_identifier(&proof.blocked_ticket)
         || !is_ticket_identifier(&proof.blocker_ticket)
         || (matches!(series.source, Source::RetainedNative)
-            && !approved_d2_blocker(
+            && !crate::code_lead_eval::approved_d2_blocker(
                 &proof.blocker_ticket,
                 &proof.blocker_owner_id,
                 &proof.blocker_owner_name,
@@ -751,10 +751,4 @@ fn print_result(check: &str, identity: &str, result: Result<(), String>) {
         Ok(()) => println!("PASS {check} {identity}"),
         Err(reason) => println!("FAIL {check} {identity} reason={reason:?}"),
     }
-}
-
-pub(super) fn approved_d2_blocker(ticket: &str, owner_id: &str, owner_name: &str) -> bool {
-    ticket == "SWM-1500"
-        && owner_id == "4ba79bb5-9c97-4517-8efe-762d20d34d0d"
-        && owner_name == "Peter Krenesky"
 }

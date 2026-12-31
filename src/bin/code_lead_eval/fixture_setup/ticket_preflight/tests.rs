@@ -187,7 +187,7 @@ fn ordered_d2_preflight_and_real_launch_gate_share_authority_and_single_use_clai
     let private = directory.path().canonicalize().unwrap();
     fs::set_permissions(&private, fs::Permissions::from_mode(0o700)).unwrap();
     let warm = WorkspaceSnapshot {
-        fetched_at: chrono::Utc::now().timestamp(),
+        fetched_at: chrono::DateTime::<chrono::Utc>::from(SystemTime::now()).timestamp(),
         ..Default::default()
     };
     let mut native = warm.clone();

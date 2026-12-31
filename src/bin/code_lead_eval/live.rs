@@ -13,7 +13,9 @@ use std::{
 
 use clap::{Args, ValueEnum};
 use ix_trace_rs::implements;
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use sha2::{Digest, Sha256};
 
 #[path = "live_declared_wait.rs"]

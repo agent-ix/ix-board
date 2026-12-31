@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use ix_board::{Issue, WorkspaceSnapshot, decode_exact_linear_issue, tracker::GraphQl};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::{Result, evidence};
 

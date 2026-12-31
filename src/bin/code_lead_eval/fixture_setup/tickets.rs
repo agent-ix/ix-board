@@ -13,7 +13,9 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use ix_board::{Issue, PullRequestStatus, WorkflowStateType, tracker::IssueHistory};
-use serde::{Deserialize, Serialize};
+#[cfg(test)]
+use serde::Deserialize;
+use serde::Serialize;
 use serde_json::Value;
 
 use super::{REPO, evidence::looks_like_uuid};

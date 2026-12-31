@@ -64,7 +64,10 @@ fn verify_provider(
     github: impl Fn() -> Command,
 ) -> Result<Vec<tickets::VerifiedTicket>> {
     if inputs.require_runtime_cache {
-        ticket_authority::verify_snapshot_age(snapshot, chrono::Utc::now().timestamp())?;
+        ticket_authority::verify_snapshot_age(
+            snapshot,
+            chrono::DateTime::<chrono::Utc>::from(SystemTime::now()).timestamp(),
+        )?;
     }
     let root = inputs.root;
     if !opener.cases.iter().map(|case| &case.ticket).eq(assigned) {
@@ -172,7 +175,7 @@ fn verify_provider(
                     .ok_or("fixture_ticket_due: missing exact blocker provider evidence")?;
                 let dependency = dependency_issue.issue.identifier.as_str();
                 if is_d2
-                    && !super::super::stop_series::approved_d2_blocker(
+                    && !crate::code_lead_eval::approved_d2_blocker(
                         dependency,
                         dependency_issue
                             .issue
