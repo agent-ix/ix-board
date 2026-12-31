@@ -20,8 +20,8 @@ use serde_json::Value;
 
 use super::{REPO, evidence::looks_like_uuid};
 
-const FIXTURE_PROJECT: &str = "954597b7-6988-4ddd-884b-8fed65e24238";
-const PARENT: &str = "f881f971-7f9c-4d83-9881-854b080c2be2";
+pub(super) const FIXTURE_PROJECT: &str = "954597b7-6988-4ddd-884b-8fed65e24238";
+pub(super) const PARENT: &str = "f881f971-7f9c-4d83-9881-854b080c2be2";
 const CLAIM_PARENT: &str = "/mnt/build/s1500";
 const CLAIM_DIRECTORY: &str = "fixture-ticket-claims";
 const RUN_MARKER: &str = "<!-- swm1500-fixture-run:";

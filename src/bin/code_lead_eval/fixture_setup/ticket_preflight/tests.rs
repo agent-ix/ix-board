@@ -7,7 +7,10 @@ use ix_board::WorkspaceSource;
 use ix_trace_rs::trace;
 use sha2::{Digest, Sha256};
 
-use super::*;
+use super::{
+    tickets::{FIXTURE_PROJECT, PARENT},
+    *,
+};
 use crate::code_lead_eval::fixture_setup::{
     Launch,
     run::{Execution, admit_before_launch},
@@ -17,8 +20,6 @@ use crate::code_lead_eval::fixture_setup::{
 const DECLARATION: &str = "bd-declaration";
 const HELD: &str = "a14baa50-60fc-4571-be45-bd0a80d1449e";
 const DUE: &str = "e590f1d8-0c39-4614-84a4-405ab5524287";
-const PARENT: &str = "f881f971-7f9c-4d83-9881-854b080c2be2";
-const PROJECT: &str = "954597b7-6988-4ddd-8fed65e24238";
 const WORKSPACE: &str = "9bb050ed-ba34-4af6-bdeb-94fb77a27daa";
 const STATE: &str = "c0719ad7-20dd-4718-a06a-4b913ea33191";
 const COMMENT: &str = "c4f35410-7888-45cc-98ee-25f6822db902";
@@ -82,7 +83,7 @@ fn issue(id: &str, key: &str) -> Value {
         "state":{"id":STATE,"name":"Specced","type":"unstarted"},"priority":0,"sortOrder":0,
         "createdAt":CREATED,"updatedAt":CREATED,"startedAt":null,"completedAt":null,
         "archivedAt":null,"trashed":false,"assignee":null,"team":{"key":"SWM"},
-        "project":{"id":PROJECT},"parent":{"id":PARENT},"attachments":empty,
+        "project":{"id":FIXTURE_PROJECT},"parent":{"id":PARENT},"attachments":empty,
         "relations":empty,"inverseRelations":empty
     })
 }

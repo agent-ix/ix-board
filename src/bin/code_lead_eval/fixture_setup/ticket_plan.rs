@@ -13,9 +13,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Opener, Result, evidence, runtime};
-
-const FIXTURE_PROJECT: &str = "954597b7-6988-4ddd-8fed65e24238";
+use super::{Opener, Result, evidence, runtime, tickets::FIXTURE_PROJECT};
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
