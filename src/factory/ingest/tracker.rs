@@ -103,20 +103,9 @@ impl TrackerEvents {
         let source = self.source_client()?;
         let mut service = ReadService::open(source.clone(), source.cache_path())
             .map_err(|error| Unreadable(error.to_string()))?;
-        let snapshot = if self.backfill {
-            service.force_refresh_workspace()
-        } else {
-            service.workspace_snapshot()
-        }
-        .map_err(|error| Unreadable(error.to_string()))?;
-        if let Some(freshness) = service
-            .cache_freshness()
-            .filter(|freshness| freshness.stale)
-        {
-            return Err(Unreadable(freshness.failure_reason.clone().unwrap_or_else(
-                || "Linear workspace snapshot freshness could not be verified".to_owned(),
-            )));
-        }
+        let snapshot = service
+            .verified_workspace_snapshot(self.backfill)
+            .map_err(|error| Unreadable(error.to_string()))?;
         let wanted = self
             .tickets
             .iter()

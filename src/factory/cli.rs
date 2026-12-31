@@ -1607,13 +1607,7 @@ mod source_tests {
     }
 
     #[test]
-    #[trace(
-        "FR-088-AC-2",
-        "FR-088-AC-5",
-        "FR-088-AC-6",
-        "FR-088-AC-11",
-        "FR-031-AC-5"
-    )]
+    #[trace("FR-088-AC-2", "FR-088-AC-6", "FR-088-AC-11", "FR-031-AC-5")]
     fn combined_ingest_counts_cold_warm_failed_and_backfill_reads() {
         use clap::Parser;
         use serde_json::{Value, json};
@@ -1695,20 +1689,29 @@ mod source_tests {
             json!([{ "identifier": "EX-1", "type": "rb" }]),
         );
         let out_of_range = event("too-old", "2000-01-01T00:00:00Z", json!([]));
+        let projects = response(json!({ "projects": connection(json!([])) }));
+        let issues = response(json!({ "issues": connection(json!([
+            issue(1, json!({ "id": "selected" })),
+            issue(2, json!({ "id": "selected" })),
+            issue(3, json!({ "id": "outside" }))
+        ])) }));
+        let empty_history = response(json!({
+            "issue0": page("issue-1", json!([]), None),
+            "issue1": page("issue-2", json!([]), None)
+        }));
         let (endpoint, server) = mock_linear_http(vec![
-            response(json!({ "projects": connection(json!([])) })),
-            response(json!({ "issues": connection(json!([
-                issue(1, json!({ "id": "selected" })),
-                issue(2, json!({ "id": "selected" })),
-                issue(3, json!({ "id": "outside" }))
-            ])) })),
+            projects.clone(),
+            issues.clone(),
             first.clone(),
             last.clone(),
             first,
             last,
             missed_history,
             workspace_failed,
-            response(json!({ "projects": connection(json!([])) })),
+            projects.clone(),
+            issues,
+            empty_history,
+            projects,
             response(json!({ "issues": connection(json!([])) })),
             response(json!({ "initiatives": connection(json!([])) })),
             response(json!({
@@ -1769,13 +1772,24 @@ mod source_tests {
         run(&[], 0, 4);
         run(&[], 0, 6);
         run(&[], 1, 7);
-        run(&["--since", "7d"], 1, 8);
-        run(&["--since", "7d"], 0, 12);
+        let mut cache_writer =
+            crate::cache::SnapshotCache::open(&cache, &source.cache_namespace()).unwrap();
+        let now = super::now_ms() / 1_000;
+        let local_replacement = crate::WorkspaceSnapshot {
+            projects: Vec::new(),
+            issues: Vec::new(),
+            fetched_at: now,
+        };
+        cache_writer.replace(now, &local_replacement).unwrap();
+        assert_eq!(cache_writer.fresh(now).unwrap(), Some(local_replacement));
+        run(&[], 1, 8);
+        run(&[], 0, 11);
+        run(&["--since", "7d"], 0, 15);
         let quota = QuotaGate::open(&cache, &crate::quota::QuotaConfig::default())
             .unwrap()
             .status()
             .unwrap();
-        assert_eq!(quota.complexity_used, 11 * 187 + 10_000);
+        assert_eq!(quota.complexity_used, 14 * 187 + 10_000);
 
         let requests = server.join().unwrap();
         let query = requests[2]["query"]
@@ -1806,8 +1820,11 @@ mod source_tests {
         );
         assert_eq!(requests[4], requests[2]);
         assert_eq!(requests[5], requests[3]);
-        assert!(requests[8]["variables"]["filter"]["updatedAt"]["gte"].is_string());
-        assert!(requests[9]["variables"]["filter"]["updatedAt"]["gte"].is_string());
+        assert_eq!(requests[8], requests[0]);
+        assert_eq!(requests[9], requests[1]);
+        assert_eq!(requests[10], requests[2]);
+        assert!(requests[11]["variables"]["filter"]["updatedAt"]["gte"].is_string());
+        assert!(requests[12]["variables"]["filter"]["updatedAt"]["gte"].is_string());
         let events = FactoryLog::new(&mut store, &program).read().unwrap();
         assert_eq!(events.len(), 9);
         for source in [Source::Repo, Source::Tracker] {

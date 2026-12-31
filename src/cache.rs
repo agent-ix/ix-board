@@ -278,6 +278,50 @@ impl SnapshotCache {
             .map_err(Error::CacheDecode)
     }
 
+    /// Returns a verified workspace snapshot as a fresh hit or as a recent
+    /// incremental baseline. The payload and its source evidence come from one row.
+    #[implements("FR-088-AC-6")]
+    pub(crate) fn verified_workspace(
+        &self,
+        now: i64,
+        fresh_only: bool,
+    ) -> Result<Option<WorkspaceSnapshot>, Error> {
+        let row = self.connection.query_row(
+            "SELECT fetched_at,payload,read_started_at,read_started_for,read_started_digest,full_reconciled_at
+             FROM workspace_snapshot WHERE cache_key=?1",
+            params![self.cache_key],
+            |row| Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, Vec<u8>>(1)?,
+                row.get::<_, Option<i64>>(2)?,
+                row.get::<_, Option<i64>>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<i64>>(5)?,
+            )),
+        ).optional().map_err(Error::Cache)?;
+        let Some((fetched_at, payload, Some(started), Some(read_for), Some(digest), full)) = row
+        else {
+            return Ok(None);
+        };
+        if read_for != fetched_at || started > now || digest != payload_digest(&payload) {
+            return Ok(None);
+        }
+        if fresh_only {
+            if fetched_at
+                .checked_add(self.ttl)
+                .ok_or(Error::CacheTimestamp)?
+                <= now
+            {
+                return Ok(None);
+            }
+        } else if full.is_none_or(|full| now.saturating_sub(full) >= 86_400) {
+            return Ok(None);
+        }
+        serde_json::from_slice(&payload)
+            .map(Some)
+            .map_err(Error::CacheDecode)
+    }
+
     #[implements("FR-057-AC-16")]
     pub(crate) fn last_complete(&self) -> Result<Option<WorkspaceSnapshot>, Error> {
         self.complete_from(&self.connection)
@@ -935,6 +979,43 @@ mod tests {
     use super::*;
     use crate::{IssueId, ScopeBaseline, ScopeBaselineIssue, WorkflowStateType};
     use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-088-AC-6")]
+    fn verified_workspace_refuses_a_same_second_payload_replacement() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cache.sqlite3");
+        let mut reader = SnapshotCache::open(&path, "fixture").unwrap();
+        let now = 100;
+        let original = WorkspaceSnapshot {
+            projects: Vec::new(),
+            issues: Vec::new(),
+            fetched_at: now,
+        };
+        reader.replace_refresh(now, &original, true).unwrap();
+        assert_eq!(
+            reader.verified_workspace(now, true).unwrap(),
+            Some(original.clone())
+        );
+
+        // Model a writer using the original columns and leaving the old digest
+        // behind. The write timestamp alone cannot identify the new payload.
+        let replacement = WorkspaceSnapshot {
+            fetched_at: now - 1,
+            ..original
+        };
+        let writer = Connection::open(path).unwrap();
+        writer
+            .execute(
+                "UPDATE workspace_snapshot SET payload = ?1 WHERE cache_key = 'fixture'",
+                params![serde_json::to_vec(&replacement).unwrap()],
+            )
+            .unwrap();
+
+        assert_eq!(reader.fresh(now).unwrap(), Some(replacement));
+        assert_eq!(reader.verified_workspace(now, true).unwrap(), None);
+        assert_eq!(reader.verified_workspace(now, false).unwrap(), None);
+    }
 
     #[cfg(unix)]
     #[test]
