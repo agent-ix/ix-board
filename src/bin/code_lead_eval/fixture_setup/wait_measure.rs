@@ -20,6 +20,7 @@ use super::{
     run::PreparedNative,
     run_legacy_config,
 };
+pub(crate) use crate::code_lead_eval::live::wait_driver::Check as WaitCheck;
 use crate::code_lead_eval::{
     live::{
         self, declared_wait,
@@ -29,8 +30,6 @@ use crate::code_lead_eval::{
     },
     live_wait::fixture_build,
 };
-
-pub(crate) use crate::code_lead_eval::live::wait_driver::Check as WaitCheck;
 const INCOMPATIBLE_WRITER_BOARD: &str =
     "53b49ad504d2d868a6a15d03bf3a775a6a42cee4ee07e9aef9f5a78d808ea584";
 
@@ -921,12 +920,16 @@ fn retain(root: &Path, name: &str, value: &Value) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::os::unix::fs::DirBuilderExt;
+
+    use ix_trace_rs::trace;
+
+    use super::*;
 
     const FRESH_TICKET: &str = "SWM-7401";
 
     #[test]
+    #[trace("FR-057-AC-28")]
     fn legacy_alias_binds_the_scenario_and_ticket_to_the_approved_order() {
         let due = json!({"scenario":"due","tickets":[FRESH_TICKET],"wait":{"wait_check":"short"}});
         assert!(verify_alias_scope(&due, live::Scenario::Wait, FRESH_TICKET).is_ok());

@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-use super::{Opener, REPO, Result, evidence, scope_matches};
-use ix_board::{IssueBatch, WorkflowStateType, work_scope::is_ticket_identifier};
-use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -14,6 +11,11 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+use ix_board::{IssueBatch, WorkflowStateType, work_scope::is_ticket_identifier};
+use serde_json::{Value, json};
+
+use super::{Opener, REPO, Result, evidence, scope_matches};
 
 const OBSERVATION_BOUND: Duration = Duration::from_secs(1_800);
 const AFTER_CLOSURE: Duration = Duration::from_secs(90);

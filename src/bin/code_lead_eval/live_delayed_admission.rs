@@ -12,15 +12,16 @@ use std::{
     time::{Duration, Instant},
 };
 
+use relay_work_wire::Snapshot;
 use serde_json::{Value, json};
 
 use super::{
     canonical_fixture_ticket, find_executable, lane_parts, output_json, read_text, wait_driver,
     write_once,
 };
-use crate::code_lead_eval::fixture_setup::wait_measure::WaitRun;
-use crate::code_lead_eval::{c1, live_lane, live_wait::fixture_build};
-use relay_work_wire::Snapshot;
+use crate::code_lead_eval::{
+    c1, fixture_setup::wait_measure::WaitRun, live_lane, live_wait::fixture_build,
+};
 
 const PRIVATE_NAME: &str = "private-ix-build";
 const SLOT_UNITS: u64 = 4;

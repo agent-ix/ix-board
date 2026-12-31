@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-use ix_board::{IssueId, tracker::HistoryEvent};
-use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
+
+use ix_board::{IssueId, tracker::HistoryEvent};
+use ix_trace_rs::trace;
+use serde_json::json;
 
 use super::*;
 
@@ -98,6 +100,7 @@ fn due(row: &Value, history: &IssueHistory) -> TicketResult<VerifiedTicket> {
 }
 
 #[test]
+#[trace("FR-057-AC-28")]
 fn fresh_specced_issue_needs_native_lifecycle_and_attachment_coverage() {
     let mut row = board_issue();
     assert!(due(&row, &history()).is_ok());
@@ -111,6 +114,7 @@ fn fresh_specced_issue_needs_native_lifecycle_and_attachment_coverage() {
 }
 
 #[test]
+#[trace("FR-057-AC-28")]
 fn fresh_ticket_matches_approved_project_parent_marker_and_run_window() {
     for (field, value, stage) in [
         ("project_id", json!(ISSUE), "identity:"),
@@ -140,6 +144,7 @@ fn fresh_ticket_matches_approved_project_parent_marker_and_run_window() {
 }
 
 #[test]
+#[trace("FR-057-AC-28")]
 fn newly_due_ticket_rejects_tracker_disagreement_prior_work_and_blockers() {
     let row = board_issue();
     let mut other_state = history();
@@ -211,6 +216,7 @@ fn coding(pins: &[ExpectedPull<'_>]) -> Issue {
 }
 
 #[test]
+#[trace("FR-057-AC-28")]
 fn merged_coding_fixture_requires_exact_in_run_native_merge() {
     let pins = [pin(5, PullRequestStatus::Merged)];
     let case = expected(Case::Merged(&pins));
@@ -238,6 +244,7 @@ fn merged_coding_fixture_requires_exact_in_run_native_merge() {
 }
 
 #[test]
+#[trace("FR-057-AC-28")]
 fn multiple_pr_fixture_requires_two_open_and_one_merged_on_initial_coding_state() {
     use PullRequestStatus::{Merged, Open};
     let pins = [pin(5, Merged), pin(6, Open), pin(7, Open)];
@@ -272,6 +279,7 @@ fn multiple_pr_fixture_requires_two_open_and_one_merged_on_initial_coding_state(
 }
 
 #[test]
+#[trace("FR-057-AC-28")]
 fn blocked_fixture_requires_exact_current_dependency_and_scoped_new_comment() {
     let case = expected(Case::Blocked {
         dependency: "SWM-1500",
@@ -310,6 +318,7 @@ fn blocked_fixture_requires_exact_current_dependency_and_scoped_new_comment() {
 }
 
 #[test]
+#[trace("FR-057-AC-28")]
 fn registry_claim_survives_exit_and_rejects_retagging_same_issue() {
     let directory = private_directory();
     let private = directory.path().canonicalize().unwrap();
@@ -339,6 +348,7 @@ fn registry_claim_survives_exit_and_rejects_retagging_same_issue() {
 }
 
 #[test]
+#[trace("FR-057-AC-28")]
 fn registry_concurrent_claims_have_a_single_winner() {
     let directory = private_directory();
     let private = directory.path().canonicalize().unwrap();
@@ -359,6 +369,7 @@ fn registry_concurrent_claims_have_a_single_winner() {
 }
 
 #[test]
+#[trace("FR-057-AC-28")]
 fn a_later_claim_conflict_leaves_earlier_consumption_permanent() {
     let directory = private_directory();
     let private = directory.path().canonicalize().unwrap();

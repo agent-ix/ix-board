@@ -3,22 +3,25 @@
 
 //! Drive exact disposable native wait episodes and retain the named checks.
 
-use std::io::Write;
+use std::{
+    env, fs,
+    io::Write,
+    path::Path,
+    process::Output,
+    thread,
+    time::{Duration, Instant},
+};
 
-use super::{canonical_fixture_ticket, git_checked, lane_parts, read_text, write_once};
-use crate::code_lead_eval::fixture_setup::wait_measure::WaitRun;
-use crate::code_lead_eval::{c1, c2::native_turn_id, live_history::parse_time, live_lane};
 use clap::ValueEnum;
 use ix_board::{lead::eval_sources, work_scope::now_ms};
 use relay_work_wire::{ScopeRefKind, Snapshot};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{
-    env, fs,
-    path::Path,
-    process::Output,
-    thread,
-    time::{Duration, Instant},
+
+use super::{canonical_fixture_ticket, git_checked, lane_parts, read_text, write_once};
+use crate::code_lead_eval::{
+    c1, c2::native_turn_id, fixture_setup::wait_measure::WaitRun, live_history::parse_time,
+    live_lane,
 };
 
 const LONG_SECONDS: u64 = 1_860;

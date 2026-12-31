@@ -668,8 +668,9 @@ pub(super) fn path_arg(path: &Path) -> Result<&str, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use ix_trace_rs::trace;
+
+    use super::*;
 
     #[test]
     fn fixture_git_does_not_inherit_repository_or_index_routing() {

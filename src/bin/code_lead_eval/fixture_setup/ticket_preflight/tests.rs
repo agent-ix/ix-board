@@ -208,6 +208,7 @@ fn ordered_d2_preflight_and_real_launch_gate_share_authority_and_single_use_clai
         fs::create_dir(&root)?;
         let launch: Launch = serde_json::from_value(launch_input(&root, tag))?;
         let execution = Execution::select(mode, &launch)?;
+        execution.verify_fixture_shape(&launch)?;
         let proof = prove(
             &root,
             &tracker,
@@ -355,6 +356,7 @@ fn wait_dry_uses_the_consuming_path_and_rejects_legacy_mode_overrides() {
     let mut config: Launch = serde_json::from_value(input).unwrap();
     let dry = Execution::select("dry", &config).unwrap();
     assert!(dry.delivers());
+    dry.verify_fixture_shape(&config).unwrap();
     assert_eq!(dry, Execution::Dry);
     assert_eq!(
         Execution::select("preflight", &config).unwrap(),

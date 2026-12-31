@@ -760,11 +760,12 @@ fn matches_retirement(receipt: &Path, run: &RecordedRun) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::{
         io::Read,
         time::{SystemTime, UNIX_EPOCH},
     };
+
+    use super::*;
 
     const PROBE: &str = "SWM1500_RETIREMENT_TEST_ROOT";
     const PROBE_OUTCOME: &str = "SWM1500_RETIREMENT_TEST_OUTCOME";

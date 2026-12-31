@@ -3,23 +3,25 @@
 
 //! Linear GraphQL transport for selected reads and project status/priority writes.
 
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    ffi::OsString,
+    process::Command as ProcessCommand,
+};
+
 use ix_cli_kit::secrets::{AppScope, CredentialBackend, SecretKey, SecretStore, SecretValue};
 use ix_trace_rs::implements;
-
-use crate::request_runs::{BudgetScope, ObservationBudget, RequestLabel};
+use reqwest::blocking::Client;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use sha2::{Digest, Sha256};
 
 use crate::{
     Clock, Deadline, DriftConfig, DriftEvidence, DriftTicket, Error, HistoricalProject, Initiative,
     Issue, IssueId, IssueTransition, Milestone, Project, ProjectId, ProjectMutationSource,
     ProjectPriority, ProjectRunStatus, ProjectStatusCategory, PullRequestFact, PullRequestStatus,
     SystemClock, TeamKey, WorkflowStateType, WorkspaceSnapshot, WorkspaceSource, issue_is_open,
+    request_runs::{BudgetScope, ObservationBudget, RequestLabel},
 };
-use reqwest::blocking::Client;
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::ffi::OsString;
-use std::process::Command as ProcessCommand;
 
 // Keep the project query below Linear's complexity limit while retaining nested page coverage.
 const PROJECT_PAGE_SIZE: i32 = 20;
@@ -3276,6 +3278,17 @@ struct RawRelationIssue {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        io::{Read, Write},
+        net::{TcpListener, TcpStream},
+        sync::Arc,
+        thread::JoinHandle,
+    };
+
+    use ix_trace_rs::trace;
+    use serde_json::Value;
+    use sha2::{Digest, Sha256};
+
     use super::{
         ATTACHMENT_PAGE_LIMIT, CACHE_MODEL_VERSION, INITIATIVE_PAGE_SIZE, ISSUE_PAGE_SIZE,
         IssueData, LinearGraphQlSource, LinearRequestBudget, PROJECT_PAGE_SIZE,
@@ -3283,20 +3296,11 @@ mod tests {
         canonical_project_status, collect_blocked_by, resolve_project_status_id,
         should_fetch_issue_history,
     };
-    use crate::Error;
-    use crate::PullRequestStatus;
     use crate::{
-        Clock, Issue, IssueId, Project, ProjectCompletion, ProjectId, ProjectMutationSource,
-        ProjectPriority, ProjectRunStatus, ProjectStatusCategory, ReadService, TeamKey,
-        WorkspaceSnapshot, WorkspaceSource,
+        Clock, Error, Issue, IssueId, Project, ProjectCompletion, ProjectId, ProjectMutationSource,
+        ProjectPriority, ProjectRunStatus, ProjectStatusCategory, PullRequestStatus, ReadService,
+        TeamKey, WorkspaceSnapshot, WorkspaceSource,
     };
-    use ix_trace_rs::trace;
-    use serde_json::Value;
-    use sha2::{Digest, Sha256};
-    use std::io::{Read, Write};
-    use std::net::{TcpListener, TcpStream};
-    use std::sync::Arc;
-    use std::thread::JoinHandle;
 
     #[derive(Clone)]
     struct TestClock(Arc<std::sync::atomic::AtomicI64>);
@@ -3888,8 +3892,10 @@ mod tests {
     #[test]
     #[trace("FR-076-AC-29", "FR-076-AC-30", "FR-071-AC-15")]
     fn a_controller_run_costs_one_request_after_unrelated_work_in_the_program() {
-        use crate::flow::pack::{FactValue, time_text};
-        use crate::request_runs::CONTROLLER_OBSERVATION_LIMIT;
+        use crate::{
+            flow::pack::{FactValue, time_text},
+            request_runs::CONTROLLER_OBSERVATION_LIMIT,
+        };
         let old = crate::drift::timestamp_epoch("2026-01-01T00:00:00Z").unwrap() as i64;
         let comments = Arc::new(std::sync::Mutex::new(
             (1..=680)
@@ -4019,8 +4025,10 @@ mod tests {
     #[test]
     #[trace("FR-076-AC-30")]
     fn every_client_of_a_run_spends_one_observation_limit_and_actions_are_not_held_back() {
-        use crate::request_runs::{BudgetScope, ObservationBudget};
-        use crate::tracker::GraphQl;
+        use crate::{
+            request_runs::{BudgetScope, ObservationBudget},
+            tracker::GraphQl,
+        };
         let query = "query Projects { projects(first: 1) { nodes { id } } }";
         let ask = |source: &LinearGraphQlSource| source.call(query, serde_json::json!({}));
         let first = comment_tracker(Arc::default());
@@ -4044,9 +4052,11 @@ mod tests {
     #[test]
     #[trace("FR-076-AC-30")]
     fn a_run_that_used_its_limit_still_closes_a_ticket_and_reads_that_it_is_closed() {
-        use crate::plan::observe::Observations;
-        use crate::request_runs::{BudgetScope, ObservationBudget};
-        use crate::tracker::{Completion, GraphQl};
+        use crate::{
+            plan::observe::Observations,
+            request_runs::{BudgetScope, ObservationBudget},
+            tracker::{Completion, GraphQl},
+        };
         let source = comment_tracker(Arc::default());
         let live = crate::plan::observe::Live::new(
             "FPC".to_owned(),

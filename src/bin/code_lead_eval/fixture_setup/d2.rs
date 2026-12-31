@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-use super::{BlockedObservation, Opener, PreparedNative, Result, evidence};
-use ix_board::work_scope::is_ticket_identifier;
-use ix_trace_rs::implements;
-use serde_json::{Value, json};
 use std::{
     fs,
     io::Write,
@@ -13,6 +9,12 @@ use std::{
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+use ix_board::work_scope::is_ticket_identifier;
+use ix_trace_rs::implements;
+use serde_json::{Value, json};
+
+use super::{BlockedObservation, Opener, PreparedNative, Result, evidence};
 
 pub(super) fn observe_legacy_blocked(
     prepared: &PreparedNative<'_>,

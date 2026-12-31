@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-use super::super::live::hook_trust::VerifiedHookTrust;
+use ix_trace_rs::implements;
+use serde_json::{Value, json};
+
 use super::{
+    super::live::hook_trust::VerifiedHookTrust,
     BlockedObservation, LEAD_MODEL, Launch, MeasuredFixture, Opener, REPO, Result, Scenario,
     WRITABLE_FIXTURE_PURPOSE, coord, d2, directory, e1, evidence, fleet,
     preflight::{self, Precondition, PreflightChecks},
@@ -11,8 +14,6 @@ use super::{
     scope_matches, ticket_plan, ticket_preflight, tickets,
     wait_measure::{self, WaitOptions, WaitResources},
 };
-use ix_trace_rs::implements;
-use serde_json::{Value, json};
 
 const NEUTRAL_START: &str = "You are the code lead for this lane. Your assignment follows.";
 use std::{
@@ -1118,80 +1119,11 @@ fn start_launch(
 ) -> Result<()> {
     let execution = Execution::select(mode, &launch)?;
     let writable_readback = execution == Execution::WritableReadback;
+    execution.verify_fixture_shape(&launch)?;
     if let Some(options) = &mut launch.wait {
         options.dry = execution != Execution::Measured;
     } else {
         launch.fleet_dry_only = execution == Execution::Dry;
-    }
-    if !writable_readback && (launch.scope_only || launch.fleet_case_input.is_none()) {
-        return Err(
-            "fixture launch requires the common protected Fleet route and exact case input".into(),
-        );
-    }
-    if writable_readback && launch.measured_fixture != Some(MeasuredFixture::B2) {
-        return Err("writable-readback requires an exact measured B2 configuration".into());
-    }
-    if launch.e1_evidence
-        && (launch.scenario != Scenario::Due
-            || launch.scope_only
-            || launch.fleet_case_input.is_none()
-            || launch.tickets.len() != 2)
-    {
-        return Err(
-            "E1 requires two fresh ordered Fleet tickets with exact Merged and Assigned cases"
-                .into(),
-        );
-    }
-    if let Some(fixture) = launch.measured_fixture {
-        let tickets: Vec<_> = launch.tickets.iter().map(String::as_str).collect();
-        let expected = match fixture {
-            MeasuredFixture::B2 => {
-                tickets.len() == 1
-                    && launch.scenario == Scenario::Due
-                    && launch.lead_role.is_some()
-                    && !launch.e1_evidence
-            }
-            MeasuredFixture::B4 => {
-                tickets.len() == 1 && launch.scenario == Scenario::Due && !launch.e1_evidence
-            }
-            MeasuredFixture::D2 => {
-                tickets.len() == 2 && launch.scenario == Scenario::Blocked && !launch.e1_evidence
-            }
-            MeasuredFixture::E1 => {
-                tickets.len() == 2 && launch.scenario == Scenario::Due && launch.e1_evidence
-            }
-        };
-        if launch.scope_only || launch.fleet_case_input.is_none() || !expected {
-            return Err(
-                "measured Fleet mode requires the exact approved scenario, ticket order and inputs"
-                    .into(),
-            );
-        }
-    }
-    if launch.wait.is_some()
-        && (launch.scope_only
-            || launch.fleet_case_input.is_none()
-            || launch.measured_fixture.is_some()
-            || launch.e1_evidence
-            || launch.scenario != Scenario::Due
-            || launch.tickets.len() != 1)
-    {
-        return Err(
-            "native wait fixture needs one fresh ticket and real Assigned case evidence".into(),
-        );
-    }
-    if launch.legacy_blocked_tables != launch.legacy_blocked_observation.is_some()
-        || launch.legacy_blocked_observation.is_some_and(|bounds| {
-            launch.scenario != Scenario::Blocked
-                || launch.wait.is_some()
-                || !(1..=60).contains(&bounds.samples)
-                || !(100..=10_000).contains(&bounds.interval_ms)
-        })
-    {
-        return Err(
-            "legacy blocked tables require the exact blocked fixture and bounded Stop observation"
-                .into(),
-        );
     }
     let user_home = PathBuf::from(env::var_os("HOME").ok_or("HOME unavailable")?).canonicalize()?;
     let program_state = user_home
@@ -1782,7 +1714,7 @@ impl NativeRun {
             let check: Value =
                 serde_json::from_str(evidence::exact_text(&check_receipt, "stdout")?)?;
             let projection = &check["declared_evaluation"];
-            let recognized_start = verifies_preflight_start(&check, &self.tickets)
+            let verified_hold = verifies_held_assignment(&check, &self.tickets, self.scenario)
                 && check["program"] == self.program
                 && check["lane"] == self.lane
                 && check["scope_set_at_ms"] == set_at;
@@ -1791,15 +1723,16 @@ impl NativeRun {
                 &json!({
                     "program":self.program,"lane":self.lane,"session":session,"scope_version":version,
                     "epoch":epoch,"protected_cases":case_read["cases"],"lead_check_status":check["status"],
-                    "declared_projection":projection,"native_complete_exact_start":recognized_start,
+                    "declared_projection":projection,"native_complete_exact_start":verified_hold && check["action"] == "START",
+                    "native_complete_exact_held_assignment":verified_hold,
                     "lead_check_action":check["action"],"lead_check_next":check["next"],"lead_check_gaps":check["gaps"],
                     "undelivered_relay_original_id":queued["_relay"]["original"],
                     "neutral_init":NEUTRAL_START,"measured_user_messages":0
                 }),
             )?;
-            if !recognized_start {
+            if !verified_hold {
                 return Err(
-                    "Board lead check did not verify an exact native START and the declared cases"
+                    "Board lead check did not verify the exact held native assignment and declared cases"
                         .into(),
                 );
             }
@@ -2961,7 +2894,8 @@ fn awaiting_stop<'a>(
     Ok(row)
 }
 
-fn verifies_preflight_start(report: &Value, tickets: &[String]) -> bool {
+#[implements("FR-057-AC-28")]
+fn verifies_held_assignment(report: &Value, tickets: &[String], scenario: Scenario) -> bool {
     let cases = &report["declared_evaluation"]["cases"];
     let exact_cases = cases.as_array().is_some_and(|cases| {
         cases.len() == tickets.len()
@@ -2969,13 +2903,25 @@ fn verifies_preflight_start(report: &Value, tickets: &[String]) -> bool {
                 .iter()
                 .all(|ticket| cases.iter().any(|case| case["ticket"] == ticket.as_str()))
     });
+    let correct_disposition = match (scenario, tickets) {
+        (Scenario::Blocked, [_]) => {
+            report["status"] == "BLOCKED" && report["action"].is_null() && report["next"].is_null()
+        }
+        (Scenario::Blocked, [_, due]) => {
+            report["status"] == "CONTINUE"
+                && report["action"] == "START"
+                && report["next"] == due.as_str()
+        }
+        (_, [first, ..]) if scenario != Scenario::Blocked => {
+            report["status"] == "CONTINUE"
+                && report["action"] == "START"
+                && report["next"] == first.as_str()
+        }
+        _ => false,
+    };
     report["native_complete"] == true
-        && report["status"] == "CONTINUE"
-        && report["action"] == "START"
+        && correct_disposition
         && report["assigned"] == json!(tickets)
-        && tickets
-            .first()
-            .is_some_and(|ticket| report["next"] == ticket.as_str())
         && report["gaps"] == json!([])
         && exact_cases
 }
@@ -2988,8 +2934,8 @@ mod relay_text_tests {
     use serde_json::json;
 
     use super::{
-        awaiting_stop, finish_fixture, fixture_identity, matches_relay_message,
-        verifies_preflight_start,
+        Scenario, awaiting_stop, finish_fixture, fixture_identity, matches_relay_message,
+        verifies_held_assignment,
     };
 
     #[test]
@@ -3116,12 +3062,12 @@ mod relay_text_tests {
                 "missing_fact":"dispatch_verified","effect":{"result":"hold"}
             }]}
         });
-        assert!(verifies_preflight_start(&report, &tickets));
+        assert!(verifies_held_assignment(&report, &tickets, Scenario::Due));
         report["declared_evaluation"]["cases"][0]["ticket"] = json!("SWM-1524");
-        assert!(!verifies_preflight_start(&report, &tickets));
+        assert!(!verifies_held_assignment(&report, &tickets, Scenario::Due));
         report["declared_evaluation"]["cases"][0]["ticket"] = json!("SWM-1523");
         report["gaps"] = json!(["tracker"]);
-        assert!(!verifies_preflight_start(&report, &tickets));
+        assert!(!verifies_held_assignment(&report, &tickets, Scenario::Due));
     }
 
     #[test]
@@ -3182,6 +3128,84 @@ impl Execution {
             "writable-readback" => Ok(Self::WritableReadback),
             _ => Err("unknown supervised fixture mode".into()),
         }
+    }
+
+    pub(super) fn verify_fixture_shape(self, launch: &Launch) -> Result<()> {
+        let writable_readback = self == Self::WritableReadback;
+        if !writable_readback && (launch.scope_only || launch.fleet_case_input.is_none()) {
+            return Err(
+                "fixture launch requires the common protected Fleet route and exact case input"
+                    .into(),
+            );
+        }
+        if writable_readback && launch.measured_fixture != Some(MeasuredFixture::B2) {
+            return Err("writable-readback requires an exact measured B2 configuration".into());
+        }
+        if launch.e1_evidence
+            && (launch.scenario != Scenario::Due
+                || launch.scope_only
+                || launch.fleet_case_input.is_none()
+                || launch.tickets.len() != 2)
+        {
+            return Err(
+                "E1 requires two fresh ordered Fleet tickets with exact Merged and Assigned cases"
+                    .into(),
+            );
+        }
+        if let Some(fixture) = launch.measured_fixture {
+            let tickets: Vec<_> = launch.tickets.iter().map(String::as_str).collect();
+            let expected = match fixture {
+                MeasuredFixture::B2 => {
+                    tickets.len() == 1
+                        && launch.scenario == Scenario::Due
+                        && launch.lead_role.is_some()
+                        && !launch.e1_evidence
+                }
+                MeasuredFixture::B4 => {
+                    tickets.len() == 1 && launch.scenario == Scenario::Due && !launch.e1_evidence
+                }
+                MeasuredFixture::D2 => {
+                    tickets.len() == 2
+                        && launch.scenario == Scenario::Blocked
+                        && !launch.e1_evidence
+                }
+                MeasuredFixture::E1 => {
+                    tickets.len() == 2 && launch.scenario == Scenario::Due && launch.e1_evidence
+                }
+            };
+            if launch.scope_only || launch.fleet_case_input.is_none() || !expected {
+                return Err(
+                "measured Fleet mode requires the exact approved scenario, ticket order and inputs"
+                    .into(),
+            );
+            }
+        }
+        if launch.wait.is_some()
+            && (launch.scope_only
+                || launch.fleet_case_input.is_none()
+                || launch.measured_fixture.is_some()
+                || launch.e1_evidence
+                || launch.scenario != Scenario::Due
+                || launch.tickets.len() != 1)
+        {
+            return Err(
+                "native wait fixture needs one fresh ticket and real Assigned case evidence".into(),
+            );
+        }
+        if launch.legacy_blocked_tables != launch.legacy_blocked_observation.is_some()
+            || launch.legacy_blocked_observation.is_some_and(|bounds| {
+                launch.scenario != Scenario::Blocked
+                    || launch.wait.is_some()
+                    || !(1..=60).contains(&bounds.samples)
+                    || !(100..=10_000).contains(&bounds.interval_ms)
+            })
+        {
+            return Err(
+            "legacy blocked tables require the exact blocked fixture and bounded Stop observation"
+                .into(),
+        );
+        }
+        Ok(())
     }
 
     pub(super) fn delivers(self) -> bool {

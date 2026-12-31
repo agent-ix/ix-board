@@ -645,8 +645,9 @@ pub(super) fn terminal_in_submission_turn(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use serde_json::json;
+
+    use super::*;
 
     const FIXTURE_TICKET: &str = "SWM-7401";
 

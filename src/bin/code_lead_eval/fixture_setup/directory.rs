@@ -5,11 +5,11 @@
 
 use std::time::{Duration, Instant};
 
+use ix_trace_rs::implements;
 use relay_core::{Address, AgentName, DirectoryRead, Registration, Relay, SessionId};
 use serde::{Deserialize, Serialize};
 
 use super::{Result, evidence, run::NativeRun};
-use ix_trace_rs::implements;
 
 const BEFORE_FENCE: &str = "fleet-directory-before-fence.json";
 const BEFORE_DELIVERY: &str = "fleet-directory-before-delivery.json";
@@ -253,9 +253,10 @@ fn verify_identity(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use ix_trace_rs::trace;
     use serde_json::json;
+
+    use super::*;
 
     #[test]
     #[trace("FR-057-AC-28")]

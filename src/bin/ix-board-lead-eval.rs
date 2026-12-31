@@ -1209,8 +1209,9 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use ix_trace_rs::trace;
+
+    use super::*;
 
     const PROGRAM: &str = "TEST";
     const LANE: &str = "test:workspace:lead";

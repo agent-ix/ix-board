@@ -1,19 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
+use std::{path::Path, process::Command, time::SystemTime};
+
 use ix_board::{
     IssueBatch, LinearGraphQlSource, PullRequestStatus, ReadService, WorkflowStateType,
     WorkspaceSnapshot,
     tracker::{GraphQl, LinearTracker, Tracker},
 };
+use ix_trace_rs::implements;
 use serde_json::{Value, json};
-use std::{path::Path, process::Command, time::SystemTime};
 
 use super::{
     MeasuredFixture, Opener, REPO, Result, d2, evidence, ticket_authority, ticket_plan::Plan,
     tickets,
 };
-use ix_trace_rs::implements;
 
 const BLOCKER_COMMENT: &str = "query FixtureBlockerComment($id: String!) { comment(id: $id) { id body createdAt issue { id } } }";
 
