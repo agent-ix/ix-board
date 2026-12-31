@@ -33,7 +33,7 @@ Finite bounds: periods0–2 (0 only empty), due/deadline coordinates0–9, due/e
 
 These checks assume the owner can supply authenticated exact captures and serialized native compare/commit. They do not implement authentication, prove physical durability/distributed atomicity, qualify a decoder, or establish unbounded guarded liveness. Unknown original data is not replaced by a current clock or empty-history assumption. The original graph was not rerun because the states/source-target pairs are unchanged.
 
-## Native interpreter results
+## Original publication interpreter results
 
 Existing native executable: /Users/peter/.ix/ix-build/targets/petertitanfilament-driver-e95f099711af2426-160f72160c7129ae/release/fsl. Check completes S4 success/diagnostics empty. All15 native-run requests use --engine interpreter and complete exit0, S6a, diagnostics empty. Each request and exact sibling result is retained. Model SHA256: 77fc41805d112d3cb68099cd80c6659185ee2204ce29a1f9b0a4fbd561128748.
 
@@ -64,3 +64,9 @@ The source comparison confirms unchanged states/actors/common metadata and81 exa
 ## T3 keep/change/remove mapping
 
 Keep the existing cadence command/job registry, declared job owner/limits, original schedule/run receipts, exclusive claim/supervision and completion/custody proofs. Change only the normative due-selection/publication/recovery join: native evaluation before one due+E244/outbox commit, original-record recovery, retry within its period and independently justified next period. Remove the ambiguous interpretation that an incoming/newly generated E244 or replay/current time can create another original due fact or reset its clock. Existing T3 mapping and source code observations are preserved; no implementation or rollout is claimed.
+
+## Main reconciliation and combined delivery checks
+
+The reconciliation with Board main133853ba5ae17aa731bae63e4eb05ceb53c0ac95 preserves the original committed due/E244/outbox rules. checkCombinedDelivery now publishes the original period, creates one qualified successor, then redelivers the retained old outbox. Old readback/retry/successor handling cannot overwrite the successor, repeat its predecessor's miss or arm another timer. A lost acknowledgement recovers and republishes the same original identity; an acknowledged old publication stays acknowledged. Two computed adverse controls, negativeDuplicateDueAfterSuccessor and negativePublishAckLostCreatesDue, weaken the committed-record guard and return false.
+
+The affected model passes native check and all17 interpreter requests exit0 with empty diagnostics: checkAll is true and16 adverse controls are false. Model SHA256 f753701c77198b21cd7593a99864c3010551d6b580a2a31a90a0450fedf4357a supersedes the historical model hash above. Requests and exact new control results are retained beside the model; complete run/check logs are in /Users/peter/dev/reports/AIDLC-2026-12-31/board461. The affected M68 scope, one-shot and assessment-readback suites also run for this conflict reconciliation; no unrelated model or aggregate gate runs. This finite evidence does not prove runtime durability, authentication or physical outbox delivery.
