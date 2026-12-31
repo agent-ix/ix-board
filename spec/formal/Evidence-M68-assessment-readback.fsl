@@ -1,0 +1,39 @@
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+
+enum AdmissionIndex { Empty, Matching, Competing, Unreadable }
+enum SourceFence { Open, RetirementWon, Unverified }
+enum ReadResult { Refused, Conflict, Unresolved, OriginalAdmission, AbsentAtCut, FinalNonadmission }
+
+function readOriginal using v(scoped: Boolean, index: AdmissionIndex, fence: SourceFence): ReadResult pure {
+  if not scoped then ReadResult::Refused
+  else if index = AdmissionIndex::Competing then ReadResult::Conflict
+  else if index = AdmissionIndex::Unreadable then ReadResult::Unresolved
+  else if index = AdmissionIndex::Matching then ReadResult::OriginalAdmission
+  else if fence = SourceFence::RetirementWon then ReadResult::FinalNonadmission
+  else ReadResult::AbsentAtCut
+}
+
+function mayAdmitAssessment using v(index: AdmissionIndex, samePlan: Boolean,
+  fence: SourceFence, currentGrant: Boolean, supportedDeadline: Boolean): Boolean pure {
+  index = AdmissionIndex::Empty and samePlan and fence = SourceFence::Open
+    and currentGrant and supportedDeadline
+}
+
+function checkAssessmentDutyReadback using v(): Boolean pure {
+  mayAdmitAssessment(AdmissionIndex::Empty,true,SourceFence::Open,true,true)
+    and not mayAdmitAssessment(AdmissionIndex::Empty,true,SourceFence::RetirementWon,true,true)
+    and not mayAdmitAssessment(AdmissionIndex::Empty,true,SourceFence::Unverified,true,true)
+    and not mayAdmitAssessment(AdmissionIndex::Empty,false,SourceFence::Open,true,true)
+    and not mayAdmitAssessment(AdmissionIndex::Empty,true,SourceFence::Open,false,true)
+    and not mayAdmitAssessment(AdmissionIndex::Empty,true,SourceFence::Open,true,false)
+    and not mayAdmitAssessment(AdmissionIndex::Matching,true,SourceFence::Open,true,true)
+    and readOriginal(true,AdmissionIndex::Empty,SourceFence::Open) = ReadResult::AbsentAtCut
+    and readOriginal(true,AdmissionIndex::Empty,SourceFence::Unverified) = ReadResult::AbsentAtCut
+    and readOriginal(true,AdmissionIndex::Empty,SourceFence::RetirementWon) = ReadResult::FinalNonadmission
+    and readOriginal(true,AdmissionIndex::Matching,SourceFence::RetirementWon) = ReadResult::OriginalAdmission
+    and readOriginal(true,AdmissionIndex::Competing,SourceFence::RetirementWon) = ReadResult::Conflict
+    and readOriginal(true,AdmissionIndex::Unreadable,SourceFence::RetirementWon) = ReadResult::Unresolved
+    and readOriginal(false,AdmissionIndex::Empty,SourceFence::RetirementWon) = ReadResult::Refused
+    and readOriginal(false,AdmissionIndex::Matching,SourceFence::Open) = ReadResult::Refused
+}

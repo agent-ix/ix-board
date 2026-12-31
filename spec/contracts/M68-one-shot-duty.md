@@ -16,6 +16,8 @@ relationships:
     target: ix://agent-ix/dev-team/E319
   - type: references
     target: ix://agent-ix/ix-board/M68-one-shot-disposition
+  - type: references
+    target: ix://agent-ix/ix-board/M68-one-shot-absence
 ---
 # M68 one-shot duty admission and settlement
 
@@ -63,6 +65,8 @@ Admission and settlement compare original E508, original request_key and opening
 
 A requester may use this receiver protocol for one exact assessment/qualification purpose. M68 captures the authenticated requester's protected original request with its stable key and exact assessment plan/revision, governed subject/revision, required method and original run/admission identity where the purpose selects a run. The actual duty definition maps that scope to a qualified result/artifact and independent receiver; changing the plan, subject, method or run is conflicting terms, not a replacement of the request. This is M68's normative receiving profile; it attributes no duty-request artifact or issuer authority to M76.
 
+When the source is the Quoin M70 per-method request, T34 compares its current protected plan version, active applicable phase and absence of the retirement fence at the same protected admission boundary that compares the original tuple, claims the key and records the duty. This compare serializes with M70's first retirement capture. A read made before the admission transaction, stale plan, existing fence or a receiver without that protected comparison qualifies no new admission. If admission wins, the durable original admission is visible to the retirement cut. If retirement wins, the original key cannot gain a later admission. The historical key-read path can still read an admission that already won.
+
 At shared origin/main147d889b, M76 publishes E319 only from its original frozen result and verified fixture cleanup/authorized transfer. Receiving that original E319 requires the exact run, plan/subject revisions, outcome/limits/evidence, original outbox and custody disposition, with its qualified source codec. It supplies no automatic duty credit, acceptance, fit or waiver. A Failed/Inconclusive result can count as a completed performance only if the actual duty definition expressly accepts that result artifact; it never means assessment fitness. Unsupported source projection is held specifically. Producer adoption of this original-key request/settlement join is not claimed.
 
 M67's separate actual completed E273 can supply acceptance evidence under the existing T26/T15 receiver guard only for the exact admitted assessment scope and independently authorized completion; Incomplete is not settlement. M68's authorized receiver/controller owns its acceptance. Neither a request, E272 submission, E319 readback nor E273 from another plan/run can issue that result.
@@ -83,7 +87,7 @@ Outcome and cancellation commands are serialized by expected instance revision a
 
 For one-shot Accepted→Closed or authorized Waived, M68 atomically commits the exact terminal duty outcome, original admission and request tuple in M68-one-shot-disposition, original acceptance or cancellation/waiver evidence, deadline/miss disposition, verified custody, resulting instance revision and one stable settlement acknowledgement. The acknowledgement is a local M68 disposition, not E275/E276 or a new catalogue event. Original E494 remains the controller's closure observation where applicable. No successor is created for any one-shot terminal result.
 
-An authorized reader supplies the original owner/key and scope; M68 returns the original admission, current unresolved duty or immutable settlement and its original outbox identity. Cross-scope lookup refuses without leaking another duty. An interrupted commit is unresolved until authoritative original-key readback proves committed or absent; no new request/instance/dispatch/deadline follows from silence. Exact repeats are inert, conflicting terms are refused, stale expected revisions reload the original winner, and all historical records retain original issuer/cut/pins under current native handling permission. No old workflow grant is renewed by replay.
+An authorized reader supplies the original protected owner/key, request terms and scope. A matching row returns the original admission, current unresolved duty or immutable settlement with its original outbox identity. With no row, a complete authoritative index cut can return the scoped [no-admission result](M68-one-shot-absence.md). A comparison proving a prior fence against all later application is required for final nonadmission. If the index is unreadable or original application is uncertain, return unresolved. Cross-scope lookup refuses without leaking another duty. No new request, instance, dispatch or deadline follows from silence. Exact repeats are inert, conflicting terms are refused, stale expected revisions reload the original winner, and all historical records retain original issuer/cut/pins under current native handling permission. No old workflow grant is renewed by replay.
 
 ## Exclusive command projection
 
