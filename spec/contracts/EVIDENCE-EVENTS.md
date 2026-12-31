@@ -8635,3 +8635,13 @@ All local role/owner labels are profile aliases. Actual role_definition and task
 ## M68 principal lifecycle qualification
 
 E274-board-codec principal_profile_ref/revision/kind, principal_generation and principal_lifecycle_evidence qualify the actual immutable duty owner profile and bound principal. Runtime-session mode requires real bound_session; service-instance mode requires actual service_instance. These minimum local schema arms never override the actual owner's additional epoch/seat/session/custody requirements. Profile kind comes from authenticated duty/profile owner readback, not a caller choice. Service principals with genuine grant, lifecycle instance/generation and autonomous no-assignment proof need no synthetic Runtime evidence. Actual Runtime E493 waits require a compatible profile and actual Runtime-owned registration. Retirement checks exact owner-proven ended/replaced identity/generation, independent of live-action liveness. Canonical E274 and every other canonical definition remain unchanged.
+
+## Journal owner readback and local one-shot protocol
+
+[M55-owner-disposition](ix://agent-ix/ix-board/M55-owner-disposition) joins original M29 decision/E161 and M32 divergence/E211 under their existing canonical authority. M55 consumes original owner facts; no local fold raises either kind. Ordinary refusal/block/unknown keeps its original disposition.
+
+[M68-one-shot-input](ix://agent-ix/ix-board/M68-one-shot-input) is a non-numbered local command/readback whose exact closed command discriminator, required fields and source qualification are declared in its own artifact. [M68-one-shot-duty](ix://agent-ix/ix-board/M68-one-shot-duty) owns original-key admission, absolute deadline, dispatch, settlement and cancellation/winner semantics; [M68-one-shot-disposition](ix://agent-ix/ix-board/M68-one-shot-disposition) is the typed receiver readback. It supplies no E243/E244/peer event or alternate canonical registry definition. Existing numbered-event schema branches and codecs remain unchanged.
+
+## Local one-shot cancellation retirement fact
+
+[M68-one-shot-cancel-settled](ix://agent-ix/ix-board/M68-one-shot-cancel-settled) is a non-numbered native M68 post-commit fact from the five successful T38 arms. It reads the one original Waived settlement/acknowledgement/clock retirement fence and original fact/outbox, under exact request/admission/instance/revision/clock/domain/winner/custody qualification. Only that kind is the added local cancellation reference; mixed one-shot commands are excluded. It creates no canonical E###, E276, alternate numbered schema branch or new issuing role.

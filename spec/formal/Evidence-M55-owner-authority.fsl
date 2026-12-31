@@ -1,0 +1,81 @@
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+enum Disposition { Accepted, Refused, Blocked, Unknown }
+record Owner { source:String; cut:String; subject:String; revision:String; postRevision:String; moveKey:String; outbox:String; decision:Disposition; originalAuthentic:Boolean; protectedMove:Boolean; protectedProof:Boolean; }
+record Journal { checkpoint:Boolean; cursor:Boolean; originalMove:String; disposition:Disposition; issuedE161:Int[0,2]; issuedE211:Int[0,2]; selectedCases:Int[0,2]; }
+function owner using v(d:Disposition,protectedMove:Boolean):Owner pure {
+ Owner {source:"original-M29-decision-source",cut:"original-model-and-evidence-cut",subject:"original-open-case-kind-and-role-task-pins",revision:"case-r1",postRevision:"case-r2",moveKey:"original-move",outbox:"original-owner-outbox",decision:d,originalAuthentic:true,protectedMove:protectedMove,protectedProof:protectedMove}
+}
+function empty using v():Journal pure {
+ Journal {checkpoint:false,cursor:false,originalMove:"",disposition:Disposition::Unknown,issuedE161:0,issuedE211:0,selectedCases:0}
+}
+// Exact immutable owner source/cut/subject/revisions are compared before stage B.
+// A non-protected decision never needs a provider receipt; protected joins do.
+function qualified using v(expected:Owner,readback:Owner,handler:Boolean):Boolean pure {
+ handler and readback.originalAuthentic and expected.source = readback.source and expected.cut = readback.cut
+ and expected.subject = readback.subject and expected.revision = readback.revision and expected.postRevision = readback.postRevision
+ and expected.moveKey = readback.moveKey and expected.decision = readback.decision
+ and (readback.decision != Disposition::Accepted or (readback.outbox = expected.outbox and readback.outbox != ""))
+ and expected.protectedMove = readback.protectedMove
+ and (not readback.protectedMove or readback.protectedProof)
+}
+function checkpoint using v(s:Journal,expected:Owner,readback:Owner,handler:Boolean):Journal pure {
+ if not s.checkpoint and qualified(expected,readback,handler) then
+ Journal {checkpoint:true,cursor:false,originalMove:if readback.decision = Disposition::Accepted then readback.moveKey else "",disposition:readback.decision,issuedE161:0,issuedE211:0,selectedCases:0}
+ else s
+}
+function cursor using v(s:Journal):Journal pure {
+ Journal {checkpoint:s.checkpoint,cursor:s.checkpoint,originalMove:s.originalMove,disposition:s.disposition,issuedE161:s.issuedE161,issuedE211:s.issuedE211,selectedCases:s.selectedCases}
+}
+function altered using v(o:Owner,n:Int[0,7]):Owner pure {
+ Owner {source:if n = 0 then "foreign-source" else o.source,cut:if n = 1 then "later-cut" else o.cut,
+ subject:if n = 2 then "foreign-case" else o.subject,revision:if n = 3 then "foreign-revision" else o.revision,
+ postRevision:o.postRevision,moveKey:o.moveKey,outbox:if n = 4 then "second-outbox" else o.outbox,decision:o.decision,
+ originalAuthentic:n != 5,protectedMove:o.protectedMove,protectedProof:n != 6 and o.protectedProof}
+}
+// Conflict/unknown/refusal itself never proves M32 divergence.
+// Reading an authentic M32 occurrence preserves original identity and issues none.
+function divergenceRead using v(originalOccurrence:String,readOccurrence:String,issuerM32:Boolean,typesQualified:Boolean,handler:Boolean):Boolean pure {
+ handler and issuerM32 and typesQualified and originalOccurrence != "" and originalOccurrence = readOccurrence
+}
+function checkAll using v():Boolean pure {
+ let dispositions:Sequence<Disposition>[4,4] = sequence[Disposition::Accepted,Disposition::Refused,Disposition::Blocked,Disposition::Unknown] in
+ let flags:Sequence<Boolean>[2,2] = sequence[false,true] in
+ forall(d in dispositions: forall(protectedMove in flags:
+ let o:Owner = owner(d,protectedMove) in let initial:Journal = checkpoint(empty(),o,o,true) in
+ let recovered:Journal = cursor(checkpoint(initial,o,o,true)) in
+ initial.checkpoint and not initial.cursor and recovered.cursor and recovered.disposition = d
+ and recovered.originalMove = (if d = Disposition::Accepted then o.moveKey else "")
+ and recovered.issuedE161 = 0 and recovered.issuedE211 = 0 and recovered.selectedCases = 0
+ and checkpoint(recovered,o,o,true).originalMove = recovered.originalMove
+ and not cursor(empty()).cursor
+ and not checkpoint(empty(),o,o,false).checkpoint
+ ))
+ and (let o:Owner = owner(Disposition::Accepted,true) in
+ let faults:Sequence<Int[0,7]>[7,7] = sequence[0,1,2,3,4,5,6] in
+ forall(n in faults: not checkpoint(empty(),o,altered(o,n),true).checkpoint))
+ and divergenceRead("original-M32-occurrence","original-M32-occurrence",true,true,true)
+ and not divergenceRead("original-M32-occurrence","other-occurrence",true,true,true)
+ and not divergenceRead("original-M32-occurrence","original-M32-occurrence",false,true,true)
+ and not divergenceRead("original-M32-occurrence","original-M32-occurrence",true,false,true)
+}
+function negativeSecondE161 using v():Boolean pure {
+ let o:Owner = owner(Disposition::Accepted,false) in let j:Journal = checkpoint(empty(),o,o,true) in
+ let foldPublished:Int[0,2] = 1 in foldPublished = j.issuedE161
+}
+function negativeUnknownDivergence using v():Boolean pure {
+ let o:Owner = owner(Disposition::Unknown,false) in let j:Journal = checkpoint(empty(),o,o,true) in
+ let publishedOnUnknown:Int[0,2] = 1 in publishedOnUnknown = j.issuedE211
+}
+function negativeLaterCut using v():Boolean pure {
+ let o:Owner = owner(Disposition::Accepted,false) in let later:Owner = altered(o,1) in
+ (later.originalAuthentic and later.subject = o.subject) = qualified(o,later,true)
+}
+function negativeSecondOutbox using v():Boolean pure {
+ let o:Owner = owner(Disposition::Accepted,false) in let other:Owner = altered(o,4) in
+ (other.originalAuthentic and other.cut = o.cut) = qualified(o,other,true)
+}
+function negativeCursorBeforeOwner using v():Boolean pure {
+ let o:Owner = owner(Disposition::Accepted,true) in let j:Journal = checkpoint(empty(),o,altered(o,5),true) in
+ true = cursor(j).cursor
+}

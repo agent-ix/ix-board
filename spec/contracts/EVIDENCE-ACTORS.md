@@ -311,6 +311,14 @@ All12 Actor columns name stable capability/issuer requirement profiles, not the 
 | M68-T31 | Board schedule controller | Board schedule controller |
 | M68-T32 | Board schedule controller | Board schedule controller |
 | M68-T33 | Duty owner | Duty owner |
+| M68-T34 | Board schedule controller | Board schedule controller |
+| M68-T35 | Board schedule controller | Board schedule controller |
+| M68-T36 | Board schedule controller | Board schedule controller |
+| M68-T37 | Board schedule controller | Board schedule controller |
+| M68-T38 | Board schedule controller | Board schedule controller |
+| M68-T39 | Board schedule controller | Board schedule controller |
+| M68-T40 | Board schedule controller | Board schedule controller |
+| M68-T41 | Board schedule controller | Board schedule controller |
 
 ## Exact event-producer joins
 
@@ -344,3 +352,7 @@ For assignment-driven work resolve actual [Assignment](ix://agent-ix/ix-board/As
 ## Declarative conformance projection
 
 Evidence-actor-bindings.fsl records the774 baseline operating bindings at54871e1f as row/slot-profile/event tuples. The legacy field name actor and predicate allowed denote finite slot-profile transcription only; they never authorize a runtime role identity. Its retained checkAll requires every baseline profile tuple represented and preserves exact native event joins. Its historical fragment/cross-producer mutations still fail profile transcription. Evidence-declared-bindings.fsl separately checks fresh opaque role/task-kind definitions and a non-ticket case through the same slots, current assignment versus positively proved autonomous context, independent native issuer evidence and grant/pin/revision failures. The models do not authenticate real identities or prove implementation equivalence. Any string, including a former parsing fragment, would need a genuine independently approved definition and scoped grant; unsupported text alone remains unqualified. The M68 principal-profile fix adds three local M68-internal service-owner lifecycle bindings for the existing native Board schedule controller and T29 effect; the current total is777 bindings, M68 has92. They reuse native profile67 and add no actor identity or graph pair. Their owner-profile/lifecycle guard is checked by Evidence-M68-principal-profiles.fsl and focused source correspondence; the prior774-tuple model is historical and was not modified or rerun for this fix.
+
+## Original journal and one-shot command authority
+
+M55 T11/T12 use the original owner disposition/source/cut: Journal fold is a native checkpoint capability, not M29 E161 or M32 E211 issuing authority. M68 T34–T41 use the existing Board schedule controller native slot actor_4. It independently authenticates the requester, original owner outcome and current/original phase authority specified by M68-one-shot-duty. Admission/cancellation require the actual fresh protected grant; historical receipt/readback/refusal keeps original issuer/cut under current native handling permission. No workflow title, arbitrary source actor, stale grant or autonomous label can supply a missing proof. These eight rows create no new principal or closed role enumeration.

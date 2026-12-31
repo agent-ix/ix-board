@@ -59,3 +59,7 @@ Original occurrence, original observed_at and issuer-qualified event identity ar
   }
 }
 ```
+
+## Owner-decision recovery binding
+
+T11/T12 evidence resolves [M55-owner-disposition](ix://agent-ix/ix-board/M55-owner-disposition): original source/decision/cut, exact subject and original owner result. A case acceptance includes the original M29 E161/commit and stable outbox identity, with M31 joins only for a protected move. Missing owner readback remains unresolved stage B. T06 supplies the original conflict to M32; E211 is consumed only from that original qualified owner record. No local completion issues a second E161 or converts ordinary refusal/block/unknown into divergence.

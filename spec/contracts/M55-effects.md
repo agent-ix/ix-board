@@ -27,13 +27,13 @@ A reference to this contract is qualified by the exact operating transition_bind
 | M55-T03 | Append the gap as a journal fact; dependent projections are marked incomplete for the interval; request append, with E240 issued solely by journal stage A |
 | M55-T04 | Decode through the versioned decoder into the catalogue event (mapping below) |
 | M55-T05 | The rejected record is kept in a rejected-input table with its cause; it is never appended and never moves a case |
-| M55-T06 | Append the conflict as a journal fact; stop advancing this stream; other streams continue; request append, with E240 issued solely by journal stage A |
+| M55-T06 | Append the original conflict as a journal fact; stop only this stream prefix; supply original competing records to M32 for its separate classification/occurrence. M55 issues no E211; E240 remains solely stage A |
 | M55-T07 | none |
 | M55-T08 | Return existing append sequences and dispositions; advance cursor only under G55.6 stage C. A duplicate with missing stage B must enter Folding through T24 |
 | M55-T09 | Atomically append immutable batch facts, sequence, original model revision, original evidence cut and decision-input references. Do not move source cursor or case projection in stage A |
 | M55-T10 | Cursor unchanged; the batch is read again next time |
-| M55-T11 | Atomically commit this event/subject outcome, exact accepted-move key, expected case revision/poststate and disposition checkpoint. No provider effect is executed by folding |
-| M55-T12 | Atomically retain the fact and its original-cut refusal/unknown disposition checkpoint; no case move. Later evidence requires a new causal event, never reinterpret this event at a later cut |
+| M55-T11 | Read the original owning decision/commit and, for a case move, original M29 E161/outbox identity; atomically checkpoint only its exact journal projection, original cut/source, pre/post case revision and move key. M31 proof is required only for its protected move. No case decision, second E161 or provider effect is issued by folding |
+| M55-T12 | Atomically retain the fact and exact original owner refusal/block/unknown reason and cut in its journal disposition checkpoint; no case move or E211. Missing accepted-decision readback remains unresolved stage B, not this completed disposition; later evidence requires a new causal event |
 | M55-T13 | Atomically advance source cursor/checkpoint to that fully disposed prefix; no cursor can outrun a missing projection or refusal checkpoint |
 | M55-T14 | Resume A only for absent facts, B for appended-but-undisposed facts, C only for fully disposed prefix. A committed move/disposition is never applied twice |
 | M55-T15 | none |

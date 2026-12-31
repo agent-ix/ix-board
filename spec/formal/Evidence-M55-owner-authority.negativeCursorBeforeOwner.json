@@ -1,0 +1,19 @@
+{
+  "format": "native-run/1",
+  "request": {
+    "models": [],
+    "program": {
+      "source": {
+        "file": "Evidence-M55-owner-authority.fsl",
+        "authority": "agent-ix/ix-board",
+        "identity": "agent-ix/ix-board/Evidence-M55-owner-authority",
+        "document": "Evidence-M55-owner-authority",
+        "formal_revision": 1
+      }
+    },
+    "call": {
+      "function": "negativeCursorBeforeOwner",
+      "arguments": []
+    }
+  }
+}
