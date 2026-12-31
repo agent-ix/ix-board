@@ -8,6 +8,8 @@ object: value_object
 
 This M68-owned protected record is the original-key admission and settlement readback defined by M68-one-shot-duty. It issues no numbered event. JsonObject references retain their exact owner-qualified values and codecs; they are not equality claims against a local scalar. Required collections/terms remain complete through their referenced immutable record.
 
+A protected lookup with verified absence returns the separate [no-admission result](M68-one-shot-absence.md). It does not manufacture the required fields of an admitted disposition.
+
 ## Properties
 
 | Field | Type | Multiplicity | Constraints |
