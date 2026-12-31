@@ -27,7 +27,7 @@ SR-626 FND-003: [M31 T08](../machines/protected-effect/machine_m31.md) retains i
 
 ## Finite model and oracles
 
-[Evidence-owner-joins.fsl](Evidence-owner-joins.fsl), SHA-256 `8ce2d5ede079392a2750f332a2d29ec0ea60dacbb83f4524cf352285d1fd91be`, has three explicit record/state abstractions. One original identity is retained per abstraction; advisory counters are bounded 0–2, request revisions 1–2, successor issuance 0–1 and provider/divergence counts 0–1. Strings normalize issuer-qualified original references and do not define peer codecs.
+[Evidence-owner-joins.fsl](Evidence-owner-joins.fsl) has three explicit record/state abstractions. One original identity is retained per abstraction; advisory counters are bounded 0–2, request revisions 1–2, successor issuance 0–1 and provider/divergence counts 0–1. Strings normalize issuer-qualified original references and do not define peer codecs.
 
 The advisory suite issues each of real/fold/duplicate/cancel for one original request, observing one record/outbox, Proposed unchanged and zero calls. Exact repeats return the original; content conflicts preserve it and refuse. Eight independently varied faults are foreign request, stale request revision, missing original/readback, stale classifier, missing searches, incomplete coverage, stale source and incompatible codec. None creates current evidence or implicit real/acceptance. Existing action requires its independent decision and provider readback.
 

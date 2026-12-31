@@ -25,7 +25,7 @@ Focused author evidence for the SWM-1547 mixed/bug SPEC Block on merged Board ba
 
 ## Stateful two-cut model
 
-[Evidence-M47-current-cut.fsl](Evidence-M47-current-cut.fsl), SHA-256 `9ff612120859c81445be669578223ff71609fe0acf2edcff81aa3b35985c0dc9`, retains an original candidate, intent, reservation, attempt, conditional argument identity, E198 authorization cut, E199 admission cut and durable spent cut. Transitions run Candidate→Authorized→Reserved→Admitted→Claimed, or Held, with lost reply retaining Uncertain custody. Observation coordinates are bounded 0–2, source revisions 1–2 and calls 0–2. Methods A/B are required at cut 0; an independent policy change can require C while submitted passes still cover only A/B.
+[Evidence-M47-current-cut.fsl](Evidence-M47-current-cut.fsl) retains an original candidate, intent, reservation, attempt, conditional argument identity, E198 authorization cut, E199 admission cut and durable spent cut. Transitions run Candidate→Authorized→Reserved→Admitted→Claimed, or Held, with lost reply retaining Uncertain custody. Observation coordinates are bounded 0–2, source revisions 1–2 and calls 0–2. Methods A/B are required at cut 0; an independent policy change can require C while submitted passes still cover only A/B.
 
 Twelve independent current-source changes are exercised before admission and after admission/read but before claim: B acceptance withdrawn; blocking finding reopened; applicable qualification Failed; reviewer-use grant revoked; tested tree stale; owner unreadable; required membership adds C; method definition changes; policy unknown; policy revision changes while every predicate still qualifies; currentness fence unsupported; or foreign subject. Each history checks a named Held disposition, zero calls and retained original custody. The qualified revision-only change fails the protected comparison, so a fresh Boolean alone cannot satisfy this suite.
 
@@ -42,7 +42,7 @@ Assumptions are truthful authenticated exact owner readbacks, changes advancing 
 
 ## Review-entry outcome model
 
-[review-entry-tests.fsl](../machines/change/review-entry-tests.fsl), SHA-256 `252e5b020ac2441b9ef5505996ac7b6c91c2d901984db22536d8ff23fb4b6363`, applies one predicate to T13 and T23. Its 13 cases per route are exact success; failure; cancellation with exit zero; unknown outcome; wrong original request, source, operation, placement or attempt; wrong head or environment; missing required output; and missing receipt. Only exact success earns new success credit. Exact failed/cancelled receipts remain terminal facts, preserving M35 ownership.
+[review-entry-tests.fsl](../machines/change/review-entry-tests.fsl) applies one predicate to T13 and T23. Its 13 cases per route are exact success; failure; cancellation with exit zero; unknown outcome; wrong original request, source, operation, placement or attempt; wrong head or environment; missing required output; and missing receipt. Only exact success earns new success credit. Exact failed/cancelled receipts remain terminal facts, preserving M35 ownership.
 
 An independently known policy requiring no tests permits the empty set. Missing policy holds even with a success receipt. Thirteen T24 controls award zero new success credit and require unchanged head and terminal findings; changed head and nonterminal findings deny. M47 still qualifies current tests independently. The model has one required test/output; all-member quantification remains the normative rule.
 
