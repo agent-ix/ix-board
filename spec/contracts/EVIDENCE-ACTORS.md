@@ -181,15 +181,15 @@ All12 Actor columns name stable capability/issuer requirement profiles, not the 
 | M57-T01 | Job owner | Job owner |
 | M57-T02 | Job owner | Job owner |
 | M57-T03 | Job owner | Job owner |
-| M57-T04 | Scheduler | Scheduler |
-| M57-T05 | Scheduler | Scheduler |
+| M57-T04 | Scheduler | Scheduler; exact M57-internal due_evaluate native evidence under M57-due-record |
+| M57-T05 | Scheduler | Scheduler; exact M57-internal due_evaluate native evidence under M57-due-record |
 | M57-T06 | Scheduler | Scheduler |
 | M57-T07 | Scheduler | Scheduler |
 | M57-T08 | Scheduler | Scheduler |
-| M57-T09 | Scheduler | Scheduler |
+| M57-T09 | Scheduler | Scheduler; exact M57-internal due_retry native evidence under M57-due-record |
 | M57-T10 | Scheduler clock | Scheduler clock |
 | M57-T11 | Scheduler | Scheduler |
-| M57-T12 | Scheduler | Scheduler |
+| M57-T12 | Scheduler | Scheduler; exact M57-internal due_successor native evidence under M57-due-record |
 | M57-T13 | Scheduled worker | Scheduled worker |
 | M57-T14 | Scheduler clock | Scheduler clock |
 | M57-T15 | Scheduled worker | Scheduled worker |
@@ -203,7 +203,7 @@ All12 Actor columns name stable capability/issuer requirement profiles, not the 
 | M57-T23 | Job owner | Job owner |
 | M57-T24 | Job owner | Job owner |
 | M57-T25 | Authenticated original event producer | Authenticated original event producer |
-| M57-T26 | Scheduler | Scheduler |
+| M57-T26 | Scheduler | Scheduler; exact M57-internal due_recover native evidence under M57-due-record |
 | M57-T27 | Job owner | Job owner |
 | M57-T28 | Scheduler | Scheduler |
 | M57-T29 | Job owner | Job owner |

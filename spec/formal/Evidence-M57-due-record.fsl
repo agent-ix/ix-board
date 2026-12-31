@@ -1,0 +1,201 @@
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+enum Truth { Verified, Refuted, Unknown }
+record Due { hasCapture:Boolean; recordId:String; eventId:String; outbox:String; period:Int[0,2]; due:Int[0,9]; deadline:Int[0,9]; clockId:String; source:String; cut:String; authentic:Truth; }
+record State { due:Due; records:Int[0,3]; events:Int[0,3]; outboxes:Int[0,3]; deliveries:Int[0,4]; arms:Int[0,3]; missed:Int[0,2]; projection:Boolean; acknowledged:Boolean; disabled:Boolean; live:Boolean; }
+record Evaluation { hasCapture:Boolean; clockId:String; source:String; period:Int[0,2]; due:Int[0,9]; deadline:Int[0,9]; cut:String; native:Truth; elapsed:Truth; grant:Truth; lookupProof:Truth; exclusive:Truth; pending:Boolean; nextWindow:Truth; retryDue:Truth; }
+function emptyDue using v():Due pure { Due {hasCapture:false,recordId:"",eventId:"",outbox:"",period:0,due:0,deadline:0,clockId:"",source:"",cut:"",authentic:Truth::Unknown} }
+function empty using v(disabled:Boolean,live:Boolean):State pure { State {due:emptyDue(),records:0,events:0,outboxes:0,deliveries:0,arms:0,missed:0,projection:false,acknowledged:false,disabled:disabled,live:live} }
+function evaluation using v(period:Int[0,2]):Evaluation pure {
+ Evaluation {hasCapture:true,clockId:if period = 1 then "original-clock-p1-domain-generation-cause" else "original-next-clock-p2-domain-generation-cause",
+ source:"owner-job-declaration-control-revisions-open-role-kind-case",period:period,due:if period = 1 then 2 else 5,deadline:if period = 1 then 4 else 7,
+ cut:"original-owner-evaluation-cut",native:Truth::Verified,elapsed:Truth::Verified,grant:Truth::Verified,lookupProof:Truth::Verified,exclusive:Truth::Verified,pending:false,nextWindow:Truth::Verified,retryDue:Truth::Verified}
+}
+function fault using v(e:Evaluation,n:Int[0,11],proof:Truth):Evaluation pure {
+ Evaluation {hasCapture:if n = 0 then false else e.hasCapture,clockId:if n = 1 then "foreign-clock" else e.clockId,
+ source:if n = 2 then "foreign-source-revision" else e.source,period:e.period,due:e.due,deadline:e.deadline,cut:e.cut,
+ native:if n = 3 then proof else e.native,elapsed:if n = 4 then proof else e.elapsed,grant:if n = 5 then proof else e.grant,
+ lookupProof:if n = 6 then proof else e.lookupProof,exclusive:if n = 7 then proof else e.exclusive,pending:n = 8 or e.pending,
+ nextWindow:if n = 9 then proof else e.nextWindow,retryDue:if n = 10 then proof else e.retryDue}
+}
+function same using v(a:Due,b:Due):Boolean pure {
+ a.hasCapture and b.hasCapture and a.recordId = b.recordId and a.eventId = b.eventId and a.outbox = b.outbox and a.period = b.period
+ and a.due = b.due and a.deadline = b.deadline and a.clockId = b.clockId and a.source = b.source and a.cut = b.cut and b.authentic = Truth::Verified
+}
+function changedDue using v(d:Due,n:Int[0,5]):Due pure {
+ Due {hasCapture:n != 0 and d.hasCapture,recordId:if n = 1 then "replacement-record" else d.recordId,eventId:if n = 1 then "replacement-E244" else d.eventId,
+ outbox:if n = 1 then "replacement-outbox" else d.outbox,period:d.period,due:d.due,deadline:if n = 2 then 9 else d.deadline,
+ clockId:if n = 3 then "foreign-clock" else d.clockId,source:if n = 4 then "foreign-source" else d.source,cut:d.cut,authentic:if n = 5 then Truth::Unknown else d.authentic}
+}
+function baseQualified using v(e:Evaluation,mut:Int[0,14]):Boolean pure {
+ e.hasCapture and e.period > 0 and e.source = evaluation(e.period).source and e.due = evaluation(e.period).due and e.deadline = evaluation(e.period).deadline and e.cut = evaluation(e.period).cut and (e.clockId = evaluation(e.period).clockId or mut = 6)
+ and (e.native = Truth::Verified or mut = 14) and e.elapsed = Truth::Verified
+ and (e.grant = Truth::Verified or mut = 8) and (e.lookupProof = Truth::Verified or mut = 7)
+ and e.exclusive = Truth::Verified and not e.pending
+}
+function createDue using v(s:State,e:Evaluation,mut:Int[0,14]):State pure {
+ if s.records < 3 and s.events < 3 and s.outboxes < 3 and s.arms < 3 and (not s.due.hasCapture or mut = 1) and not s.disabled and not s.live and baseQualified(e,mut) then
+ State {due:Due {hasCapture:true,recordId:if e.period = 1 then "due-p1" else "due-p2",eventId:if e.period = 1 then "E244-p1" else "E244-p2",
+ outbox:if e.period = 1 then "outbox-p1" else "outbox-p2",period:e.period,due:e.due,deadline:e.deadline,clockId:e.clockId,source:e.source,cut:e.cut,authentic:Truth::Verified},
+ records:s.records+1,events:s.events+1,outboxes:s.outboxes+1,deliveries:s.deliveries,arms:s.arms+1,missed:s.missed,projection:true,acknowledged:false,disabled:s.disabled,live:s.live}
+ else s
+}
+function project using v(s:State,projection:Boolean,disabled:Boolean,live:Boolean):State pure {
+ State {due:s.due,records:s.records,events:s.events,outboxes:s.outboxes,deliveries:s.deliveries,arms:s.arms,missed:s.missed,projection:projection,acknowledged:s.acknowledged,disabled:disabled,live:live}
+}
+function acknowledge using v(s:State):State pure {
+ State {due:s.due,records:s.records,events:s.events,outboxes:s.outboxes,deliveries:s.deliveries,arms:s.arms,missed:s.missed,projection:s.projection,acknowledged:true,disabled:s.disabled,live:s.live}
+}
+function publish using v(s:State,handler:Truth,mut:Int[0,14]):State pure {
+ if s.deliveries < 4 and (s.due.hasCapture or mut = 2) and not s.acknowledged and handler = Truth::Verified then
+ State {due:s.due,records:s.records,events:s.events,outboxes:s.outboxes,deliveries:s.deliveries+1,arms:s.arms,missed:s.missed,projection:s.projection,acknowledged:s.acknowledged,disabled:s.disabled,live:s.live}
+ else s
+}
+function restoreDue using v(s:State,readback:Due,handler:Truth,currentRead:Truth,renewedGrant:Boolean,mut:Int[0,14]):State pure {
+ if s.records < 3 and s.events < 3 and s.outboxes < 3 and s.arms < 3 and s.due.hasCapture and handler = Truth::Verified and currentRead = Truth::Verified
+ and (same(s.due,readback) or (mut = 5 and not readback.hasCapture) or (mut = 6 and readback.clockId != s.due.clockId))
+ and (not s.disabled or mut = 9) and (not s.live or mut = 10) and (mut != 13 or renewedGrant) then
+ State {due:if mut = 3 then changedDue(s.due,1) else if mut = 4 then changedDue(s.due,2) else s.due,
+ records:if mut = 3 then s.records+1 else s.records,events:if mut = 3 then s.events+1 else s.events,outboxes:if mut = 3 then s.outboxes+1 else s.outboxes,
+ deliveries:s.deliveries,arms:if mut = 4 then s.arms+1 else s.arms,missed:s.missed,projection:true,acknowledged:s.acknowledged,disabled:s.disabled,live:if mut = 10 then false else s.live}
+ else s
+}
+function retryDue using v(s:State,e:Evaluation,readback:Due,mut:Int[0,14]):State pure {
+ if same(s.due,readback) and e.hasCapture and e.native = Truth::Verified and e.grant = Truth::Verified and e.retryDue = Truth::Verified
+ and e.source = s.due.source and e.period = s.due.period and e.clockId = s.due.clockId and e.due = s.due.due and e.deadline = s.due.deadline and not s.disabled and not s.live then
+ if mut = 11 then createDue(s,e,1) else project(s,true,s.disabled,s.live)
+ else s
+}
+function successor using v(s:State,e:Evaluation,old:Due,mut:Int[0,14]):State pure {
+ if s.records < 3 and s.events < 3 and s.outboxes < 3 and s.arms < 3 and s.missed < 2 and same(s.due,old) and not s.disabled and not s.live and e.period > s.due.period and baseQualified(e,mut)
+ and (e.nextWindow = Truth::Verified or mut = 12) then
+ let next:State = createDue(empty(false,false),e,0) in
+ State {due:next.due,records:s.records+1,events:s.events+1,outboxes:s.outboxes+1,deliveries:s.deliveries,arms:s.arms+1,missed:s.missed+1,projection:true,acknowledged:false,disabled:false,live:false}
+ else s
+}
+function originalStable using v(a:State,b:State):Boolean pure {
+ same(a.due,b.due) and a.records = b.records and a.events = b.events and a.outboxes = b.outboxes and a.arms = b.arms
+}
+function checkAll using v():Boolean pure {
+ let e:Evaluation = evaluation(1) in let initial:State = createDue(empty(false,false),e,0) in
+ let restart:State = project(initial,false,false,false) in let recovered:State = restoreDue(restart,initial.due,Truth::Verified,Truth::Verified,false,0) in
+ let sent:State = publish(recovered,Truth::Verified,0) in let lostAck:State = publish(sent,Truth::Verified,0) in
+ let retryState:State = retryDue(project(initial,false,false,false),e,initial.due,0) in
+ let next:State = successor(initial,evaluation(2),initial.due,0) in
+ checkCombinedDelivery() and initial.records = 1 and initial.events = 1 and initial.outboxes = 1 and initial.deliveries = 0
+ and originalStable(initial,createDue(initial,evaluation(2),0)) and originalStable(initial,createDue(initial,e,0)) and createDue(initial,e,0).records = 1
+ and recovered.projection and originalStable(initial,recovered)
+ and lostAck.deliveries = 2 and originalStable(initial,lostAck)
+ and retryState.projection and originalStable(initial,retryState)
+ and next.due.period = 2 and next.records = 2 and next.events = 2 and next.outboxes = 2 and next.missed = 1
+ and next.due.eventId != initial.due.eventId and next.due.outbox != initial.due.outbox
+ and originalStable(next,successor(next,evaluation(2),next.due,0))
+ and publish(empty(false,false),Truth::Verified,0).deliveries = 0
+ and publish(acknowledge(sent),Truth::Verified,0).deliveries = 1
+ and publish(restoreDue(project(acknowledge(sent),false,false,false),initial.due,Truth::Verified,Truth::Verified,false,0),Truth::Verified,0).deliveries = 1
+ and not retryDue(project(initial,false,false,false),fault(e,10,Truth::Unknown),initial.due,0).projection
+ and not createDue(empty(true,false),e,0).due.hasCapture
+ and not createDue(empty(false,true),e,0).due.hasCapture
+ and not restoreDue(project(initial,false,true,false),initial.due,Truth::Verified,Truth::Verified,false,0).projection
+ and restoreDue(project(initial,false,false,true),initial.due,Truth::Verified,Truth::Verified,false,0).live
+ and not restoreDue(restart,changedDue(initial.due,0),Truth::Verified,Truth::Verified,false,0).projection
+ and not restoreDue(restart,initial.due,Truth::Unknown,Truth::Verified,false,0).projection
+ and not restoreDue(restart,initial.due,Truth::Verified,Truth::Unknown,false,0).projection
+ and not retryDue(project(initial,false,false,false),e,changedDue(initial.due,1),0).projection
+ and successor(initial,fault(evaluation(2),9,Truth::Unknown),initial.due,0).records = 1
+ and successor(initial,evaluation(2),changedDue(initial.due,0),0).records = 1
+ and successor(initial,e,initial.due,0).records = 1
+ and (let ns:Sequence<Int[0,11]>[9,9] = sequence[0,1,2,3,4,5,6,7,8] in
+ let ps:Sequence<Truth>[2,2] = sequence[Truth::Refuted,Truth::Unknown] in
+ forall(n in ns: forall(p in ps: not createDue(empty(false,false),fault(e,n,p),0).due.hasCapture)))
+ and (let ns:Sequence<Int[0,5]>[6,6] = sequence[0,1,2,3,4,5] in
+ forall(n in ns: not restoreDue(restart,changedDue(initial.due,n),Truth::Verified,Truth::Verified,false,0).projection))
+}
+
+function negativeReplayCreatesDue using v():Boolean pure {
+ let e:Evaluation = evaluation(1) in let s:State = createDue(empty(false,false),e,0) in createDue(s,e,1).records = 1
+}
+
+function negativePublishBeforeCommit using v():Boolean pure {
+ publish(empty(false,false),Truth::Verified,2).deliveries = 0
+}
+
+function negativeRecoveryNewIdentity using v():Boolean pure {
+ let s:State = createDue(empty(false,false),evaluation(1),0) in originalStable(s,restoreDue(project(s,false,false,false),s.due,Truth::Verified,Truth::Verified,false,3))
+}
+
+function negativeRecoveryRedatesClock using v():Boolean pure {
+ let s:State = createDue(empty(false,false),evaluation(1),0) in originalStable(s,restoreDue(project(s,false,false,false),s.due,Truth::Verified,Truth::Verified,false,4))
+}
+
+function negativeMissingOriginalReadback using v():Boolean pure {
+ let s:State = createDue(empty(false,false),evaluation(1),0) in not restoreDue(project(s,false,false,false),changedDue(s.due,0),Truth::Verified,Truth::Verified,false,5).projection
+}
+
+function negativeWrongClock using v():Boolean pure {
+ let s:State = createDue(empty(false,false),evaluation(1),0) in not restoreDue(project(s,false,false,false),changedDue(s.due,3),Truth::Verified,Truth::Verified,false,6).projection
+}
+
+function negativeUnknownLookup using v():Boolean pure {
+ not createDue(empty(false,false),fault(evaluation(1),6,Truth::Unknown),7).due.hasCapture
+}
+
+function negativeMissingFreshAuthority using v():Boolean pure {
+ not createDue(empty(false,false),fault(evaluation(1),5,Truth::Refuted),8).due.hasCapture
+}
+
+function negativeDisabledRecovery using v():Boolean pure {
+ let s:State = createDue(empty(false,false),evaluation(1),0) in not restoreDue(project(s,false,true,false),s.due,Truth::Verified,Truth::Verified,false,9).projection
+}
+
+function negativeLiveCustodyRecovery using v():Boolean pure {
+ let s:State = createDue(empty(false,false),evaluation(1),0) in restoreDue(project(s,false,false,true),s.due,Truth::Verified,Truth::Verified,false,10).live
+}
+
+function negativeRetryReissuesDue using v():Boolean pure {
+ let s:State = createDue(empty(false,false),evaluation(1),0) in originalStable(s,retryDue(project(s,false,false,false),evaluation(1),s.due,11))
+}
+
+function negativeDeliveryCreatesSuccessor using v():Boolean pure {
+ let s:State = createDue(empty(false,false),evaluation(1),0) in successor(s,fault(evaluation(2),9,Truth::Refuted),s.due,12).records = 1
+}
+
+function negativeRenewHistoricalGrant using v():Boolean pure {
+ let s:State = createDue(empty(false,false),evaluation(1),0) in restoreDue(project(s,false,false,false),s.due,Truth::Verified,Truth::Verified,false,13).projection
+}
+
+function negativeNativeImpersonation using v():Boolean pure {
+ not createDue(empty(false,false),fault(evaluation(1),3,Truth::Refuted),14).due.hasCapture
+}
+
+// The old outbox remains attributable after the successor owns the current Due projection.
+function checkCombinedDelivery using v():Boolean pure {
+ let original:State = createDue(empty(false,false),evaluation(1),0) in
+ let published:State = publish(original,Truth::Verified,0) in
+ let next:State = successor(published,evaluation(2),original.due,0) in
+ let oldRedelivery:State = publish(published,Truth::Verified,0) in
+ let recovered:State = restoreDue(project(published,false,false,false),original.due,Truth::Verified,Truth::Verified,false,0) in
+ next.records = 2 and next.events = 2 and next.outboxes = 2 and next.arms = 2 and next.missed = 1
+ and oldRedelivery.deliveries = 2 and originalStable(original,oldRedelivery)
+ and originalStable(next,restoreDue(next,oldRedelivery.due,Truth::Verified,Truth::Verified,false,0))
+ and originalStable(next,retryDue(next,evaluation(1),oldRedelivery.due,0))
+ and originalStable(next,successor(next,evaluation(2),oldRedelivery.due,0))
+ and originalStable(published,recovered) and publish(recovered,Truth::Verified,0).deliveries = 2
+ and publish(acknowledge(oldRedelivery),Truth::Verified,0).deliveries = 2
+}
+
+function negativeDuplicateDueAfterSuccessor using v():Boolean pure {
+ let original:State = createDue(empty(false,false),evaluation(1),0) in
+ let published:State = publish(original,Truth::Verified,0) in
+ let next:State = successor(published,evaluation(2),original.due,0) in
+ let redelivered:State = publish(published,Truth::Verified,0) in
+ let bypassed:State = createDue(next,evaluation(redelivered.due.period),1) in
+ originalStable(next,bypassed)
+}
+
+function negativePublishAckLostCreatesDue using v():Boolean pure {
+ let original:State = createDue(empty(false,false),evaluation(1),0) in
+ let lostAck:State = publish(original,Truth::Verified,0) in
+ let recreated:State = createDue(project(lostAck,false,false,false),evaluation(1),1) in
+ originalStable(original,publish(recreated,Truth::Verified,0))
+}

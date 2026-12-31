@@ -1,0 +1,19 @@
+{
+  "format": "native-run/1",
+  "request": {
+    "models": [],
+    "program": {
+      "source": {
+        "file": "Evidence-M68-assessment-readback.fsl",
+        "authority": "agent-ix/ix-board",
+        "identity": "agent-ix/ix-board/Evidence-M68-assessment-readback",
+        "document": "Evidence-M68-assessment-readback",
+        "formal_revision": 1
+      }
+    },
+    "call": {
+      "function": "negativeSeparateFencePromotesAbsence",
+      "arguments": []
+    }
+  }
+}
