@@ -8,7 +8,7 @@ record Policy { deadlineKnown:Boolean; clockQualified:Boolean; purpose:Boolean; 
 record Intent { core:Core; life:Life; sample:Int[1,2]; phase:Phase; key:String; requestId:String; deadline:Integer; sends:Integer; localE274:Integer; originalCause:String; journal:String; }
 record Duty { core:Core; key:String; requestId:String; deadline:Integer; instance:Integer; assigned:Boolean; submitted:Boolean; accepted:Boolean; settled:Boolean; }
 record Receiver { one:Duty; two:Duty; }
-record Readback { readable:Boolean; ownerExact:Boolean; key:String; requestId:String; core:Core; deadline:Integer; instance:Integer; settled:Boolean; }
+record Readback { readable:Boolean; ownerExact:Boolean; key:String; requestId:String; core:Core; deadline:Integer; instance:Integer; indexedInstance:Integer; settled:Boolean; }
 function core using v(id:Intervention,cause:Int[1,2]):Core pure { Core {intervention:id,application:cause,window:cause} }
 function sameCore using v(a:Core,b:Core):Boolean pure { a.intervention = b.intervention and a.application = b.application and a.window = b.window }
 function coreKey using v(c:Core):String pure {
@@ -49,9 +49,15 @@ function stepDuty using v(d:Duty,key:String,step:Int[1,4],independent:Boolean):D
 }
 function receiverStep using v(r:Receiver,key:String,step:Int[1,4],independent:Boolean):Receiver pure { Receiver {one:stepDuty(r.one,key,step,independent),two:stepDuty(r.two,key,step,independent)} }
 function assignments using v(r:Receiver):Integer pure { (if r.one.assigned then 1 else 0) + (if r.two.assigned then 1 else 0) }
-function readDuty using v(d:Duty,readable:Boolean,ownerExact:Boolean):Readback pure { Readback {readable:readable,ownerExact:ownerExact,key:d.key,requestId:d.requestId,core:d.core,deadline:d.deadline,instance:d.instance,settled:d.settled} }
+function readDuty using v(d:Duty,readable:Boolean,ownerExact:Boolean):Readback pure { Readback {readable:readable,ownerExact:ownerExact,key:d.key,requestId:d.requestId,core:d.core,deadline:d.deadline,instance:d.instance,indexedInstance:d.instance,settled:d.settled} }
+function wrongReadback using v(b:Readback,fault:Int[1,7]):Readback pure {
+ Readback {readable:b.readable,ownerExact:if fault = 1 then false else b.ownerExact,key:if fault = 2 then "foreign-key" else b.key,
+ requestId:if fault = 3 then "foreign-request" else b.requestId,core:if fault = 4 then Core {intervention:b.core.intervention,application:2,window:b.core.window}
+ else if fault = 5 then Core {intervention:b.core.intervention,application:b.core.application,window:2} else b.core,
+ deadline:if fault = 6 then 9 else b.deadline,instance:if fault = 7 then 2 else b.instance,indexedInstance:b.indexedInstance,settled:b.settled}
+}
 function recoverOriginal using v(s:Intent,b:Readback,mut:Int[0,5]):Intent pure {
- let joined:Boolean = b.readable and b.ownerExact and b.instance != 0 and (mut = 2 or (sameCore(s.core,b.core) and s.key = b.key and s.requestId = b.requestId and s.deadline = b.deadline)) in
+ let joined:Boolean = b.readable and b.ownerExact and b.instance != 0 and b.instance = b.indexedInstance and (mut = 2 or (sameCore(s.core,b.core) and s.key = b.key and s.requestId = b.requestId and s.deadline = b.deadline)) in
  if s.phase != Phase::Empty and s.phase != Phase::Unissued and joined then view(s,s.life,s.sample,if b.settled then Phase::Settled else Phase::Admitted,s.key,s.requestId,s.deadline,s.sends,s.localE274,s.journal)
  else if s.phase = Phase::Pending and not b.readable and mut = 5 then view(s,s.life,s.sample,Phase::Pending,s.key,s.requestId,s.deadline,s.sends+1,s.localE274,s.journal)
  else s
@@ -85,6 +91,7 @@ function checkAll using v():Boolean pure {
  let ids:Sequence<Intervention>[2,2] = sequence[Intervention::A,Intervention::B] in
  let causes:Sequence<Int[1,2]>[2,2] = sequence[1,2] in let lives:Sequence<Life>[2,2] = sequence[Life::Applied,Life::Measuring] in
  let faults:Sequence<Int[0,6]>[6,6] = sequence[1,2,3,4,5,6] in
+ let wrongBindings:Sequence<Int[1,7]>[7,7] = sequence[1,2,3,4,5,6,7] in
  let a:Core = core(Intervention::A,1) in let b:Core = core(Intervention::B,1) in
  let local:Intent = recordIntent(empty(a,Life::Applied),a,1,0) in let pending:Intent = issue(local,policy(0),0) in
  let foreign:Receiver = admit(receiver(),issue(recordIntent(empty(b,Life::Measuring),b,1,0),policy(0),0),true) in
@@ -93,6 +100,7 @@ function checkAll using v():Boolean pure {
  and issue(issue(local,policy(1),0),policy(0),0).sends = 1
  and recoverOriginal(pending,readDuty(foreign.one,true,true),0).phase = Phase::Pending
  and recoverOriginal(pending,readDuty(admit(receiver(),pending,true).one,true,false),0).phase = Phase::Pending
+ and forall(f in wrongBindings: recoverOriginal(pending,wrongReadback(readDuty(admit(receiver(),pending,true).one,true,true),f),0).phase = Phase::Pending)
  and recordIntent(empty(a,Life::Applied),b,1,0).phase = Phase::Empty
  and coreKey(a) != coreKey(b) and coreKey(a) != coreKey(core(Intervention::A,2))
 }
