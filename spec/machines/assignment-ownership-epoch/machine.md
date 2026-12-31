@@ -673,7 +673,9 @@ operating_contract:
     - clause: ExactHandoffOffer
       evidence:
         - fact: ix://agent-ix/ix-relay/E105
-          authority: ix://agent-ix/ix-relay/M21
+          authority: ix://agent-ix/ix-relay/FR-067
+        - fact: ix://agent-ix/ix-board/E076
+          authority: ix://agent-ix/ix-board/FR-1584
         - fact: ix://agent-ix/ix-board/AssignmentIssuanceBasis
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
@@ -1137,7 +1139,9 @@ self.exactterminaldispatch_established = true
 
 ### ExactHandoffOffer
 
-Only a real offered transfer in TransferPending can qualify E105. Read the original M21 handoff, independently verified recipient action, intended successor scope, transfer identity and original affirmative evidence. Match the offered successor and scoped case set to the current Board transfer before issuing a successor. Keep E105 as the original pre-issuance handoff receipt. It cannot acknowledge a later issued Assignment, satisfy E333, or issue a successor epoch.
+Only a real offered transfer in TransferPending can qualify E105. Independently resolve the original Relay Acted record/readback under FR-067 AC-10/11/13/14, issued by the verified recipient. Require the exact original send and delivered attempt, retained Delivered receipt, original explicit acceptance and acceptance time, operation/grant identity, permitted recipient session/scope at Acted and matching Send/Acted case, plan, assignment generation and issuing controller session/generation. Board's accepted label, free-text reply, E101 or transport receipt cannot replace that original proof. Missing, expired or unreadable retained Relay evidence is unknown, never synthesized as E105.
+
+Separately resolve Board M21/FR-1584's original E076 offer by exact handoff ID/revision, intended recipient and transfer/case/member scope, plus the existing FR-1572 AssignmentIssuanceBasis. Both independent sources must match the current genuine offered transfer before new issuance. This is the original pre-issuance offer, not a demand for a successor that already exists or is adopted. An authentic Acted receipt for a different offer, stale recipient or wrong grant/controller does not qualify. Keep E105 Relay-owned and as original pre-issuance transfer evidence only: it cannot acknowledge a later issued Assignment, satisfy E333/E075 or issue a successor epoch. Direct orders require no E105. Exact historical replay returns the original disposition without new issuance or renewed authority.
 
 ```filament
 self.exacthandoffoffer_established = true
@@ -1493,7 +1497,7 @@ Pre: ExactTerminalDispatch
 
 ### m12_t14h
 
-Retain the exact E105 as the original pre-issuance acted evidence for the real offered transfer only. Board still verifies custody and pins the issuance basis before committing the successor.
+Retain the exact independently read Relay E105/FR-067 Acted evidence joined to Board M21's original E076/FR-1584 offer and FR-1572 issuance basis for this real offered transfer only. Board still independently verifies custody and pins the issuance basis before committing a successor. Exact replay returns the original proof/disposition without another issuance.
 
 Pre: ExactHandoffOffer
 

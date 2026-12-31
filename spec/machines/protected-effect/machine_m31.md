@@ -212,7 +212,7 @@ operating_contract:
       actor: board_case_controller
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-1"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t09_reserved_1_1
       operation: m31_t09_reserved_1_1
       event: ix://agent-ix/ix-board/m31_k31_2
@@ -1464,7 +1464,7 @@ self.condition_new_case_revision = true
 
 ### no_dispatch_claim_for_unverified_actor
 
-Verified condition for M31-T08. G31-4 false or unknown, complete claim store confirms no dispatch.
+Verified condition for M31-T08. G31-4 false or unknown, complete claim store confirms no dispatch. An unreadable authority or legitimate grant fence is not a lifecycle/provider contradiction and cannot establish M32 divergence. If no-claim/undispatched custody is unknown, this release condition is not true.
 
 ```filament
 self.condition_no_dispatch_claim_for_unverified_actor = true
@@ -1652,7 +1652,7 @@ Pre: exact_e391_original_e160_e004_active_grant_and_unused_admission
 
 ### m31_t08_reserved_1_1
 
-M31-T08. Read Board local pre-admission decision informed by exact Runtime grant/fence proof. release its reservation; write `ProtectedEffectDecision` with `grant_fenced` or `authority_unverified`
+M31-T08. Read the original Board local pre-admission decision informed by exact Runtime grant/fence proof. Only with a complete verified no-claim/undispatched comparison, release its reservation and retain the original `ProtectedEffectDecision` with `grant_fenced` or `authority_unverified`; permit zero provider calls and emit no E211. Unknown no-claim retains possible dispatch custody. Exact replay returns that same local decision, with no new effect. A separately authenticated contradiction routes through M32's original occurrence and G32-1/G32-2 qualification under its owning publisher; unreadability or a legitimate revocation alone is not divergence. Other qualified rows retain their existing E211 bindings.
 
 Pre: no_dispatch_claim_for_unverified_actor
 
