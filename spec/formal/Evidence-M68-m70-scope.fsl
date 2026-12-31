@@ -100,7 +100,11 @@ function prune using v(s:Ledger):Ledger pure {
  right:if s.right.state = SlotState::Settled then Slot {state:SlotState::Pruned,request:s.right.request,instance:s.right.instance,details:false} else s.right,created:s.created}
 }
 function finalNoAdmission using v(s:Ledger,r:Request,source:Agreement,p:RetirementProof):Outcome pure {
- if hasScope(s,r) or hasRequest(s,r) then Outcome {ledger:s,verdict:Verdict::ScopeConflict,originalInstance:0}
+ if originalQualified(r,source) and p.nativeIssuer and hasRequest(s,r) then
+ (let old:Slot = requestSlot(s,r) in
+ Outcome {ledger:s,verdict:if old.state = SlotState::FinalUnadmitted and sameTerms(old.request,r)
+ then Verdict::FinalNoAdmission else Verdict::ScopeConflict,originalInstance:old.instance})
+ else if hasScope(s,r) or hasRequest(s,r) then Outcome {ledger:s,verdict:Verdict::ScopeConflict,originalInstance:0}
  else if originalQualified(r,source) and p.nativeIssuer and p.noAdmission and p.noLaterApplication and p.coverage
  and p.protectedPlanFence and p.expectedCut != "" and p.expectedCut = p.observedCut and not p.uncertain
  then Outcome {ledger:insert(s,r,SlotState::FinalUnadmitted),verdict:Verdict::FinalNoAdmission,originalInstance:0}
@@ -273,7 +277,7 @@ function checkRetirementAliasRace using v():Boolean pure {
  and aliasFirst.ledger.created = 1
  and finalNoAdmission(aliasFirst.ledger,r,src,retirementProof(true,false)).verdict = Verdict::ScopeConflict
  and admit(aliasFirst.ledger,alias,src,historicalAuthority()).originalInstance = aliasFirst.originalInstance
- and lostReply.ledger.created = 0
+ and lostReply.verdict = Verdict::FinalNoAdmission and lostReply.ledger.created = 0
  and admit(lostReply.ledger,alias,src,staleAuthority).ledger.created = 0
  and finalNoAdmission(empty(r),r,src,retirementProof(true,true)).verdict = Verdict::Pending
 }
