@@ -16,7 +16,7 @@ record Cut {
 }
 record State {
  phase:Phase; authorization:Cut; admission:Cut; spentCut:Cut; calls:Int[0,2];
- intent:String; reservation:String; attempt:String; arguments:String; spend:String; hold:Hold;
+ intent:String; reservation:String; attemptId:String; arguments:String; spend:String; hold:Hold;
 }
 function qualified using v(c:Cut,mut:Int[0,3]):Boolean pure {
  c.subject = "case-1" and c.head = "head-1" and c.policyKnown and c.planAccepted and c.methodsExact
@@ -40,8 +40,8 @@ function cut using v():Cut pure {
  testsSuccessful:true,qualificationPassed:true,reviewerGrant:true,treeExact:true,ownersReadable:true,
  fencesQualified:true,actorCurrent:true,targetExact:true,blockersClear:true,unexpired:true,why:Hold::Clear}
 }
-function observe using v(c:Cut,at:Int[0,2],fault:Int[0,9]):Cut pure {
- Cut {observedAt:at,subject:c.subject,head:c.head,policyRev:if fault = 7 or fault = 9 then 2 else c.policyRev,
+function observe using v(c:Cut,observation:Int[0,2],fault:Int[0,9]):Cut pure {
+ Cut {observedAt:observation,subject:c.subject,head:c.head,policyRev:if fault = 7 or fault = 9 then 2 else c.policyRev,
  planRev:if fault = 7 then 2 else c.planRev,methodARev:c.methodARev,methodBRev:if fault = 8 then 2 else c.methodBRev,
  acceptanceRev:if fault = 1 then 2 else c.acceptanceRev,reviewRev:c.reviewRev,
  findingRev:if fault = 2 then 2 else c.findingRev,qualificationRev:if fault = 3 then 2 else c.qualificationRev,
@@ -63,35 +63,35 @@ function observe using v(c:Cut,at:Int[0,2],fault:Int[0,9]):Cut pure {
 }
 function empty using v():State pure {
  State {phase:Phase::Candidate,authorization:cut(),admission:cut(),spentCut:cut(),calls:0,
- intent:"intent-1",reservation:"reservation-1",attempt:"attempt-1",arguments:"conditional-head-1",spend:"",hold:Hold::Clear}
+ intent:"intent-1",reservation:"reservation-1",attemptId:"attemptId-1",arguments:"conditional-head-1",spend:"",hold:Hold::Clear}
 }
 function move using v(s:State,p:Phase,auth:Cut,admitted:Cut,spent:Cut,calls:Int[0,2],receipt:String,why:Hold):State pure {
  State {phase:p,authorization:auth,admission:admitted,spentCut:spent,calls:calls,
- intent:s.intent,reservation:s.reservation,attempt:s.attempt,arguments:s.arguments,spend:receipt,hold:why}
+ intent:s.intent,reservation:s.reservation,attemptId:s.attemptId,arguments:s.arguments,spend:receipt,hold:why}
 }
-function authorize using v(s:State,current:Cut,mut:Int[0,3]):State pure {
+function authorize using v(s:State,ownerNow:Cut,mut:Int[0,3]):State pure {
  if s.phase = Phase::Candidate then
- move(s,if qualified(current,mut) then Phase::Authorized else Phase::Held,current,s.admission,s.spentCut,0,"",current.why)
+ move(s,if qualified(ownerNow,mut) then Phase::Authorized else Phase::Held,ownerNow,s.admission,s.spentCut,0,"",ownerNow.why)
  else s
 }
 function reserve using v(s:State):State pure {
  if s.phase = Phase::Authorized then move(s,Phase::Reserved,s.authorization,s.admission,s.spentCut,s.calls,s.spend,s.hold) else s
 }
-function admit using v(s:State,current:Cut,mut:Int[0,3]):State pure {
+function admit using v(s:State,ownerNow:Cut,mut:Int[0,3]):State pure {
  if s.phase = Phase::Reserved then
- let read:Cut = if mut = 1 then s.authorization else current in
+ let read:Cut = if mut = 1 then s.authorization else ownerNow in
  let ok:Boolean = qualified(read,mut) and sameRevisions(s.authorization,read) in
- move(s,if ok then Phase::Admitted else Phase::Held,s.authorization,read,s.spentCut,s.calls,s.spend,if ok then Hold::Clear else current.why)
+ move(s,if ok then Phase::Admitted else Phase::Held,s.authorization,read,s.spentCut,s.calls,s.spend,if ok then Hold::Clear else ownerNow.why)
  else s
 }
-function claim using v(s:State,current:Cut,mut:Int[0,3]):State pure {
+function spendClaim using v(s:State,ownerNow:Cut,mut:Int[0,3]):State pure {
  if (s.phase = Phase::Claimed or s.phase = Phase::Uncertain) then
  (if mut = 3 and s.calls < 2 then move(s,s.phase,s.authorization,s.admission,s.spentCut,s.calls+1,s.spend,s.hold) else s)
  else if s.phase = Phase::Admitted then
- let read:Cut = if mut = 1 then s.admission else current in
+ let read:Cut = if mut = 1 then s.admission else ownerNow in
  let ok:Boolean = qualified(read,mut) and sameRevisions(s.admission,read) in
  move(s,if ok then Phase::Claimed else Phase::Held,s.authorization,s.admission,if ok then read else s.spentCut,
- if ok then 1 else 0,if ok then "spend-1" else "",if ok then Hold::Clear else current.why)
+ if ok then 1 else 0,if ok then "spend-1" else "",if ok then Hold::Clear else ownerNow.why)
  else s
 }
 function loseReply using v(s:State):State pure {
@@ -99,12 +99,12 @@ function loseReply using v(s:State):State pure {
 }
 function prepared using v(mut:Int[0,3]):State pure { admit(reserve(authorize(empty(),cut(),mut)),cut(),mut) }
 function original using v(a:State,b:State):Boolean pure {
- a.intent = b.intent and a.reservation = b.reservation and a.attempt = b.attempt and a.arguments = b.arguments
+ a.intent = b.intent and a.reservation = b.reservation and a.attemptId = b.attemptId and a.arguments = b.arguments
 }
 function deniedHistory using v(fault:Int[1,9]):Boolean pure {
  let c1:Cut = observe(cut(),1,fault) in
  let beforeAdmission:State = admit(reserve(authorize(empty(),cut(),0)),c1,0) in
- let afterRead:State = claim(prepared(0),c1,0) in
+ let afterRead:State = spendClaim(prepared(0),c1,0) in
  beforeAdmission.phase = Phase::Held and beforeAdmission.calls = 0 and beforeAdmission.hold = c1.why
  and afterRead.phase = Phase::Held and afterRead.calls = 0 and afterRead.hold = c1.why
  and afterRead.authorization.observedAt = 0 and c1.observedAt = 1
@@ -113,30 +113,30 @@ function deniedHistory using v(fault:Int[1,9]):Boolean pure {
 function checkAll using v():Boolean pure {
  let faults:Sequence<Int[1,9]>[9,9] = sequence[1,2,3,4,5,6,7,8,9] in
  let unchanged:Cut = observe(cut(),1,0) in
- let sent:State = claim(prepared(0),unchanged,0) in
+ let sent:State = spendClaim(prepared(0),unchanged,0) in
  let lost:State = loseReply(sent) in
  let withdrawn:Cut = observe(cut(),2,1) in
- let replay:State = claim(admit(lost,withdrawn,0),withdrawn,0) in
+ let replay:State = spendClaim(admit(lost,withdrawn,0),withdrawn,0) in
  forall(f in faults: deniedHistory(f))
  and sent.calls = 1 and sent.phase = Phase::Claimed and sent.spend = "spend-1"
  and sent.authorization.observedAt = 0 and sent.spentCut.observedAt = 1
  and replay.phase = Phase::Uncertain and replay.calls = 1 and replay.spend = sent.spend
  and original(sent,replay) and sameRevisions(replay.spentCut,sent.spentCut)
- and claim(claim(sent,unchanged,0),unchanged,0).calls = 1
+ and spendClaim(spendClaim(sent,unchanged,0),unchanged,0).calls = 1
  and admit(prepared(0),unchanged,0).phase = Phase::Admitted
 }
 // These mutations run the same state transitions and fail the same safety oracle.
 function negativeStaleSnapshot using v():Boolean pure {
  let withdrawn:Cut = observe(cut(),1,1) in
- let s:State = claim(admit(reserve(authorize(empty(),cut(),1)),withdrawn,1),withdrawn,1) in
+ let s:State = spendClaim(admit(reserve(authorize(empty(),cut(),1)),withdrawn,1),withdrawn,1) in
  s.calls = 0
 }
 function negativeSubmittedMembership using v():Boolean pure {
  let incomplete:Cut = observe(cut(),1,7) in
- let s:State = claim(admit(reserve(authorize(empty(),incomplete,2)),incomplete,2),incomplete,2) in
+ let s:State = spendClaim(admit(reserve(authorize(empty(),incomplete,2)),incomplete,2),incomplete,2) in
  s.calls = 0
 }
 function negativeReplaySecondCall using v():Boolean pure {
- let sent:State = claim(prepared(0),observe(cut(),1,0),0) in
- claim(loseReply(sent),observe(cut(),2,1),3).calls <= 1
+ let sent:State = spendClaim(prepared(0),observe(cut(),1,0),0) in
+ spendClaim(loseReply(sent),observe(cut(),2,1),3).calls <= 1
 }
