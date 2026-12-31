@@ -5,6 +5,8 @@ type: value_object
 object: value_object
 relationships:
   - type: references
+    target: ix://agent-ix/ix-board/M68-m70-method-scope
+  - type: references
     target: ix://agent-ix/ix-board/M74-release-duty-request
   - type: references
     target: ix://agent-ix/ix-board/machine_m74
@@ -31,6 +33,8 @@ This M68-owned local protocol admits one obligation from one protected request. 
 | request_revision | JsonObject | 1..1 | |
 | purpose_definition | JsonObject | 1..1 | |
 | declared_scope | JsonObject | 1..1 | |
+| governing_scope_definition | JsonObject | 0..1 | |
+| m70_method_scope | JsonObject | 0..1 | |
 | requester_authority | JsonObject | 1..1 | |
 | duty_definition | JsonObject | 1..1 | |
 | principal_profile | JsonObject | 1..1 | |
@@ -61,7 +65,7 @@ Admission and settlement compare original E508, original request_key and opening
 
 ## M68-owned one-shot assessment request profile
 
-A requester may use this receiver protocol for one exact assessment/qualification purpose. M68 captures the authenticated requester's protected original request with its stable key and exact assessment plan/revision, governed subject/revision, required method and original run/admission identity where the purpose selects a run. The actual duty definition maps that scope to a qualified result/artifact and independent receiver; changing the plan, subject, method or run is conflicting terms, not a replacement of the request. This is M68's normative receiving profile; it attributes no duty-request artifact or issuer authority to M76.
+For an actual M70 agreed-method purpose, the mandatory [original M70 scope profile](M68-m70-method-scope.md) additionally binds original E281 and owning agreement record/revision/outbox, original approved method membership and the durable one-duty-per-agreed-method reservation across all request aliases. The governing authenticated source/duty/task definition selects it; a caller cannot downgrade to generic admission. A requester may use this receiver protocol for another actually declared exact assessment/qualification purpose. M68 captures the authenticated requester's protected original request with its stable key and exact assessment plan/revision, governed subject/revision, required method and original run/admission identity where the purpose selects a run. The actual duty definition maps that scope to a qualified result/artifact and independent receiver; changing the plan, subject, method or run is conflicting terms, not a replacement of the request. This is M68's normative receiving profile; it attributes no duty-request artifact or issuer authority to M76.
 
 At shared origin/main147d889b, M76 publishes E319 only from its original frozen result and verified fixture cleanup/authorized transfer. Receiving that original E319 requires the exact run, plan/subject revisions, outcome/limits/evidence, original outbox and custody disposition, with its qualified source codec. It supplies no automatic duty credit, acceptance, fit or waiver. A Failed/Inconclusive result can count as a completed performance only if the actual duty definition expressly accepts that result artifact; it never means assessment fitness. Unsupported source projection is held specifically. Producer adoption of this original-key request/settlement join is not claimed.
 
@@ -92,3 +96,13 @@ one_shot_command_class is derived from authenticated input kind, original owner/
 ## Typed retirement for local cancellation
 
 Each successful T38 arm atomically retains the original clock retirement fence and one stable M68-one-shot-cancel-settled fact/outbox reference in clock_retirement_fact with the original settlement/acknowledgement. The fact resolves that exact committed original request/key/admission/instance, terminal revision/Waived outcome, clock owner/identity/instance/domain/arming cause/deadline and protected winner/custody. It is the local typed one_shot_deadline.cancel_on target. No mixed M68-one-shot-input command is a cancellation reference. The clock owner checks the original fence before admitting expiry; a prior winning terminal commit prevents a later state-changing expiry, even when fact delivery is lost. Recover physical timer removal and the same original outbox fact idempotently, with no deadline reset or rearm. T18/E494 and accepted T23/E276 still qualify only their exact original terminal record; refused E276, submission/candidate, read, start, deadline and attempt-end do not retire. Current native handling of original retirement uses original grant/cut, not a renewed cancellation grant, and never releases independent custody.
+
+## M70 cardinality and original agreement join
+
+For the M70 profile, both fresh T34 admission and its request-key reservation participate in the same protected unique compare of the original plan/revision + original owning agreement record/revision + approved method definition/revision. Validate original E281 event/issuer/outbox and frozen subject pins against that agreement without adding them as aliasable dimensions. Membership is read from the complete original agreed set, never a caller/latest registry. A fresh admission must also qualify the real M70 current protected plan version and absence of its pending-retirement fence through its governing compare; inability to participate holds new admission. Exact native historical reads use original pins after parent retirement and do not require renewing that old plan/grant.
+
+The method-scope reservation is permanent for that original agreed method: terminal settlement, waived/cancelled outcome, request expiry, detail pruning or replay cannot make it unused. Retain at least the exact tuple, canonical request/duty/admission and original owner/readback references as a native retired-scope marker if detail is pruned. Missing payload or coverage is unknown, never proof of absence or permission for a fresh alias. Authorized scope lookup returns the original reference/disposition; full settlement still needs its exact independent acceptance/waiver/custody evidence. Changed agreement/plan/method under the same request key conflicts; a truly new agreement/revision requires a separate actual owner source/current admission and never overwrites prior duty/custody/history. No E281, Quoin intent or parent retirement emits M68 E274/E276 or grants waiver, acceptance, recurrence or rearm.
+
+## M70 no-instance retirement verdict
+
+[M68-m70-scope-readback](M68-m70-scope-readback.md) separately distinguishes pending/unknown no-instance from affirmative no_admission_final. Final no-admission requires BOTH exact no-admission and no-later-application proof at the frozen original request cut, complete native request/scope coverage and the protected current-plan/retirement-fence compare. Retain its final unadmitted scope fence so no deferred or alias request can later apply. Missing reservation/instance, expired/pruned detail, lost receipt or uncertain application supplies neither proof and never releases M70/M31 custody. Preserve the producer's optional-deadline/untimed intent; this timed receiving route names missing route/deadline as pending, never fabricates a clock, duration, renewal or final no-application result.

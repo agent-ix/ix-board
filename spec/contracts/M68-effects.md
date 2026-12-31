@@ -74,3 +74,7 @@ T04/T21 persist and route at most one original-key duty dispatch claim under exa
 ## T38 clock retirement boundary
 
 Only a successful T38 terminal commit may retain the exact original clock's irrevocable retirement fence and one stable M68-one-shot-cancel-settled fact/outbox alongside its existing acknowledgement. The fact observes that committed outcome; it grants no second waiver, event identity, workflow effect or custody release. The clock owner compares that original fence before admitting an expiry and recovers physical timer removal idempotently. The mixed input kind and rejected/unknown/foreign cancellation do not retire a clock.
+
+## T34 original M70 agreed-method compare
+
+For the actual M70 profile, T34's one protected admission compare reserves both canonical request-key identity and the exact original plan/revision + owning agreement record/revision + required-method definition/revision scope, and persists them with one duty/admission/clock. Original E281/issuer/outbox, method membership and frozen subject/source terms must match; aliases cannot create a second duty or retime it. The actual current M70 plan/no-retirement-fence compare and independent current requester grant remain mandatory. Exact scoped reads/collisions return the original authorized reference or refusal, not a new admission/assignment. The occupied scope or native retired marker survives terminal settlement/detail pruning; absence of detail never permits a new insert. No new provider effect, E274/E276 authority, recurrence or old-clock change is granted.

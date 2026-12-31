@@ -1,0 +1,262 @@
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+// Finite logical receiver model. Owner-qualified references are normalized strings,
+// not a new M70 producer wire format. Two slots bound these checks, not production.
+record Agreement { planId:String; planRev:String; recordId:String; recordRev:String; e281Id:String; outboxId:String; subjectId:String; subjectRev:String; methodA:String; methodARev:String; methodB:String; methodBRev:String; authentic:Boolean; }
+record Request { owner:String; key:String; originalId:String; requester:String; deadline:Int[1,3]; wrapperId:String; agreement:Agreement; methodId:String; methodRev:String; extraSubject:String; genericChosen:Boolean; }
+record Authority { nativeHandler:Boolean; requesterAuthentic:Boolean; currentGrant:Boolean; roleTaskCase:Boolean; profilePinned:Boolean; scopePresent:Boolean; currentPlan:Boolean; noRetirementFence:Boolean; indexCoverage:Boolean; deadlineKnown:Boolean; }
+enum SlotState { Empty, Live, Settled, Pruned, FinalUnadmitted }
+record Slot { state:SlotState; request:Request; instance:Int[0,4]; details:Boolean; }
+record Ledger { left:Slot; right:Slot; created:Int[0,4]; }
+enum Verdict { Admitted, Replay, RetiredReference, ScopeConflict, RequestConflict, Pending, Refused, FinalNoAdmission, Unknown }
+record Outcome { ledger:Ledger; verdict:Verdict; originalInstance:Int[0,4]; }
+record RetirementProof { noAdmission:Boolean; noLaterApplication:Boolean; coverage:Boolean; protectedPlanFence:Boolean; expectedCut:String; observedCut:String; nativeIssuer:Boolean; uncertain:Boolean; }
+function sourceAgreement using v(rev:String):Agreement pure {
+ Agreement {planId:"issuer-qualified-M70-plan",planRev:"plan-r1",recordId:"issuer-qualified-original-agreement",recordRev:rev,
+ e281Id:if rev = "agreement-r1" then "original-E281-a" else "original-E281-b",
+ outboxId:if rev = "agreement-r1" then "original-outbox-a" else "original-outbox-b",
+ subjectId:"original-non-ticket-subject",subjectRev:"subject-r1",methodA:"approved-method-A",methodARev:"method-r1",
+ methodB:"approved-method-B",methodBRev:"method-r1",authentic:true}
+}
+function request using v(key:String,a:Agreement,methodId:String):Request pure {
+ Request {owner:"original-request-owner",key:key,originalId:key,requester:"independently-authorized-principal",deadline:2,
+ wrapperId:"delivery-a",agreement:a,methodId:methodId,methodRev:"method-r1",extraSubject:"",genericChosen:false}
+}
+function authority using v():Authority pure {
+ Authority {nativeHandler:true,requesterAuthentic:true,currentGrant:true,roleTaskCase:true,profilePinned:true,scopePresent:true,
+ currentPlan:true,noRetirementFence:true,indexCoverage:true,deadlineKnown:true}
+}
+function historicalAuthority using v():Authority pure {
+ Authority {nativeHandler:true,requesterAuthentic:true,currentGrant:false,roleTaskCase:true,profilePinned:true,scopePresent:true,
+ currentPlan:false,noRetirementFence:false,indexCoverage:true,deadlineKnown:true}
+}
+function sameAgreement using v(a:Agreement,b:Agreement):Boolean pure {
+ a.planId = b.planId and a.planRev = b.planRev and a.recordId = b.recordId and a.recordRev = b.recordRev
+ and a.e281Id = b.e281Id and a.outboxId = b.outboxId and a.subjectId = b.subjectId and a.subjectRev = b.subjectRev
+ and a.methodA = b.methodA and a.methodARev = b.methodARev and a.methodB = b.methodB and a.methodBRev = b.methodBRev
+}
+function originalQualified using v(r:Request,source:Agreement):Boolean pure {
+ source.authentic and r.methodId != "" and r.methodRev != "" and sameAgreement(r.agreement,source) and r.extraSubject = ""
+ and ((r.methodId = source.methodA and r.methodRev = source.methodARev)
+ or (r.methodId = source.methodB and r.methodRev = source.methodBRev))
+}
+function sameCore using v(a:Request,b:Request):Boolean pure {
+ a.agreement.planId = b.agreement.planId and a.agreement.planRev = b.agreement.planRev
+ and a.agreement.recordId = b.agreement.recordId and a.agreement.recordRev = b.agreement.recordRev
+ and a.methodId = b.methodId and a.methodRev = b.methodRev
+}
+function sameRequestKey using v(a:Request,b:Request):Boolean pure { a.owner = b.owner and a.key = b.key }
+function sameTerms using v(a:Request,b:Request):Boolean pure {
+ sameRequestKey(a,b) and sameAgreement(a.agreement,b.agreement) and sameCore(a,b)
+ and a.originalId = b.originalId and a.requester = b.requester and a.deadline = b.deadline
+ and a.extraSubject = b.extraSubject and a.genericChosen = b.genericChosen
+}
+function occupied using v(s:Slot):Boolean pure { s.state != SlotState::Empty }
+function emptySlot using v(r:Request):Slot pure { Slot {state:SlotState::Empty,request:r,instance:0,details:false} }
+function empty using v(r:Request):Ledger pure { Ledger {left:emptySlot(r),right:emptySlot(r),created:0} }
+function hasRequest using v(s:Ledger,r:Request):Boolean pure {
+ (occupied(s.left) and sameRequestKey(s.left.request,r)) or (occupied(s.right) and sameRequestKey(s.right.request,r))
+}
+function hasScope using v(s:Ledger,r:Request):Boolean pure {
+ (occupied(s.left) and sameCore(s.left.request,r)) or (occupied(s.right) and sameCore(s.right.request,r))
+}
+function requestSlot using v(s:Ledger,r:Request):Slot pure {
+ if occupied(s.left) and sameRequestKey(s.left.request,r) then s.left else s.right
+}
+function insert using v(s:Ledger,r:Request,state:SlotState):Ledger pure {
+ let id:Int[0,4] = if state = SlotState::FinalUnadmitted then 0 else if s.created = 0 then 1 else if s.created = 1 then 2 else if s.created = 2 then 3 else 4 in
+ let slot:Slot = Slot {state:state,request:r,instance:id,details:true} in
+ if not occupied(s.left) then Ledger {left:slot,right:s.right,created:if id = 0 then s.created else id}
+ else if not occupied(s.right) then Ledger {left:s.left,right:slot,created:if id = 0 then s.created else id}
+ else s
+}
+function freshQualified using v(r:Request,a:Authority):Boolean pure {
+ a.nativeHandler and a.requesterAuthentic and a.currentGrant and a.roleTaskCase and a.profilePinned and a.scopePresent
+ and a.currentPlan and a.noRetirementFence and a.indexCoverage and a.deadlineKnown and not r.genericChosen
+}
+// Both indexes are read/compared from the same ledger value being committed.
+function admit using v(s:Ledger,r:Request,source:Agreement,a:Authority):Outcome pure {
+ if not a.nativeHandler or not originalQualified(r,source) then Outcome {ledger:s,verdict:Verdict::Refused,originalInstance:0}
+ else if hasRequest(s,r) then
+ (let old:Slot = requestSlot(s,r) in
+ Outcome {ledger:s,verdict:if not sameTerms(old.request,r) then Verdict::RequestConflict
+ else if old.state = SlotState::FinalUnadmitted then Verdict::FinalNoAdmission
+ else if old.state = SlotState::Pruned then Verdict::RetiredReference else Verdict::Replay,originalInstance:old.instance})
+ else if hasScope(s,r) then Outcome {ledger:s,verdict:Verdict::ScopeConflict,originalInstance:0}
+ else if not freshQualified(r,a) then Outcome {ledger:s,verdict:Verdict::Pending,originalInstance:0}
+ else if occupied(s.left) and occupied(s.right) then Outcome {ledger:s,verdict:Verdict::Unknown,originalInstance:0}
+ else Outcome {ledger:insert(s,r,SlotState::Live),verdict:Verdict::Admitted,originalInstance:if s.created = 0 then 1 else if s.created = 1 then 2 else if s.created = 2 then 3 else 4}
+}
+function settle using v(s:Ledger,r:Request,source:Agreement,nativeHandler:Boolean,independentAcceptance:Boolean,custodySettled:Boolean):Ledger pure {
+ if not nativeHandler or not independentAcceptance or not custodySettled or not originalQualified(r,source) or not hasRequest(s,r) then s
+ else (let old:Slot = requestSlot(s,r) in
+ if not sameTerms(old.request,r) or old.state != SlotState::Live then s else
+ let changed:Slot = Slot {state:SlotState::Settled,request:old.request,instance:old.instance,details:old.details} in
+ if occupied(s.left) and sameRequestKey(s.left.request,r) then Ledger {left:changed,right:s.right,created:s.created}
+ else Ledger {left:s.left,right:changed,created:s.created})
+}
+function prune using v(s:Ledger):Ledger pure {
+ Ledger {left:if s.left.state = SlotState::Settled then Slot {state:SlotState::Pruned,request:s.left.request,instance:s.left.instance,details:false} else s.left,
+ right:if s.right.state = SlotState::Settled then Slot {state:SlotState::Pruned,request:s.right.request,instance:s.right.instance,details:false} else s.right,created:s.created}
+}
+function finalNoAdmission using v(s:Ledger,r:Request,source:Agreement,p:RetirementProof):Outcome pure {
+ if hasScope(s,r) or hasRequest(s,r) then Outcome {ledger:s,verdict:Verdict::ScopeConflict,originalInstance:0}
+ else if originalQualified(r,source) and p.nativeIssuer and p.noAdmission and p.noLaterApplication and p.coverage
+ and p.protectedPlanFence and p.expectedCut != "" and p.expectedCut = p.observedCut and not p.uncertain
+ then Outcome {ledger:insert(s,r,SlotState::FinalUnadmitted),verdict:Verdict::FinalNoAdmission,originalInstance:0}
+ else Outcome {ledger:s,verdict:Verdict::Pending,originalInstance:0}
+}
+function changedRequest using v(r:Request,n:Int[0,7]):Request pure {
+ Request {owner:r.owner,key:if n = 0 then "alias-key" else r.key,originalId:if n = 0 then "alias-intent" else r.originalId,
+ requester:if n = 1 then "another-requester" else r.requester,deadline:if n = 2 then 3 else r.deadline,
+ wrapperId:if n = 3 then "new-wrapper" else r.wrapperId,agreement:r.agreement,
+ methodId:if n = 4 then "later-registry-method" else r.methodId,methodRev:if n = 5 then "later-method-revision" else r.methodRev,
+ extraSubject:if n = 6 then "unverified-extra-subject" else r.extraSubject,genericChosen:n = 7}
+}
+function changedAgreement using v(a:Agreement,n:Int[0,4]):Agreement pure {
+ Agreement {planId:a.planId,planRev:if n = 0 then "foreign-plan-revision" else a.planRev,
+ recordId:a.recordId,recordRev:if n = 1 then "foreign-agreement-revision" else a.recordRev,
+ e281Id:if n = 2 then "new-outer-E281" else a.e281Id,outboxId:if n = 3 then "foreign-outbox" else a.outboxId,
+ subjectId:a.subjectId,subjectRev:a.subjectRev,methodA:a.methodA,methodARev:a.methodARev,methodB:a.methodB,methodBRev:a.methodBRev,authentic:n != 4}
+}
+function retirementProof using v(noLater:Boolean,uncertain:Boolean):RetirementProof pure {
+ RetirementProof {noAdmission:true,noLaterApplication:noLater,coverage:true,protectedPlanFence:true,
+ expectedCut:"frozen-original-request-cut",observedCut:"frozen-original-request-cut",nativeIssuer:true,uncertain:uncertain}
+}
+function checkAll using v():Boolean pure {
+ checkAdverse() and (
+ let src:Agreement = sourceAgreement("agreement-r1") in let a:Authority = authority() in
+ let r:Request = request("key-a",src,"approved-method-A") in let alias:Request = changedRequest(r,0) in
+ let one:Outcome = admit(empty(r),r,src,a) in let reversed:Outcome = admit(empty(r),alias,src,a) in
+ let twoMethods:Outcome = admit(one.ledger,request("key-b",src,"approved-method-B"),src,a) in
+ let done:Ledger = prune(settle(one.ledger,r,src,true,true,true)) in
+ let newSource:Agreement = sourceAgreement("agreement-r2") in let newRequest:Request = request("new-key",newSource,"approved-method-A") in
+ let final:Outcome = finalNoAdmission(empty(r),r,src,retirementProof(true,false)) in
+ one.ledger.created = 1 and admit(one.ledger,alias,src,a).ledger.created = 1
+ and expireDetail(one.ledger).left.state = SlotState::Live
+ and admit(expireDetail(one.ledger),alias,src,a).ledger.created = 1
+ and admit(reversed.ledger,r,src,a).ledger.created = 1 and twoMethods.ledger.created = 2
+ and admit(one.ledger,changedRequest(r,3),src,a).verdict = Verdict::Replay
+ and admit(one.ledger,changedRequest(r,1),src,a).verdict = Verdict::RequestConflict
+ and admit(one.ledger,changedRequest(r,2),src,a).verdict = Verdict::RequestConflict
+ and admit(empty(r),changedRequest(r,4),src,a).ledger.created = 0
+ and admit(empty(r),changedRequest(r,5),src,a).ledger.created = 0
+ and admit(empty(r),changedRequest(r,6),src,a).ledger.created = 0
+ and admit(empty(r),changedRequest(r,7),src,a).ledger.created = 0
+ and admit(one.ledger,newRequest,newSource,a).ledger.created = 2
+ and admit(one.ledger,request("key-a",newSource,"approved-method-A"),newSource,a).verdict = Verdict::RequestConflict
+ and done.left.state = SlotState::Pruned and done.left.instance = 1
+ and admit(done,alias,src,a).ledger.created = 1
+ and admit(done,r,src,historicalAuthority()).verdict = Verdict::RetiredReference
+ and settle(one.ledger,alias,src,true,true,true).left.state = SlotState::Live
+ and settle(one.ledger,r,src,true,false,true).left.state = SlotState::Live
+ and settle(one.ledger,r,src,true,true,false).left.state = SlotState::Live
+ and settle(one.ledger,r,src,false,true,true).left.state = SlotState::Live
+ and final.verdict = Verdict::FinalNoAdmission and final.ledger.created = 0
+ and finalNoAdmission(one.ledger,r,src,retirementProof(true,false)).verdict = Verdict::ScopeConflict
+ and admit(final.ledger,alias,src,a).ledger.created = 0
+ and finalNoAdmission(empty(r),r,src,retirementProof(false,false)).verdict = Verdict::Pending
+ and finalNoAdmission(empty(r),r,src,retirementProof(true,true)).verdict = Verdict::Pending
+ and (let faults:Sequence<Int[0,4]>[5,5] = sequence[0,1,2,3,4] in
+ forall(n in faults: admit(empty(r),r,changedAgreement(src,n),a).ledger.created = 0))
+ )
+}
+function negativeAliasScope using v():Boolean pure {
+ let src:Agreement = sourceAgreement("agreement-r1") in let r:Request = request("k",src,"approved-method-A") in
+ let alias:Request = changedRequest(r,0) in let s:Ledger = admit(empty(r),r,src,authority()).ledger in
+ let requestKeyOnly:Ledger = if not hasRequest(s,alias) then insert(s,alias,SlotState::Live) else s in
+ requestKeyOnly.created <= 1
+}
+function negativeLatestMembership using v():Boolean pure {
+ let src:Agreement = sourceAgreement("agreement-r1") in let r:Request = changedRequest(request("k",src,"approved-method-A"),4) in
+ true = originalQualified(r,src)
+}
+function negativeOuterEventScope using v():Boolean pure {
+ let src:Agreement = sourceAgreement("agreement-r1") in
+ let r:Request = request("k",changedAgreement(src,2),"approved-method-A") in
+ (r.agreement.planId = src.planId and r.methodId = src.methodA) = originalQualified(r,src)
+}
+function negativeGenericDowngrade using v():Boolean pure {
+ let src:Agreement = sourceAgreement("agreement-r1") in let r:Request = changedRequest(request("k",src,"approved-method-A"),7) in
+ (authority().currentGrant and authority().roleTaskCase) = freshQualified(r,authority())
+}
+function negativeForgetTerminalScope using v():Boolean pure {
+ let src:Agreement = sourceAgreement("agreement-r1") in let r:Request = request("k",src,"approved-method-A") in
+ let done:Ledger = prune(settle(admit(empty(r),r,src,authority()).ledger,r,src,true,true,true)) in
+ let forgot:Ledger = Ledger {left:emptySlot(r),right:done.right,created:done.created} in
+ admit(forgot,changedRequest(r,0),src,authority()).ledger.created <= 1
+}
+function negativeRenewHistoricalGrant using v():Boolean pure {
+ let src:Agreement = sourceAgreement("agreement-r1") in let r:Request = request("k",src,"approved-method-A") in
+ let s:Ledger = admit(empty(r),r,src,authority()).ledger in
+ (historicalAuthority().currentGrant and hasRequest(s,r)) = (admit(s,r,src,historicalAuthority()).verdict = Verdict::Replay)
+}
+function negativeMissingNoLater using v():Boolean pure {
+ let src:Agreement = sourceAgreement("agreement-r1") in let r:Request = request("k",src,"approved-method-A") in
+ let p:RetirementProof = retirementProof(false,false) in
+ p.noAdmission = (finalNoAdmission(empty(r),r,src,p).verdict = Verdict::FinalNoAdmission)
+}
+function negativeForeignIssuer using v():Boolean pure {
+ let src:Agreement = changedAgreement(sourceAgreement("agreement-r1"),4) in let r:Request = request("k",src,"approved-method-A") in
+ sameAgreement(r.agreement,src) = originalQualified(r,src)
+}
+
+function failedAuthority using v(n:Int[0,9]):Authority pure {
+ Authority {nativeHandler:n != 0,requesterAuthentic:n != 1,currentGrant:n != 2,roleTaskCase:n != 3,
+ profilePinned:n != 4,scopePresent:n != 5,currentPlan:n != 6,noRetirementFence:n != 7,indexCoverage:n != 8,deadlineKnown:n != 9}
+}
+function failedRetirement using v(n:Int[0,6]):RetirementProof pure {
+ RetirementProof {noAdmission:n != 0,noLaterApplication:n != 1,coverage:n != 2,protectedPlanFence:n != 3,
+ expectedCut:"frozen-original-request-cut",observedCut:if n = 4 then "different-cut" else "frozen-original-request-cut",
+ nativeIssuer:n != 5,uncertain:n = 6}
+}
+function checkAdverse using v():Boolean pure {
+ let src:Agreement = sourceAgreement("agreement-r1") in let r:Request = request("k",src,"approved-method-A") in
+ let faults:Sequence<Int[0,9]>[10,10] = sequence[0,1,2,3,4,5,6,7,8,9] in
+ let retirementFaults:Sequence<Int[0,6]>[7,7] = sequence[0,1,2,3,4,5,6] in
+ forall(n in faults: admit(empty(r),r,src,failedAuthority(n)).ledger.created = 0)
+ and forall(n in retirementFaults: finalNoAdmission(empty(r),r,src,failedRetirement(n)).verdict = Verdict::Pending)
+ and (let emptySource:Agreement = verifiedEmptyMethods(src) in
+ let emptyRequest:Request = request("no-method",emptySource,"approved-method-A") in
+ admit(empty(emptyRequest),emptyRequest,emptySource,authority()).ledger.created = 0)
+ and (let s:Ledger = admit(empty(r),r,src,authority()).ledger in
+ let alias:Request = changedRequest(r,0) in
+ admit(s,changedRequest(alias,1),src,authority()).ledger.created = 1
+ and admit(s,changedRequest(alias,2),src,authority()).ledger.created = 1
+ and admit(s,changedRequest(alias,6),src,authority()).ledger.created = 1
+ and settle(s,request("k",src,"approved-method-B"),src,true,true,true).left.state = SlotState::Live)
+}
+function negativeWrongFrozenCut using v():Boolean pure {
+ let src:Agreement = sourceAgreement("agreement-r1") in let r:Request = request("k",src,"approved-method-A") in
+ let p:RetirementProof = failedRetirement(4) in
+ (p.noAdmission and p.noLaterApplication and p.protectedPlanFence) = (finalNoAdmission(empty(r),r,src,p).verdict = Verdict::FinalNoAdmission)
+}
+function negativeE281GrantOnly using v():Boolean pure {
+ let src:Agreement = sourceAgreement("agreement-r1") in let r:Request = request("k",src,"approved-method-A") in
+ originalQualified(r,src) = (admit(empty(r),r,src,failedAuthority(2)).verdict = Verdict::Admitted)
+}
+function negativeForeignSettlement using v():Boolean pure {
+ let src:Agreement = sourceAgreement("agreement-r1") in let r:Request = request("k",src,"approved-method-A") in
+ let s:Ledger = admit(empty(r),r,src,authority()).ledger in
+ let foreign:Request = request("k",src,"approved-method-B") in
+ true = (settle(s,foreign,src,true,true,true).left.state = SlotState::Settled)
+}
+
+function negativeLateAliasAfterFinal using v():Boolean pure {
+ let src:Agreement = sourceAgreement("agreement-r1") in let r:Request = request("k",src,"approved-method-A") in
+ let fenced:Ledger = finalNoAdmission(empty(r),r,src,retirementProof(true,false)).ledger in
+ let preparedAlias:Request = changedRequest(r,0) in
+ let bypassed:Ledger = if freshQualified(preparedAlias,authority()) and not hasRequest(fenced,preparedAlias)
+ then insert(fenced,preparedAlias,SlotState::Live) else fenced in
+ bypassed.created = admit(fenced,preparedAlias,src,authority()).ledger.created
+}
+
+function expireDetail using v(s:Ledger):Ledger pure {
+ Ledger {left:Slot {state:s.left.state,request:s.left.request,instance:s.left.instance,details:false},
+ right:Slot {state:s.right.state,request:s.right.request,instance:s.right.instance,details:false},created:s.created}
+}
+
+function verifiedEmptyMethods using v(a:Agreement):Agreement pure {
+ Agreement {planId:a.planId,planRev:a.planRev,recordId:a.recordId,recordRev:a.recordRev,e281Id:a.e281Id,outboxId:a.outboxId,
+ subjectId:a.subjectId,subjectRev:a.subjectRev,methodA:"",methodARev:"",methodB:"",methodBRev:"",authentic:true}
+}

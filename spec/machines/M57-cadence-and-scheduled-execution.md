@@ -130,10 +130,10 @@ operating_contract: {
       "emitted_events": []
     },
     {
-      "id": "M57_T04_E244_actor_2_5",
-      "operation": "M57_T04_E244_actor_2_5",
+      "id": "M57_T04_M57_internal_actor_2_5",
+      "operation": "M57_T04_M57_internal_actor_2_5",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/dev-team/E244",
+      "event": "ix://agent-ix/ix-board/M57-internal",
       "actor": "actor_2",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M57-effects"
@@ -143,10 +143,10 @@ operating_contract: {
       ]
     },
     {
-      "id": "M57_T04_E244_actor_2_6",
-      "operation": "M57_T04_E244_actor_2_6",
+      "id": "M57_T04_M57_internal_actor_2_6",
+      "operation": "M57_T04_M57_internal_actor_2_6",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/dev-team/E244",
+      "event": "ix://agent-ix/ix-board/M57-internal",
       "actor": "actor_2",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M57-effects"
@@ -156,10 +156,10 @@ operating_contract: {
       ]
     },
     {
-      "id": "M57_T05_E244_actor_2_7",
-      "operation": "M57_T05_E244_actor_2_7",
+      "id": "M57_T05_M57_internal_actor_2_7",
+      "operation": "M57_T05_M57_internal_actor_2_7",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/dev-team/E244",
+      "event": "ix://agent-ix/ix-board/M57-internal",
       "actor": "actor_2",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M57-effects"
@@ -169,10 +169,10 @@ operating_contract: {
       ]
     },
     {
-      "id": "M57_T05_E244_actor_2_8",
-      "operation": "M57_T05_E244_actor_2_8",
+      "id": "M57_T05_M57_internal_actor_2_8",
+      "operation": "M57_T05_M57_internal_actor_2_8",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/dev-team/E244",
+      "event": "ix://agent-ix/ix-board/M57-internal",
       "actor": "actor_2",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M57-effects"
@@ -241,17 +241,15 @@ operating_contract: {
       ]
     },
     {
-      "id": "M57_T09_E244_actor_2_14",
-      "operation": "M57_T09_E244_actor_2_14",
+      "id": "M57_T09_M57_internal_actor_2_14",
+      "operation": "M57_T09_M57_internal_actor_2_14",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/dev-team/E244",
+      "event": "ix://agent-ix/ix-board/M57-internal",
       "actor": "actor_2",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M57-effects"
       ],
-      "emitted_events": [
-        "ix://agent-ix/dev-team/E244"
-      ]
+      "emitted_events": []
     },
     {
       "id": "M57_T10_E248_actor_3_15",
@@ -278,10 +276,10 @@ operating_contract: {
       ]
     },
     {
-      "id": "M57_T12_E244_actor_2_17",
-      "operation": "M57_T12_E244_actor_2_17",
+      "id": "M57_T12_M57_internal_actor_2_17",
+      "operation": "M57_T12_M57_internal_actor_2_17",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/dev-team/E244",
+      "event": "ix://agent-ix/ix-board/M57-internal",
       "actor": "actor_2",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M57-effects"
@@ -671,10 +669,10 @@ operating_contract: {
       "emitted_events": []
     },
     {
-      "id": "M57_T26_E244_actor_2_50",
-      "operation": "M57_T26_E244_actor_2_50",
+      "id": "M57_T26_M57_internal_actor_2_50",
+      "operation": "M57_T26_M57_internal_actor_2_50",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/dev-team/E244",
+      "event": "ix://agent-ix/ix-board/M57-internal",
       "actor": "actor_2",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M57-effects"
@@ -684,10 +682,10 @@ operating_contract: {
       ]
     },
     {
-      "id": "M57_T26_E244_actor_2_51",
-      "operation": "M57_T26_E244_actor_2_51",
+      "id": "M57_T26_M57_internal_actor_2_51",
+      "operation": "M57_T26_M57_internal_actor_2_51",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/dev-team/E244",
+      "event": "ix://agent-ix/ix-board/M57-internal",
       "actor": "actor_2",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M57-effects"
@@ -697,10 +695,10 @@ operating_contract: {
       ]
     },
     {
-      "id": "M57_T26_E244_actor_2_52",
-      "operation": "M57_T26_E244_actor_2_52",
+      "id": "M57_T26_M57_internal_actor_2_52",
+      "operation": "M57_T26_M57_internal_actor_2_52",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/dev-team/E244",
+      "event": "ix://agent-ix/ix-board/M57-internal",
       "actor": "actor_2",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M57-effects"
@@ -710,10 +708,10 @@ operating_contract: {
       ]
     },
     {
-      "id": "M57_T26_E244_actor_2_53",
-      "operation": "M57_T26_E244_actor_2_53",
+      "id": "M57_T26_M57_internal_actor_2_53",
+      "operation": "M57_T26_M57_internal_actor_2_53",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/dev-team/E244",
+      "event": "ix://agent-ix/ix-board/M57-internal",
       "actor": "actor_2",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M57-effects"
@@ -1081,45 +1079,65 @@ operating_contract: {
       "on_unknown": "refuse"
     },
     {
-      "clause": "Qualified_M57_T04_E244_actor_2_5",
+      "clause": "Qualified_M57_T04_M57_internal_actor_2_5",
       "evidence": [
         {
           "fact": "ix://agent-ix/ix-board/M57-subject",
           "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
           "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        },
+        {
+          "fact": "ix://agent-ix/ix-board/M57-due-record",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-CLOCKS"
         }
       ],
       "on_unknown": "refuse"
     },
     {
-      "clause": "Qualified_M57_T04_E244_actor_2_6",
+      "clause": "Qualified_M57_T04_M57_internal_actor_2_6",
       "evidence": [
         {
           "fact": "ix://agent-ix/ix-board/M57-subject",
           "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
           "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        },
+        {
+          "fact": "ix://agent-ix/ix-board/M57-due-record",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-CLOCKS"
         }
       ],
       "on_unknown": "refuse"
     },
     {
-      "clause": "Qualified_M57_T05_E244_actor_2_7",
+      "clause": "Qualified_M57_T05_M57_internal_actor_2_7",
       "evidence": [
         {
           "fact": "ix://agent-ix/ix-board/M57-subject",
           "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
           "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        },
+        {
+          "fact": "ix://agent-ix/ix-board/M57-due-record",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-CLOCKS"
         }
       ],
       "on_unknown": "refuse"
     },
     {
-      "clause": "Qualified_M57_T05_E244_actor_2_8",
+      "clause": "Qualified_M57_T05_M57_internal_actor_2_8",
       "evidence": [
         {
           "fact": "ix://agent-ix/ix-board/M57-subject",
           "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
           "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        },
+        {
+          "fact": "ix://agent-ix/ix-board/M57-due-record",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-CLOCKS"
         }
       ],
       "on_unknown": "refuse"
@@ -1180,12 +1198,17 @@ operating_contract: {
       "on_unknown": "refuse"
     },
     {
-      "clause": "Qualified_M57_T09_E244_actor_2_14",
+      "clause": "Qualified_M57_T09_M57_internal_actor_2_14",
       "evidence": [
         {
           "fact": "ix://agent-ix/ix-board/M57-subject",
           "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
           "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        },
+        {
+          "fact": "ix://agent-ix/ix-board/M57-due-record",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-CLOCKS"
         }
       ],
       "on_unknown": "refuse"
@@ -1213,12 +1236,17 @@ operating_contract: {
       "on_unknown": "refuse"
     },
     {
-      "clause": "Qualified_M57_T12_E244_actor_2_17",
+      "clause": "Qualified_M57_T12_M57_internal_actor_2_17",
       "evidence": [
         {
           "fact": "ix://agent-ix/ix-board/M57-subject",
           "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
           "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        },
+        {
+          "fact": "ix://agent-ix/ix-board/M57-due-record",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-CLOCKS"
         }
       ],
       "on_unknown": "refuse"
@@ -1576,45 +1604,65 @@ operating_contract: {
       "on_unknown": "refuse"
     },
     {
-      "clause": "Qualified_M57_T26_E244_actor_2_50",
+      "clause": "Qualified_M57_T26_M57_internal_actor_2_50",
       "evidence": [
         {
           "fact": "ix://agent-ix/ix-board/M57-subject",
           "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
           "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        },
+        {
+          "fact": "ix://agent-ix/ix-board/M57-due-record",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-CLOCKS"
         }
       ],
       "on_unknown": "refuse"
     },
     {
-      "clause": "Qualified_M57_T26_E244_actor_2_51",
+      "clause": "Qualified_M57_T26_M57_internal_actor_2_51",
       "evidence": [
         {
           "fact": "ix://agent-ix/ix-board/M57-subject",
           "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
           "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        },
+        {
+          "fact": "ix://agent-ix/ix-board/M57-due-record",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-CLOCKS"
         }
       ],
       "on_unknown": "refuse"
     },
     {
-      "clause": "Qualified_M57_T26_E244_actor_2_52",
+      "clause": "Qualified_M57_T26_M57_internal_actor_2_52",
       "evidence": [
         {
           "fact": "ix://agent-ix/ix-board/M57-subject",
           "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
           "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        },
+        {
+          "fact": "ix://agent-ix/ix-board/M57-due-record",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-CLOCKS"
         }
       ],
       "on_unknown": "refuse"
     },
     {
-      "clause": "Qualified_M57_T26_E244_actor_2_53",
+      "clause": "Qualified_M57_T26_M57_internal_actor_2_53",
       "evidence": [
         {
           "fact": "ix://agent-ix/ix-board/M57-subject",
           "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
           "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        },
+        {
+          "fact": "ix://agent-ix/ix-board/M57-due-record",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-CLOCKS"
         }
       ],
       "on_unknown": "refuse"
@@ -1922,7 +1970,7 @@ operating_contract: {
       "id": "period",
       "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
       "starts_on": "ix://agent-ix/dev-team/E243",
-      "expires_as": "ix://agent-ix/dev-team/E244",
+      "expires_as": "ix://agent-ix/ix-board/M57-internal",
       "duration_rule": "ix://agent-ix/ix-board/EVIDENCE-CLOCKS",
       "cancel_on": [
         "ix://agent-ix/dev-team/E246",
@@ -1974,7 +2022,7 @@ operating_contract: {
       "id": "retry",
       "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
       "starts_on": "ix://agent-ix/dev-team/E460",
-      "expires_as": "ix://agent-ix/dev-team/E244",
+      "expires_as": "ix://agent-ix/ix-board/M57-internal",
       "duration_rule": "ix://agent-ix/ix-board/EVIDENCE-CLOCKS",
       "cancel_on": [
         "ix://agent-ix/dev-team/E246",
@@ -2008,13 +2056,13 @@ The ten T3 states describe two records that move together. This is a reading of 
 ```mermaid
 stateDiagram-v2
     [*] --> Scheduled: E243
-    Scheduled --> Due: E244
-    NotDue --> Due: E244
+    Scheduled --> Due: due_evaluate / due_recover
+    NotDue --> Due: due_evaluate / due_recover
     Due --> Claimed: E245
     Due --> Deferred: E460
     Due --> Overdue: E248
     Overdue --> Claimed: E245
-    Overdue --> Due: E244 next period
+    Overdue --> Due: due_successor / due_recover
     Claimed --> Running: E246
     Claimed --> Due: E462
     Running --> Succeeded: E247 ok
@@ -2024,7 +2072,7 @@ stateDiagram-v2
     Failed --> Due: retries remain
     Failed --> NotDue: enabled, no retries
     Failed --> Disabled: disabled
-    Deferred --> Due: E244 at retry time
+    Deferred --> Due: due_retry / due_recover
     Scheduled --> Disabled: E461
     NotDue --> Disabled: E461
     Due --> Disabled: E461
@@ -2040,15 +2088,15 @@ stateDiagram-v2
 | M57-T01 | (none) | E243 `schedule.declared` | Job owner | G1, G2 | Scheduled | Write the schedule record | none |
 | M57-T02 | (none) | E243 | Job owner | G1 or G2 false | (none) | None. Typed refusal `invalid_declaration` or `duplicate_job` | none |
 | M57-T03 | Scheduled, NotDue, Disabled | E243 with a higher schedule revision | Job owner | G1, G2 | same state | Replace the schedule; a run in progress keeps the revision it started under | none |
-| M57-T04 | Scheduled, NotDue | E244 `schedule.due` | Scheduler | G3 | Due | Record the period | E244 |
-| M57-T05 | Scheduled, NotDue | E244 | Scheduler | G3 unknown | same state | None. Typed result `evidence_unknown` naming the unreadable receipt store | E464 (degraded, cause `schedule_evidence`) |
+| M57-T04 | Scheduled, NotDue | M57-internal `due_evaluate` | Scheduler | G3, G12 first due | Due | Atomically commit one due record and its stable canonical E244/outbox at the expected schedule revision; publish only the committed record | E244 (original post-commit fact) |
+| M57-T05 | Scheduled, NotDue | M57-internal `due_evaluate` | Scheduler | G3 or G12 evidence unknown | same state | Retain actual failed/unknown evaluation evidence; no due record, E244, clock reset or claim. Typed result `evidence_unknown` names its missing owner fact | E464 (degraded, cause `schedule_evidence`) |
 | M57-T06 | Due | E245 `schedule.claimed` | Scheduler | G4 | Claimed | Create the run record with its claim | E245 |
 | M57-T07 | Due, Claimed, Running | E245 from a second claimant | Scheduler | G4 false | same state | None. Typed refusal `already_claimed` | none |
 | M57-T08 | Due | E460 `schedule.deferred` | Scheduler | G5 | Deferred | Record reason and retry time | E460 |
-| M57-T09 | Deferred | E244 at the retry time | Scheduler | G3 | Due | Record the same period again | E244 |
+| M57-T09 | Deferred | M57-internal `due_retry` | Scheduler | G13 same-period retry | Due | Restore Due only for the original deferred due instance; retain its period, due record, canonical E244/outbox and clock pins; no first-due reissue | none |
 | M57-T10 | Due | E248 `schedule.overdue` | Scheduler clock | G6 | Overdue | None | E248 (to M14 and M58) |
 | M57-T11 | Overdue | E245 | Scheduler | G4 | Claimed | Create the run; mark it late | E245 |
-| M57-T12 | Overdue | E244 for the next period | Scheduler | G3 | Due | Record the missed period as missed. No backfill unless the declaration asks for one | E244 |
+| M57-T12 | Overdue | M57-internal `due_successor` | Scheduler | G14 qualified successor | Due | Atomically record the old period as missed and commit exactly one distinct successor due record/E244/outbox; no backfill unless declared | E244 (successor post-commit fact) |
 | M57-T13 | Claimed | E246 `schedule.started` | Scheduled worker | G7 | Running | Record the execution identity | E246 |
 | M57-T14 | Claimed | E462 `schedule.run_lost` | Scheduler clock | G8 | Due or Disabled | Release claim only on qualified loss; preserve latest schedule control revision: Disabled stays Disabled, otherwise Due | E462 |
 | M57-T15 | Running | E247 `schedule.finished`, result ok | Scheduled worker | G7, G9 | Succeeded; schedule Disabled if disabled else NotDue | Record exact successful run receipt. Apply schedule projection against latest control revision; never overwrite Disabled or captured run terms | E247 |
@@ -2062,7 +2110,7 @@ stateDiagram-v2
 | M57-T23 | Scheduled, NotDue, Due, Overdue, Deferred | E461 `schedule.control_changed` (disabled) | Job owner | G11 | Disabled | Stop issuing due events. A Claimed or Running run finishes and its receipt is recorded | E461 |
 | M57-T24 | Disabled | E461 (enabled) | Job owner | G11 | Scheduled | Recompute the next due time from the last receipt | E461 |
 | M57-T25 | any | E461 from an actor that is not the owner | Authenticated original event producer | G11 false | same state | None. Typed refusal `not_owner` | none |
-| M57-T26 | Scheduled, NotDue, Deferred, Overdue | E244 recomputed from the stored record | Scheduler | G3 and current schedule enabled | Due | Recover due state from persisted schedule/control/receipt and original clock binding; Disabled is never re-enabled by recovery | E244 |
+| M57-T26 | Scheduled, NotDue, Deferred, Overdue | M57-internal `due_recover` | Scheduler | G15 original due readback | Due | Recover only the original committed Due projection and pending publication with identical E244/outbox/period/deadline/clock pins; preserve current Disabled control, live claims, runs and custody; no new due or fresh G3 | E244 (original pending publication only) |
 
 | M57-T27 | Claimed, Running | E461 disabled | Job owner | G11 | same state | Disable schedule record; retain current run claim until a completion receipt or supervisor-proven loss | E461 |
 | M57-T28 | any | E247 repeated | Scheduler | exact run/claim/receipt identity and payload match | same state | Return recorded receipt; no extra next-period creation | none |
@@ -2087,15 +2135,20 @@ stateDiagram-v2
 | G10 retries remain | The declaration allows another attempt in this period | Declaration; run count | No retry |
 | G11 authorized owner | The authenticated principal holds the exact current declared job-control capability for this job/schedule revision or the original owner's scoped decision; display-name equality is insufficient | Declaration; authenticated caller | Refuse |
 
+| G12 first due | Actual due_evaluate observation, enabled current control/authority and original G3 comparison; protected expected-revision/key lookup excludes an existing due record or unresolved earlier winner, then one atomic due/E244/outbox commit | M57-due-record first-due contract; original scheduler/clock and native store evidence | Hold; T05 retains actual failure, never manufactured absence |
+| G13 same-period retry | Actual known original deferral retry expiry; exact original due/period, enabled current control and current retry authority; no live claim/run | M57-due-record retry contract; original E460 retry clock and native readback | Hold; no timer, due reissue, claim or custody release |
+| G14 qualified successor | Exact original missed period, genuinely next declaration/clock window, enabled current control/current authority, no live claim/run and exclusive successor lookup/compare | M57-due-record successor contract; old readback and next-clock evidence | Hold; replay/delivery never selects a successor |
+| G15 original due readback | Original committed due/E244/outbox/period/deadline/clock/source/cut, current native handler and current control/claim/run comparison; no fresh G3 or renewed workflow grant | M57-due-record recovery contract; original record and protected native readback | Hold; no empty/fresh due fallback or new ID |
+
 ## Clocks
 
 | Clock | Owner | Expiry produces |
 |---|---|---|
-| Interval or clock time | Scheduler of the owning service | E244 `schedule.due` |
+| Interval or clock time | Scheduler of the owning service | M57-internal `due_evaluate` / `due_successor`; E244 only from committed due |
 | Period deadline | Same scheduler | E248 `schedule.overdue` |
 | Claim-to-start bound | Same scheduler | E462 `schedule.run_lost` (claim only) |
 | Execution bound | Same scheduler | E462, only together with G8 evidence |
-| Deferral retry time | Same scheduler | E244 |
+| Deferral retry time | Same scheduler | M57-internal `due_retry`; no first-due publication |
 
 An elapsed clock never records that the job's work happened or failed for a reason; only E247 with a receipt does.
 
@@ -2156,7 +2209,7 @@ D087: latest period only unless a revisioned job declaration explicitly requests
 
 ## Input and output closure
 
-Catalogue events named in rows: E243, E244, E245, E246, E247, E248, E460, E461, E462, E464. Incoming events are the Event cells; outgoing events are the Emitted cells, never implicit effects. Internal completions named in the rows are local controller inputs, not new public event kinds. Unknown schema/model/kind is refused. [EVIDENCE-EVENTS](../contracts/EVIDENCE-EVENTS.md) defines local payload variants. Neighbor kinds retain T3's producer/payload authority and cannot fabricate receipts.
+Catalogue events named in rows: E243, E244, E245, E246, E247, E248, E460, E461, E462, E464. E244 is consumed as original committed due-record evidence, never a pre-commit command or replay expiry. Existing M57-internal carries the four due discriminators defined in M57-due-record; no new canonical kind is introduced. Incoming events are the Event cells; outgoing events are the Emitted cells, never implicit effects. Internal completions named in the rows are local controller inputs, not new public event kinds. Unknown schema/model/kind is refused. [EVIDENCE-EVENTS](../contracts/EVIDENCE-EVENTS.md) defines local payload variants. Neighbor kinds retain T3's producer/payload authority and cannot fabricate receipts.
 
 Actors are the Actor cells. “Any” permits a refusal, exact duplicate receipt or inert late evidence only. It grants no new effect authority.
 
@@ -2181,6 +2234,10 @@ flowchart LR
 ```
 
 M50 transports source work; M51 owns cache generations; M52/M53 own admission/accounting; M54 owns interval coverage; M55 owns journal identity/replay; M56 owns immutable publication; M57 owns schedule claims; M68 owns duty acceptance. M31 alone owns protected provider effects, M32 divergence. M63/M64/M66 provide evidence and never infer process approval.
+
+## Authoritative due-record join
+
+[M57-due-record](ix://agent-ix/ix-board/M57-due-record) supplies G12–G15 and due_evaluation/due_lookup/due_record_readback capture contracts. T04/T05/T09/T12/T26 bind them below. First-due/successor/retry are new actions with current authority; T05 retains actual failed-evaluation evidence and T26 original-record recovery under current native handler authority. Original E244/outbox/clock identities never derive from delivery/retry/restart time. Historical recovery cannot enable a fresh period, grant or run release. Existing claim/loss/completion proof remains independent.
 
 ## Properties
 
@@ -2245,6 +2302,9 @@ M50 transports source work; M51 owns cache generations; M52/M53 own admission/ac
 | eligible_M57_T29 | Boolean | 1..1 | |
 | eligible_M57_T30 | Boolean | 1..1 | |
 | eligible_M57_T31 | Boolean | 1..1 | |
+| due_evaluation | JsonObject | 0..1 | |
+| due_lookup | JsonObject | 0..1 | |
+| due_record_readback | JsonObject | 0..1 | |
 | resolved_target | String | 1..1 | |
 
 ## Context requirements
@@ -2293,36 +2353,44 @@ Binding M57_T03_E243_actor_1_4 additionally requires the exact authenticated act
 self.owner_binding_current = true and self.selected_authority_slot = "actor_1" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M57_T03 = true and self.current_state = "Disabled" and self.resolved_target = "Disabled" and self.expected_revision = self.subject_revision
 ```
 
-### Qualified_M57_T04_E244_actor_2_5
+### Qualified_M57_T04_M57_internal_actor_2_5
 
-Binding M57_T04_E244_actor_2_5 additionally requires the exact authenticated actor/event and source row M57_T04. eligible_M57_T04 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+Binding M57_T04_M57_internal_actor_2_5 additionally requires the exact authenticated actor/event and source row M57_T04. eligible_M57_T04 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+G3, G12 first due is derived under M57-due-record. Properties due_evaluation, due_lookup must resolve its actual owner evidence; mere presence or a caller verdict cannot qualify the row. Atomically commit one due record and its stable canonical E244/outbox at the expected schedule revision; publish only the committed record.
 
 ```filament
-self.selected_authority_slot = "actor_2" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M57_T04 = true and self.current_state = "Scheduled" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
+self.selected_authority_slot = "actor_2" and self.authority_phase = "new_action" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and present(self.due_evaluation) and present(self.due_lookup) and self.eligible_M57_T04 = true and self.current_state = "Scheduled" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
 ```
 
-### Qualified_M57_T04_E244_actor_2_6
+### Qualified_M57_T04_M57_internal_actor_2_6
 
-Binding M57_T04_E244_actor_2_6 additionally requires the exact authenticated actor/event and source row M57_T04. eligible_M57_T04 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+Binding M57_T04_M57_internal_actor_2_6 additionally requires the exact authenticated actor/event and source row M57_T04. eligible_M57_T04 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+G3, G12 first due is derived under M57-due-record. Properties due_evaluation, due_lookup must resolve its actual owner evidence; mere presence or a caller verdict cannot qualify the row. Atomically commit one due record and its stable canonical E244/outbox at the expected schedule revision; publish only the committed record.
 
 ```filament
-self.selected_authority_slot = "actor_2" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M57_T04 = true and self.current_state = "NotDue" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
+self.selected_authority_slot = "actor_2" and self.authority_phase = "new_action" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and present(self.due_evaluation) and present(self.due_lookup) and self.eligible_M57_T04 = true and self.current_state = "NotDue" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
 ```
 
-### Qualified_M57_T05_E244_actor_2_7
+### Qualified_M57_T05_M57_internal_actor_2_7
 
-Binding M57_T05_E244_actor_2_7 additionally requires the exact authenticated actor/event and source row M57_T05. eligible_M57_T05 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+Binding M57_T05_M57_internal_actor_2_7 additionally requires the exact authenticated actor/event and source row M57_T05. eligible_M57_T05 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+G3 or G12 evidence unknown is derived under M57-due-record. Properties due_evaluation must resolve its actual owner evidence; mere presence or a caller verdict cannot qualify the row. Retain actual failed/unknown evaluation evidence; no due record, E244, clock reset or claim. Typed result `evidence_unknown` names its missing owner fact.
 
 ```filament
-self.selected_authority_slot = "actor_2" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M57_T05 = true and self.current_state = "Scheduled" and self.resolved_target = "Scheduled" and self.expected_revision = self.subject_revision
+self.selected_authority_slot = "actor_2" and self.authority_phase = "recorded_fact" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and present(self.due_evaluation) and self.eligible_M57_T05 = true and self.current_state = "Scheduled" and self.resolved_target = "Scheduled" and self.expected_revision = self.subject_revision
 ```
 
-### Qualified_M57_T05_E244_actor_2_8
+### Qualified_M57_T05_M57_internal_actor_2_8
 
-Binding M57_T05_E244_actor_2_8 additionally requires the exact authenticated actor/event and source row M57_T05. eligible_M57_T05 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+Binding M57_T05_M57_internal_actor_2_8 additionally requires the exact authenticated actor/event and source row M57_T05. eligible_M57_T05 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+G3 or G12 evidence unknown is derived under M57-due-record. Properties due_evaluation must resolve its actual owner evidence; mere presence or a caller verdict cannot qualify the row. Retain actual failed/unknown evaluation evidence; no due record, E244, clock reset or claim. Typed result `evidence_unknown` names its missing owner fact.
 
 ```filament
-self.selected_authority_slot = "actor_2" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M57_T05 = true and self.current_state = "NotDue" and self.resolved_target = "NotDue" and self.expected_revision = self.subject_revision
+self.selected_authority_slot = "actor_2" and self.authority_phase = "recorded_fact" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and present(self.due_evaluation) and self.eligible_M57_T05 = true and self.current_state = "NotDue" and self.resolved_target = "NotDue" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M57_T06_E245_actor_2_9
@@ -2365,12 +2433,14 @@ Binding M57_T08_E460_actor_2_13 additionally requires the exact authenticated ac
 self.selected_authority_slot = "actor_2" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M57_T08 = true and self.current_state = "Due" and self.resolved_target = "Deferred" and self.expected_revision = self.subject_revision
 ```
 
-### Qualified_M57_T09_E244_actor_2_14
+### Qualified_M57_T09_M57_internal_actor_2_14
 
-Binding M57_T09_E244_actor_2_14 additionally requires the exact authenticated actor/event and source row M57_T09. eligible_M57_T09 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+Binding M57_T09_M57_internal_actor_2_14 additionally requires the exact authenticated actor/event and source row M57_T09. eligible_M57_T09 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+G13 same-period retry is derived under M57-due-record. Properties due_evaluation, due_record_readback must resolve its actual owner evidence; mere presence or a caller verdict cannot qualify the row. Restore Due only for the original deferred due instance; retain its period, due record, canonical E244/outbox and clock pins; no first-due reissue.
 
 ```filament
-self.selected_authority_slot = "actor_2" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M57_T09 = true and self.current_state = "Deferred" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
+self.selected_authority_slot = "actor_2" and self.authority_phase = "new_action" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and present(self.due_evaluation) and present(self.due_record_readback) and self.eligible_M57_T09 = true and self.current_state = "Deferred" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M57_T10_E248_actor_3_15
@@ -2389,12 +2459,14 @@ Binding M57_T11_E245_actor_2_16 additionally requires the exact authenticated ac
 self.selected_authority_slot = "actor_2" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M57_T11 = true and self.current_state = "Overdue" and self.resolved_target = "Claimed" and self.expected_revision = self.subject_revision
 ```
 
-### Qualified_M57_T12_E244_actor_2_17
+### Qualified_M57_T12_M57_internal_actor_2_17
 
-Binding M57_T12_E244_actor_2_17 additionally requires the exact authenticated actor/event and source row M57_T12. eligible_M57_T12 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+Binding M57_T12_M57_internal_actor_2_17 additionally requires the exact authenticated actor/event and source row M57_T12. eligible_M57_T12 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+G14 qualified successor is derived under M57-due-record. Properties due_evaluation, due_lookup, due_record_readback must resolve its actual owner evidence; mere presence or a caller verdict cannot qualify the row. Atomically record the old period as missed and commit exactly one distinct successor due record/E244/outbox; no backfill unless declared.
 
 ```filament
-self.selected_authority_slot = "actor_2" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M57_T12 = true and self.current_state = "Overdue" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
+self.selected_authority_slot = "actor_2" and self.authority_phase = "new_action" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and present(self.due_evaluation) and present(self.due_lookup) and present(self.due_record_readback) and self.eligible_M57_T12 = true and self.current_state = "Overdue" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M57_T13_E246_actor_4_18
@@ -2653,36 +2725,44 @@ Binding M57_T25_E461_actor_5_49 additionally requires the exact authenticated ac
 self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M57_T25 = true and self.current_state = "Disabled" and self.resolved_target = "Disabled" and self.expected_revision = self.subject_revision
 ```
 
-### Qualified_M57_T26_E244_actor_2_50
+### Qualified_M57_T26_M57_internal_actor_2_50
 
-Binding M57_T26_E244_actor_2_50 additionally requires the exact authenticated actor/event and source row M57_T26. eligible_M57_T26 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+Binding M57_T26_M57_internal_actor_2_50 additionally requires the exact authenticated actor/event and source row M57_T26. eligible_M57_T26 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+G15 original due readback is derived under M57-due-record. Properties due_record_readback must resolve its actual owner evidence; mere presence or a caller verdict cannot qualify the row. Recover only the original committed Due projection and pending publication with identical E244/outbox/period/deadline/clock pins; preserve current Disabled control, live claims, runs and custody; no new due or fresh G3.
 
 ```filament
-self.selected_authority_slot = "actor_2" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M57_T26 = true and self.current_state = "Scheduled" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
+self.selected_authority_slot = "actor_2" and self.authority_phase = "recorded_fact" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and present(self.due_record_readback) and self.eligible_M57_T26 = true and self.current_state = "Scheduled" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
 ```
 
-### Qualified_M57_T26_E244_actor_2_51
+### Qualified_M57_T26_M57_internal_actor_2_51
 
-Binding M57_T26_E244_actor_2_51 additionally requires the exact authenticated actor/event and source row M57_T26. eligible_M57_T26 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+Binding M57_T26_M57_internal_actor_2_51 additionally requires the exact authenticated actor/event and source row M57_T26. eligible_M57_T26 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+G15 original due readback is derived under M57-due-record. Properties due_record_readback must resolve its actual owner evidence; mere presence or a caller verdict cannot qualify the row. Recover only the original committed Due projection and pending publication with identical E244/outbox/period/deadline/clock pins; preserve current Disabled control, live claims, runs and custody; no new due or fresh G3.
 
 ```filament
-self.selected_authority_slot = "actor_2" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M57_T26 = true and self.current_state = "NotDue" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
+self.selected_authority_slot = "actor_2" and self.authority_phase = "recorded_fact" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and present(self.due_record_readback) and self.eligible_M57_T26 = true and self.current_state = "NotDue" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
 ```
 
-### Qualified_M57_T26_E244_actor_2_52
+### Qualified_M57_T26_M57_internal_actor_2_52
 
-Binding M57_T26_E244_actor_2_52 additionally requires the exact authenticated actor/event and source row M57_T26. eligible_M57_T26 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+Binding M57_T26_M57_internal_actor_2_52 additionally requires the exact authenticated actor/event and source row M57_T26. eligible_M57_T26 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+G15 original due readback is derived under M57-due-record. Properties due_record_readback must resolve its actual owner evidence; mere presence or a caller verdict cannot qualify the row. Recover only the original committed Due projection and pending publication with identical E244/outbox/period/deadline/clock pins; preserve current Disabled control, live claims, runs and custody; no new due or fresh G3.
 
 ```filament
-self.selected_authority_slot = "actor_2" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M57_T26 = true and self.current_state = "Deferred" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
+self.selected_authority_slot = "actor_2" and self.authority_phase = "recorded_fact" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and present(self.due_record_readback) and self.eligible_M57_T26 = true and self.current_state = "Deferred" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
 ```
 
-### Qualified_M57_T26_E244_actor_2_53
+### Qualified_M57_T26_M57_internal_actor_2_53
 
-Binding M57_T26_E244_actor_2_53 additionally requires the exact authenticated actor/event and source row M57_T26. eligible_M57_T26 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+Binding M57_T26_M57_internal_actor_2_53 additionally requires the exact authenticated actor/event and source row M57_T26. eligible_M57_T26 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+G15 original due readback is derived under M57-due-record. Properties due_record_readback must resolve its actual owner evidence; mere presence or a caller verdict cannot qualify the row. Recover only the original committed Due projection and pending publication with identical E244/outbox/period/deadline/clock pins; preserve current Disabled control, live claims, runs and custody; no new due or fresh G3.
 
 ```filament
-self.selected_authority_slot = "actor_2" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M57_T26 = true and self.current_state = "Overdue" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
+self.selected_authority_slot = "actor_2" and self.authority_phase = "recorded_fact" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and present(self.due_record_readback) and self.eligible_M57_T26 = true and self.current_state = "Overdue" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M57_T27_E461_actor_1_54
@@ -2933,29 +3013,29 @@ Source row M57-T03; event E243; actor Job owner. Full guard: G1, G2. Effects: Re
 
 Pre: Qualified_M57_T03_E243_actor_1_4
 
-### M57_T04_E244_actor_2_5
+### M57_T04_M57_internal_actor_2_5
 
-Source row M57-T04; event E244; actor Scheduler. Full guard: G3. Effects: Record the period. Emission: E244. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M57-T04; event M57-internal `due_evaluate`; actor Scheduler. Full guard: G3, G12 first due. Captures: due_evaluation, due_lookup, qualified by [M57-due-record](ix://agent-ix/ix-board/M57-due-record). Effects: Atomically commit one due record and its stable canonical E244/outbox at the expected schedule revision; publish only the committed record. Emission: E244 (original post-commit fact). The discriminator and phase are authenticated original owner evidence, not caller permission. Unknown evidence cannot create the dependent move/publication.
 
-Pre: Qualified_M57_T04_E244_actor_2_5
+Pre: Qualified_M57_T04_M57_internal_actor_2_5
 
-### M57_T04_E244_actor_2_6
+### M57_T04_M57_internal_actor_2_6
 
-Source row M57-T04; event E244; actor Scheduler. Full guard: G3. Effects: Record the period. Emission: E244. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M57-T04; event M57-internal `due_evaluate`; actor Scheduler. Full guard: G3, G12 first due. Captures: due_evaluation, due_lookup, qualified by [M57-due-record](ix://agent-ix/ix-board/M57-due-record). Effects: Atomically commit one due record and its stable canonical E244/outbox at the expected schedule revision; publish only the committed record. Emission: E244 (original post-commit fact). The discriminator and phase are authenticated original owner evidence, not caller permission. Unknown evidence cannot create the dependent move/publication.
 
-Pre: Qualified_M57_T04_E244_actor_2_6
+Pre: Qualified_M57_T04_M57_internal_actor_2_6
 
-### M57_T05_E244_actor_2_7
+### M57_T05_M57_internal_actor_2_7
 
-Source row M57-T05; event E244; actor Scheduler. Full guard: G3 unknown. Effects: None. Typed result `evidence_unknown` naming the unreadable receipt store. Emission: E464 (degraded, cause `schedule_evidence`). Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M57-T05; event M57-internal `due_evaluate`; actor Scheduler. Full guard: G3 or G12 evidence unknown. Captures: due_evaluation, qualified by [M57-due-record](ix://agent-ix/ix-board/M57-due-record). Effects: Retain actual failed/unknown evaluation evidence; no due record, E244, clock reset or claim. Typed result `evidence_unknown` names its missing owner fact. Emission: E464 (degraded, cause `schedule_evidence`). The discriminator and phase are authenticated original owner evidence, not caller permission. Unknown evidence cannot create the dependent move/publication.
 
-Pre: Qualified_M57_T05_E244_actor_2_7
+Pre: Qualified_M57_T05_M57_internal_actor_2_7
 
-### M57_T05_E244_actor_2_8
+### M57_T05_M57_internal_actor_2_8
 
-Source row M57-T05; event E244; actor Scheduler. Full guard: G3 unknown. Effects: None. Typed result `evidence_unknown` naming the unreadable receipt store. Emission: E464 (degraded, cause `schedule_evidence`). Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M57-T05; event M57-internal `due_evaluate`; actor Scheduler. Full guard: G3 or G12 evidence unknown. Captures: due_evaluation, qualified by [M57-due-record](ix://agent-ix/ix-board/M57-due-record). Effects: Retain actual failed/unknown evaluation evidence; no due record, E244, clock reset or claim. Typed result `evidence_unknown` names its missing owner fact. Emission: E464 (degraded, cause `schedule_evidence`). The discriminator and phase are authenticated original owner evidence, not caller permission. Unknown evidence cannot create the dependent move/publication.
 
-Pre: Qualified_M57_T05_E244_actor_2_8
+Pre: Qualified_M57_T05_M57_internal_actor_2_8
 
 ### M57_T06_E245_actor_2_9
 
@@ -2987,11 +3067,11 @@ Source row M57-T08; event E460; actor Scheduler. Full guard: G5. Effects: Record
 
 Pre: Qualified_M57_T08_E460_actor_2_13
 
-### M57_T09_E244_actor_2_14
+### M57_T09_M57_internal_actor_2_14
 
-Source row M57-T09; event E244; actor Scheduler. Full guard: G3. Effects: Record the same period again. Emission: E244. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M57-T09; event M57-internal `due_retry`; actor Scheduler. Full guard: G13 same-period retry. Captures: due_evaluation, due_record_readback, qualified by [M57-due-record](ix://agent-ix/ix-board/M57-due-record). Effects: Restore Due only for the original deferred due instance; retain its period, due record, canonical E244/outbox and clock pins; no first-due reissue. Emission: none. The discriminator and phase are authenticated original owner evidence, not caller permission. Unknown evidence cannot create the dependent move/publication.
 
-Pre: Qualified_M57_T09_E244_actor_2_14
+Pre: Qualified_M57_T09_M57_internal_actor_2_14
 
 ### M57_T10_E248_actor_3_15
 
@@ -3005,11 +3085,11 @@ Source row M57-T11; event E245; actor Scheduler. Full guard: G4. Effects: Create
 
 Pre: Qualified_M57_T11_E245_actor_2_16
 
-### M57_T12_E244_actor_2_17
+### M57_T12_M57_internal_actor_2_17
 
-Source row M57-T12; event E244; actor Scheduler. Full guard: G3. Effects: Record the missed period as missed. No backfill unless the declaration asks for one. Emission: E244. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M57-T12; event M57-internal `due_successor`; actor Scheduler. Full guard: G14 qualified successor. Captures: due_evaluation, due_lookup, due_record_readback, qualified by [M57-due-record](ix://agent-ix/ix-board/M57-due-record). Effects: Atomically record the old period as missed and commit exactly one distinct successor due record/E244/outbox; no backfill unless declared. Emission: E244 (successor post-commit fact). The discriminator and phase are authenticated original owner evidence, not caller permission. Unknown evidence cannot create the dependent move/publication.
 
-Pre: Qualified_M57_T12_E244_actor_2_17
+Pre: Qualified_M57_T12_M57_internal_actor_2_17
 
 ### M57_T13_E246_actor_4_18
 
@@ -3203,29 +3283,29 @@ Source row M57-T25; event E461; actor Authenticated original event producer. Ful
 
 Pre: Qualified_M57_T25_E461_actor_5_49
 
-### M57_T26_E244_actor_2_50
+### M57_T26_M57_internal_actor_2_50
 
-Source row M57-T26; event E244; actor Scheduler. Full guard: G3 and current schedule enabled. Effects: Recover due state from persisted schedule/control/receipt and original clock binding; Disabled is never re-enabled by recovery. Emission: E244. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M57-T26; event M57-internal `due_recover`; actor Scheduler. Full guard: G15 original due readback. Captures: due_record_readback, qualified by [M57-due-record](ix://agent-ix/ix-board/M57-due-record). Effects: Recover only the original committed Due projection and pending publication with identical E244/outbox/period/deadline/clock pins; preserve current Disabled control, live claims, runs and custody; no new due or fresh G3. Emission: E244 (original pending publication only). The discriminator and phase are authenticated original owner evidence, not caller permission. Unknown evidence cannot create the dependent move/publication.
 
-Pre: Qualified_M57_T26_E244_actor_2_50
+Pre: Qualified_M57_T26_M57_internal_actor_2_50
 
-### M57_T26_E244_actor_2_51
+### M57_T26_M57_internal_actor_2_51
 
-Source row M57-T26; event E244; actor Scheduler. Full guard: G3 and current schedule enabled. Effects: Recover due state from persisted schedule/control/receipt and original clock binding; Disabled is never re-enabled by recovery. Emission: E244. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M57-T26; event M57-internal `due_recover`; actor Scheduler. Full guard: G15 original due readback. Captures: due_record_readback, qualified by [M57-due-record](ix://agent-ix/ix-board/M57-due-record). Effects: Recover only the original committed Due projection and pending publication with identical E244/outbox/period/deadline/clock pins; preserve current Disabled control, live claims, runs and custody; no new due or fresh G3. Emission: E244 (original pending publication only). The discriminator and phase are authenticated original owner evidence, not caller permission. Unknown evidence cannot create the dependent move/publication.
 
-Pre: Qualified_M57_T26_E244_actor_2_51
+Pre: Qualified_M57_T26_M57_internal_actor_2_51
 
-### M57_T26_E244_actor_2_52
+### M57_T26_M57_internal_actor_2_52
 
-Source row M57-T26; event E244; actor Scheduler. Full guard: G3 and current schedule enabled. Effects: Recover due state from persisted schedule/control/receipt and original clock binding; Disabled is never re-enabled by recovery. Emission: E244. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M57-T26; event M57-internal `due_recover`; actor Scheduler. Full guard: G15 original due readback. Captures: due_record_readback, qualified by [M57-due-record](ix://agent-ix/ix-board/M57-due-record). Effects: Recover only the original committed Due projection and pending publication with identical E244/outbox/period/deadline/clock pins; preserve current Disabled control, live claims, runs and custody; no new due or fresh G3. Emission: E244 (original pending publication only). The discriminator and phase are authenticated original owner evidence, not caller permission. Unknown evidence cannot create the dependent move/publication.
 
-Pre: Qualified_M57_T26_E244_actor_2_52
+Pre: Qualified_M57_T26_M57_internal_actor_2_52
 
-### M57_T26_E244_actor_2_53
+### M57_T26_M57_internal_actor_2_53
 
-Source row M57-T26; event E244; actor Scheduler. Full guard: G3 and current schedule enabled. Effects: Recover due state from persisted schedule/control/receipt and original clock binding; Disabled is never re-enabled by recovery. Emission: E244. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M57-T26; event M57-internal `due_recover`; actor Scheduler. Full guard: G15 original due readback. Captures: due_record_readback, qualified by [M57-due-record](ix://agent-ix/ix-board/M57-due-record). Effects: Recover only the original committed Due projection and pending publication with identical E244/outbox/period/deadline/clock pins; preserve current Disabled control, live claims, runs and custody; no new due or fresh G3. Emission: E244 (original pending publication only). The discriminator and phase are authenticated original owner evidence, not caller permission. Unknown evidence cannot create the dependent move/publication.
 
-Pre: Qualified_M57_T26_E244_actor_2_53
+Pre: Qualified_M57_T26_M57_internal_actor_2_53
 
 ### M57_T27_E461_actor_1_54
 
@@ -3413,19 +3493,19 @@ Pre: Qualified_M57_T31_M57_internal_actor_2_80
 | Scheduled | Scheduled | M57_T03_E243_actor_1_2 | Qualified_M57_T03_E243_actor_1_2 | |
 | NotDue | NotDue | M57_T03_E243_actor_1_3 | Qualified_M57_T03_E243_actor_1_3 | |
 | Disabled | Disabled | M57_T03_E243_actor_1_4 | Qualified_M57_T03_E243_actor_1_4 | |
-| Scheduled | Due | M57_T04_E244_actor_2_5 | Qualified_M57_T04_E244_actor_2_5 | |
-| NotDue | Due | M57_T04_E244_actor_2_6 | Qualified_M57_T04_E244_actor_2_6 | |
-| Scheduled | Scheduled | M57_T05_E244_actor_2_7 | Qualified_M57_T05_E244_actor_2_7 | |
-| NotDue | NotDue | M57_T05_E244_actor_2_8 | Qualified_M57_T05_E244_actor_2_8 | |
+| Scheduled | Due | M57_T04_M57_internal_actor_2_5 | Qualified_M57_T04_M57_internal_actor_2_5 | |
+| NotDue | Due | M57_T04_M57_internal_actor_2_6 | Qualified_M57_T04_M57_internal_actor_2_6 | |
+| Scheduled | Scheduled | M57_T05_M57_internal_actor_2_7 | Qualified_M57_T05_M57_internal_actor_2_7 | |
+| NotDue | NotDue | M57_T05_M57_internal_actor_2_8 | Qualified_M57_T05_M57_internal_actor_2_8 | |
 | Due | Claimed | M57_T06_E245_actor_2_9 | Qualified_M57_T06_E245_actor_2_9 | |
 | Due | Due | M57_T07_E245_actor_2_10 | Qualified_M57_T07_E245_actor_2_10 | |
 | Claimed | Claimed | M57_T07_E245_actor_2_11 | Qualified_M57_T07_E245_actor_2_11 | |
 | Running | Running | M57_T07_E245_actor_2_12 | Qualified_M57_T07_E245_actor_2_12 | |
 | Due | Deferred | M57_T08_E460_actor_2_13 | Qualified_M57_T08_E460_actor_2_13 | |
-| Deferred | Due | M57_T09_E244_actor_2_14 | Qualified_M57_T09_E244_actor_2_14 | |
+| Deferred | Due | M57_T09_M57_internal_actor_2_14 | Qualified_M57_T09_M57_internal_actor_2_14 | |
 | Due | Overdue | M57_T10_E248_actor_3_15 | Qualified_M57_T10_E248_actor_3_15 | |
 | Overdue | Claimed | M57_T11_E245_actor_2_16 | Qualified_M57_T11_E245_actor_2_16 | |
-| Overdue | Due | M57_T12_E244_actor_2_17 | Qualified_M57_T12_E244_actor_2_17 | |
+| Overdue | Due | M57_T12_M57_internal_actor_2_17 | Qualified_M57_T12_M57_internal_actor_2_17 | |
 | Claimed | Running | M57_T13_E246_actor_4_18 | Qualified_M57_T13_E246_actor_4_18 | |
 | Claimed | Due | M57_T14_E462_actor_3_19 | Qualified_M57_T14_E462_actor_3_19 | |
 | Claimed | Disabled | M57_T14_E462_actor_3_20 | Qualified_M57_T14_E462_actor_3_20 | |
@@ -3458,10 +3538,10 @@ Pre: Qualified_M57_T31_M57_internal_actor_2_80
 | Succeeded | Succeeded | M57_T25_E461_actor_5_47 | Qualified_M57_T25_E461_actor_5_47 | |
 | Failed | Failed | M57_T25_E461_actor_5_48 | Qualified_M57_T25_E461_actor_5_48 | |
 | Disabled | Disabled | M57_T25_E461_actor_5_49 | Qualified_M57_T25_E461_actor_5_49 | |
-| Scheduled | Due | M57_T26_E244_actor_2_50 | Qualified_M57_T26_E244_actor_2_50 | |
-| NotDue | Due | M57_T26_E244_actor_2_51 | Qualified_M57_T26_E244_actor_2_51 | |
-| Deferred | Due | M57_T26_E244_actor_2_52 | Qualified_M57_T26_E244_actor_2_52 | |
-| Overdue | Due | M57_T26_E244_actor_2_53 | Qualified_M57_T26_E244_actor_2_53 | |
+| Scheduled | Due | M57_T26_M57_internal_actor_2_50 | Qualified_M57_T26_M57_internal_actor_2_50 | |
+| NotDue | Due | M57_T26_M57_internal_actor_2_51 | Qualified_M57_T26_M57_internal_actor_2_51 | |
+| Deferred | Due | M57_T26_M57_internal_actor_2_52 | Qualified_M57_T26_M57_internal_actor_2_52 | |
+| Overdue | Due | M57_T26_M57_internal_actor_2_53 | Qualified_M57_T26_M57_internal_actor_2_53 | |
 | Claimed | Claimed | M57_T27_E461_actor_1_54 | Qualified_M57_T27_E461_actor_1_54 | |
 | Running | Running | M57_T27_E461_actor_1_55 | Qualified_M57_T27_E461_actor_1_55 | |
 | Scheduled | Scheduled | M57_T28_E247_actor_2_56 | Qualified_M57_T28_E247_actor_2_56 | |

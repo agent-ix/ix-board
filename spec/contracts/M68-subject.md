@@ -31,6 +31,11 @@ Immutable issuer-qualified subject and captured context for M68. This record ref
 | one_shot_request | JsonObject | 0..1 | |
 | one_shot_admission | JsonObject | 0..1 | |
 | one_shot_settlement | JsonObject | 0..1 | |
+| governing_scope_definition | JsonObject | 0..1 | |
+| one_shot_scope_profile_current | Boolean | 1..1 | |
+| m70_method_scope | JsonObject | 0..1 | |
+| m70_method_scope_required | Boolean | 1..1 | |
+| m70_method_scope_current | Boolean | 1..1 | |
 | one_shot_request_key | String | 0..1 | |
 | one_shot_command_class | String | 0..1 | |
 | one_shot_admission_current | Boolean | 1..1 | |
@@ -78,3 +83,7 @@ bound_principal and principal_generation retain the exact principal and owner-qu
 ## Immutable one-shot bindings
 
 M68-one-shot-duty defines the exact local request/admission/settlement view. duty_mode is derived from the immutable original request/declaration, recurring or one_shot, never caller-selected. Original key and records preserve every scope/definition/profile/deadline term. Each one_shot Boolean is independently derived for its exact command/phase/record. admission_current on existing-duty rows verifies the stored original admission, not a renewed original workflow grant. settlement_ready requires original request/admitted instance/source terminal outcome, independent acceptance or authorized waiver/cancellation, verified settled custody and one stable acknowledgement in the same terminal compare-and-commit. Unsupported projection is unknown; no synthetic E243/period/session/ticket is constructed.
+
+## M70 governing scope capture
+
+governing_scope_definition is the actual source/duty/task-owned definition, never a caller profile choice. one_shot_scope_profile_current proves that binding at the phase-specific cut; only then can m70_method_scope_required be true for an M70 agreed-method duty or false for another actually qualified source. m70_method_scope resolves M68-m70-method-scope's original agreement/member/subject capture and native durable reservation. m70_method_scope_current qualifies the exact logical tuple and applicable original/current evidence; source/admission/read/terminal guards make this conditional presence mandatory. A verified original reservation/retired-scope marker can supply occupied-scope and original-admission readback under current native permission after parent retirement or detail pruning; unknown detail cannot prove unused scope, full settlement or a new effect. Old grant/plan revocation never erases history; fresh admission still requires its separate current grant and original M70 current-plan/no-retirement compare.

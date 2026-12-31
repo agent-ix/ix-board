@@ -1,0 +1,19 @@
+{
+  "format": "native-run/1",
+  "request": {
+    "models": [],
+    "program": {
+      "source": {
+        "file": "Evidence-M68-m70-scope.fsl",
+        "authority": "agent-ix/ix-board",
+        "identity": "agent-ix/ix-board/Evidence-M68-m70-scope",
+        "document": "Evidence-M68-m70-scope",
+        "formal_revision": 1
+      }
+    },
+    "call": {
+      "function": "negativeRenewHistoricalGrant",
+      "arguments": []
+    }
+  }
+}
