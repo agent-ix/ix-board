@@ -24,26 +24,45 @@ const WORKSPACE: &str = "9bb050ed-ba34-4af6-bdeb-94fb77a27daa";
 const STATE: &str = "c0719ad7-20dd-4718-a06a-4b913ea33191";
 const COMMENT: &str = "c4f35410-7888-45cc-98ee-25f6822db902";
 const OWNER: &str = "4ba79bb5-9c97-4517-8efe-762d20d34d0d";
+const DRY: &str = "2c0ec6b4-f30b-4bcb-8d7a-ae5de369db47";
 const CREATED: &str = "2026-01-01T00:00:01Z";
 
 struct Provider {
     held: Value,
     due: Value,
     parent: Value,
+    dry: Value,
     exact_reads: Cell<usize>,
 }
 
 impl GraphQl for Provider {
     fn call(&self, query: &str, vars: Value) -> std::result::Result<Value, String> {
         if query.contains("FixtureIssueAuthority") {
+            let expected = r#"query FixtureIssueAuthority($identifier: String!) {
+                organization { id }
+                issue(id: $identifier) {
+                    id identifier title description priority sortOrder createdAt updatedAt
+                    startedAt completedAt archivedAt trashed state { id name type }
+                    team { key } project { id } parent { id } assignee { id name }
+                    attachments(first: 50) { nodes { url sourceType metadata } pageInfo { hasNextPage endCursor } }
+                    relations(first: 50) { nodes { type issue { id } relatedIssue { id } } pageInfo { hasNextPage endCursor } }
+                    inverseRelations(first: 50) { nodes { type issue { id } relatedIssue { id } } pageInfo { hasNextPage endCursor } }
+                }
+            }"#;
+            if !query.split_whitespace().eq(expected.split_whitespace()) {
+                return Err("unsupported exact issue operation".into());
+            }
+            let key = vars["identifier"]
+                .as_str()
+                .ok_or("missing identifier variable")?;
+            if vars != json!({"identifier": key}) {
+                return Err("unexpected exact issue variables".into());
+            }
             self.exact_reads.set(self.exact_reads.get() + 1);
-            let rows: Vec<_> = [&self.held, &self.due, &self.parent]
+            let issue = [&self.held, &self.due, &self.parent, &self.dry]
                 .into_iter()
-                .filter(|row| row["identifier"] == vars["identifier"])
-                .collect();
-            return Ok(json!({"organization":{"id":WORKSPACE},"issues":{
-                "nodes":rows,"pageInfo":{"hasNextPage":false,"endCursor":null}
-            }}));
+                .find(|row| row["identifier"] == key);
+            return Ok(json!({"organization":{"id":WORKSPACE},"issue":issue}));
         }
         if query.contains("FixtureBlockerComment") && vars["id"] == COMMENT {
             return Ok(
@@ -52,7 +71,7 @@ impl GraphQl for Provider {
             );
         }
         if query.contains("ApprovalHistory") {
-            let issue = [&self.held, &self.due]
+            let issue = [&self.held, &self.due, &self.dry]
                 .into_iter()
                 .find(|row| row["id"] == vars["id"])
                 .ok_or("unknown history issue")?;
@@ -114,12 +133,7 @@ fn fixture() -> (Provider, Opener) {
     let mut parent = issue(PARENT, "SWM-1500");
     parent["assignee"] = json!({"id":OWNER,"name":"Peter Krenesky"});
     let mut due = issue(DUE, "SWM-1602");
-    let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&work).unwrap()));
-    due["description"] = format!(
-        "{}\n<!-- swm1500-fixture-work: {digest} -->",
-        due["description"].as_str().unwrap()
-    )
-    .into();
+    stamp_work(&mut due, &work);
     let opener = serde_json::from_value(json!({
         "cases":[
             {"ticket":"SWM-1601","issue_id":HELD,"state":"Blocked",
@@ -136,10 +150,19 @@ fn fixture() -> (Provider, Opener) {
             held,
             due,
             parent,
+            dry: issue(DRY, "SWM-1603"),
             exact_reads: Cell::new(0),
         },
         opener,
     )
+}
+
+fn stamp_work(issue: &mut Value, work: &d2::Work) {
+    let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(work).unwrap()));
+    issue["description"] = format!(
+        "<!-- swm1500-fixture-run: {DECLARATION} -->\n<!-- swm1500-fixture-work: {digest} -->"
+    )
+    .into();
 }
 
 fn launch_input(root: &Path, tag: &str) -> Value {
@@ -320,8 +343,8 @@ fn provider_drift_and_ineligible_second_issue_never_reach_claim_or_launch() {
 
 #[test]
 #[trace("FR-057-AC-28")]
-fn d2_refuses_unapproved_owner_wrong_work_and_incomplete_provider_data() {
-    let (mut provider, mut opener) = fixture();
+fn d2_refuses_unapproved_owner_and_incomplete_provider_data() {
+    let (mut provider, opener) = fixture();
     provider.parent["assignee"]["id"] = "b22fe12e-1f00-447d-9aee-73c9dfc83570".into();
     let mut tracker = LinearTracker(provider);
     let directory = tempfile::tempdir().unwrap();
@@ -334,16 +357,6 @@ fn d2_refuses_unapproved_owner_wrong_work_and_incomplete_provider_data() {
     tracker.0.parent["assignee"]["id"] = OWNER.into();
     tracker.0.due["attachments"]["pageInfo"]["hasNextPage"] = true.into();
     assert!(verify(&tracker, &opener).contains("incomplete relation or attachment coverage"));
-    fs::remove_file(directory.path().join("tracker-blocker-comment.json")).unwrap();
-    tracker.0.due["attachments"]["pageInfo"]["hasNextPage"] = false.into();
-    opener.d2_work = Some(
-        serde_json::from_value(json!({
-            "repository":REPO,"head":"a".repeat(40),"path":"README.md",
-            "baseline":"b".repeat(40),"replacement":"c".repeat(40)
-        }))
-        .unwrap(),
-    );
-    assert!(verify(&tracker, &opener).contains("does not match the exact second issue"));
 }
 
 #[test]
@@ -352,17 +365,142 @@ fn wait_dry_uses_the_consuming_path_and_rejects_legacy_mode_overrides() {
     let mut input = launch_input(Path::new("/tmp/bd-wait"), "bd-wait");
     input["scenario"] = "due".into();
     input["measured_fixture"] = Value::Null;
-    input["tickets"] = json!(["SWM-1602"]);
+    input["tickets"] = json!(["SWM-1603"]);
     input["wait"] = json!({"wait_check":"short"});
     let mut config: Launch = serde_json::from_value(input).unwrap();
     let dry = Execution::select("dry", &config).unwrap();
     assert!(dry.delivers());
     dry.verify_fixture_shape(&config).unwrap();
     assert_eq!(dry, Execution::Dry);
+    let (provider, _) = fixture();
+    let native = WorkspaceSnapshot {
+        fetched_at: chrono::DateTime::<chrono::Utc>::from(SystemTime::now()).timestamp(),
+        issues: vec![
+            ticket_authority::read(&provider, None, "SWM-1603")
+                .unwrap()
+                .issue,
+        ],
+        ..Default::default()
+    };
+    let tracker = LinearTracker(provider);
+    let opener = serde_json::from_value(json!({
+        "cases":[{"ticket":"SWM-1603","issue_id":DRY,"state":"Assigned","evidence":["linear:SWM-1603"]}]
+    })).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let private = directory.path().canonicalize().unwrap();
+    fs::set_permissions(&private, fs::Permissions::from_mode(0o700)).unwrap();
+    let plan = Plan {
+        tag: DECLARATION.into(),
+        created_not_before: "2026-01-01T00:00:00Z".parse().unwrap(),
+    };
+    let launches = Cell::new(0);
+    let run = |tag| -> Result<()> {
+        let root = private.join(tag);
+        runtime::verify_unused_root(&root)?;
+        fs::create_dir(&root)?;
+        let proof = verify_provider(
+            &plan,
+            &config.tickets,
+            &opener,
+            None,
+            &Inputs {
+                root: &root,
+                cache: &root,
+                checkout: &root,
+                require_runtime_cache: true,
+            },
+            Some(&native),
+            &tracker,
+            || panic!("assigned wait case must not need GitHub"),
+        );
+        admit_before_launch(
+            dry,
+            proof,
+            |tickets| tickets::check_unspent_at(&private, tickets).map_err(Into::into),
+            |tickets| {
+                tickets::claim_at_with_execution(&private, DECLARATION, tag, tickets)
+                    .map_err(Into::into)
+            },
+            |_| Ok(()),
+            || {
+                let receipt = evidence::read_json(
+                    &private
+                        .join("fixture-ticket-claims")
+                        .join(format!("{DRY}.json")),
+                )?;
+                assert_eq!(receipt["issue_id"], DRY);
+                assert_eq!(receipt["execution"], tag);
+                launches.set(launches.get() + 1);
+                Ok(())
+            },
+        )
+    };
+    run("bd-dry").unwrap();
+    assert!(
+        run("bd-dry-replay")
+            .unwrap_err()
+            .to_string()
+            .contains("already consumed")
+    );
+    assert_eq!(launches.get(), 1);
     assert_eq!(
         Execution::select("preflight", &config).unwrap(),
         Execution::Preflight
     );
     config.wait.as_mut().unwrap().dry = true;
     assert!(Execution::select("run", &config).is_err());
+}
+
+#[test]
+#[trace("FR-057-AC-28")]
+fn exact_issue_reads_the_point_lookup_and_rejects_the_identifier_filter() {
+    let (provider, _) = fixture();
+    let rejected = r#"query FixtureIssueAuthority($identifier: String!) {
+        organization { id }
+        issues(first: 2, filter: { identifier: { eq: $identifier } }) {
+            nodes { id identifier }
+        }
+    }"#;
+    assert_eq!(
+        provider
+            .call(rejected, json!({"identifier":"SWM-1601"}))
+            .unwrap_err(),
+        "unsupported exact issue operation"
+    );
+    let result = ticket_authority::read(&provider, None, "SWM-1601").unwrap();
+    assert_eq!(result.issue.identifier, "SWM-1601");
+    assert_eq!(result.issue.id.0, HELD);
+    assert_eq!(result.workspace, WORKSPACE);
+    assert_eq!(result.state_id, STATE);
+    assert_eq!(result.issue.blocked_by, [ix_board::IssueId(PARENT.into())]);
+    assert!(result.issue.attachments_complete);
+    assert!(ticket_authority::read(&provider, None, "SWM-1609").is_err());
+}
+
+#[test]
+#[trace("FR-057-AC-28")]
+fn d2_matching_work_digest_still_requires_the_exact_checkout_baseline() {
+    let (mut provider, mut opener) = fixture();
+    let mut work = serde_json::to_value(opener.d2_work.take().unwrap()).unwrap();
+    work["baseline"] = "0".repeat(40).into();
+    let work = serde_json::from_value(work).unwrap();
+    stamp_work(&mut provider.due, &work);
+    opener.d2_work = Some(work);
+    let tracker = LinearTracker(provider);
+    let directory = tempfile::tempdir().unwrap();
+    let failure = admit_before_launch(
+        Execution::Measured,
+        prove(directory.path(), &tracker, &opener, None, false),
+        |_| panic!("wrong checkout must refuse before registry check"),
+        |_| panic!("wrong checkout must refuse before claim"),
+        |_| panic!("wrong checkout must refuse before receipt"),
+        || panic!("wrong checkout must refuse before launch"),
+    )
+    .unwrap_err();
+    assert!(
+        failure
+            .to_string()
+            .contains("exact declared D2 work is unavailable at the checkout"),
+        "{failure}"
+    );
 }

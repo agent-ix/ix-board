@@ -13,6 +13,7 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use ix_board::{Issue, PullRequestStatus, WorkflowStateType, tracker::IssueHistory};
+use ix_trace_rs::implements;
 #[cfg(test)]
 use serde::Deserialize;
 use serde::Serialize;
@@ -103,6 +104,7 @@ pub(super) fn decode_issue(row: &Value) -> TicketResult<Issue> {
         .map_err(|error| format!("fixture ticket identity: invalid Board issue: {error}"))
 }
 
+#[implements("FR-057-AC-28")]
 pub(super) fn validate(
     policy: &Policy<'_>,
     expected: &Expected<'_>,
@@ -508,6 +510,7 @@ fn claim_at(
     claim_at_with_execution(parent, run_tag, run_tag, tickets)
 }
 
+#[implements("FR-057-AC-28")]
 pub(super) fn claim_at_with_execution(
     parent: &Path,
     run_tag: &str,

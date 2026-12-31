@@ -4,22 +4,20 @@
 use std::collections::BTreeSet;
 
 use ix_board::{Issue, WorkspaceSnapshot, decode_exact_linear_issue, tracker::GraphQl};
+use ix_trace_rs::implements;
 use serde_json::json;
 
 use super::{Result, evidence};
 
 const QUERY: &str = r#"query FixtureIssueAuthority($identifier: String!) {
   organization { id }
-  issues(first: 2, filter: { identifier: { eq: $identifier } }) {
-    pageInfo { hasNextPage endCursor }
-    nodes {
-      id identifier title description priority sortOrder createdAt updatedAt
-      startedAt completedAt archivedAt trashed state { id name type }
-      team { key } project { id } parent { id } assignee { id name }
-      attachments(first: 50) { nodes { url sourceType metadata } pageInfo { hasNextPage endCursor } }
-      relations(first: 50) { nodes { type issue { id } relatedIssue { id } } pageInfo { hasNextPage endCursor } }
-      inverseRelations(first: 50) { nodes { type issue { id } relatedIssue { id } } pageInfo { hasNextPage endCursor } }
-    }
+  issue(id: $identifier) {
+    id identifier title description priority sortOrder createdAt updatedAt
+    startedAt completedAt archivedAt trashed state { id name type }
+    team { key } project { id } parent { id } assignee { id name }
+    attachments(first: 50) { nodes { url sourceType metadata } pageInfo { hasNextPage endCursor } }
+    relations(first: 50) { nodes { type issue { id } relatedIssue { id } } pageInfo { hasNextPage endCursor } }
+    inverseRelations(first: 50) { nodes { type issue { id } relatedIssue { id } } pageInfo { hasNextPage endCursor } }
   }
 }"#;
 
@@ -29,31 +27,21 @@ pub(super) struct ExactIssue {
     pub(super) state_id: String,
 }
 
+#[implements("FR-057-AC-28")]
 pub(super) fn read(
     source: &impl GraphQl,
     snapshot: Option<&WorkspaceSnapshot>,
     identifier: &str,
 ) -> Result<ExactIssue> {
-    let raw = source.call(QUERY, json!({"identifier": identifier}))?;
-    let issue_batch = &raw["issues"];
-    let [issue] = issue_batch["nodes"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or(&[])
-    else {
-        return Err(
-            format!("fixture_ticket_history {identifier}: no unique exact provider issue").into(),
-        );
-    };
-    if issue_batch["pageInfo"]["hasNextPage"] != false || issue["identifier"] != identifier {
-        return Err(format!(
-            "fixture_ticket_history {identifier}: incomplete exact provider issue"
-        )
-        .into());
+    let mut raw = source.call(QUERY, json!({"identifier": identifier}))?;
+    let mut issue = raw
+        .get_mut("issue")
+        .map_or(serde_json::Value::Null, serde_json::Value::take);
+    if issue["identifier"] != identifier {
+        return Err(format!("fixture_ticket_history {identifier}: no exact provider issue").into());
     }
     let state_id = evidence::exact_text(&issue["state"], "id")?.to_owned();
     let workspace = evidence::exact_text(&raw["organization"], "id")?.to_owned();
-    let mut issue = issue.clone();
     issue["state"]
         .as_object_mut()
         .ok_or("fixture ticket has no provider state")?

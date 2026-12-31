@@ -13,6 +13,7 @@ use std::{
 };
 
 use ix_board::{IssueBatch, WorkflowStateType, work_scope::is_ticket_identifier};
+use ix_trace_rs::implements;
 use serde_json::{Value, json};
 
 use super::{Opener, REPO, Result, evidence, scope_matches};
@@ -21,6 +22,7 @@ const OBSERVATION_BOUND: Duration = Duration::from_secs(1_800);
 const AFTER_CLOSURE: Duration = Duration::from_secs(90);
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(3);
 
+#[implements("FR-057-AC-28")]
 pub(super) fn verify_case_preflight(
     root: &Path,
     tickets: &[String],
@@ -804,6 +806,8 @@ fn next_checkout(rows: &[Value], next: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use ix_trace_rs::trace;
+
     use super::*;
 
     #[test]
@@ -845,6 +849,7 @@ mod tests {
     }
 
     #[test]
+    #[trace("FR-057-AC-28")]
     fn e1_prior_pull_is_selected_only_from_the_exact_ordered_case_packet() {
         let head = "0a8dbf344d4ef913d032439cb2496370153a0769";
         let pull = format!("github:{REPO}#739@{head}");
@@ -867,6 +872,7 @@ mod tests {
     }
 
     #[test]
+    #[trace("FR-057-AC-28")]
     fn e1_requires_matching_provider_merge_and_the_prior_issue_attachment() {
         let head = "0a8dbf344d4ef913d032439cb2496370153a0769";
         let url = format!("https://github.com/{REPO}/pull/739");
