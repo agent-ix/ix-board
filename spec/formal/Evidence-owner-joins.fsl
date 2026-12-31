@@ -5,33 +5,33 @@ enum Classification { Real, Fold, Duplicate, Cancel }
 enum Disposition { NewRecord, Replay, Conflict, Unqualified, Historical }
 enum Lifecycle { Proposed, Accepted }
 record Advice {
- identity:String; requestId:String; requestRevision:Int[1,2]; kind:Classification; digest:String;
+ recordKey:String; requestId:String; requestRevision:Int[1,2]; kind:Classification; digest:String;
  original:Boolean; classifierCurrent:Boolean; searchesPresent:Boolean; coverageComplete:Boolean;
  sourceCurrent:Boolean; codecQualified:Boolean; recordReadable:Boolean;
 }
 record Intake {
- stored:Boolean; identity:String; requestId:String; requestRevision:Int[1,2]; kind:Classification; digest:String;
+ stored:Boolean; recordKey:String; requestId:String; requestRevision:Int[1,2]; kind:Classification; digest:String;
  records:Int[0,2]; outboxes:Int[0,2]; state:Lifecycle; calls:Int[0,1]; disposition:Disposition;
 }
 function advice using v(kind:Classification,fault:Int[0,9]):Advice pure {
- Advice {identity:"classifier-1:classification-1",requestId:if fault = 1 then "foreign-request" else "request-1",
+ Advice {recordKey:"classifier-1:classification-1",requestId:if fault = 1 then "foreign-request" else "request-1",
  requestRevision:if fault = 2 then 2 else 1,kind:kind,digest:if fault = 9 then "conflicting-content" else "original-content",
  original:fault != 3,classifierCurrent:fault != 4,searchesPresent:fault != 5,coverageComplete:fault != 6,
  sourceCurrent:fault != 7,codecQualified:fault != 8,recordReadable:fault != 3}
 }
 function emptyIntake using v():Intake pure {
- Intake {stored:false,identity:"",requestId:"",requestRevision:1,kind:Classification::Real,digest:"",
+ Intake {stored:false,recordKey:"",requestId:"",requestRevision:1,kind:Classification::Real,digest:"",
  records:0,outboxes:0,state:Lifecycle::Proposed,calls:0,disposition:Disposition::Unqualified}
 }
 function advise using v(s:Intake,a:Advice,mut:Int[0,2]):Intake pure {
- let sameIdentity:Boolean = s.stored and s.identity = a.identity in
+ let sameIdentity:Boolean = s.stored and s.recordKey = a.recordKey in
  let sameContent:Boolean = s.requestId = a.requestId and s.requestRevision = a.requestRevision and s.kind = a.kind and s.digest = a.digest in
  let ok:Boolean = a.requestId = "request-1" and a.requestRevision = 1 and a.original and a.classifierCurrent
  and a.searchesPresent and a.coverageComplete and a.sourceCurrent and a.codecQualified in
  let fresh:Boolean = not s.stored and ok in
  let repeatNew:Boolean = sameIdentity and sameContent and a.recordReadable and mut = 2 and s.records < 2 in
  let accepted:Boolean = fresh or repeatNew in
- Intake {stored:if accepted then true else s.stored,identity:if accepted then a.identity else s.identity,
+ Intake {stored:if accepted then true else s.stored,recordKey:if accepted then a.recordKey else s.recordKey,
  requestId:if accepted then a.requestId else s.requestId,requestRevision:if accepted then a.requestRevision else s.requestRevision,
  kind:if accepted then a.kind else s.kind,digest:if accepted then a.digest else s.digest,
  records:if accepted then s.records+1 else s.records,outboxes:if accepted then s.outboxes+1 else s.outboxes,
