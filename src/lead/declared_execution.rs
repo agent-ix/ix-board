@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use ix_trace_rs::implements;
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::{DeclareChildBindingArgs, Target, declared_child, epochs, native};
 #[cfg(all(test, feature = "declared-lead-policy"))]
@@ -392,6 +392,18 @@ pub(super) fn native_registration_matches(
         })
 }
 
+fn unsupported_child_operation(phase: Option<&str>, tool: Option<&str>) -> Option<&'static str> {
+    if phase != Some("PreToolUse") {
+        return None;
+    }
+    match tool {
+        Some("multi_agent_v1resume_agent") => Some("declared child resume is not authorized"),
+        Some("multi_agent_v1send_input") => Some("declared child input is not authorized"),
+        _ => None,
+    }
+}
+
+#[implements("FR-057-AC-30")]
 pub(super) fn child_hook(target: Target) -> ExitCode {
     let raw = match input() {
         Ok(raw) => raw,
@@ -400,13 +412,20 @@ pub(super) fn child_hook(target: Target) -> ExitCode {
             return ExitCode::SUCCESS;
         }
     };
-    let phase = serde_json::from_slice::<serde_json::Value>(&raw)
-        .ok()
-        .and_then(|event| event["hook_event_name"].as_str().map(str::to_owned));
+    let header = serde_json::from_slice::<Value>(&raw).ok();
+    let phase = header
+        .as_ref()
+        .and_then(|event| event["hook_event_name"].as_str());
+    let tool = header
+        .as_ref()
+        .and_then(|event| event["tool_name"].as_str());
     let result = native_callback_assignment(&target).and_then(|(work, epoch, callback)| {
+        if let Some(reason) = unsupported_child_operation(phase, tool) {
+            return Err(reason);
+        }
         declared_child::handle_hook(&target.program, &work, &epoch, &callback, &raw)
     });
-    match (phase.as_deref(), result) {
+    match (phase, result) {
         (Some("PreToolUse"), Ok(_)) | (Some("PostToolUse"), Ok(_)) => {
             println!("{}", json!({}));
             ExitCode::SUCCESS
@@ -481,8 +500,33 @@ pub(super) fn declare_child_binding(args: DeclareChildBindingArgs) -> ExitCode {
 mod tests {
     use std::collections::BTreeMap;
 
+    use ix_trace_rs::trace;
+
     use super::*;
     use crate::lead::declared_policy::Facts;
+
+    #[test]
+    #[trace("FR-057-AC-30")]
+    fn undeclared_child_effects_are_refused_at_pre_only() {
+        let pre = Some("PreToolUse");
+        let post = Some("PostToolUse");
+        let resume = Some("multi_agent_v1resume_agent");
+        let input = Some("multi_agent_v1send_input");
+        assert_eq!(
+            unsupported_child_operation(pre, resume),
+            Some("declared child resume is not authorized")
+        );
+        assert_eq!(
+            unsupported_child_operation(pre, input),
+            Some("declared child input is not authorized")
+        );
+        assert_eq!(unsupported_child_operation(post, resume), None);
+        assert_eq!(unsupported_child_operation(pre, Some("spawn_agent")), None);
+        assert_eq!(
+            unsupported_child_operation(pre, Some("multi_agent_v1close_agent")),
+            None
+        );
+    }
 
     #[test]
     fn unknown_case_is_counted_even_when_an_independent_case_move_wins() {
