@@ -588,6 +588,8 @@ one intake identity has at most one ticket. A terminal intake never changes. Fol
 
 Changes are specification-only. Deletion candidates require later mapped implementation and conformance checks. Trustee scope, authority and lifecycle rules live with the owning repositories.
 
+The focused [original owner-join evidence](../../formal/Evidence-owner-join-checks.md) exercises advisory issuance, exact replay/conflict, missing/foreign search/request evidence and rejection of real-as-acceptance. It does not qualify an installed producer.
+
 ## Reachability and exit coverage
 
 | State | Path from verified creation | At least one source row with distinct target |

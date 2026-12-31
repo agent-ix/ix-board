@@ -1499,6 +1499,8 @@ Pre: ExactTerminalDispatch
 
 Retain the exact independently read Relay E105/FR-067 Acted evidence joined to Board M21's original E076/FR-1584 offer and FR-1572 issuance basis for this real offered transfer only. Board still independently verifies custody and pins the issuance basis before committing a successor. Exact replay returns the original proof/disposition without another issuance.
 
+The focused [owner-join evidence](../../formal/Evidence-owner-join-checks.md) denies Board-only self-attestation and mismatched/unreadable original Relay/offer joins; it is bounded source evidence, not Relay implementation qualification.
+
 Pre: ExactHandoffOffer
 
 ### m12_t14c
