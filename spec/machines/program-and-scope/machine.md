@@ -352,7 +352,7 @@ self.m03_t02_verified = true
 
 ### M03Guard03
 
-E022 passing verdict for exactly the current validating candidate; Board validation authority and result revision match.
+E022 passing verdict for exactly the current validating candidate; Board validation authority and result revision match, and the exact M04 plan candidate satisfies G03-delivery-plan.
 
 ```filament
 self.m03_t03_verified = true
@@ -368,7 +368,7 @@ self.m03_t04_verified = true
 
 ### M03Guard05
 
-G03-validated, G03-coordinator-named and G03-authority permit attempting protected publication for the exact roster and scope.
+G03-validated, G03-delivery-plan, G03-coordinator-named and G03-authority permit attempting protected publication for the exact roster and scope.
 
 ```filament
 self.m03_t05_verified = true
@@ -384,7 +384,7 @@ self.m03_t07_verified = true
 
 ### M03Guard08
 
-Passing E022 for the pinned successor and G03-roster-custody permit attempting its conditional publication.
+Passing E022 for the pinned successor, G03-delivery-plan and G03-roster-custody permit attempting its conditional publication.
 
 ```filament
 self.m03_t08_verified = true
@@ -650,11 +650,11 @@ Pre: M03Guard17Branch3
 | Row | From | Recorded event | Actor role | Guard and qualified evidence | To | Permitted effect or recorded observation | Event disposition |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | M03-T02 | Draft | E323 `program.validation_requested` | Planner | `M03Guard02`. G03-planner | Validating | run validation | None. |
-| M03-T03 | Validating | E022 `program.validated` | Board | `M03Guard03`. E022 passing verdict for exactly the current validating candidate; Board validation authority and result revision match | Validating | record the passing result for this revision | None. |
+| M03-T03 | Validating | E022 `program.validated` | Board | `M03Guard03`. E022 passing verdict for exactly the current validating candidate; Board validation authority and result revision match, and the exact M04 plan candidate satisfies G03-delivery-plan | Validating | record the passing result for this revision | None. |
 | M03-T04 | Validating | E022 `program.validated` | Board | `M03Guard04`. E022 failing verdict for exactly the current validating candidate; signed findings are present | Draft | return the findings | None. |
-| M03-T05 | Validating | E023 `program.activated` | Planner | `M03Guard05`. G03-validated, G03-coordinator-named and G03-authority. Exact roster and scope readback is a postcondition | Active | publish scope and roster to Relay storage | E050 is a separate authorized coordinator pass in M07. |
+| M03-T05 | Validating | E023 `program.activated` | Planner | `M03Guard05`. G03-validated, G03-delivery-plan, G03-coordinator-named and G03-authority. Exact roster and scope readback is a postcondition | Active | publish scope and roster to Relay storage | E050 is a separate authorized coordinator pass in M07. |
 | M03-T07 | Active | E323 `program.validation_requested` | Planner | `M03Guard07`. G03-planner; candidate differs from the current program and identifies one exact successor revision | Active | validate the proposed revision; the current revision governs meanwhile | None. |
-| M03-T08 | Active | E022 `program.validated` | Board | `M03Guard08`. Passing E022 for the pinned successor and G03-roster-custody; exact conditional publication readback is a postcondition | Active | Publish the new program revision atomically. Route lane retirement to M09 when needed. | A changed plan membership requests separate M04 revision authority. E031 is not minted here. |
+| M03-T08 | Active | E022 `program.validated` | Board | `M03Guard08`. Passing E022 for the pinned successor, G03-delivery-plan and G03-roster-custody; exact conditional publication readback is a postcondition | Active | Publish the new program revision atomically. Route lane retirement to M09 when needed. | A changed plan membership requests separate M04 revision authority. E031 is not minted here. |
 | M03-T09 | Active | E022 `program.validated` | Board | `M03Guard09`. Failing E022 for the pinned successor; current governing revision remains unchanged | Active | return the findings | None. |
 | M03-T10 | Active | E024 `program.control_changed` | Authorized owner | `M03Guard10`. G03-control-authority and `control=pause` for this exact current revision | Paused | no new assignment is committed; custody is retained | No implicit lane control event. |
 | M03-T11 | Paused | E024 `program.control_changed` | Authorized owner | `M03Guard11`. G03-control-authority and `control=resume` for this exact current revision | Active | none | None. |
@@ -694,6 +694,7 @@ A verified impossible alternative is a diagnostic outcome. An unknown prerequisi
 | G03-planner | Actor is the program's planner | Program record | refuse |
 | G03-mandate | An owner mandate is referenced | Program record | false |
 | G03-validated | The latest E022 for this exact revision passed: scope valid, roster resolvable, assignment mode valid, plan consistent | Board validation result | no move |
+| G03-delivery-plan | Resolve the exact M04 delivery plan and its dependency-kind declarations in the program candidate. Validate member endpoints in the declared program scope, including cross-project milestone opens, and read back the matching passing M04 validation bound to this revision. Verify the same candidate on activation and successor publication. A stale or absent plan result does not qualify E022. | Exact M04 revision, E325 receipt and current or proposed program scope, as applicable | no publication; record failing or unresolved validation |
 | G03-authority | The activation carries the owner's or planner's authority reference | Event envelope `authority_reference` | refuse |
 | G03-control-authority | Actor may pause, resume or complete this program | Program record, operator identity | refuse |
 | G03-roster-custody | No lane removed by the revision holds an unreleased assignment | M12, M49 | no move |

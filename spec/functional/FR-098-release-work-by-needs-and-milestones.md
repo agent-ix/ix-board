@@ -32,6 +32,8 @@ exists.
 
 ### Needs
 
+Read the exact governing plan revision and one evidence cut for the ticket's declared needs, typed waits and milestone links. The evaluator returns met, open with attributed evidence, or unresolved with the missing or conflicting source. Board projections including the Gantt, forecast, readiness and assignment derive from the same evaluation. A new protected action must recheck the evaluation when its plan or evidence fence changes.
+
 A need is met when the deliverable or part it names has reached the level it names
 ([FR-097](./FR-097-deliverables-needs-milestones-targets.md)). It is released at that moment,
 whatever else is open in the same deliverable, batch or wave.
@@ -55,8 +57,8 @@ A target holds nothing.
 
 | Hold | Evidence |
 |------|----------|
-| `deliverable_open` | the deliverable and part, the level needed, the reason, the open tickets that deliver it, and what no open ticket will bring |
-| `milestone_open` | the milestone, its contents that are not reached, the open tickets that deliver them, and what no open ticket will bring |
+| `deliverable_open` | the deliverable and part, the level needed, the typed why and evidence cut, the open tickets that deliver it, and what no open ticket will bring |
+| `milestone_open` | the milestone, the typed edge for each unmet content, the open tickets that deliver them, and what no open ticket will bring |
 
 A ticket that needs the agreement on something it makes itself waits for the agreement, not for its
 own work.
@@ -75,7 +77,7 @@ forecast places the held ticket after those tickets. A hold with something that 
 will bring has no finish that can be placed, so the ticket has no estimate and names what is missing.
 
 A view in the `factory-view/1` contract gives each open ticket of these holds as a
-`dependency_open` hold, and what no open ticket will bring as a `manual_hold` with the same reason.
+`dependency_open` hold, and what no open ticket will bring as a `manual_hold`. Its display reason is rendered from the typed edge; a display string cannot create or release a hold. Unknown or invalid dependency input produces an unresolved hold without a finish estimate. Evidence withdrawal, expiry or an updated plan invalidates the applicable current evaluation and triggers reassessment of the exact affected cases.
 
 ## Acceptance Criteria
 

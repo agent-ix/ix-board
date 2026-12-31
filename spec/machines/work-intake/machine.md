@@ -347,7 +347,7 @@ self.m01_t10_ticket_readback_verified = true
 
 ### M01Guard12
 
-G01-ticket-readback; current published plan membership resolves the exact intake ticket.
+G01-ticket-readback and G01-delivery; current published plan membership resolves the exact intake ticket, its explicit delivers and needs sets, and the typed dependency edges recorded against that revision.
 
 ```filament
 self.m01_t12_verified = true
@@ -509,7 +509,7 @@ Pre: M01Guard15Branch2
 | M01-T08 | Proposed | E014 `work.disposed` | Planner | `M01Guard08`. G01-planner and G01-reason. Declined requires an absent `duplicate_of`. | Declined | notify requester | E093 from Relay after verified notification dispatch. |
 | M01-T09 | Proposed | E013 `work.folded` | Planner | `M01Guard09`. G01-planner, G01-destination-open | Folded | add the request to the destination ticket | None. |
 | M01-T10 | Proposed | E012 `work.accepted` | Planner | `M01Guard10`. G01-planner, G01-scope, G01-existing-checked, G01-acceptance and G01-project. Ticket readback is a postcondition | Accepted | Reserve a single exact protected tracker creation or binding intent through M31; perform with the original key only after permission, then retain the verified ticket receipt. | E012 carries a ticket only when acceptance includes verified ticket readback. Request exact M06 case bootstrap after protected Linear readback. The Board case controller commits and issues E330, with E012 as the intake origin. |
-| M01-T12 | Accepted | E026 `plan.item_added` | Planner | `M01Guard12`. G01-ticket-readback; current published plan membership resolves the exact intake ticket | Planned | none | None. |
+| M01-T12 | Accepted | E026 `plan.item_added` | Planner | `M01Guard12`. G01-ticket-readback; current published plan membership resolves the exact intake ticket, and G01-delivery is verified | Planned | none | None. |
 | M01-T13 | Accepted | E013 `work.folded` | Planner | `M01Guard13`. G01-planner and G01-destination-open; no committed plan membership; exact tracker fold/disposition readback | Folded | Complete the exact intake-created ticket disposition through M31 before committing Folded. | None. |
 | M01-T14 | Accepted | E014 `work.disposed` | Planner or owner | `M01Guard14`. G01-reason and verified owner or delegated planner authority. No committed plan membership. Declined requires an absent `duplicate_of`. | Declined | Complete the allowed tracker cancellation via M31, and reconcile any existing M06 case; retain the cancellation readback. | E048 is the authorized M06 cancellation, where a case already exists. |
 | M01-T15-01 | Proposed | E008 `effect.uncertain` | Provider adapter | `M01Guard15Branch1`. Exact admitted event, authenticated source and current binding. | Proposed | Reconcile the original protected operation through M31. No new create is permitted. See T10 before committing Accepted. | Report divergence to E211 only through its owner. |
@@ -545,6 +545,7 @@ A verified impossible alternative is a diagnostic outcome. An unknown prerequisi
 | G01-project | The Linear project and owning team are named and exist | Tracker reading | no move, T92 |
 | G01-destination-open | The fold destination ticket exists and is not Closed or Cancelled | M06 state of the destination | no move, T92 |
 | G01-reason | A reason is recorded | Intake record | false |
+| G01-delivery | The exact ticket in the published plan has explicit `delivers` and `needs` sets, each valid under FR-097. An empty set is recorded explicitly. Ticket prose and intake text are not prerequisite evidence. | M04 owner readback bound to E026, program, exact ticket and plan revision | unknown on missing or conflicting evidence, no move |
 | G01-ticket-readback | The ticket id on the plan item equals the ticket bound at T10 and was read back | Tracker reading | no move, T92 |
 
 The source descriptions of false or refusal apply only when the named authority verifies the negative. A missing fact remains unknown and returns its expected source and owner. Current subject revision, actor binding, event producer and receipt identity apply to all conditions.

@@ -1025,7 +1025,7 @@ self.catalogueprojectionrecorded_established = self.catalogueprojectionapplicabl
 
 ### ReservationAdmittedWithProjection
 
-All applicable reservation guards are true for the original proposal. The exact case bindings, approvals and provider custody are compared before any claim. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
+All applicable reservation guards are true for the original proposal. For each plan-governed case, read the FR-098 evaluation for its exact case and governing plan revisions and evidence cut. A verified absent plan applicability requires the declared standalone or other source profile. The exact case bindings, approvals and provider custody are compared before any claim. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
 self.reservationadmitted_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = true
@@ -1033,7 +1033,7 @@ self.reservationadmitted_established = true and self.declaredbindingcurrent_esta
 
 ### ReservationAdmittedWithoutProjection
 
-All applicable reservation guards are true for the original proposal. The exact case bindings, approvals and provider custody are compared before any claim. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
+All applicable reservation guards are true for the original proposal. For each plan-governed case, read the FR-098 evaluation for its exact case and governing plan revisions and evidence cut. A verified absent plan applicability requires the declared standalone or other source profile. The exact case bindings, approvals and provider custody are compared before any claim. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
 self.reservationadmitted_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = false
@@ -1049,7 +1049,7 @@ self.reservationdefinitivelydenied_established = true
 
 ### ReservationCommitAuthorizedWithProjection
 
-The exact current reservation revision still holds all original exclusive claims and pins the same case binding coordinates as the proposal. The request matches its original lookup and bound case set. Verify each applicable M05 preparation receipt against the exact owning grant and held claim, original member, reservation, lookup and current revisions. Each receipt qualifies the original spend without posting it. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
+The exact current reservation revision still holds all original exclusive claims and pins the same case binding coordinates as the proposal. The request matches its original lookup and bound case set. Verify each applicable M05 preparation receipt against the exact owning grant and held claim, original member, reservation, lookup and current revisions. Each receipt qualifies the original spend without posting it. Independently recheck the typed eligibility decision and compare its current plan and evidence fence in the joint commit. An open or unresolved applicable edge withholds new issuance and spends no grant. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
 self.reservationcommitauthorized_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = true and self.issuancebasiscurrent_established = true
@@ -1057,7 +1057,7 @@ self.reservationcommitauthorized_established = true and self.declaredbindingcurr
 
 ### ReservationCommitAuthorizedWithoutProjection
 
-The exact current reservation revision still holds all original exclusive claims and pins the same case binding coordinates as the proposal. The request matches its original lookup and bound case set. Verify each applicable M05 preparation receipt against the exact owning grant and held claim, original member, reservation, lookup and current revisions. Each receipt qualifies the original spend without posting it. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
+The exact current reservation revision still holds all original exclusive claims and pins the same case binding coordinates as the proposal. The request matches its original lookup and bound case set. Verify each applicable M05 preparation receipt against the exact owning grant and held claim, original member, reservation, lookup and current revisions. Each receipt qualifies the original spend without posting it. Independently recheck the typed eligibility decision and compare its current plan and evidence fence in the joint commit. An open or unresolved applicable edge withholds new issuance and spends no grant. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
 self.reservationcommitauthorized_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = false and self.issuancebasiscurrent_established = true
@@ -1229,7 +1229,7 @@ self.newsessionverified_established = true
 
 ### AppendAdmittedWithProjection
 
-All added ticket bindings, member claims, authority, eligibility, operation, scope and measurable capacity were verified together. Require exact durable M05 preparations and compare both owners' pins in the joint write before emitting the applicable E074 ticket projection. Preserve existing claims and epochs. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
+All added ticket bindings, member claims, authority, eligibility, operation, scope and measurable capacity were verified together. Qualify each added plan-governed member with the same current typed eligibility decision and compare its plan and evidence fence in the joint commit. Require exact durable M05 preparations and compare both owners' pins in the joint write before emitting the applicable E074 ticket projection. Preserve existing claims and epochs. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
 self.appendadmitted_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = true
@@ -1237,7 +1237,7 @@ self.appendadmitted_established = true and self.declaredbindingcurrent_establish
 
 ### AppendAdmittedWithoutProjection
 
-All added ticket bindings, member claims, authority, eligibility, operation, scope and measurable capacity were verified together. Require exact durable M05 preparations and compare both owners' pins in the joint write before emitting the applicable E074 ticket projection. Preserve existing claims and epochs. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
+All added ticket bindings, member claims, authority, eligibility, operation, scope and measurable capacity were verified together. Qualify each added plan-governed member with the same current typed eligibility decision and compare its plan and evidence fence in the joint commit. Require exact durable M05 preparations and compare both owners' pins in the joint write before emitting the applicable E074 ticket projection. Preserve existing claims and epochs. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
 self.appendadmitted_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = false
@@ -1846,6 +1846,10 @@ Post: CatalogueOutboxExact
 M12-T27V records the qualified M12-TransferCancellationRequested boundary for TransferPending to Active.  See the owning specification for input and effect details.
 
 Pre: RestoreActive
+
+## Delivery eligibility at issuance
+
+The authoritative assignment record retains the exact eligibility readback for each plan-backed member, including evaluated case revision, plan revision, evidence cut and edge decisions. Proposed reservation and E073 issuance and E074 append verify all applicable edges before claiming or spending respectively. A transfer or successor route creating a new assignment checks the same current eligibility for each newly bound member before its joint commit. A replay or native uptake reads the original binding and preserves that decision without rerunning issuance. For the E039 ticket projection, M06 independently applies G06-start. Role and task kind remain declared data; proof that the owning profile has no plan dependency is required before using that route.
 
 ## States
 
