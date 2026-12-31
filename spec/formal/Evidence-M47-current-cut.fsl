@@ -3,7 +3,7 @@ language "ix:native" edition "1-draft";
 profile v = "filament.value.complete/v1";
 
 enum Phase { Candidate, Authorized, Reserved, Admitted, Held, Claimed, Uncertain }
-enum Hold { Clear, WithdrawnMethod, BlockingFinding, FailedQualification, ReviewerRevoked, StaleTree, UnreadableOwner, IncompleteMethods, ChangedDefinition, UnknownPolicy }
+enum Hold { Clear, WithdrawnMethod, BlockingFinding, FailedQualification, ReviewerRevoked, StaleTree, UnreadableOwner, IncompleteMethods, ChangedDefinition, UnknownPolicy, ChangedPolicy, UnknownFence, ForeignSubject }
 record Cut {
  observedAt:Int[0,2]; subject:String; head:String; policyRev:Int[1,2]; planRev:Int[1,2];
  methodARev:Int[1,2]; methodBRev:Int[1,2]; acceptanceRev:Int[1,2]; reviewRev:Int[1,2];
@@ -40,8 +40,8 @@ function cut using v():Cut pure {
  testsSuccessful:true,qualificationPassed:true,reviewerGrant:true,treeExact:true,ownersReadable:true,
  fencesQualified:true,actorCurrent:true,targetExact:true,blockersClear:true,unexpired:true,why:Hold::Clear}
 }
-function observe using v(c:Cut,observation:Int[0,2],fault:Int[0,9]):Cut pure {
- Cut {observedAt:observation,subject:c.subject,head:c.head,policyRev:if fault = 7 or fault = 9 then 2 else c.policyRev,
+function observe using v(c:Cut,observation:Int[0,2],fault:Int[0,12]):Cut pure {
+ Cut {observedAt:observation,subject:if fault = 12 then "foreign-case" else c.subject,head:c.head,policyRev:if fault = 7 or fault = 9 or fault = 10 then 2 else c.policyRev,
  planRev:if fault = 7 then 2 else c.planRev,methodARev:c.methodARev,methodBRev:if fault = 8 then 2 else c.methodBRev,
  acceptanceRev:if fault = 1 then 2 else c.acceptanceRev,reviewRev:c.reviewRev,
  findingRev:if fault = 2 then 2 else c.findingRev,qualificationRev:if fault = 3 then 2 else c.qualificationRev,
@@ -53,13 +53,14 @@ function observe using v(c:Cut,observation:Int[0,2],fault:Int[0,9]):Cut pure {
  findingsClear:if fault = 2 then false else c.findingsClear,testsSuccessful:c.testsSuccessful,
  qualificationPassed:if fault = 3 then false else c.qualificationPassed,
  reviewerGrant:if fault = 4 then false else c.reviewerGrant,treeExact:if fault = 5 then false else c.treeExact,
- ownersReadable:if fault = 6 then false else c.ownersReadable,fencesQualified:c.fencesQualified,
+ ownersReadable:if fault = 6 then false else c.ownersReadable,fencesQualified:if fault = 11 then false else c.fencesQualified,
  actorCurrent:c.actorCurrent,targetExact:c.targetExact,blockersClear:c.blockersClear,unexpired:c.unexpired,
  why:if fault = 1 then Hold::WithdrawnMethod else if fault = 2 then Hold::BlockingFinding
  else if fault = 3 then Hold::FailedQualification else if fault = 4 then Hold::ReviewerRevoked
  else if fault = 5 then Hold::StaleTree else if fault = 6 then Hold::UnreadableOwner
  else if fault = 7 then Hold::IncompleteMethods else if fault = 8 then Hold::ChangedDefinition
- else if fault = 9 then Hold::UnknownPolicy else c.why}
+ else if fault = 9 then Hold::UnknownPolicy else if fault = 10 then Hold::ChangedPolicy
+ else if fault = 11 then Hold::UnknownFence else if fault = 12 then Hold::ForeignSubject else c.why}
 }
 function empty using v():State pure {
  State {phase:Phase::Candidate,authorization:cut(),admission:cut(),spentCut:cut(),calls:0,
@@ -101,7 +102,7 @@ function prepared using v(mut:Int[0,3]):State pure { admit(reserve(authorize(emp
 function original using v(a:State,b:State):Boolean pure {
  a.intent = b.intent and a.reservation = b.reservation and a.attemptId = b.attemptId and a.arguments = b.arguments
 }
-function deniedHistory using v(fault:Int[1,9]):Boolean pure {
+function deniedHistory using v(fault:Int[1,12]):Boolean pure {
  let c1:Cut = observe(cut(),1,fault) in
  let beforeAdmission:State = admit(reserve(authorize(empty(),cut(),0)),c1,0) in
  let afterRead:State = spendClaim(prepared(0),c1,0) in
@@ -111,13 +112,14 @@ function deniedHistory using v(fault:Int[1,9]):Boolean pure {
  and original(empty(),afterRead) and original(empty(),beforeAdmission)
 }
 function checkAll using v():Boolean pure {
- let faults:Sequence<Int[1,9]>[9,9] = sequence[1,2,3,4,5,6,7,8,9] in
+ let faults:Sequence<Int[1,12]>[12,12] = sequence[1,2,3,4,5,6,7,8,9,10,11,12] in
  let unchanged:Cut = observe(cut(),1,0) in
  let sent:State = spendClaim(prepared(0),unchanged,0) in
  let lost:State = loseReply(sent) in
  let withdrawn:Cut = observe(cut(),2,1) in
  let replay:State = spendClaim(admit(lost,withdrawn,0),withdrawn,0) in
  forall(f in faults: deniedHistory(f))
+ and qualified(observe(cut(),1,10),0) and not sameRevisions(cut(),observe(cut(),1,10))
  and sent.calls = 1 and sent.phase = Phase::Claimed and sent.spend = "spend-1"
  and sent.authorization.observedAt = 0 and sent.spentCut.observedAt = 1
  and replay.phase = Phase::Uncertain and replay.calls = 1 and replay.spend = sent.spend
