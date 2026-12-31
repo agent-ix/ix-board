@@ -921,6 +921,8 @@ operating_contract:
       evidence:
         - fact: ix://agent-ix/ix-board/m31_dispatch_claim_request
           authority: ix://agent-ix/ix-board/FR-1592
+        - fact: ix://agent-ix/ix-board/m31_adapter_admission
+          authority: ix://agent-ix/ix-board/M31
         - fact: ix://agent-ix/ix-board/E391
           authority: ix://agent-ix/ix-board/FR-1592
       on_unknown: refuse
@@ -1262,7 +1264,7 @@ self.condition_acknowledgement_matches_exact_attempt = true
 
 ### atomic_current_and_unused_dispatch_claim
 
-Verified condition for M31-T10. G31-8.
+Verified condition for M31-T10. G31-8, including the exact M47-MergeGuardEvidence owner revision/fence comparison for a merge claim; the protected operating-record join below must resolve before this condition is true.
 
 ```filament
 self.condition_atomic_current_and_unused_dispatch_claim = true
@@ -1662,7 +1664,7 @@ Pre: exact_reservation_expiry_with_no_dispatch_claim_and_seal
 
 ### m31_t10_dispatching_1_1
 
-M31-T10. Before any provider call, the designated adapter compares and spends the one-use claim for the original admission, native generation, epoch and unexpired authority. Persist the original provider recovery lookup and receipt before allowing one invocation. The owner emits E005 only for attributable dispatch. The durable claim starts K31-3 even when E005 is missing; lost acknowledgement or uncertainty holds the original claim and forbids retry.
+M31-T10. Before any provider call, the designated adapter compares and spends the one-use claim for the original admission, native generation, epoch and unexpired authority. For merge, resolve and compare the exact M47-MergeGuardEvidence cut and qualified current owner revisions/fences through the protected operating-record join below. A failed or unknown comparison retains the original custody, names the guard/owner and permits zero fresh calls. Persist the original provider recovery lookup and spend receipt, including the compared decision/cut, before allowing one invocation. The owner emits E005 only for attributable dispatch. The durable claim starts K31-3 even when E005 is missing; lost acknowledgement, later invalidation or uncertainty holds the original claim and forbids retry.
 
 Pre: atomic_current_and_unused_dispatch_claim
 
@@ -2391,7 +2393,7 @@ An assigned caller holds the exact role and task-kind declarations named by the 
 - **G31-5**. Provider readback proves the operation did not take effect. provider adapter. CommitUnknown (T16)
 - **G31-6**. Provider readback matches the intent exactly (same subject, head, target, record). provider adapter. CommitUnknown (T16)
 - **G31-7**. Case revision and selected move are still the reserved ones, and exact first E160/intent/claim and original authenticated provider evidence are attached to the compare. Board. T20
-- **G31-8**. A durable compare-and-claim verifies the exact current authorization, unused attempt and provider arguments. A process or network interruption after this write never establishes that the call did or did not happen. Board ledger and owning provider adapter. no second call; preserve existing claim and reconcile
+- **G31-8**. A durable compare-and-claim verifies the exact current authorization, unused attempt and provider arguments. A merge claim also resolves the original protected E199 decision and its M47-MergeGuardEvidence cut, comparing each qualified current owner revision/fence as defined below; a cached Boolean or E198 alone is insufficient. A false, unknown or changed member holds with zero fresh calls. A process or network interruption after this write never establishes that the call did or did not happen. Board ledger and owning provider adapter. no second call; preserve existing claim and reconcile
 - **G31-9**. E391 is current and its designated adapter namespace, original E160/E004, attempt, conflict key and immutable argument digest match the admission; its per-reservation acceptance is unused. Board durable outbox and adapter compare. stay Reserved and return a named missing/mismatched admission finding; no claim or send
 
 ## Operating clocks
@@ -2414,6 +2416,12 @@ For M06 managed start, the original ix-build accepted request and E163 are the a
 The contention key is the tenant, business subject, operation scope and conflicting-effect class named in the published policy revision. A protected intent binds that key, exact case and revision, role definition and task-kind declaration, assignment epoch, native generation, actor/grant, transition, provider instance, target, expected head/revision, policy revision and deadlines. Each dispatch uses one attempt ID and immutable operation arguments. Equal event ID plus equal snapshot and payload returns the original disposition. Conflicting data under the same identity is E003 and cannot spend an intent.
 
 `AdapterAdmission` and `ProtectedEffectDecision` are protected Board/adapter records rather than new public event-catalogue items. Admission is stored in the reservation outbox as one immutable record keyed by E391 and original E160. It binds E004, intent/attempt, full protected case cut (tenant, case/revision, assignment epoch, turn/native generation, grant), conflict key, designated provider instance, target and canonical argument digest, policy revision and effective deadline. The durable T07 admission and T10 one-use claim compare these references against the original intent and current authority. Replaying a message returns the existing record; losing the T10 writer cannot make its possibly-spent admission usable again. The Board decision binds the same original E160/intent/attempt and relevant revision, named guard findings, issuer, and its no-dispatch proof or unresolved ownership. A missing decision leaves the original custody unsettled.
+
+For a merge, these existing references carry the one [M47-MergeGuardEvidence](../merge/M47-MergeGuardEvidence.md) cut without adding a public payload field. The authenticated adapter admission's `authority_ref` and `owner_revision` resolve its actual owning record; `authorization_ref` resolves the exact original E004, whose intent resolves the original M47 E198 authorization and protected E199 decision. The admission's `evidence_refs` resolve that E199 decision and its `M47-ConditionalMergeEffect.qualified_guard_snapshot`, not a caller-supplied substitute. Compare the same intent, first E160, E391 reservation, original attempt, case/Assignment/generation, target and argument digest along the entire chain. E199's existing `intent` and envelope remain unchanged; the protected owner record retains the resolvable decision/cut and its full source revision/fence map.
+
+The T10 `m31_dispatch_claim_request.adapter_admission_ref` resolves that immutable admission. Its `authority_ref`/`owner_revision` establish the authenticated claim owner and original record revision, and `claim_store_revision` selects the expected protected claim-store cut. Before spending, the owner independently reads every required source and obtains the qualified owner revision or invalidation fence named by the cut. The protected comparison must compare those exact current revisions/fences and serialize relevant invalidation with the first claim. If withdrawal wins after the read but before claim, the revision/fence compare fails and no call is allowed. If the first claim wins, its original spend receipt retains the compared decision/cut and custody even if withdrawal follows. This is a required owner interface, not an assumption that remote reads are atomic: an unsupported, unreadable or unqualified fence is unknown and holds. Production qualification of the owner readback/fence path remains an implementation obligation.
+
+`m31_dispatch_claim_readback.spend_receipt_ref` resolves the same durable spend with its admission, original decision/cut, provider recovery lookup and attempt. Duplicate E199, admission, claim or lost-reply recovery reads that original result; it cannot acquire another claim. A changed current readback needs a separately qualified M47 decision while the original intent is still unused, and never edits the old cut in place. Failed or unknown comparisons retain the named guard findings and original custody; after possible dispatch, invalidation cannot establish final nonapplication or release authority for retry.
 
 D-067 closes the operation list above. Pure reads belong to their existing evidence boundaries. D-086 assigns mutation readback to M31, with T1 M50–M53 providing provider admission, cache and request accounting. M32 routes unresolved custody and never makes competing operation truth. The proof needs exact provider receipts, bounded retries for reads and a serializable effect reservation on the conflict key; it does not assume all providers are idempotent.
 
