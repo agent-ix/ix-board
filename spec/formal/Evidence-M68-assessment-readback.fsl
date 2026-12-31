@@ -1,0 +1,85 @@
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+
+enum AdmissionIndex { Empty, Matching, Competing, Unreadable }
+enum SourceFence { Open, RetirementWon, Unverified }
+enum ReadResult { Refused, Conflict, Unresolved, OriginalAdmission, AbsentAtCut, FinalNonadmission }
+enum SuppliedAdmission { Omitted, MatchingOriginal, Foreign }
+enum ScopeVerdict { Admitted, FinalNonadmission, Pending, Unknown }
+enum ReadCarrier { Precreation, MethodScope }
+
+function readOriginal using v(scoped: Boolean, index: AdmissionIndex, fence: SourceFence): ReadResult pure {
+  if not scoped then ReadResult::Refused
+  else if index = AdmissionIndex::Competing then ReadResult::Conflict
+  else if index = AdmissionIndex::Unreadable then ReadResult::Unresolved
+  else if index = AdmissionIndex::Matching then ReadResult::OriginalAdmission
+  else if fence = SourceFence::RetirementWon then ReadResult::FinalNonadmission
+  else ReadResult::AbsentAtCut
+}
+
+function mayAdmitAssessment using v(index: AdmissionIndex, samePlan: Boolean,
+  fence: SourceFence, currentGrant: Boolean, supportedDeadline: Boolean): Boolean pure {
+  index = AdmissionIndex::Empty and samePlan and fence = SourceFence::Open
+    and currentGrant and supportedDeadline
+}
+
+function checkAssessmentDutyReadback using v(): Boolean pure {
+  checkCombinedReadback() and mayAdmitAssessment(AdmissionIndex::Empty,true,SourceFence::Open,true,true)
+    and not mayAdmitAssessment(AdmissionIndex::Empty,true,SourceFence::RetirementWon,true,true)
+    and not mayAdmitAssessment(AdmissionIndex::Empty,true,SourceFence::Unverified,true,true)
+    and not mayAdmitAssessment(AdmissionIndex::Empty,false,SourceFence::Open,true,true)
+    and not mayAdmitAssessment(AdmissionIndex::Empty,true,SourceFence::Open,false,true)
+    and not mayAdmitAssessment(AdmissionIndex::Empty,true,SourceFence::Open,true,false)
+    and not mayAdmitAssessment(AdmissionIndex::Matching,true,SourceFence::Open,true,true)
+    and readOriginal(true,AdmissionIndex::Empty,SourceFence::Open) = ReadResult::AbsentAtCut
+    and readOriginal(true,AdmissionIndex::Empty,SourceFence::Unverified) = ReadResult::AbsentAtCut
+    and readOriginal(true,AdmissionIndex::Empty,SourceFence::RetirementWon) = ReadResult::FinalNonadmission
+    and readOriginal(true,AdmissionIndex::Matching,SourceFence::RetirementWon) = ReadResult::OriginalAdmission
+    and readOriginal(true,AdmissionIndex::Competing,SourceFence::RetirementWon) = ReadResult::Conflict
+    and readOriginal(true,AdmissionIndex::Unreadable,SourceFence::RetirementWon) = ReadResult::Unresolved
+    and readOriginal(false,AdmissionIndex::Empty,SourceFence::RetirementWon) = ReadResult::Refused
+    and readOriginal(false,AdmissionIndex::Matching,SourceFence::Open) = ReadResult::Refused
+}
+
+function readWithAdmission using v(scoped:Boolean,index:AdmissionIndex,fence:SourceFence,
+  supplied:SuppliedAdmission,recordedRefusal:Boolean):ReadResult pure {
+  if not scoped then ReadResult::Refused
+  else if supplied = SuppliedAdmission::Foreign
+    or (supplied = SuppliedAdmission::MatchingOriginal and index != AdmissionIndex::Matching) then ReadResult::Conflict
+  else if recordedRefusal then ReadResult::Refused
+  else readOriginal(scoped,index,fence)
+}
+
+// Both carriers supply the same final verdict only from a qualified joint comparison.
+function finalReadback using v(carrier:ReadCarrier,precreation:ReadResult,scope:ScopeVerdict,
+  sameFrozenCut:Boolean,completeDualIndex:Boolean,noLaterApplication:Boolean):ReadResult pure {
+  if sameFrozenCut and completeDualIndex and noLaterApplication
+    and (if carrier = ReadCarrier::Precreation then precreation = ReadResult::FinalNonadmission else scope = ScopeVerdict::FinalNonadmission)
+  then ReadResult::FinalNonadmission else ReadResult::Unresolved
+}
+
+function checkCombinedReadback using v():Boolean pure {
+  readWithAdmission(true,AdmissionIndex::Matching,SourceFence::Open,SuppliedAdmission::Omitted,false) = ReadResult::OriginalAdmission
+  and readWithAdmission(true,AdmissionIndex::Matching,SourceFence::Open,SuppliedAdmission::MatchingOriginal,false) = ReadResult::OriginalAdmission
+  and readWithAdmission(true,AdmissionIndex::Matching,SourceFence::Open,SuppliedAdmission::Foreign,false) = ReadResult::Conflict
+  and readWithAdmission(true,AdmissionIndex::Empty,SourceFence::RetirementWon,SuppliedAdmission::MatchingOriginal,false) = ReadResult::Conflict
+  and readWithAdmission(true,AdmissionIndex::Empty,SourceFence::Open,SuppliedAdmission::Omitted,true) = ReadResult::Refused
+  and finalReadback(ReadCarrier::Precreation,ReadResult::FinalNonadmission,ScopeVerdict::Unknown,true,true,true) = ReadResult::FinalNonadmission
+  and finalReadback(ReadCarrier::MethodScope,ReadResult::Unresolved,ScopeVerdict::FinalNonadmission,true,true,true) = ReadResult::FinalNonadmission
+  and finalReadback(ReadCarrier::Precreation,ReadResult::AbsentAtCut,ScopeVerdict::Pending,true,true,true) = ReadResult::Unresolved
+  and finalReadback(ReadCarrier::MethodScope,ReadResult::Unresolved,ScopeVerdict::Unknown,true,true,true) = ReadResult::Unresolved
+  and finalReadback(ReadCarrier::Precreation,ReadResult::FinalNonadmission,ScopeVerdict::Unknown,false,true,true) = ReadResult::Unresolved
+  and finalReadback(ReadCarrier::Precreation,ReadResult::FinalNonadmission,ScopeVerdict::Unknown,true,false,true) = ReadResult::Unresolved
+  and finalReadback(ReadCarrier::MethodScope,ReadResult::Unresolved,ScopeVerdict::FinalNonadmission,true,true,false) = ReadResult::Unresolved
+}
+
+function negativeSeparateFencePromotesAbsence using v():Boolean pure {
+  let absent:ReadResult = ReadResult::AbsentAtCut in
+  let separateLaterFence:Boolean = true in
+  (if separateLaterFence then ReadResult::FinalNonadmission else absent)
+    = finalReadback(ReadCarrier::Precreation,absent,ScopeVerdict::Pending,true,true,separateLaterFence)
+}
+
+function negativeSuppliedAdmissionAsAuthority using v():Boolean pure {
+  ReadResult::OriginalAdmission = readWithAdmission(true,AdmissionIndex::Empty,SourceFence::Open,SuppliedAdmission::MatchingOriginal,false)
+}

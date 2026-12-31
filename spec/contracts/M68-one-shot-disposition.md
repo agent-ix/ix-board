@@ -8,6 +8,8 @@ object: value_object
 
 This M68-owned protected record is the original-key admission and settlement readback defined by M68-one-shot-duty. It issues no numbered event. JsonObject references retain their exact owner-qualified values and codecs; they are not equality claims against a local scalar. Required collections/terms remain complete through their referenced immutable record.
 
+A protected lookup with verified absence returns the separate [no-admission result](M68-one-shot-absence.md). It does not manufacture the required fields of an admitted disposition.
+
 ## Properties
 
 | Field | Type | Multiplicity | Constraints |
@@ -56,4 +58,4 @@ Keep the occupied reservation after terminal settlement and after pruning reques
 
 ## No-instance readback is separate
 
-A pending/unknown or final unadmitted method scope uses M68-m70-scope-readback; it does not fabricate this artifact's mandatory duty_instance/original_admission. A no_admission_final marker requires the frozen original cut, complete native index coverage and protected current-plan/retirement-fence compare with BOTH no-admission and no-later-application proof. Its native fence survives pruning/expiry and prevents alias resurrection. No-instance alone is not finality, a waiver or effect-custody settlement.
+A pending/unknown or final unadmitted method scope uses M68-m70-scope-readback; it does not fabricate this artifact's mandatory duty_instance/original_admission. Its final_nonadmission marker and the pre-creation M68-one-shot-absence outcome require the same frozen original cut, complete request-key/method-scope index coverage and protected current-plan/retirement-fence compare with BOTH no-admission and no-later-application proof. Its native fence survives pruning/expiry and prevents alias resurrection. No-instance alone is not finality, a waiver or effect-custody settlement.

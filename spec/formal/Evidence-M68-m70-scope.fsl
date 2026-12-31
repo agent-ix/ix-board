@@ -124,7 +124,7 @@ function retirementProof using v(noLater:Boolean,uncertain:Boolean):RetirementPr
  expectedCut:"frozen-original-request-cut",observedCut:"frozen-original-request-cut",nativeIssuer:true,uncertain:uncertain}
 }
 function checkAll using v():Boolean pure {
- checkAdverse() and (
+ checkAdverse() and checkRetirementAliasRace() and (
  let src:Agreement = sourceAgreement("agreement-r1") in let a:Authority = authority() in
  let r:Request = request("key-a",src,"approved-method-A") in let alias:Request = changedRequest(r,0) in
  let one:Outcome = admit(empty(r),r,src,a) in let reversed:Outcome = admit(empty(r),alias,src,a) in
@@ -259,4 +259,21 @@ function expireDetail using v(s:Ledger):Ledger pure {
 function verifiedEmptyMethods using v(a:Agreement):Agreement pure {
  Agreement {planId:a.planId,planRev:a.planRev,recordId:a.recordId,recordRev:a.recordRev,e281Id:a.e281Id,outboxId:a.outboxId,
  subjectId:a.subjectId,subjectRev:a.subjectRev,methodA:"",methodARev:"",methodB:"",methodBRev:"",authentic:true}
+}
+
+function checkRetirementAliasRace using v():Boolean pure {
+ let src:Agreement = sourceAgreement("agreement-r1") in let r:Request = request("k",src,"approved-method-A") in
+ let alias:Request = changedRequest(r,0) in let staleAuthority:Authority = authority() in
+ let retirementFirst:Outcome = finalNoAdmission(empty(r),r,src,retirementProof(true,false)) in
+ let aliasFirst:Outcome = admit(empty(r),alias,src,staleAuthority) in
+ let lostReply:Outcome = finalNoAdmission(retirementFirst.ledger,r,src,retirementProof(true,false)) in
+ retirementFirst.verdict = Verdict::FinalNoAdmission
+ and admit(retirementFirst.ledger,alias,src,staleAuthority).ledger.created = 0
+ and admit(retirementFirst.ledger,r,src,staleAuthority).verdict = Verdict::FinalNoAdmission
+ and aliasFirst.ledger.created = 1
+ and finalNoAdmission(aliasFirst.ledger,r,src,retirementProof(true,false)).verdict = Verdict::ScopeConflict
+ and admit(aliasFirst.ledger,alias,src,historicalAuthority()).originalInstance = aliasFirst.originalInstance
+ and lostReply.ledger.created = 0
+ and admit(lostReply.ledger,alias,src,staleAuthority).ledger.created = 0
+ and finalNoAdmission(empty(r),r,src,retirementProof(true,true)).verdict = Verdict::Pending
 }

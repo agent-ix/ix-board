@@ -58,8 +58,8 @@ A reference to this contract is qualified by the exact operating transition_bind
 
 | Row | Exact one-shot effect boundary |
 |---|---|
-| M68-T34 | Compare original owner/key/terms, current requester grant and actual deadline/profile; no existing admission. Atomically store one admission and Due instance; no E243, recurring clock or successor |
-| M68-T35 | Exact scoped original-key read or recorded command repeat, selected before new action eligibility. Return original admission/claim/settlement; no new effect |
+| M68-T34 | Compare original owner/key/terms, current requester grant, actual deadline/profile and the declared source admission fence for M70; no existing admission. Atomically store one admission and Due instance; no E243, recurring clock or successor |
+| M68-T35 | Exact scoped original-key read or recorded command repeat, selected before new action eligibility. Return the original admission/claim/settlement or recorded refusal when found; otherwise return the qualified pre-creation no-admission or M70 frozen-cut scope readback. Both final paths require the same final_nonadmission proof; pending/unknown remains unresolved; no new duty effect |
 | M68-T36 | Conflicting terms, stale revision, unavailable proof or invalid/ineligible command; no other one-shot branch qualifies. Refuse/hold exact operation, retain original key/custody/deadline |
 | M68-T37 | Exact original request/admission/instance and qualified owner terminal outcome/custody. Store completion artifact with late history; independent acceptance still pending, no settlement |
 | M68-T38 | Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome, the exact original clock retirement fence and one M68-one-shot-cancel-settled fact/outbox reference; no successor |

@@ -82,7 +82,7 @@ function checkAll using v():Boolean pure {
  let sent:State = publish(recovered,Truth::Verified,0) in let lostAck:State = publish(sent,Truth::Verified,0) in
  let retryState:State = retryDue(project(initial,false,false,false),e,initial.due,0) in
  let next:State = successor(initial,evaluation(2),initial.due,0) in
- initial.records = 1 and initial.events = 1 and initial.outboxes = 1 and initial.deliveries = 0
+ checkCombinedDelivery() and initial.records = 1 and initial.events = 1 and initial.outboxes = 1 and initial.deliveries = 0
  and originalStable(initial,createDue(initial,evaluation(2),0)) and originalStable(initial,createDue(initial,e,0)) and createDue(initial,e,0).records = 1
  and recovered.projection and originalStable(initial,recovered)
  and lostAck.deliveries = 2 and originalStable(initial,lostAck)
@@ -166,4 +166,36 @@ function negativeRenewHistoricalGrant using v():Boolean pure {
 
 function negativeNativeImpersonation using v():Boolean pure {
  not createDue(empty(false,false),fault(evaluation(1),3,Truth::Refuted),14).due.hasCapture
+}
+
+// The old outbox remains attributable after the successor owns the current Due projection.
+function checkCombinedDelivery using v():Boolean pure {
+ let original:State = createDue(empty(false,false),evaluation(1),0) in
+ let first:State = publish(original,Truth::Verified,0) in
+ let next:State = successor(first,evaluation(2),original.due,0) in
+ let oldRedelivery:State = publish(first,Truth::Verified,0) in
+ let recovered:State = restoreDue(project(first,false,false,false),original.due,Truth::Verified,Truth::Verified,false,0) in
+ next.records = 2 and next.events = 2 and next.outboxes = 2 and next.arms = 2 and next.missed = 1
+ and oldRedelivery.deliveries = 2 and originalStable(original,oldRedelivery)
+ and originalStable(next,restoreDue(next,oldRedelivery.due,Truth::Verified,Truth::Verified,false,0))
+ and originalStable(next,retryDue(next,evaluation(1),oldRedelivery.due,0))
+ and originalStable(next,successor(next,evaluation(2),oldRedelivery.due,0))
+ and originalStable(first,recovered) and publish(recovered,Truth::Verified,0).deliveries = 2
+ and publish(acknowledge(oldRedelivery),Truth::Verified,0).deliveries = 2
+}
+
+function negativeDuplicateDueAfterSuccessor using v():Boolean pure {
+ let original:State = createDue(empty(false,false),evaluation(1),0) in
+ let first:State = publish(original,Truth::Verified,0) in
+ let next:State = successor(first,evaluation(2),original.due,0) in
+ let redelivered:State = publish(first,Truth::Verified,0) in
+ let bypassed:State = createDue(next,evaluation(redelivered.due.period),1) in
+ originalStable(next,bypassed)
+}
+
+function negativePublishAckLostCreatesDue using v():Boolean pure {
+ let original:State = createDue(empty(false,false),evaluation(1),0) in
+ let lostAck:State = publish(original,Truth::Verified,0) in
+ let recreated:State = createDue(project(lostAck,false,false,false),evaluation(1),1) in
+ originalStable(original,publish(recreated,Truth::Verified,0))
 }
