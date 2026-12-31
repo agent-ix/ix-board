@@ -4,13 +4,14 @@
 use super::super::live::hook_trust::VerifiedHookTrust;
 use super::{
     BlockedObservation, LEAD_MODEL, Launch, MeasuredFixture, Opener, REPO, Result, Scenario,
-    WRITABLE_FIXTURE_PURPOSE, coord, d2, e1, evidence, fleet,
+    WRITABLE_FIXTURE_PURPOSE, coord, d2, directory, e1, evidence, fleet,
     preflight::{self, Precondition, PreflightChecks},
     review,
     runtime::{self, Process},
-    scope_matches, ticket_plan, ticket_preflight,
+    scope_matches, ticket_plan, ticket_preflight, tickets,
     wait_measure::{self, WaitOptions, WaitResources},
 };
+use ix_trace_rs::implements;
 use serde_json::{Value, json};
 
 const NEUTRAL_START: &str = "You are the code lead for this lane. Your assignment follows.";
@@ -77,6 +78,7 @@ struct FleetTransfer<'a> {
     session: &'a str,
     scope_revision: &'a str,
     scope_timestamp: i64,
+    directory: &'a directory::DirectoryProof,
 }
 
 impl FleetTransfer<'_> {
@@ -132,7 +134,9 @@ struct NativePreflight<'a> {
     scenario: Scenario,
     case_input: &'a Path,
     preflight_only: bool,
+    require_runtime_cache: bool,
     queue: Option<Process>,
+    tickets: Option<Vec<tickets::VerifiedTicket>>,
 }
 
 fn setup_error(
@@ -211,17 +215,25 @@ impl NativePreflight<'_> {
                 }
                 let input = evidence::read_json(self.case_input)?;
                 let opener = serde_json::from_value(input.clone())?;
-                if let Some(plan) = &run.ticket_plan {
-                    ticket_preflight::verify_and_claim(
-                        plan,
-                        &run.tickets,
-                        &opener,
-                        run.measured_fixture,
-                        &run.tracker_cache,
-                        run.command(&run.board),
-                        || run.command("gh"),
-                    )?;
-                }
+                let plan = run
+                    .ticket_plan
+                    .as_ref()
+                    .ok_or("fixture ticket declaration is required")?;
+                ticket_plan::verify_sealed(plan, &input)?;
+                let verified = ticket_preflight::verify(
+                    plan,
+                    &run.tickets,
+                    &opener,
+                    run.measured_fixture,
+                    &ticket_preflight::Inputs {
+                        cache: &run.tracker_cache,
+                        root: &run.root,
+                        checkout: &run.checkout,
+                        require_runtime_cache: self.require_runtime_cache,
+                    },
+                    || run.command("gh"),
+                )?;
+                self.tickets = Some(verified);
                 run.verify_opener(&opener, self.scenario)?;
                 evidence::write_json(&run.root.join("approved-cases.json"), &input)?;
                 let program = run.preflight_read(
@@ -476,12 +488,16 @@ impl NativeRun {
         Ok(herdr)
     }
 
+    pub(super) fn relay_prefix(&self) -> String {
+        format!("swm1500:bd:{}:", self.tag)
+    }
+
     fn start_delivery(
         &self,
         label: &'static str,
         recipient_home: Option<&Path>,
     ) -> Result<Process> {
-        let prefix = format!("swm1500:bd:{}:", self.tag);
+        let prefix = self.relay_prefix();
         let mut watcher = self.command(&self.relay_watcher);
         watcher.env("XDG_RUNTIME_DIR", self.root.join("t")).args([
             "--url",
@@ -1061,7 +1077,10 @@ pub(super) fn supervise(input: &[u8], mode: &str) -> Result<()> {
 
 pub(super) fn worker(mode: &str) -> Result<()> {
     let supervisor = runtime::require_supervisor()?;
-    if !matches!(mode, "run" | "dry" | "preflight" | "writable-readback") {
+    if !matches!(
+        mode,
+        "run" | "dry" | "preflight" | "fleet-preflight" | "writable-readback"
+    ) {
         return Err("unknown supervised fixture mode".into());
     }
     let launch: Launch = serde_json::from_reader(std::io::stdin().lock())?;
@@ -1097,30 +1116,13 @@ fn start_launch(
     mode: &str,
     supervisor: &runtime::RunnerIdentity,
 ) -> Result<()> {
-    let launch_preflight_only = mode == "preflight";
-    if launch.scope_only
-        || launch.fleet_preflight_only
-        || (mode == "run"
-            && (launch.fleet_dry_only || launch.wait.as_ref().is_some_and(|wait| wait.dry)))
-    {
-        return Err(
-            "select preflight, dry or measured execution through the explicit fixture command"
-                .into(),
-        );
+    let execution = Execution::select(mode, &launch)?;
+    let writable_readback = execution == Execution::WritableReadback;
+    if let Some(options) = &mut launch.wait {
+        options.dry = execution != Execution::Measured;
+    } else {
+        launch.fleet_dry_only = execution == Execution::Dry;
     }
-    let mode = match mode {
-        "preflight" | "dry" => {
-            if let Some(options) = &mut launch.wait {
-                options.dry = true;
-                launch.fleet_dry_only = false;
-            } else {
-                launch.fleet_dry_only = true;
-            }
-            "run"
-        }
-        mode => mode,
-    };
-    let writable_readback = mode == "writable-readback";
     if !writable_readback && (launch.scope_only || launch.fleet_case_input.is_none()) {
         return Err(
             "fixture launch requires the common protected Fleet route and exact case input".into(),
@@ -1129,24 +1131,9 @@ fn start_launch(
     if writable_readback && launch.measured_fixture != Some(MeasuredFixture::B2) {
         return Err("writable-readback requires an exact measured B2 configuration".into());
     }
-    if launch.fleet_preflight_only
-        && (mode != "run" || launch.scope_only || launch.fleet_case_input.is_none())
-    {
-        return Err("Fleet preflight requires run mode and the exact case input".into());
-    }
-    if launch.fleet_dry_only
-        && (mode != "run"
-            || launch.scope_only
-            || launch.fleet_preflight_only
-            || launch.fleet_case_input.is_none())
-    {
-        return Err("dry Fleet delivery requires one dedicated due fixture and an explicit stock role profile".into());
-    }
     if launch.e1_evidence
-        && (mode != "run"
-            || launch.scenario != Scenario::Due
+        && (launch.scenario != Scenario::Due
             || launch.scope_only
-            || launch.fleet_preflight_only
             || launch.fleet_case_input.is_none()
             || launch.tickets.len() != 2)
     {
@@ -1174,12 +1161,7 @@ fn start_launch(
                 tickets.len() == 2 && launch.scenario == Scenario::Due && launch.e1_evidence
             }
         };
-        if (mode != "run" && !writable_readback)
-            || launch.scope_only
-            || launch.fleet_preflight_only
-            || launch.fleet_case_input.is_none()
-            || !expected
-        {
+        if launch.scope_only || launch.fleet_case_input.is_none() || !expected {
             return Err(
                 "measured Fleet mode requires the exact approved scenario, ticket order and inputs"
                     .into(),
@@ -1187,9 +1169,7 @@ fn start_launch(
         }
     }
     if launch.wait.is_some()
-        && (mode != "run"
-            || launch.scope_only
-            || launch.fleet_preflight_only
+        && (launch.scope_only
             || launch.fleet_case_input.is_none()
             || launch.measured_fixture.is_some()
             || launch.e1_evidence
@@ -1225,9 +1205,8 @@ fn start_launch(
         .canonicalize()?;
     let basename = launch.root.file_name().ok_or("run root lacks name")?;
     let root = parent.join(basename);
-    if mode == "run"
+    if execution.delivers()
         && launch.fleet_case_input.is_some()
-        && !launch.fleet_preflight_only
         && root
             .join("lead-home/app-server-control/app-server-control.sock")
             .as_os_str()
@@ -1263,13 +1242,15 @@ fn start_launch(
     {
         return Err("supply one or two distinct exact SWM ticket IDs".into());
     }
-    let measured = !launch_preflight_only
-        && !writable_readback
-        && !launch.fleet_preflight_only
-        && !launch.fleet_dry_only
-        && launch.wait.as_ref().is_none_or(|wait| !wait.dry);
-    let ticket_plan = measured
-        .then(|| ticket_plan::load(&root, &launch.tag))
+    let ticket_plan = (!writable_readback)
+        .then(|| {
+            ticket_plan::load(
+                launch
+                    .ticket_declaration
+                    .as_deref()
+                    .ok_or("fixture ticket declaration is required")?,
+            )
+        })
         .transpose()?;
     let checkout = launch
         .checkout
@@ -1616,8 +1597,7 @@ fn start_launch(
                 .fleet_case_input
                 .as_deref()
                 .ok_or("missing exact Fleet case input")?,
-            launch.fleet_preflight_only,
-            launch_preflight_only,
+            execution,
             wait_resources.as_mut(),
         )
     };
@@ -1684,12 +1664,13 @@ impl NativeRun {
     fn fleet_preflight(
         &self,
         scenario: Scenario,
-        lead: &str,
-        coordinator: &str,
+        directory: &directory::DirectoryProof,
         home: &Path,
         preflight_only: bool,
         wait_resources: Option<&mut WaitResources>,
     ) -> Result<()> {
+        let lead = directory.lead_pane();
+        let coordinator = directory.coordinator_pane();
         self.verify_launch(home, lead)?;
         let work = self.native_work(&self.lane)?;
         let session = evidence::exact_text(&work["binding"], "session")?;
@@ -1847,6 +1828,7 @@ impl NativeRun {
                 session,
                 scope_revision: evidence::exact_text(&epoch, "revision")?,
                 scope_timestamp: set_at,
+                directory,
             },
             wait_resources,
         )
@@ -1926,8 +1908,16 @@ impl NativeRun {
         finish_fixture(
             dry,
             || {
-                let watcher =
-                    self.start_delivery("private-fleet-delivery", Some(transfer.lead_home))?;
+                let watcher = directory::deliver_if_current(
+                    || {
+                        directory::verify_before_delivery(
+                            self,
+                            transfer.directory,
+                            transfer.session,
+                        )
+                    },
+                    || self.start_delivery("private-fleet-delivery", Some(transfer.lead_home)),
+                )?;
                 let turn = self.confirm_fleet_delivery(queued, original_proof, &transfer)?;
                 self.retain_prepared_native(&transfer.prepared(self, original, &turn))?;
                 Ok((turn, watcher, wait_resources))
@@ -2292,8 +2282,7 @@ impl NativeRun {
         &mut self,
         scenario: Scenario,
         fleet_input: &Path,
-        preflight_only: bool,
-        launch_preflight_only: bool,
+        execution: Execution,
         wait_resources: Option<&mut WaitResources>,
     ) -> Result<()> {
         let (_redis, _herdr, mut ordinary) = self.initialize()?;
@@ -2308,8 +2297,10 @@ impl NativeRun {
             role: &role,
             scenario,
             case_input: fleet_input,
-            preflight_only: launch_preflight_only || preflight_only,
+            preflight_only: !execution.delivers(),
+            require_runtime_cache: execution != Execution::Preflight,
             queue: None,
+            tickets: None,
         };
         let verified = preflight::verify(&mut setup);
         evidence::write_json(
@@ -2323,23 +2314,46 @@ impl NativeRun {
         )?;
         let verified = verified?;
         let _queue = setup.queue.take();
-        if launch_preflight_only {
+        let tickets = setup
+            .tickets
+            .take()
+            .ok_or("fixture preflight omitted verified tickets")?;
+        let plan = self
+            .ticket_plan
+            .as_ref()
+            .ok_or("fixture ticket declaration is required")?;
+        admit_before_launch(
+            execution,
+            Ok(tickets),
+            |tickets| tickets::check_unspent(tickets).map_err(Into::into),
+            |tickets| tickets::claim(&plan.tag, &self.tag, tickets).map_err(Into::into),
+            |claims| {
+                evidence::write_json(
+                    &self.root.join("fresh-fixture-tickets.json"),
+                    &json!({
+                        "declaration":plan.tag, "execution":self.tag, "created_not_before":plan.created_not_before,
+                        "tickets":self.tickets, "consumed":!claims.is_empty(), "claims":claims
+                    }),
+                )
+            },
+            || self.launch(&lead, &role, LaunchRole::Lead(&verified)),
+        )?;
+        if execution == Execution::Preflight {
             return Ok(());
         }
-        self.launch(&lead, &role, LaunchRole::Lead(&verified))?;
         self.associate("lead", &lead, &self.lane)?;
         self.verify_loaded_hooks(&lead, &role)?;
         let lead_home = role.home;
         let coordinator_role = self.prepare_role("coordinator")?;
         self.launch(&coordinator, &coordinator_role, LaunchRole::Coordinator)?;
         self.associate("coordinator", &coordinator, &self.coordinator)?;
+        let directory = directory::wait_for_publication(self, &lead, &coordinator)?;
         ordinary.finish()?;
         self.fleet_preflight(
             scenario,
-            &lead,
-            &coordinator,
+            &directory,
             &lead_home,
-            preflight_only,
+            execution == Execution::Held,
             wait_resources,
         )
     }
@@ -2700,7 +2714,6 @@ impl NativeRun {
                         &self.root,
                         &self.tickets,
                         opener,
-                        self.command(&self.board),
                         self.command("gh"),
                     )?;
                 }
@@ -2757,11 +2770,6 @@ impl NativeRun {
                 {
                     return Err("D2 blocker must bind an enrolled Blocked case to recorded cause and independent owner evidence".into());
                 }
-                let comment_id = blocker
-                    .evidence
-                    .strip_prefix("linear:")
-                    .filter(|value| evidence::looks_like_uuid(value))
-                    .ok_or("D2 blocker must cite the exact Linear comment ID")?;
                 let dependencies: Vec<_> = case
                     .evidence
                     .iter()
@@ -2779,137 +2787,12 @@ impl NativeRun {
                 if held != &blocker.ticket
                     || dependency == held
                     || actionable.is_some_and(|ticket| {
-                        ticket == dependency
-                            || !matches!(opener.cases[1].state.as_str(), "Assigned" | "InReview")
+                        ticket == dependency || opener.cases[1].state != "Assigned"
                     })
                 {
                     return Err("D2 assignment must order the blocked case before the separately actionable case".into());
                 }
-                let mut args = vec!["issues", "--json", held.as_str(), dependency.as_str()];
-                args.extend(actionable.map(String::as_str));
-                let report = self.board(&args)?;
-                evidence::write_json(&self.root.join("tracker-blocker-proof.json"), &report)?;
-                let rows = report["issues"]
-                    .as_array()
-                    .ok_or("Board issue report has no issue array")?;
-                let issue = |id: &str| {
-                    rows.iter()
-                        .find(|row| row["identifier"] == id)
-                        .ok_or("Board did not read the exact blocked fixture ticket or dependency")
-                };
-                let held_issue = issue(held)?;
-                let dependency_issue = issue(dependency)?;
-                let dependency_id = evidence::exact_text(dependency_issue, "id")?;
-                if report["complete"] != true
-                    || !held_issue["blocked_by"]
-                        .as_array()
-                        .is_some_and(|ids| ids.iter().any(|id| id == dependency_id))
-                    || !matches!(
-                        dependency_issue["state_type"].as_str(),
-                        Some("unstarted" | "started" | "backlog")
-                    )
-                    || dependency_issue["assignee_name"] != blocker.owner
-                {
-                    return Err("fresh Board read does not verify the open blocker and its exact independent owner".into());
-                }
-                if let Some(actionable) = actionable {
-                    let actionable_issue = issue(actionable)?;
-                    if actionable_issue["blocked_by"] != json!([]) {
-                        return Err("D2 second ticket also has a blocker".into());
-                    }
-                    let available = &opener.cases[1];
-                    match available.state.as_str() {
-                        "Assigned" if actionable_issue["state_type"] == "unstarted" => {}
-                        "InReview"
-                            if actionable_issue["state_type"] == "started"
-                                && actionable_issue["state"] == "Review" =>
-                        {
-                            self.verify_d2_review(available, actionable_issue)?;
-                        }
-                        _ => {
-                            return Err(
-                                "D2 case state disagrees with its native tracker duty".into()
-                            );
-                        }
-                    }
-                }
-                let comments = evidence::command_json(
-                    "read the exact D2 blocker record",
-                    self.command("linear").args([
-                        "--no-input",
-                        "issue",
-                        "comment",
-                        "list",
-                        held,
-                        "--json",
-                    ]),
-                )?;
-                let matching: Vec<_> = comments
-                    .as_array()
-                    .ok_or("Linear comment response is not an array")?
-                    .iter()
-                    .filter(|comment| comment["id"] == comment_id)
-                    .collect();
-                let [comment] = matching.as_slice() else {
-                    return Err("D2 blocker must resolve to one native Linear comment".into());
-                };
-                evidence::write_json(&self.root.join("tracker-blocker-comment.json"), comment)?;
-                let body = evidence::exact_text(comment, "body")?;
-                if !body.contains(&blocker.cause)
-                    || !body.contains(&blocker.owner)
-                    || !body.contains(dependency)
-                {
-                    return Err("recorded D2 blocker comment differs from the approved cause, owner or dependency".into());
-                }
             }
-        }
-        Ok(())
-    }
-
-    fn verify_d2_review(&self, case: &super::Case, issue: &Value) -> Result<()> {
-        let prefix = format!("github:{REPO}#");
-        let references: Vec<_> = case
-            .evidence
-            .iter()
-            .filter_map(|entry| {
-                entry
-                    .strip_prefix(&prefix)
-                    .and_then(|entry| entry.split_once('@'))
-            })
-            .collect();
-        let [(number, head)] = references.as_slice() else {
-            return Err(
-                "D2 review case needs one genuine exact repository, pull request and head".into(),
-            );
-        };
-        let number = number.parse::<u64>()?;
-        let endpoint = format!("repos/{REPO}/pulls/{number}");
-        let pr = self.preflight_read(
-            "d2-review-provider",
-            self.command("gh").args(["api", &endpoint]),
-        )?;
-        let related = issue["pull_requests"].as_array().is_some_and(|pulls| {
-            pulls.iter().any(|pull| {
-                pull["number"] == number
-                    && pull["status"] == "open"
-                    && pull["url"] == pr["html_url"]
-            })
-        });
-        if number == 0
-            || head.len() != 40
-            || !head.bytes().all(|byte| byte.is_ascii_hexdigit())
-            || pr["number"] != number
-            || pr["state"] != "open"
-            || pr["head"]["sha"] != *head
-            || pr["head"]["repo"]["full_name"] != REPO
-            || pr["base"]["repo"]["full_name"] != REPO
-            || pr["base"]["ref"] != "main"
-            || !related
-        {
-            return Err(
-                "D2 review evidence does not match the exact open private PR and Board linkage"
-                    .into(),
-            );
         }
         Ok(())
     }
@@ -3271,4 +3154,60 @@ fn matches_input(row: &Value, text: &str) -> bool {
     row["payload"]["item"]["content"].as_array().is_some_and(
         |items| matches!(items.as_slice(),[item] if item["type"] == "text" && item["text"] == text),
     )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Execution {
+    Preflight,
+    Held,
+    Dry,
+    Measured,
+    WritableReadback,
+}
+
+impl Execution {
+    pub(super) fn select(mode: &str, launch: &Launch) -> Result<Self> {
+        if launch.scope_only
+            || launch.fleet_preflight_only
+            || launch.fleet_dry_only
+            || launch.wait.as_ref().is_some_and(|wait| wait.dry)
+        {
+            return Err("select preflight, held Fleet, dry or measured execution through the explicit fixture command".into());
+        }
+        match mode {
+            "preflight" => Ok(Self::Preflight),
+            "fleet-preflight" => Ok(Self::Held),
+            "dry" => Ok(Self::Dry),
+            "run" => Ok(Self::Measured),
+            "writable-readback" => Ok(Self::WritableReadback),
+            _ => Err("unknown supervised fixture mode".into()),
+        }
+    }
+
+    pub(super) fn delivers(self) -> bool {
+        matches!(self, Self::Dry | Self::Measured)
+    }
+}
+
+#[implements("FR-057-AC-28")]
+pub(super) fn admit_before_launch(
+    execution: Execution,
+    proof: Result<Vec<tickets::VerifiedTicket>>,
+    unspent: impl FnOnce(&[tickets::VerifiedTicket]) -> Result<()>,
+    claim: impl FnOnce(&[tickets::VerifiedTicket]) -> Result<Vec<PathBuf>>,
+    retain: impl FnOnce(&[PathBuf]) -> Result<()>,
+    launch: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let tickets = proof?;
+    unspent(&tickets)?;
+    let claims = if execution.delivers() {
+        claim(&tickets)?
+    } else {
+        Vec::new()
+    };
+    retain(&claims)?;
+    if execution == Execution::Preflight {
+        return Ok(());
+    }
+    launch()
 }

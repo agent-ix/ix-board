@@ -23,15 +23,11 @@ pub(super) fn verify_case_preflight(
     root: &Path,
     tickets: &[String],
     opener: &Opener,
-    mut board: Command,
     mut github: Command,
 ) -> Result<()> {
     let [prior, next] = ordered_tickets(tickets)?;
     let (number, head) = prior_pull(opener, prior, next)?;
-    let tracker = evidence::command_json(
-        "read exact E1 fixture issues",
-        board.args(["issues", "--json", prior, next]),
-    )?;
+    let tracker = evidence::read_json(&root.join("fixture-ticket-provider-issues.json"))?;
     evidence::write_json(&root.join("e1-prior-tracker.json"), &tracker)?;
     let endpoint = format!("repos/{REPO}/pulls/{number}");
     let pull = evidence::command_json(

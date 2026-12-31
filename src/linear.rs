@@ -492,6 +492,14 @@ impl LinearGraphQlSource {
     }
 
     fn with_secret(api_key: SecretValue, endpoint: String) -> Result<Self, Error> {
+        Self::with_secret_and_cache(api_key, endpoint, None)
+    }
+
+    fn with_secret_and_cache(
+        api_key: SecretValue,
+        endpoint: String,
+        cache: Option<&std::path::Path>,
+    ) -> Result<Self, Error> {
         if api_key.expose_secret().trim().is_empty() {
             return Err(Error::MissingApiKey);
         }
@@ -499,7 +507,9 @@ impl LinearGraphQlSource {
             "linear:{CACHE_MODEL_VERSION}:detail:sha256:{:x}",
             Sha256::digest(format!("{endpoint}:{}", api_key.expose_secret()).as_bytes())
         );
-        let quota_path = if endpoint == ENDPOINT {
+        let quota_path = if let Some(cache) = cache {
+            cache.to_owned()
+        } else if endpoint == ENDPOINT {
             crate::default_cache_path()?
         } else {
             std::env::temp_dir().join(format!(
@@ -555,6 +565,17 @@ impl LinearGraphQlSource {
             linear_cli_token,
             ENDPOINT,
         )
+    }
+
+    /// Resolve the usual credential while using only the caller's explicit cache path.
+    pub fn from_env_in_cache(cache: &std::path::Path) -> Result<Self, Error> {
+        let (value, _) = resolve_credentials(
+            &SecretStore::system(),
+            std::env::var_os("LINEAR_API_KEY"),
+            linear_cli_token,
+        )?
+        .ok_or(Error::MissingApiKey)?;
+        Self::with_secret_and_cache(value, ENDPOINT.to_owned(), Some(cache))
     }
 
     /// Sends a minimal authenticated request and returns only the HTTP status.
@@ -2100,61 +2121,14 @@ impl LinearGraphQlSource {
         let issues: Vec<Issue> = raw_issues
             .into_iter()
             .map(|raw| {
-                let state_type = raw.state.status_type;
-                let state_name = raw.state.name;
-                let state = canonical_issue_state(state_name.clone(), state_type);
-                Issue {
-                    id: IssueId(raw.id.clone()),
-                    identifier: raw.identifier,
-                    title: raw.title,
-                    description: raw.description,
-                    state,
-                    state_name,
-                    state_type,
-                    parent_id: raw.parent.map(|p| IssueId(p.id)),
-                    team_key: TeamKey(raw.team.key),
-                    assignee_id: raw.assignee.as_ref().map(|assignee| assignee.id.clone()),
-                    assignee_name: raw.assignee.and_then(|assignee| assignee.name),
-                    project_id: raw.project.map(|project| ProjectId(project.id)),
-                    project_milestone_id: raw.project_milestone.map(|milestone| {
-                        let id = milestone.id.clone();
-                        referenced_milestones.push(milestone);
-                        id
-                    }),
-                    priority: raw.priority,
-                    sort_order: raw.sort_order,
-                    blocked_by: blocked_by
-                        .get(&raw.id)
-                        .into_iter()
-                        .flat_map(|ids| ids.iter().cloned())
-                        .map(IssueId)
-                        .collect(),
-                    created_at: raw.created_at,
-                    updated_at: raw.updated_at,
-                    started_at: raw.started_at,
-                    completed_at: raw.completed_at,
-                    pull_requests: pull_request_facts(raw.attachments.as_ref()),
-                    labels_complete: raw
-                        .labels
-                        .as_ref()
-                        .is_some_and(|labels| !labels.page_info.has_next_page),
-                    labels: raw
-                        .labels
-                        .into_iter()
-                        .flat_map(|labels| labels.nodes)
-                        .map(|label| label.name)
-                        .collect(),
-                    attachments_complete: raw
-                        .attachments
-                        .as_ref()
-                        .is_some_and(|attachments| !attachments.page_info.has_next_page),
-                    attachment_urls: raw
-                        .attachments
-                        .into_iter()
-                        .flat_map(|attachments| attachments.nodes)
-                        .map(|item| item.url)
-                        .collect(),
+                let mut raw = raw;
+                let milestone = raw.project_milestone.take();
+                let mut issue = map_issue(raw, &blocked_by);
+                if let Some(milestone) = milestone {
+                    issue.project_milestone_id = Some(milestone.id.clone());
+                    referenced_milestones.push(milestone);
                 }
+                issue
             })
             .collect();
         if let Some(baseline) = baseline {
@@ -6008,5 +5982,93 @@ mod tests {
                 Err(Error::MissingApiKey)
             ));
         }
+    }
+}
+
+/// Decode a single complete native issue node captured by an exact provider query.
+pub fn decode_exact_linear_issue(value: serde_json::Value) -> Result<Issue, String> {
+    for field in [
+        "archivedAt",
+        "trashed",
+        "createdAt",
+        "startedAt",
+        "completedAt",
+        "assignee",
+        "parent",
+        "project",
+        "description",
+    ] {
+        if value.get(field).is_none() {
+            return Err(format!("exact Linear issue lacks {field}"));
+        }
+    }
+    if !value["archivedAt"].is_null() || value["trashed"] != false {
+        return Err("exact Linear issue is archived or trashed".into());
+    }
+    let raw: RawIssue = serde_json::from_value(value).map_err(|error| error.to_string())?;
+    if raw.relations.page_info.has_next_page
+        || raw.inverse_relations.page_info.has_next_page
+        || raw
+            .attachments
+            .as_ref()
+            .is_none_or(|items| items.page_info.has_next_page)
+    {
+        return Err("exact Linear issue has incomplete relation or attachment coverage".into());
+    }
+    let blocked_by = collect_blocked_by(std::slice::from_ref(&raw));
+    Ok(map_issue(raw, &blocked_by))
+}
+
+fn map_issue(raw: RawIssue, blocked_by: &BTreeMap<String, BTreeSet<String>>) -> Issue {
+    let state_type = raw.state.status_type;
+    let state_name = raw.state.name;
+    let state = canonical_issue_state(state_name.clone(), state_type);
+    Issue {
+        id: IssueId(raw.id.clone()),
+        identifier: raw.identifier,
+        title: raw.title,
+        description: raw.description,
+        state,
+        state_name,
+        state_type,
+        parent_id: raw.parent.map(|p| IssueId(p.id)),
+        team_key: TeamKey(raw.team.key),
+        assignee_id: raw.assignee.as_ref().map(|assignee| assignee.id.clone()),
+        assignee_name: raw.assignee.and_then(|assignee| assignee.name),
+        project_id: raw.project.map(|project| ProjectId(project.id)),
+        project_milestone_id: raw.project_milestone.map(|milestone| milestone.id),
+        priority: raw.priority,
+        sort_order: raw.sort_order,
+        blocked_by: blocked_by
+            .get(&raw.id)
+            .into_iter()
+            .flat_map(|ids| ids.iter().cloned())
+            .map(IssueId)
+            .collect(),
+        created_at: raw.created_at,
+        updated_at: raw.updated_at,
+        started_at: raw.started_at,
+        completed_at: raw.completed_at,
+        pull_requests: pull_request_facts(raw.attachments.as_ref()),
+        labels_complete: raw
+            .labels
+            .as_ref()
+            .is_some_and(|labels| !labels.page_info.has_next_page),
+        labels: raw
+            .labels
+            .into_iter()
+            .flat_map(|labels| labels.nodes)
+            .map(|label| label.name)
+            .collect(),
+        attachments_complete: raw
+            .attachments
+            .as_ref()
+            .is_some_and(|attachments| !attachments.page_info.has_next_page),
+        attachment_urls: raw
+            .attachments
+            .into_iter()
+            .flat_map(|attachments| attachments.nodes)
+            .map(|item| item.url)
+            .collect(),
     }
 }

@@ -90,6 +90,7 @@ pub(super) struct VerifiedTicket {
 }
 
 /// Board's general compatibility defaults cannot prove that a fixture never started.
+#[cfg(test)]
 pub(super) fn decode_issue(row: &Value) -> TicketResult<Issue> {
     for field in ["started_at", "completed_at", "pull_requests"] {
         if row.get(field).is_none() {
@@ -460,17 +461,60 @@ fn exact_head(head: &str) -> bool {
 }
 
 /// Durable single-use consumption; every created receipt survives a later refusal or exit.
-pub(super) fn claim(run_tag: &str, tickets: &[VerifiedTicket]) -> TicketResult<Vec<PathBuf>> {
-    claim_at(Path::new(CLAIM_PARENT), run_tag, tickets)
+pub(super) fn claim(
+    declaration: &str,
+    execution: &str,
+    tickets: &[VerifiedTicket],
+) -> TicketResult<Vec<PathBuf>> {
+    claim_at_with_execution(Path::new(CLAIM_PARENT), declaration, execution, tickets)
 }
 
+pub(super) fn check_unspent(tickets: &[VerifiedTicket]) -> TicketResult<()> {
+    check_unspent_at(Path::new(CLAIM_PARENT), tickets)
+}
+
+pub(super) fn check_unspent_at(parent: &Path, tickets: &[VerifiedTicket]) -> TicketResult<()> {
+    private_directory(parent)?;
+    let registry = parent.join(CLAIM_DIRECTORY);
+    match fs::symlink_metadata(&registry) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        _ => private_directory(&registry)?,
+    }
+    for ticket in tickets {
+        let path = registry.join(format!("{}.json", ticket.issue_id));
+        match fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => return Err(format!("fixture ticket claim {}: {error}", ticket.ticket)),
+            Ok(_) => {
+                return Err(format!(
+                    "fixture ticket claim {}: issue already consumed ({})",
+                    ticket.ticket,
+                    path.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 fn claim_at(
     parent: &Path,
     run_tag: &str,
     tickets: &[VerifiedTicket],
 ) -> TicketResult<Vec<PathBuf>> {
+    claim_at_with_execution(parent, run_tag, run_tag, tickets)
+}
+
+pub(super) fn claim_at_with_execution(
+    parent: &Path,
+    run_tag: &str,
+    execution: &str,
+    tickets: &[VerifiedTicket],
+) -> TicketResult<Vec<PathBuf>> {
     let mut seen = BTreeSet::new();
     if !valid_tag(run_tag)
+        || !valid_tag(execution)
         || tickets.is_empty()
         || tickets
             .iter()
@@ -494,7 +538,9 @@ fn claim_at(
     let mut receipts = Vec::with_capacity(tickets.len());
     for ticket in tickets {
         let path = registry.join(format!("{}.json", ticket.issue_id));
-        let bytes = serde_json::to_vec_pretty(ticket)
+        let mut receipt = serde_json::to_value(ticket).map_err(|error| error.to_string())?;
+        receipt["execution"] = serde_json::Value::String(execution.into());
+        let bytes = serde_json::to_vec_pretty(&receipt)
             .map_err(|error| format!("fixture ticket claim {}: {error}", ticket.ticket))?;
         let mut file = OpenOptions::new()
             .write(true)

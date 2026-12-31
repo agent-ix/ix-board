@@ -3,6 +3,7 @@
 
 use ix_board::{IssueId, tracker::HistoryEvent};
 use serde_json::json;
+use std::os::unix::fs::PermissionsExt;
 
 use super::*;
 
@@ -310,7 +311,7 @@ fn blocked_fixture_requires_exact_current_dependency_and_scoped_new_comment() {
 
 #[test]
 fn registry_claim_survives_exit_and_rejects_retagging_same_issue() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = private_directory();
     let private = directory.path().canonicalize().unwrap();
     let claims = claim_at(&private, TAG, &[due(&board_issue(), &history()).unwrap()]).unwrap();
     let metadata = fs::symlink_metadata(&claims[0]).unwrap();
@@ -339,7 +340,7 @@ fn registry_claim_survives_exit_and_rejects_retagging_same_issue() {
 
 #[test]
 fn registry_concurrent_claims_have_a_single_winner() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = private_directory();
     let private = directory.path().canonicalize().unwrap();
     let verified = [due(&board_issue(), &history()).unwrap()];
     std::thread::scope(|threads| {
@@ -359,7 +360,7 @@ fn registry_concurrent_claims_have_a_single_winner() {
 
 #[test]
 fn a_later_claim_conflict_leaves_earlier_consumption_permanent() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = private_directory();
     let private = directory.path().canonicalize().unwrap();
     let second = || due(&board_issue(), &history()).unwrap();
     claim_at(&private, TAG, &[second()]).unwrap();
@@ -372,4 +373,10 @@ fn a_later_claim_conflict_leaves_earlier_consumption_permanent() {
     let err = claim_at(&private, TAG, &[first, second()]).unwrap_err();
     assert!(err.contains("already consumed"));
     assert!(first_path.is_file());
+}
+
+fn private_directory() -> tempfile::TempDir {
+    let directory = tempfile::tempdir().unwrap();
+    fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    directory
 }

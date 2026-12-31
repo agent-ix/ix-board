@@ -3,6 +3,7 @@
 
 use super::{BlockedObservation, Opener, PreparedNative, Result, evidence};
 use ix_board::work_scope::is_ticket_identifier;
+use ix_trace_rs::implements;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -297,4 +298,69 @@ fn capture(command: &mut Command) -> Result<Value> {
         "exit":output.status.code(),"stdout":String::from_utf8_lossy(&output.stdout),
         "stderr":String::from_utf8_lossy(&output.stderr)
     }))
+}
+
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Work {
+    repository: String,
+    head: String,
+    path: std::path::PathBuf,
+    baseline: String,
+    replacement: String,
+}
+
+#[implements("FR-057-AC-28")]
+pub(super) fn verify_work(work: &Work, checkout: &Path, issue: &ix_board::Issue) -> Result<()> {
+    use sha2::{Digest, Sha256};
+
+    let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(work)?));
+    let marker = format!("<!-- swm1500-fixture-work: {digest} -->");
+    let exact_object =
+        |value: &str| value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit());
+    if work.repository != super::REPO
+        || !exact_object(&work.head)
+        || !exact_object(&work.baseline)
+        || !exact_object(&work.replacement)
+        || work.baseline == work.replacement
+        || work.path.as_os_str().is_empty()
+        || !work
+            .path
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+        || !issue.description.as_deref().is_some_and(|text| {
+            text.lines()
+                .filter(|line| line.contains("swm1500-fixture-work:"))
+                .eq([&*marker])
+        })
+    {
+        return Err(
+            "fixture_ticket_due: D2 work declaration does not match the exact second issue".into(),
+        );
+    }
+    let path = work
+        .path
+        .to_str()
+        .ok_or("fixture_ticket_due: D2 work needs a UTF-8 path")?;
+    let git = |args: &[&str]| {
+        evidence::stdout(
+            "verify exact D2 checkout work",
+            Command::new("git")
+                .current_dir(checkout)
+                .args(args)
+                .output()?,
+        )
+    };
+    let entry = format!("HEAD:{path}");
+    if git(&["rev-parse", "HEAD"])?.trim() != work.head
+        || git(&["cat-file", "-t", &entry])?.trim() != "blob"
+        || git(&["rev-parse", &entry])?.trim() != work.baseline
+        || git(&["hash-object", "--", path])?.trim() != work.baseline
+        || git(&["cat-file", "-t", &work.replacement])?.trim() != "blob"
+    {
+        return Err(
+            "fixture_ticket_due: exact declared D2 work is unavailable at the checkout".into(),
+        );
+    }
+    Ok(())
 }

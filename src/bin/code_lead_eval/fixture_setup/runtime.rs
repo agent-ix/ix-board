@@ -173,11 +173,7 @@ fn supervise_child(
     launch: &[u8],
     reap_descendants: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
-    match fs::symlink_metadata(root) {
-        Ok(_) => return Err("fixture supervisor requires an unused private run root".into()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-    }
+    verify_unused_root(root)?;
     let supervisor = RunnerIdentity::active(std::process::id())?;
     let mut child = command
         .env(SUPERVISOR_MARKER, supervisor.pid.to_string())
@@ -1176,5 +1172,13 @@ mod tests {
         assert!(root.join("t").is_dir());
         assert!(!root.join("assets-retirement.json").exists());
         fs::remove_dir_all(root).unwrap();
+    }
+}
+
+pub(super) fn verify_unused_root(root: &Path) -> Result<()> {
+    match fs::symlink_metadata(root) {
+        Ok(_) => Err("fixture supervisor requires an unused private run root".into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
     }
 }

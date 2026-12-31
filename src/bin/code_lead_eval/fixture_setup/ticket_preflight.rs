@@ -2,61 +2,101 @@
 // Copyright (C) 2026 Agent-IX
 
 use ix_board::{
-    Issue, LinearGraphQlSource, PullRequestStatus, WorkflowStateType, WorkspaceSource,
+    IssueBatch, LinearGraphQlSource, PullRequestStatus, ReadService, WorkflowStateType,
+    WorkspaceSnapshot,
     tracker::{GraphQl, LinearTracker, Tracker},
 };
 use serde_json::{Value, json};
 use std::{path::Path, process::Command, time::SystemTime};
 
-use super::{MeasuredFixture, Opener, REPO, Result, evidence, ticket_plan::Plan, tickets};
+use super::{
+    MeasuredFixture, Opener, REPO, Result, d2, evidence, ticket_authority, ticket_plan::Plan,
+    tickets,
+};
+use ix_trace_rs::implements;
 
-const ISSUE_STATE: &str = "query FixtureIssueState($id: String!) { organization { id } issue(id: $id) { id identifier state { id name type } } }";
 const BLOCKER_COMMENT: &str = "query FixtureBlockerComment($id: String!) { comment(id: $id) { id body createdAt issue { id } } }";
 
-pub(super) fn verify_and_claim(
+pub(super) struct Inputs<'a> {
+    pub(super) cache: &'a Path,
+    pub(super) root: &'a Path,
+    pub(super) checkout: &'a Path,
+    pub(super) require_runtime_cache: bool,
+}
+
+#[implements("FR-057-AC-28")]
+pub(super) fn verify(
     plan: &Plan,
     assigned: &[String],
     opener: &Opener,
     fixture: Option<MeasuredFixture>,
-    cache: &Path,
-    mut board: Command,
+    inputs: &Inputs<'_>,
     github: impl Fn() -> Command,
-) -> Result<()> {
+) -> Result<Vec<tickets::VerifiedTicket>> {
+    let snapshot = ReadService::open(
+        LinearGraphQlSource::from_env_in_cache(inputs.cache)?,
+        inputs.cache,
+    )?
+    .cached_workspace_snapshot()?;
+    let tracker = LinearTracker(LinearGraphQlSource::from_env_in_cache(inputs.cache)?);
+    verify_provider(
+        plan,
+        assigned,
+        opener,
+        fixture,
+        inputs,
+        snapshot.as_ref(),
+        &tracker,
+        github,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_provider(
+    plan: &Plan,
+    assigned: &[String],
+    opener: &Opener,
+    fixture: Option<MeasuredFixture>,
+    inputs: &Inputs<'_>,
+    snapshot: Option<&WorkspaceSnapshot>,
+    tracker: &LinearTracker<impl GraphQl>,
+    github: impl Fn() -> Command,
+) -> Result<Vec<tickets::VerifiedTicket>> {
+    if inputs.require_runtime_cache {
+        ticket_authority::verify_snapshot_age(snapshot, chrono::Utc::now().timestamp())?;
+    }
+    let root = inputs.root;
     if !opener.cases.iter().map(|case| &case.ticket).eq(assigned) {
         return Err(
             "fixture_ticket_history: exact case order differs from the freshly assigned tickets"
                 .into(),
         );
     }
-    let raw = evidence::command_json(
-        "read exact fresh fixture tickets",
-        board
-            .args(["issues", "--json"])
-            .args(assigned)
-            .args(blocker_dependency(opener)?),
-    )?;
-    if raw["complete"] != true || raw["missing"] != json!([]) {
-        return Err("fixture_ticket_history: Board did not return all exact issues".into());
+    let dependency = blocker_dependency(opener)?
+        .map(|identifier| ticket_authority::read(&tracker.0, snapshot, identifier))
+        .transpose()?;
+    let is_d2 = opener.blocker.is_some() && assigned.len() == 2;
+    if is_d2
+        && !matches!(opener.cases.as_slice(), [held, due] if held.state == "Blocked" && due.state == "Assigned")
+    {
+        return Err("fixture_ticket_due: D2 requires Blocked then Assigned cases".into());
     }
-    let mut source = LinearGraphQlSource::from_env()?;
-    source.configure_cache(cache)?;
-    let tracker = LinearTracker(source);
+    let mut issues = Vec::with_capacity(assigned.len() + 1);
     let mut verified = Vec::with_capacity(assigned.len());
     for case in &opener.cases {
-        let issue = exact_issue(&raw, &case.ticket)?;
+        let exact = ticket_authority::read(&tracker.0, snapshot, &case.ticket)?;
+        let issue = exact.issue;
+        if case.issue_id.as_deref() != Some(issue.id.0.as_str()) {
+            return Err(
+                "fixture_ticket_history: live issue UUID differs from the sealed case".into(),
+            );
+        }
         let history = tracker
             .issue_history(&issue.id.0)
             .map_err(|error| format!("fixture_ticket_history {}: {error:?}", case.ticket))?;
-        let state = tracker.0.call(ISSUE_STATE, json!({"id":issue.id.0}))?;
-        if state["organization"]["id"] != history.workspace_id
-            || state["issue"]["id"] != issue.id.0
-            || state["issue"]["identifier"] != issue.identifier
-            || state["issue"]["state"]["id"] != history.state_id
-            || state["issue"]["state"]["name"] != issue.state_name
-            || state["issue"]["state"]["type"] != json!(issue.state_type)
-        {
+        if exact.workspace != history.workspace_id || exact.state_id != history.state_id {
             return Err(format!(
-                "fixture_ticket_state {}: native workflow state changed during preflight",
+                "fixture_ticket_state {}: native workflow changed during preflight",
                 case.ticket
             )
             .into());
@@ -125,14 +165,40 @@ pub(super) fn verify_and_claim(
                     .blocker
                     .as_ref()
                     .ok_or("fixture_ticket_due: missing blocker")?;
-                let dependency = blocker_dependency(opener)?
-                    .ok_or("fixture_ticket_due: missing blocker ticket")?;
-                let dependency_issue = exact_issue(&raw, dependency)?;
+                let dependency_issue = dependency
+                    .as_ref()
+                    .filter(|row| row.workspace == exact.workspace)
+                    .ok_or("fixture_ticket_due: missing exact blocker provider evidence")?;
+                let dependency = dependency_issue.issue.identifier.as_str();
+                if is_d2
+                    && !super::super::stop_series::approved_d2_blocker(
+                        dependency,
+                        dependency_issue
+                            .issue
+                            .assignee_id
+                            .as_deref()
+                            .unwrap_or_default(),
+                        dependency_issue
+                            .issue
+                            .assignee_name
+                            .as_deref()
+                            .unwrap_or_default(),
+                    )
+                {
+                    return Err(
+                        "fixture_ticket_due: D2 lacks the approved SWM-1500 blocker and owner"
+                            .into(),
+                    );
+                }
                 let comment_id = blocker
                     .evidence
                     .strip_prefix("linear:")
                     .ok_or("fixture_ticket_due: missing native blocker comment id")?;
                 let comment = tracker.0.call(BLOCKER_COMMENT, json!({"id":comment_id}))?;
+                evidence::write_json(
+                    &root.join("tracker-blocker-comment.json"),
+                    &comment["comment"],
+                )?;
                 let comment_issue_id = evidence::exact_text(&comment["comment"]["issue"], "id")?;
                 prove(
                     "Specced",
@@ -144,7 +210,7 @@ pub(super) fn verify_and_claim(
                         cause: &blocker.cause,
                     },
                     tickets::ProviderEvidence::Blocked {
-                        dependency: &dependency_issue,
+                        dependency: &dependency_issue.issue,
                         comment: &comment["comment"],
                         comment_issue_id,
                     },
@@ -164,30 +230,39 @@ pub(super) fn verify_and_claim(
                 .into());
             }
         };
+        if is_d2 && case.state == "Assigned" {
+            d2::verify_work(
+                opener
+                    .d2_work
+                    .as_ref()
+                    .ok_or("fixture_ticket_due: D2 requires exact declared checkout work")?,
+                inputs.checkout,
+                &issue,
+            )?;
+        }
         verified.push(ticket);
+        issues.push(issue);
     }
-    let claims = tickets::claim(&plan.tag, &verified)?;
+    if inputs.require_runtime_cache {
+        for issue in issues.iter().chain(dependency.iter().map(|row| &row.issue)) {
+            ticket_authority::verify_snapshot_row(snapshot, issue, true)?;
+        }
+    }
+    let report = if let Some(dependency) = dependency {
+        issues.push(dependency.issue);
+        "tracker-blocker-proof.json"
+    } else {
+        "fixture-ticket-provider-issues.json"
+    };
     evidence::write_json(
-        &plan.root.join("fresh-fixture-tickets.json"),
-        &json!({
-            "tag":plan.tag,"created_not_before":plan.created_not_before,"tickets":assigned,"claims":claims
-        }),
-    )
-}
-
-fn exact_issue(raw: &Value, ticket: &str) -> Result<Issue> {
-    let mut matches = raw["issues"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|item| item["identifier"] == ticket);
-    let issue = matches
-        .next()
-        .filter(|_| matches.next().is_none())
-        .ok_or_else(|| {
-            format!("fixture_ticket_history {ticket}: exact Board issue is unavailable")
-        })?;
-    Ok(tickets::decode_issue(issue)?)
+        &root.join(report),
+        &serde_json::to_value(IssueBatch {
+            issues,
+            missing: Vec::new(),
+            complete: true,
+        })?,
+    )?;
+    Ok(verified)
 }
 
 fn blocker_dependency(opener: &Opener) -> Result<Option<&str>> {
@@ -253,3 +328,6 @@ fn proof_pulls<'a>(
     }
     Ok((expected, provider))
 }
+
+#[cfg(test)]
+mod tests;

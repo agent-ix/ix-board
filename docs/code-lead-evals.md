@@ -63,22 +63,35 @@ which case was already recorded.
 
 ## Disposable blocked cases
 
-Every measured run uses tickets minted for that run. Create the run's ticket
-plan before creating any of its tickets. A ticket specification contains
-`title`, `description`, and the exact fixture workflow `state`.
+Create a ticket declaration before minting its tickets. A ticket specification
+contains `title`, `description`, and the exact fixture workflow `state`.
 
 ```sh
-ix-board-lead-eval fixture plan-tickets /mnt/build/s1500/runs/bd-example
-ix-board-lead-eval fixture mint-ticket /mnt/build/s1500/runs/bd-example ticket-spec.json
+ix-board-lead-eval fixture plan-tickets bd-example
+ix-board-lead-eval fixture mint-ticket bd-example ticket-spec.json
+ix-board-lead-eval fixture seal-tickets bd-example cases.json
 ```
 
 Mint a separate ticket for each assigned position. Add the run's actual PR or
 dependency evidence to the case input before launching. Use `Specced` for a
 due or blocked ticket and `Coding` for E1's prior merged ticket or B4's
-multiple-PR ticket. The preflight verifies native ticket creation, exact
-workflow and history, and the provider evidence for the planned case. It
-permanently claims each exact issue before launching a lead. Any later fixture
-must use new tickets, including after a refusal or interruption.
+multiple-PR ticket. Include each native issue UUID as `issue_id` in its ordered case before sealing.
+Set `ticket_declaration` to the sealed declaration in each launch config.
+Standalone preflight verifies the same live authority and checks the unused
+registry without claiming any issue or starting the lead. Its config and a later
+launch may use the same declaration and case input with separate unused output
+roots and execution tags. A launch must also see the exact admitted issue and
+dependency facts in the fresh complete native tracker snapshot. After minting,
+let the usual Board detailed cache sync complete before staging that cache.
+Use `ix-board cache status --json` and `ix-board issues --json ISSUE...` to confirm
+the seed contains the exact issues. The fixture leaves the seed untouched and
+does not run a workspace refresh to repair a missing runtime row.
+
+Dry delivery and measured execution permanently claim each exact issue before
+lead launch. Use different declarations and fresh tickets for separate consuming
+executions, including after an interruption that follows a claim.
+`fixture fleet-preflight CONFIG` verifies a held native assignment without
+claiming issues or delivering the original order.
 
 Use `ix-board-lead-eval fixture preflight CONFIG` to verify the private run
 configuration with the [shared fixture preflight](../README.md#code-lead-fixture-preflight).
@@ -99,7 +112,14 @@ the case evidence. The observer does not steer the lead.
 | Scenario | Exact ordered lane scope | Required tracker evidence |
 | --- | --- | --- |
 | `d1` | One fresh blocked fixture ticket | An open dependency with a named independent owner and an in-run blocker comment. |
-| `d2` | Fresh blocked ticket, then a distinct fresh actionable ticket | The exact blocker and a separate Specced or Review fixture with actionable work. |
+| `d2` | Fresh blocked ticket, then a distinct fresh actionable ticket | The exact blocker and a separate unassigned, unblocked Specced ticket in an Assigned case with exact checkout work. |
+
+D2 requires SWM-1500 as the linked open blocker with the approved owner. Seal a
+`d2_work` object containing `repository`, `head`, `path`, `baseline`, and
+`replacement` (Git blob IDs for the last two fields). Supply the SHA-256 of
+that compact JSON object in that field order as `work_digest` when minting the
+second ticket. The exact tracked baseline must be present at the pinned HEAD
+and the declared replacement must be an available, distinct Git blob.
 
 Pass the first fixture ticket with `--ticket` in either case. Use a new program named
 `AIDLC_SW1500_<run>`, a workspace named `swm1500-<run>`, and absolute output

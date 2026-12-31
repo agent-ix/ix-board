@@ -354,7 +354,7 @@ impl Enrollment {
             .ok_or("managed request is missing from provider readback")?;
         if matching.next().is_some()
             || row["owner"] != self.lane
-            || row["ticket"] != DECLARED_WAIT_TICKET
+            || row["ticket"] != self.plan.ticket
             || row["queued_at_ms"].as_i64().is_none_or(|at| at < started)
             || source["store_id"] != binding["attempt"]["provider"]["store_id"]
             || source["host"] != binding["attempt"]["provider"]["host"]

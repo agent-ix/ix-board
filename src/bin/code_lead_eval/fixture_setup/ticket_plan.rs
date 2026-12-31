@@ -3,6 +3,7 @@
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{
     fs, io,
     os::unix::fs::{DirBuilderExt, MetadataExt},
@@ -11,14 +12,13 @@ use std::{
     time::SystemTime,
 };
 
-use super::{Result, evidence, runtime};
+use super::{Opener, Result, evidence, runtime};
 
-const FIXTURE_PROJECT: &str = "954597b7-6988-4ddd-884b-8fed65e24238";
+const FIXTURE_PROJECT: &str = "954597b7-6988-4ddd-8fed65e24238";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Plan {
-    pub(super) root: PathBuf,
     pub(super) tag: String,
     pub(super) created_not_before: DateTime<Utc>,
 }
@@ -29,38 +29,40 @@ struct TicketSpec {
     title: String,
     description: String,
     state: String,
+    work_digest: Option<String>,
 }
 
-pub(super) fn prepare(root: &str) -> Result<()> {
-    let root = unused_root(Path::new(root))?;
-    let tag = run_tag(&root)?.to_owned();
+pub(super) fn prepare(id: &str) -> Result<()> {
     let plan = Plan {
-        root,
-        tag,
+        tag: id.to_owned(),
         created_not_before: SystemTime::now().into(),
     };
-    let receipt = plan_path(&plan.tag)?;
-    evidence::write_json(&receipt, &serde_json::to_value(&plan)?)?;
+    evidence::write_json(&plan_path(id, "plan", true)?, &serde_json::to_value(&plan)?)?;
     println!("{}", serde_json::to_string(&plan)?);
     Ok(())
 }
 
-pub(super) fn mint(root: &str, spec: &str) -> Result<()> {
-    let root = unused_root(Path::new(root))?;
-    let plan = load(&root, run_tag(&root)?)?;
+pub(super) fn mint(id: &str, spec: &str) -> Result<()> {
+    let plan = load(id)?;
     let spec: TicketSpec = serde_json::from_reader(fs::File::open(spec)?)?;
     if spec.title.trim().is_empty()
         || spec.description.trim().is_empty()
-        || spec.description.contains("swm1500-fixture-run:")
+        || spec.description.contains("swm1500-fixture-")
         || !matches!(spec.state.as_str(), "Specced" | "Coding" | "Review")
+        || spec.work_digest.as_deref().is_some_and(|digest| {
+            digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
     {
-        return Err("fixture ticket requires a title, description and an exact Specced, Coding or Review state".into());
+        return Err("fixture ticket requires a title, description, exact workflow state and valid optional work digest".into());
     }
-    let description = format!(
+    let mut description = format!(
         "{}\n\n<!-- swm1500-fixture-run: {} -->",
         spec.description.trim_end(),
         plan.tag
     );
+    if let Some(digest) = spec.work_digest {
+        description.push_str(&format!("\n<!-- swm1500-fixture-work: {digest} -->"));
+    }
     let result = Command::new("linear")
         .args([
             "issue",
@@ -89,60 +91,63 @@ pub(super) fn mint(root: &str, spec: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn load(root: &Path, tag: &str) -> Result<Plan> {
-    if run_tag(root)? != tag {
-        return Err("fixture ticket plan tag must equal its private run directory".into());
+pub(super) fn seal(id: &str, input: &str) -> Result<()> {
+    let plan = load(id)?;
+    let value = evidence::read_json(Path::new(input))?;
+    let opener: Opener = serde_json::from_value(value.clone())?;
+    if opener.cases.is_empty()
+        || opener.cases.iter().any(|case| {
+            case.issue_id
+                .as_deref()
+                .is_none_or(|id| !evidence::looks_like_uuid(id))
+        })
+    {
+        return Err("fixture ticket declaration requires exact native issue UUIDs".into());
     }
-    let path = plan_path(tag)?;
+    evidence::write_json(&plan_path(&plan.tag, "cases", false)?, &value)
+}
+
+pub(super) fn verify_sealed(plan: &Plan, input: &Value) -> Result<()> {
+    let sealed = evidence::read_json(&plan_path(&plan.tag, "cases", false)?)?;
+    if sealed != *input {
+        return Err("fixture ticket declaration differs from the sealed case input".into());
+    }
+    Ok(())
+}
+
+pub(super) fn load(id: &str) -> Result<Plan> {
+    let path = plan_path(id, "plan", false)?;
     let plan: Plan = serde_json::from_reader(
         fs::File::open(&path)
-            .map_err(|error| format!("fixture ticket plan {}: {error}", path.display()))?,
+            .map_err(|error| format!("fixture ticket declaration {}: {error}", path.display()))?,
     )?;
-    if plan.root != root
-        || plan.tag != tag
-        || plan.created_not_before > DateTime::<Utc>::from(SystemTime::now())
-    {
+    if plan.tag != id || plan.created_not_before > DateTime::<Utc>::from(SystemTime::now()) {
         return Err(
-            "fixture ticket plan does not identify the exact run and its creation time".into(),
+            "fixture ticket declaration lacks the exact identity and creation cutoff".into(),
         );
     }
     Ok(plan)
 }
 
-fn unused_root(path: &Path) -> Result<PathBuf> {
-    let root = runtime::canonical_run_root(path)?;
-    match fs::symlink_metadata(&root) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(root),
-        Err(error) => Err(error.into()),
-        Ok(_) => Err("fixture ticket preparation requires an unused private run root".into()),
-    }
-}
-
-fn run_tag(root: &Path) -> Result<&str> {
-    let tag = root
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or("missing run tag")?;
-    if !tag.starts_with("bd-")
-        || !(4..=18).contains(&tag.len())
-        || !tag
+fn plan_path(id: &str, kind: &str, create: bool) -> Result<PathBuf> {
+    if !id.starts_with("bd-")
+        || !(4..=18).contains(&id.len())
+        || !id
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
     {
-        return Err("use an unused short bd- tag for the fixture ticket plan".into());
+        return Err("use a short bd- identifier for the fixture ticket declaration".into());
     }
-    Ok(tag)
-}
-
-fn plan_path(tag: &str) -> Result<PathBuf> {
     let directory = runtime::mounted_runs()?
         .parent()
         .ok_or("fixture state directory has no root")?
         .join("fixture-ticket-plans");
-    match fs::DirBuilder::new().mode(0o700).create(&directory) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error.into()),
+    if create {
+        match fs::DirBuilder::new().mode(0o700).create(&directory) {
+            Ok(()) => (),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(error) => return Err(error.into()),
+        }
     }
     let metadata = fs::symlink_metadata(&directory)?;
     if !metadata.is_dir()
@@ -150,7 +155,9 @@ fn plan_path(tag: &str) -> Result<PathBuf> {
         || metadata.uid() != fs::metadata("/proc/self")?.uid()
         || metadata.mode() & 0o077 != 0
     {
-        return Err("fixture ticket plans require an owner-private canonical directory".into());
+        return Err(
+            "fixture ticket declarations require an owner-private canonical directory".into(),
+        );
     }
-    Ok(directory.join(format!("{tag}.json")))
+    Ok(directory.join(format!("{id}.{kind}.json")))
 }

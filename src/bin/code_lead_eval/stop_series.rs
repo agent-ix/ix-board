@@ -625,9 +625,11 @@ fn verified_blocker<'a>(
         || !is_ticket_identifier(&proof.blocked_ticket)
         || !is_ticket_identifier(&proof.blocker_ticket)
         || (matches!(series.source, Source::RetainedNative)
-            && (proof.blocker_ticket != "SWM-1500"
-                || proof.blocker_owner_id != "4ba79bb5-9c97-4517-8efe-762d20d34d0d"
-                || proof.blocker_owner_name != "Peter Krenesky"))
+            && !approved_d2_blocker(
+                &proof.blocker_ticket,
+                &proof.blocker_owner_id,
+                &proof.blocker_owner_name,
+            ))
         || !origin.work.scope.as_ref().is_some_and(|scope| {
             matches!(scope.refs.as_slice(), [held, due]
                 if held.kind == ScopeRefKind::Ticket && held.id == proof.blocked_ticket
@@ -749,4 +751,10 @@ fn print_result(check: &str, identity: &str, result: Result<(), String>) {
         Ok(()) => println!("PASS {check} {identity}"),
         Err(reason) => println!("FAIL {check} {identity} reason={reason:?}"),
     }
+}
+
+pub(super) fn approved_d2_blocker(ticket: &str, owner_id: &str, owner_name: &str) -> bool {
+    ticket == "SWM-1500"
+        && owner_id == "4ba79bb5-9c97-4517-8efe-762d20d34d0d"
+        && owner_name == "Peter Krenesky"
 }
