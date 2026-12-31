@@ -9,11 +9,11 @@
         "identity": "agent-ix/ix-board/M04/delivery-dependencies",
         "document": "M04",
         "formal_revision": 1
-      },
-      "call": {
-        "function": "checkDeliveryDependencies",
-        "arguments": []
       }
+    },
+    "call": {
+      "function": "checkDeliveryDependencies",
+      "arguments": []
     }
   }
 }

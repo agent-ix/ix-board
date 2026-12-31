@@ -2073,7 +2073,7 @@ Machine event inventories and operating bindings target canonical event declarat
 
 ## Plan-backed forecast issue
 
-M63-T01 and T02 qualify the exact FR-098 evaluation at the E257 baseline. For a plan-backed item, the forecast binds the same delivery, dependency, batch, milestone and target records used by the Gantt and assignment. A target is only a comparison date. An open producer with a placed prediction may order its dependent; a missing or unplaceable release leaves the item with a typed no-estimate answer. If the plan, declared reason-kind revision or required input cannot be verified at all, refuse issuance for that scope. The saved forecast is immutable. A later plan or evidence cut may issue a new forecast through the existing route. Maturity continues reading original issuance and actual outcomes.
+M63-T01 and T02 qualify the exact FR-098 evaluation at the E257 baseline. For a plan-backed item, the forecast binds the same delivery, dependency, batch, milestone and target records used by the Gantt and assignment. A target is only a comparison date. An open producer with a placed prediction may order its dependent; a missing or unplaceable release leaves the item with a typed no-estimate answer. An unreadable governing baseline or unresolved source population refuses issuance for the forecast scope. On a verified baseline, an unreadable item edge (including its reason-kind revision) yields a typed no-estimate for that item while the other items remain eligible for predictions. The saved forecast is immutable. A later plan or evidence cut may issue a new forecast through the existing route. Maturity continues reading original issuance and actual outcomes.
 
 ## Declared forecast population
 

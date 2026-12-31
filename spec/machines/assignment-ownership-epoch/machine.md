@@ -1189,7 +1189,7 @@ self.returnedmemberclose_established = true and self.declaredbindingcurrent_esta
 
 ### TransferWholeWithProjection
 
-Transfer custody is complete, the exact successor was verified, and no old member remains. Read the current direct Coordinator authority or earlier qualified E105 for the pinned offered transfer. No subsequent E333 or E075 is required before issuing the successor. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
+Transfer custody is complete, the exact successor was verified, and no old member remains. Read the current direct Coordinator authority or earlier qualified E105 for the pinned offered transfer. Verify and compare each new member's FR-098 eligibility fence in the protected successor commit. No subsequent E333 or E075 is required before issuing the successor. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
 self.transferwhole_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = true and self.issuancebasiscurrent_established = true
@@ -1197,7 +1197,7 @@ self.transferwhole_established = true and self.declaredbindingcurrent_establishe
 
 ### TransferWholeWithoutProjection
 
-Transfer custody is complete, the exact successor was verified, and no old member remains. Read the current direct Coordinator authority or earlier qualified E105 for the pinned offered transfer. No subsequent E333 or E075 is required before issuing the successor. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
+Transfer custody is complete, the exact successor was verified, and no old member remains. Read the current direct Coordinator authority or earlier qualified E105 for the pinned offered transfer. Verify and compare each new member's FR-098 eligibility fence in the protected successor commit. No subsequent E333 or E075 is required before issuing the successor. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
 self.transferwhole_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = false and self.issuancebasiscurrent_established = true
@@ -1253,7 +1253,7 @@ self.transferfenced_established = true and self.declaredbindingcurrent_establish
 
 ### TransferPartialCommittedWithProjection
 
-Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Committed. Before issuing, verify the pinned direct Coordinator authority or the earlier exact E105 for this real offered transfer. Neither route requires later E333 or E075 before successor issuance. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
+Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Committed. Before issuing, verify the pinned direct Coordinator authority or the earlier exact E105 for this real offered transfer. Compare each new member's independently verified FR-098 eligibility fence in the protected successor commit. Neither route requires later E333 or E075 before successor issuance. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
 self.transferpartialcommitted_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = true and self.issuancebasiscurrent_established = true
@@ -1261,7 +1261,7 @@ self.transferpartialcommitted_established = true and self.declaredbindingcurrent
 
 ### TransferPartialCommittedWithoutProjection
 
-Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Committed. Before issuing, verify the pinned direct Coordinator authority or the earlier exact E105 for this real offered transfer. Neither route requires later E333 or E075 before successor issuance. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
+Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Committed. Before issuing, verify the pinned direct Coordinator authority or the earlier exact E105 for this real offered transfer. Compare each new member's independently verified FR-098 eligibility fence in the protected successor commit. Neither route requires later E333 or E075 before successor issuance. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
 self.transferpartialcommitted_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = false and self.issuancebasiscurrent_established = true
@@ -1285,7 +1285,7 @@ self.wholesupersession_established = true
 
 ### TransferPartialDispatchPendingWithProjection
 
-Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly DispatchPending. Before issuing, verify the pinned direct Coordinator authority or the earlier exact E105 for this real offered transfer. Neither route requires later E333 or E075 before successor issuance. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
+Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly DispatchPending. Before issuing, verify the pinned direct Coordinator authority or the earlier exact E105 for this real offered transfer. Compare each new member's independently verified FR-098 eligibility fence in the protected successor commit. Neither route requires later E333 or E075 before successor issuance. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
 self.transferpartialdispatchpending_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = true and self.issuancebasiscurrent_established = true
@@ -1293,7 +1293,7 @@ self.transferpartialdispatchpending_established = true and self.declaredbindingc
 
 ### TransferPartialDispatchPendingWithoutProjection
 
-Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly DispatchPending. Before issuing, verify the pinned direct Coordinator authority or the earlier exact E105 for this real offered transfer. Neither route requires later E333 or E075 before successor issuance. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
+Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly DispatchPending. Before issuing, verify the pinned direct Coordinator authority or the earlier exact E105 for this real offered transfer. Compare each new member's independently verified FR-098 eligibility fence in the protected successor commit. Neither route requires later E333 or E075 before successor issuance. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
 self.transferpartialdispatchpending_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = false and self.issuancebasiscurrent_established = true
@@ -1309,7 +1309,7 @@ self.restoredispatchpending_established = true
 
 ### TransferPartialDeliveredWithProjection
 
-Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Delivered. Before issuing, verify the pinned direct Coordinator authority or the earlier exact E105 for this real offered transfer. Neither route requires later E333 or E075 before successor issuance. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
+Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Delivered. Before issuing, verify the pinned direct Coordinator authority or the earlier exact E105 for this real offered transfer. Compare each new member's independently verified FR-098 eligibility fence in the protected successor commit. Neither route requires later E333 or E075 before successor issuance. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
 self.transferpartialdelivered_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = true and self.issuancebasiscurrent_established = true
@@ -1317,7 +1317,7 @@ self.transferpartialdelivered_established = true and self.declaredbindingcurrent
 
 ### TransferPartialDeliveredWithoutProjection
 
-Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Delivered. Before issuing, verify the pinned direct Coordinator authority or the earlier exact E105 for this real offered transfer. Neither route requires later E333 or E075 before successor issuance. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
+Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Delivered. Before issuing, verify the pinned direct Coordinator authority or the earlier exact E105 for this real offered transfer. Compare each new member's independently verified FR-098 eligibility fence in the protected successor commit. Neither route requires later E333 or E075 before successor issuance. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
 self.transferpartialdelivered_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = false and self.issuancebasiscurrent_established = true
@@ -1333,7 +1333,7 @@ self.restoredelivered_established = true
 
 ### TransferPartialAdoptedWithProjection
 
-Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Adopted. Before issuing, verify the pinned direct Coordinator authority or the earlier exact E105 for this real offered transfer. Neither route requires later E333 or E075 before successor issuance. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
+Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Adopted. Before issuing, verify the pinned direct Coordinator authority or the earlier exact E105 for this real offered transfer. Compare each new member's independently verified FR-098 eligibility fence in the protected successor commit. Neither route requires later E333 or E075 before successor issuance. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
 self.transferpartialadopted_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = true and self.issuancebasiscurrent_established = true
@@ -1341,7 +1341,7 @@ self.transferpartialadopted_established = true and self.declaredbindingcurrent_e
 
 ### TransferPartialAdoptedWithoutProjection
 
-Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Adopted. Before issuing, verify the pinned direct Coordinator authority or the earlier exact E105 for this real offered transfer. Neither route requires later E333 or E075 before successor issuance. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
+Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Adopted. Before issuing, verify the pinned direct Coordinator authority or the earlier exact E105 for this real offered transfer. Compare each new member's independently verified FR-098 eligibility fence in the protected successor commit. Neither route requires later E333 or E075 before successor issuance. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
 self.transferpartialadopted_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = false and self.issuancebasiscurrent_established = true
@@ -1357,7 +1357,7 @@ self.restoreadopted_established = true
 
 ### TransferPartialActiveWithProjection
 
-Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Active. Before issuing, verify the pinned direct Coordinator authority or the earlier exact E105 for this real offered transfer. Neither route requires later E333 or E075 before successor issuance. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
+Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Active. Before issuing, verify the pinned direct Coordinator authority or the earlier exact E105 for this real offered transfer. Compare each new member's independently verified FR-098 eligibility fence in the protected successor commit. Neither route requires later E333 or E075 before successor issuance. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
 self.transferpartialactive_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = true and self.issuancebasiscurrent_established = true
@@ -1365,7 +1365,7 @@ self.transferpartialactive_established = true and self.declaredbindingcurrent_es
 
 ### TransferPartialActiveWithoutProjection
 
-Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Active. Before issuing, verify the pinned direct Coordinator authority or the earlier exact E105 for this real offered transfer. Neither route requires later E333 or E075 before successor issuance. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
+Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Active. Before issuing, verify the pinned direct Coordinator authority or the earlier exact E105 for this real offered transfer. Compare each new member's independently verified FR-098 eligibility fence in the protected successor commit. Neither route requires later E333 or E075 before successor issuance. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
 self.transferpartialactive_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = false and self.issuancebasiscurrent_established = true
@@ -1849,7 +1849,7 @@ Pre: RestoreActive
 
 ## Delivery eligibility at issuance
 
-The authoritative assignment record retains the exact eligibility readback for each plan-backed member, including evaluated case revision, plan revision, evidence cut and edge decisions. Proposed reservation and E073 issuance and E074 append verify all applicable edges before claiming or spending respectively. A transfer or successor route creating a new assignment checks the same current eligibility for each newly bound member before its joint commit. A replay or native uptake reads the original binding and preserves that decision without rerunning issuance. For the E039 ticket projection, M06 independently applies G06-start. Role and task kind remain declared data; proof that the owning profile has no plan dependency is required before using that route.
+The authoritative assignment record retains the exact eligibility readback for each plan-backed member, including evaluated case revision, plan revision, evidence cut and edge decisions. Proposed reservation and E073 issuance and E074 append verify all applicable edges before claiming or spending respectively. T24/T25 and their projection-absent arms compare each newly bound successor member's current typed eligibility decision, exact governing plan revision and evidence cut in the same protected issuance, epoch and grant commit. An open, changed or unresolved fence admits no new binding. The old assignment still reconciles its original custody and effects through its existing settlement path. A replay or native uptake reads the original binding and preserves that decision without rerunning issuance. For the E039 ticket projection, M06 independently applies G06-start. Role and task kind remain declared data; proof that the owning profile has no plan dependency is required before using that route.
 
 ## States
 

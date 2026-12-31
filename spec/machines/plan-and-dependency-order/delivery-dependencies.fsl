@@ -22,6 +22,35 @@ record PlanCut {
   kindRevision: Integer;
 }
 
+record EdgeRevision {
+  edgeId: Integer;
+  reasonRevision: Integer;
+  sourceReceipt: Integer;
+}
+
+record EdgeChange {
+  priorEdge: EdgeRevision;
+  nextEdge: EdgeRevision;
+  beforePlan: Integer;
+  afterPlan: Integer;
+}
+
+function replayEdge using v(changeRecord: EdgeChange, planRevision: Integer): EdgeRevision pure {
+  if planRevision < changeRecord.afterPlan then changeRecord.priorEdge else changeRecord.nextEdge
+}
+
+function blocksValidation using v(edgeA: Edge, edgeB: Edge, independentRelease: Boolean): Boolean pure {
+  edgeA.evaluation = Evidence::Open and edgeB.evaluation = Evidence::Open
+    and edgeA.waitingTask = edgeB.producerTask and edgeB.waitingTask = edgeA.producerTask
+    and independentRelease = false
+}
+
+function qualifiesProgram using v(planPresent: Boolean, planVerified: Boolean,
+  absenceVerified: Boolean, hasPlanWork: Boolean): Boolean pure {
+  if planPresent then planVerified
+  else absenceVerified and hasPlanWork = false
+}
+
 function decision using v(cut: PlanCut, edge: Edge): Decision pure {
   if cut.planRevision != cut.observedRevision or cut.caseMatches = false
     or cut.deliverySetsDeclared = false or edge.waitingTask = 0
@@ -33,17 +62,17 @@ function decision using v(cut: PlanCut, edge: Edge): Decision pure {
   else Decision::Eligible
 }
 
-function forecast using v(value: Decision, producerPlaceable: Boolean): Forecast pure {
-  if value = Decision::Eligible then Forecast::PlaceNow
-  else if value = Decision::Held and producerPlaceable then Forecast::AfterProducer
+function forecast using v(verdict: Decision, producerPlaceable: Boolean): Forecast pure {
+  if verdict = Decision::Eligible then Forecast::PlaceNow
+  else if verdict = Decision::Held and producerPlaceable then Forecast::AfterProducer
   else Forecast::NoEstimate
 }
 
-function mayWrite using v(value: Decision, fenceCurrent: Boolean): Boolean pure {
-  value = Decision::Eligible and fenceCurrent
+function mayWrite using v(verdict: Decision, fenceCurrent: Boolean): Boolean pure {
+  verdict = Decision::Eligible and fenceCurrent
 }
 
-function delivery using v(explicitNeed: Boolean, namedInput: Boolean, milestoneLink: Boolean,
+function milestoneDecision using v(explicitNeed: Boolean, namedInput: Boolean, milestoneLink: Boolean,
   directEdge: Decision, implicitEdge: Decision): Decision pure {
   if explicitNeed or namedInput then directEdge
   else if milestoneLink then implicitEdge
@@ -55,7 +84,7 @@ function checkDeliveryDependencies using v(): Boolean pure {
     deliverySetsDeclared: true, kindRevision: 31 } in
   let stale: PlanCut = PlanCut { planRevision: 7, observedRevision: 6, caseMatches: true,
     deliverySetsDeclared: true, kindRevision: 31 } in
-  let absent: PlanCut = PlanCut { planRevision: 7, observedRevision: 7, caseMatches: true,
+  let undeclared: PlanCut = PlanCut { planRevision: 7, observedRevision: 7, caseMatches: true,
     deliverySetsDeclared: false, kindRevision: 31 } in
   let met: Edge = Edge { waitingTask: 1, producerTask: 2, kindRevision: 31,
     subjectValid: true, producerRequired: true, evaluation: Evidence::Met } in
@@ -71,9 +100,16 @@ function checkDeliveryDependencies using v(): Boolean pure {
     subjectValid: true, producerRequired: false, evaluation: Evidence::Open } in
   let expired: Edge = Edge { waitingTask: 1, producerTask: 2, kindRevision: 31,
     subjectValid: true, producerRequired: true, evaluation: Evidence::Unknown } in
+  let returnEdge: Edge = Edge { waitingTask: 2, producerTask: 1, kindRevision: 17,
+    subjectValid: true, producerRequired: true, evaluation: Evidence::Open } in
+  let beforeEdit: EdgeRevision = EdgeRevision { edgeId: 61, reasonRevision: 31, sourceReceipt: 47 } in
+  let afterEdit: EdgeRevision = EdgeRevision { edgeId: 61, reasonRevision: 32, sourceReceipt: 48 } in
+  let edit: EdgeChange = EdgeChange { priorEdge: beforeEdit, nextEdge: afterEdit, beforePlan: 7, afterPlan: 8 } in
+  let staleEdit: PlanCut = PlanCut { planRevision: edit.afterPlan, observedRevision: edit.beforePlan,
+    caseMatches: true, deliverySetsDeclared: true, kindRevision: afterEdit.reasonRevision } in
   decision(cut,met) = Decision::Eligible
     and decision(stale,met) = Decision::Unresolved
-    and decision(absent,met) = Decision::Unresolved
+    and decision(undeclared,met) = Decision::Unresolved
     and decision(cut,freeText) = Decision::Unresolved
     and decision(cut,noProducer) = Decision::Unresolved
     and decision(cut,foreignKindRevision) = Decision::Unresolved
@@ -86,8 +122,19 @@ function checkDeliveryDependencies using v(): Boolean pure {
     and mayWrite(decision(cut,met),false) = false
     and mayWrite(decision(cut,openEdge),true) = false
     and mayWrite(decision(cut,expired),true) = false
-    and delivery(true,false,true,decision(cut,met),Decision::Held) = Decision::Eligible
-    and delivery(false,true,true,Decision::Held,Decision::Eligible) = Decision::Held
-    and delivery(false,false,true,Decision::Eligible,Decision::Held) = Decision::Held
-    and delivery(false,false,false,Decision::Eligible,Decision::Held) = Decision::Eligible
+    and milestoneDecision(true,false,true,decision(cut,met),Decision::Held) = Decision::Eligible
+    and milestoneDecision(false,true,true,Decision::Held,Decision::Eligible) = Decision::Held
+    and milestoneDecision(false,false,true,Decision::Eligible,Decision::Held) = Decision::Held
+    and milestoneDecision(false,false,false,Decision::Eligible,Decision::Held) = Decision::Eligible
+    and qualifiesProgram(false,false,true,false)
+    and qualifiesProgram(false,false,false,false) = false
+    and qualifiesProgram(false,false,true,true) = false
+    and qualifiesProgram(true,false,true,false) = false
+    and qualifiesProgram(true,true,false,true)
+    and blocksValidation(openEdge,returnEdge,false)
+    and blocksValidation(openEdge,returnEdge,true) = false
+    and blocksValidation(met,returnEdge,false) = false
+    and replayEdge(edit,edit.beforePlan) = beforeEdit
+    and replayEdge(edit,edit.afterPlan) = afterEdit
+    and decision(staleEdit,met) = Decision::Unresolved
 }

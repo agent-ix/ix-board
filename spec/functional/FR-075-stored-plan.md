@@ -47,6 +47,8 @@ Batch analysis writes leave a further 8 KiB of the plan allowance for lifecycle
 outcomes. Plan writes keep the latest record per analysis kind and move
 superseded records into the factory log with the same atomic write.
 
+A `--waits-on` or FR-081 `--depends-on` argument selects endpoints only. The same revision-checked plan edit supplies the matching `DependencyEdge` record, or refers to one already present in `delivery.dependency_edges`. The affected member scope, source and revisioned `why` must resolve uniquely before any write or send. Refuse missing, conflicting or ambiguous edge bindings even when plan recording for the rest of the assignment is optional. A tracker blocker is imported with its original endpoints and scope and is held unresolved until explicitly associated with a qualifying typed plan edge.
+
 ## Lifecycles
 
 Each kind has its own rule pack ([FR-071](./FR-071-flow-check.md)), named by flag or environment, without a default:
@@ -111,7 +113,7 @@ When the members of a container change, the operation must be declared from the 
 | `release <item>` | Makes the declared move back to the state the item waited from |
 | `eject <item> --reason <text>` | Takes a member out of its batch or landing group; the others stay in order |
 | `radius set <ticket>`, `radius show <ticket>` | Records or prints a change's blast radius ([FR-081](./FR-081-blast-radius-and-risk.md)) |
-| `batch waits-on <name> [<batch>...]`, `batch create --waits-on <batch>` | Records the batches a batch waits on using FR-097 typed edge records, replacing the list; none clears it |
+| `batch waits-on <name> [<batch>...]`, `batch create --waits-on <batch>` | Replaces the wait list with FR-097 edge bindings supplied in the same structured edit or independently resolved to existing typed plan records for the exact batch/member endpoints. A bare batch selector with no eligible binding refuses. An empty list clears the declared batch waits. |
 | `batch build <name> --purpose <text> [--request <id>]` | Records a build the batch needs, or the ix-build request once it was submitted |
 | `queue` | The merge queue and the builds |
 | `batch verify <name> [--target]… [--review-method]… [--review-scope] [--review-rounds]` | Records how the batch is tested and reviewed |

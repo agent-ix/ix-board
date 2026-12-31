@@ -31,6 +31,7 @@ The plan holds them in its field `delivery`, which is left out while it is empty
 | Record | Fields |
 |--------|--------|
 | `deliverables` | `name`, unique; `title`; `done_when`, the test that it is done; `level`, the level at which it counts as done, `in_place` by default; `owner`, an accountable declared principal; optional `component`, the architecture component it belongs to |
+| `ticket_delivery` | Exact `ticket` with explicit `delivers` and `needs` sets. Each set lists the keys of its corresponding rows, or is recorded empty. |
 | `delivers` | `ticket`; `deliverable`; optional `part`, a name within the deliverable; `level`, the level the ticket brings it to, `in_place` by default; optional `output`, a named output of the ticket ([FR-075](./FR-075-stored-plan.md)) |
 | `needs` | The waiting `ticket` and an edge with a deliverable `why` that names the required `deliverable`, optional `part` and `level`, `in_place` by default. |
 | `milestones` | `name`, unique; `title`; `contents`, the deliverables or parts it is made of, each with an optional level; optional `project`; `opens`, the tickets, batches and delivery waves that wait for it; optional `release`, with its `version` and the `ticket` that carries it out |
@@ -41,7 +42,7 @@ The plan holds them in its field `delivery`, which is left out while it is empty
 
 A name is one word of letters, digits, `-`, `_` and `.`, so `deliverable/part` names a part.
 
-Each planned ticket records its `delivers` and `needs` as explicit sets, including an explicitly empty set when applicable. A missing set is an incomplete declaration. A prerequisite involving another task does not imply that task delivers the whole deliverable. A named output, part, mark or level retains its own release condition.
+Each planned ticket has one `ticket_delivery` anchor that records its `delivers` and `needs` as explicit sets. [FR-075](./FR-075-stored-plan.md) plan writes transact the anchor and referenced rows together, including explicitly empty sets when applicable. Missing anchor, undefined keys, orphan rows and disagreement between the anchor and the row sets refuse current validation. A missing set is an incomplete declaration. A prerequisite involving another task does not imply that task delivers the whole deliverable. A named output, part, mark or level retains its own release condition.
 
 ### Dependency edges
 
@@ -99,13 +100,13 @@ mark of `agreed` stands until it is withdrawn.
 | `plan delivery mark <deliverable>[/<part>] --level agreed\|proven --evidence <text>`, or `--withdraw` | Records or withdraws a level that no ticket brings |
 
 The document of `apply` has the lists of the records table except `marks`, each entry replacing the
-one with the same key, and a `remove` object with the keys to remove. The key of a deliverable, a
+one with the same key, and a `remove` object with the keys to remove. The `ticket_delivery` key is the ticket. `deliver` and `need` update its anchor and row together, keeping an empty set when removing the last row. A `ticket_delivery` anchor can be removed only with its rows when the plan no longer holds the ticket. `apply` validates final anchor-to-row consistency before any write. The key of a deliverable, a
 milestone and a target is its `name`; the key of a `delivers` or `needs` entry is its ticket,
 deliverable, part and level. A reason-kind definition is keyed by identity and revision and an explicit dependency edge by its stable id. Replacing a plan edge or reason kind invalidates its current evaluation; keep its original version available for historical replay.
 
 Each command writes the plan once, with its revision check, and appends one plan event for each
-changed deliverable, milestone and target, for each ticket whose `delivers` or `needs` changed, and
-for each deliverable whose `marks` changed. An event holds what it replaced and what it left, as the
+changed deliverable, milestone, target, reason-kind declaration and explicit dependency edge, for each ticket whose anchor, `delivers` or `needs` changed, and
+for each deliverable whose `marks` changed. Record add, replace and remove, including an edge-only or declaration-only edit. The original event retains the old and new values and governing plan revisions, with materialized edge identity, exact affected task endpoints, definition revision and edge source where applicable. Invalidate current dependent evaluations from that committed event. An event holds what it replaced and what it left, as the
 named handoffs do ([FR-088](./FR-088-factory-event-log.md)). Replaying the events to an earlier cut gives the records as
 they were.
 
@@ -165,6 +166,7 @@ into another, the milestone opens that one.
 | FR-097-AC-10 | A plan whose changes name no software idea beyond the repository field that FR-075 requires, with a lifecycle of its own, records and reaches deliverables by the same rules. | Test |
 | FR-097-AC-11 | Batch waits, tracker blockers, named inputs and delivery-derived edges all resolve exact task endpoints and a revisioned `why`; free text, unknown kind, missing required producer and invalid subject each fail qualification. A plan can use a newly declared kind without a machine edit. | Test |
 | FR-097-AC-12 | Every planned ticket has explicit delivery and needs sets. A deliverable has accountable owner and done-when evidence criteria. A target alone creates no hold. | Test |
+| FR-097-AC-13 | An edge-only or reason-kind-only add, replacement or removal atomically records its before and after values and source, invalidates dependent evaluations, and replays to the original typed edge at the earlier cut. | Test |
 
 
 ## Dependencies
