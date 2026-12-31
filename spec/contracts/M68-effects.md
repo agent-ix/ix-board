@@ -62,7 +62,7 @@ A reference to this contract is qualified by the exact operating transition_bind
 | M68-T35 | Exact scoped original-key read or recorded command repeat, selected before new action eligibility. Return original admission/claim/settlement; no new effect |
 | M68-T36 | Conflicting terms, stale revision, unavailable proof or invalid/ineligible command; no other one-shot branch qualifies. Refuse/hold exact operation, retain original key/custody/deadline |
 | M68-T37 | Exact original request/admission/instance and qualified owner terminal outcome/custody. Store completion artifact with late history; independent acceptance still pending, no settlement |
-| M68-T38 | Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome; no successor |
+| M68-T38 | Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome, the exact original clock retirement fence and one M68-one-shot-cancel-settled fact/outbox reference; no successor |
 | M68-T39 | Exact original deadline instance/domain/arming cause and protected expiry fence; no earlier terminal winner. Record original miss and one M14 intervention; no settlement or rearm |
 | M68-T40 | Exact original sole start/dispatch claim and duty/principal/profile/generation, G68-4 at original action cut. Record original start with no new invocation |
 | M68-T41 | Exact original failed/cancelled attempt, G68-4 at original action cut and verified settled custody. Duty stays owed under same key/deadline; new attempt requires fresh ordinary admission |
@@ -70,3 +70,7 @@ A reference to this contract is qualified by the exact operating transition_bind
 ## One-shot effect qualification
 
 T04/T21 persist and route at most one original-key duty dispatch claim under exact current principal/task/case authority. Duplicate/uncertain claims are read/reconciled, not invoked again. T18/T23/T38 one-shot terminal commits atomically retain the stable M68 acknowledgement and exact original request/admission/instance/source terminal disposition, independent acceptance/waiver/cancellation proof and settled custody, with no successor/rearm. See M68-one-shot-duty for exact winner/readback/phase rules. Canonical wire fields and native issuer/custody authority stay unchanged.
+
+## T38 clock retirement boundary
+
+Only a successful T38 terminal commit may retain the exact original clock's irrevocable retirement fence and one stable M68-one-shot-cancel-settled fact/outbox alongside its existing acknowledgement. The fact observes that committed outcome; it grants no second waiver, event identity, workflow effect or custody release. The clock owner compares that original fence before admitting an expiry and recovers physical timer removal idempotently. The mixed input kind and rejected/unknown/foreign cancellation do not retire a clock.

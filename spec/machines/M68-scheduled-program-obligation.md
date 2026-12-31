@@ -42,6 +42,10 @@ relationships:
     target: ix://agent-ix/ix-board/M68-internal
   - type: consumes
     target: ix://agent-ix/ix-board/M68-one-shot-input
+  - type: consumes
+    target: ix://agent-ix/ix-board/M68-one-shot-cancel-settled
+  - type: raises
+    target: ix://agent-ix/ix-board/M68-one-shot-cancel-settled
   - type: raises
     target: ix://agent-ix/ix-board/E274
   - type: raises
@@ -1343,7 +1347,9 @@ operating_contract: {
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
       ],
-      "emitted_events": []
+      "emitted_events": [
+        "ix://agent-ix/ix-board/M68-one-shot-cancel-settled"
+      ]
     },
     {
       "id": "M68_T38_one_shot_Assigned",
@@ -1354,7 +1360,9 @@ operating_contract: {
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
       ],
-      "emitted_events": []
+      "emitted_events": [
+        "ix://agent-ix/ix-board/M68-one-shot-cancel-settled"
+      ]
     },
     {
       "id": "M68_T38_one_shot_InProgress",
@@ -1365,7 +1373,9 @@ operating_contract: {
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
       ],
-      "emitted_events": []
+      "emitted_events": [
+        "ix://agent-ix/ix-board/M68-one-shot-cancel-settled"
+      ]
     },
     {
       "id": "M68_T38_one_shot_Waiting",
@@ -1376,7 +1386,9 @@ operating_contract: {
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
       ],
-      "emitted_events": []
+      "emitted_events": [
+        "ix://agent-ix/ix-board/M68-one-shot-cancel-settled"
+      ]
     },
     {
       "id": "M68_T38_one_shot_Overdue",
@@ -1387,7 +1399,9 @@ operating_contract: {
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
       ],
-      "emitted_events": []
+      "emitted_events": [
+        "ix://agent-ix/ix-board/M68-one-shot-cancel-settled"
+      ]
     },
     {
       "id": "M68_T39_one_shot_Due",
@@ -2886,7 +2900,8 @@ operating_contract: {
       "duration_rule": "ix://agent-ix/ix-board/M68-one-shot-duty",
       "cancel_on": [
         "ix://agent-ix/ix-board/E494",
-        "ix://agent-ix/ix-board/E276"
+        "ix://agent-ix/ix-board/E276",
+        "ix://agent-ix/ix-board/M68-one-shot-cancel-settled"
       ]
     }
   ]
@@ -2976,7 +2991,7 @@ stateDiagram-v2
 | M68-T35 | Scheduled, Due, Assigned, InProgress, Waiting, Submitted, Accepted, Closed, Overdue, Waived | M68-one-shot-input exact read/repeat | Board schedule controller | G68-15; Exact scoped original-key read or recorded command repeat, selected before new action eligibility. Return original admission/claim/settlement; no new effect | same | Exact scoped original-key read or recorded command repeat, selected before new action eligibility. Return original admission/claim/settlement; no new effect | none |
 | M68-T36 | Scheduled, Due, Assigned, InProgress, Waiting, Submitted, Accepted, Closed, Overdue, Waived | M68-one-shot-input invalid/conflict/unknown | Board schedule controller | G68-16; Conflicting terms, stale revision, unavailable proof or invalid/ineligible command; no other one-shot branch qualifies. Refuse/hold exact operation, retain original key/custody/deadline | same | Conflicting terms, stale revision, unavailable proof or invalid/ineligible command; no other one-shot branch qualifies. Refuse/hold exact operation, retain original key/custody/deadline | none |
 | M68-T37 | Assigned, InProgress, Overdue | M68-one-shot-input owner_outcome | Board schedule controller | G68-17; Exact original request/admission/instance and qualified owner terminal outcome/custody. Store completion artifact with late history; independent acceptance still pending, no settlement | Submitted | Exact original request/admission/instance and qualified owner terminal outcome/custody. Store completion artifact with late history; independent acceptance still pending, no settlement | none |
-| M68-T38 | Due, Assigned, InProgress, Waiting, Overdue | M68-one-shot-input cancel | Board schedule controller | G68-18; Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome; no successor | Waived | Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome; no successor | none |
+| M68-T38 | Due, Assigned, InProgress, Waiting, Overdue | M68-one-shot-input cancel | Board schedule controller | G68-18; Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome, the exact original clock retirement fence and one M68-one-shot-cancel-settled fact/outbox reference; no successor | Waived | Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome, the exact original clock retirement fence and one M68-one-shot-cancel-settled fact/outbox reference; no successor | M68-one-shot-cancel-settled |
 | M68-T39 | Due, Assigned, InProgress, Waiting | M68-one-shot-input deadline | Board schedule controller | G68-19; Exact original deadline instance/domain/arming cause and protected expiry fence; no earlier terminal winner. Record original miss and one M14 intervention; no settlement or rearm | Overdue | Exact original deadline instance/domain/arming cause and protected expiry fence; no earlier terminal winner. Record original miss and one M14 intervention; no settlement or rearm | none |
 | M68-T40 | Assigned | M68-one-shot-input start | Board schedule controller | G68-20; Exact original sole start/dispatch claim and duty/principal/profile/generation, G68-4 at original action cut. Record original start with no new invocation | InProgress | Exact original sole start/dispatch claim and duty/principal/profile/generation, G68-4 at original action cut. Record original start with no new invocation | none |
 | M68-T41 | InProgress | M68-one-shot-input attempt_ended | Board schedule controller | G68-21; Exact original failed/cancelled attempt, G68-4 at original action cut and verified settled custody. Duty stays owed under same key/deadline; new attempt requires fresh ordinary admission | Assigned | Exact original failed/cancelled attempt, G68-4 at original action cut and verified settled custody. Duty stays owed under same key/deadline; new attempt requires fresh ordinary admission | none |
@@ -3002,7 +3017,7 @@ stateDiagram-v2
 | G68-15 exact read/repeat | Exact scoped original-key read or recorded command repeat, selected before new action eligibility. Return original admission/claim/settlement; no new effect; exact command partition before eligibility | M68-one-shot-duty original owner records, captured clock and current native controller; current action grant for admission/cancellation | Refuse/hold this operation under original key |
 | G68-16 invalid/conflict/unknown | Conflicting terms, stale revision, unavailable proof or invalid/ineligible command; no other one-shot branch qualifies. Refuse/hold exact operation, retain original key/custody/deadline; exact command partition before eligibility | M68-one-shot-duty original owner records, captured clock and current native controller; current action grant for admission/cancellation | Refuse/hold this operation under original key |
 | G68-17 owner_outcome | Exact original request/admission/instance and qualified owner terminal outcome/custody. Store completion artifact with late history; independent acceptance still pending, no settlement; exact command partition before eligibility | M68-one-shot-duty original owner records, captured clock and current native controller; current action grant for admission/cancellation | Refuse/hold this operation under original key |
-| G68-18 cancel | Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome; no successor; exact command partition before eligibility | M68-one-shot-duty original owner records, captured clock and current native controller; current action grant for admission/cancellation | Refuse/hold this operation under original key |
+| G68-18 cancel | Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome, the exact original clock retirement fence and one M68-one-shot-cancel-settled fact/outbox reference; no successor; exact command partition before eligibility | M68-one-shot-duty original owner records, captured clock and current native controller; current action grant for admission/cancellation | Refuse/hold this operation under original key |
 | G68-19 deadline | Exact original deadline instance/domain/arming cause and protected expiry fence; no earlier terminal winner. Record original miss and one M14 intervention; no settlement or rearm; exact command partition before eligibility | M68-one-shot-duty original owner records, captured clock and current native controller; current action grant for admission/cancellation | Refuse/hold this operation under original key |
 | G68-20 start | Exact original sole start/dispatch claim and duty/principal/profile/generation, G68-4 at original action cut. Record original start with no new invocation; exact command partition before eligibility | M68-one-shot-duty original owner records, captured clock and current native controller; current action grant for admission/cancellation | Refuse/hold this operation under original key |
 | G68-21 attempt_ended | Exact original failed/cancelled attempt, G68-4 at original action cut and verified settled custody. Duty stays owed under same key/deadline; new attempt requires fresh ordinary admission; exact command partition before eligibility | M68-one-shot-duty original owner records, captured clock and current native controller; current action grant for admission/cancellation | Refuse/hold this operation under original key |
@@ -4141,7 +4156,7 @@ self.one_shot_command_class = "owner_outcome" and self.duty_mode = "one_shot" an
 
 ### Qualified_M68_T38_one_shot_Due
 
-G68-18, exact cancel binding for M68-T38. Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome; no successor. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+G68-18, exact cancel binding for M68-T38. Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome, the exact original clock retirement fence and one M68-one-shot-cancel-settled fact/outbox reference; no successor. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
 
 ```filament
 self.one_shot_command_class = "cancel" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "new_action" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_cancel_current = true and self.eligible_M68_T38 = true and self.current_state = "Due" and self.resolved_target = "Waived" and self.expected_revision = self.subject_revision
@@ -4149,7 +4164,7 @@ self.one_shot_command_class = "cancel" and self.duty_mode = "one_shot" and self.
 
 ### Qualified_M68_T38_one_shot_Assigned
 
-G68-18, exact cancel binding for M68-T38. Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome; no successor. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+G68-18, exact cancel binding for M68-T38. Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome, the exact original clock retirement fence and one M68-one-shot-cancel-settled fact/outbox reference; no successor. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
 
 ```filament
 self.one_shot_command_class = "cancel" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "new_action" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_cancel_current = true and self.eligible_M68_T38 = true and self.current_state = "Assigned" and self.resolved_target = "Waived" and self.expected_revision = self.subject_revision
@@ -4157,7 +4172,7 @@ self.one_shot_command_class = "cancel" and self.duty_mode = "one_shot" and self.
 
 ### Qualified_M68_T38_one_shot_InProgress
 
-G68-18, exact cancel binding for M68-T38. Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome; no successor. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+G68-18, exact cancel binding for M68-T38. Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome, the exact original clock retirement fence and one M68-one-shot-cancel-settled fact/outbox reference; no successor. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
 
 ```filament
 self.one_shot_command_class = "cancel" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "new_action" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_cancel_current = true and self.eligible_M68_T38 = true and self.current_state = "InProgress" and self.resolved_target = "Waived" and self.expected_revision = self.subject_revision
@@ -4165,7 +4180,7 @@ self.one_shot_command_class = "cancel" and self.duty_mode = "one_shot" and self.
 
 ### Qualified_M68_T38_one_shot_Waiting
 
-G68-18, exact cancel binding for M68-T38. Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome; no successor. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+G68-18, exact cancel binding for M68-T38. Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome, the exact original clock retirement fence and one M68-one-shot-cancel-settled fact/outbox reference; no successor. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
 
 ```filament
 self.one_shot_command_class = "cancel" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "new_action" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_cancel_current = true and self.eligible_M68_T38 = true and self.current_state = "Waiting" and self.resolved_target = "Waived" and self.expected_revision = self.subject_revision
@@ -4173,7 +4188,7 @@ self.one_shot_command_class = "cancel" and self.duty_mode = "one_shot" and self.
 
 ### Qualified_M68_T38_one_shot_Overdue
 
-G68-18, exact cancel binding for M68-T38. Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome; no successor. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+G68-18, exact cancel binding for M68-T38. Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome, the exact original clock retirement fence and one M68-one-shot-cancel-settled fact/outbox reference; no successor. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
 
 ```filament
 self.one_shot_command_class = "cancel" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "new_action" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_cancel_current = true and self.eligible_M68_T38 = true and self.current_state = "Overdue" and self.resolved_target = "Waived" and self.expected_revision = self.subject_revision
@@ -4927,31 +4942,31 @@ Pre: Qualified_M68_T37_one_shot_Overdue
 
 ### M68_T38_one_shot_Due
 
-Source row M68-T38; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome; no successor. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+Source row M68-T38; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome, the exact original clock retirement fence and one M68-one-shot-cancel-settled fact/outbox reference; no successor. Emission: M68-one-shot-cancel-settled from the same protected terminal record. Original source authority is independent of current native handling. No fresh action can select historical permission.
 
 Pre: Qualified_M68_T38_one_shot_Due
 
 ### M68_T38_one_shot_Assigned
 
-Source row M68-T38; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome; no successor. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+Source row M68-T38; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome, the exact original clock retirement fence and one M68-one-shot-cancel-settled fact/outbox reference; no successor. Emission: M68-one-shot-cancel-settled from the same protected terminal record. Original source authority is independent of current native handling. No fresh action can select historical permission.
 
 Pre: Qualified_M68_T38_one_shot_Assigned
 
 ### M68_T38_one_shot_InProgress
 
-Source row M68-T38; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome; no successor. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+Source row M68-T38; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome, the exact original clock retirement fence and one M68-one-shot-cancel-settled fact/outbox reference; no successor. Emission: M68-one-shot-cancel-settled from the same protected terminal record. Original source authority is independent of current native handling. No fresh action can select historical permission.
 
 Pre: Qualified_M68_T38_one_shot_InProgress
 
 ### M68_T38_one_shot_Waiting
 
-Source row M68-T38; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome; no successor. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+Source row M68-T38; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome, the exact original clock retirement fence and one M68-one-shot-cancel-settled fact/outbox reference; no successor. Emission: M68-one-shot-cancel-settled from the same protected terminal record. Original source authority is independent of current native handling. No fresh action can select historical permission.
 
 Pre: Qualified_M68_T38_one_shot_Waiting
 
 ### M68_T38_one_shot_Overdue
 
-Source row M68-T38; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome; no successor. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+Source row M68-T38; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome, the exact original clock retirement fence and one M68-one-shot-cancel-settled fact/outbox reference; no successor. Emission: M68-one-shot-cancel-settled from the same protected terminal record. Original source authority is independent of current native handling. No fresh action can select historical permission.
 
 Pre: Qualified_M68_T38_one_shot_Overdue
 
@@ -5198,3 +5213,7 @@ G68-5/T07/T08 remain Runtime-specific: runtime_wait_binding_current requires bot
 T04/T21 one-shot dispatch also compares/persists the sole original-key duty dispatch claim before routing declared work under the exact current principal/task/case grant. Duplicate claims read the original; uncertainty retains custody pending original readback. Binding a role is not invocation proof. T40 reads the original start and spent claim; T41 records a settled failed/cancelled attempt. Fresh retry requires verified prior settlement and current ordinary grant/principal admission on the same request/deadline. T37 turns an exact owner terminal outcome into submission only. M67 E273 and M76 E319 are candidate source evidence: independent G68-8/T15 still governs acceptance. For the M74 profile, admission AND durable settlement acknowledgement join the original E508/request_key, exact admitted instance and original Confirmed/Withdrawn disposition. Withdrawal alone grants no waiver, and E248/E275/E276 alone proves no settlement. Every one-shot terminal commit stores one stable original-key M68 acknowledgement and source outcome, independent acceptance/cancellation/waiver authority and settled custody, without successor.
 
 All new From/To pairs already exist in the collapsed graph; states and original graph witnesses remain unchanged. New focused formal cases check this changed guard/authority/idempotence/winner protocol only. Runtime/wait retirement still requires actual compatible owner evidence; one-shot terminal receipt cannot invent session/wait/custody release.
+
+## T38 exact one-shot clock retirement
+
+Successful T38 atomically stores its exact original clock retirement fence and stable [M68-one-shot-cancel-settled](ix://agent-ix/ix-board/M68-one-shot-cancel-settled) fact/outbox with the Waived settlement acknowledgement. This local post-commit fact, not the mixed M68-one-shot-input kind, is the added one_shot_deadline.cancel_on target. The actual native clock owner verifies original request/admission/instance, terminal revision, clock identity/owner/domain/arming cause/deadline and original protected winner against the committed record before qualification. The original fence prevents a later queued expiry from moving the duty or creating a miss; delivery loss recovers the same record/fact, never another clock or event identity. Exact repeats are inert and cannot rearm. Read/start/deadline/attempt/refusal or uncommitted/foreign cancel input supplies no cancellation. T18/E494 and guard-qualified T23/E276 retain their exact terminal scope, and rejected E276 does not retire. No state, actor, grant, accepted source join or From/To pair changes.

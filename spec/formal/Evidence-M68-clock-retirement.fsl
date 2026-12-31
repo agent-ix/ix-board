@@ -1,0 +1,165 @@
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+// Focus: typed clock retirement from an already qualified original terminal record.
+// The previously reviewed T38 grant/custody/deadline winner remains an independent
+// proof input. This model grants no new terminal move or role capability.
+enum Kind { CancelSettled, ClosedSettled, WaiverSettled, ReadInput, StartInput, DeadlineInput, CancelRequest, RefusalInput, AttemptEnded, CandidateEvidence }
+record Pin {
+ requestOwner:String; requestKey:String; originalRequest:String; admissionId:String; dutyInstance:String;
+ terminalRevision:String; clockOwner:String; clockId:String; clockInstance:String; clockDomain:String;
+ armingCause:String; deadline:Int[1,3]; winnerId:String; acknowledgement:String; factId:String; outboxId:String;
+}
+record Proof {
+ pin:Pin; kind:Kind; binding:String; nativeIssuer:Boolean; nativeHandler:Boolean; committed:Boolean;
+ originalGrant:Boolean; currentWorkflowGrant:Boolean; winnerQualified:Boolean; custodySettled:Boolean;
+ originalAck:Boolean; waived:Boolean; closed:Boolean;
+}
+record Timer { pin:Pin; armed:Boolean; retired:Boolean; physicalPresent:Boolean; expired:Boolean; missed:Boolean; retainedFact:String; }
+function pin using v(key:String,instance:String,domainId:String):Pin pure {
+ Pin {requestOwner:"original-request-owner",requestKey:key,originalRequest:"original-E508-or-M68-assessment-request",
+ admissionId:"original-admission",dutyInstance:"original-duty",terminalRevision:"terminal-r2",
+ clockOwner:"actual-M68-clock-owner",clockId:"one_shot_deadline",clockInstance:instance,clockDomain:domainId,
+ armingCause:"original-admission-commit",deadline:2,winnerId:"original-protected-winner",
+ acknowledgement:"original-settlement-ack",factId:"original-retirement-fact",outboxId:"original-outbox"}
+}
+function samePin using v(a:Pin,b:Pin):Boolean pure {
+ a.requestOwner = b.requestOwner and a.requestKey = b.requestKey and a.originalRequest = b.originalRequest
+ and a.admissionId = b.admissionId and a.dutyInstance = b.dutyInstance and a.terminalRevision = b.terminalRevision
+ and a.clockOwner = b.clockOwner and a.clockId = b.clockId and a.clockInstance = b.clockInstance
+ and a.clockDomain = b.clockDomain and a.armingCause = b.armingCause and a.deadline = b.deadline
+ and a.winnerId = b.winnerId and a.acknowledgement = b.acknowledgement
+ and a.factId = b.factId and a.outboxId = b.outboxId
+}
+function t38Binding using v(b:String):Boolean pure {
+ b = "M68_T38_one_shot_Due" or b = "M68_T38_one_shot_Assigned" or b = "M68_T38_one_shot_InProgress"
+ or b = "M68_T38_one_shot_Waiting" or b = "M68_T38_one_shot_Overdue"
+}
+function proof using v(p:Pin,k:Kind,b:String):Proof pure {
+ Proof {pin:p,kind:k,binding:b,nativeIssuer:true,nativeHandler:true,committed:true,originalGrant:true,
+ currentWorkflowGrant:true,winnerQualified:true,custodySettled:true,originalAck:true,
+ waived:k = Kind::CancelSettled or k = Kind::WaiverSettled,closed:k = Kind::ClosedSettled}
+}
+function armed using v(p:Pin,missed:Boolean):Timer pure {
+ Timer {pin:p,armed:true,retired:false,physicalPresent:true,expired:missed,missed:missed,retainedFact:""}
+}
+function protectedOriginal using v(t:Timer,p:Proof):Boolean pure {
+ samePin(t.pin,p.pin) and p.nativeIssuer and p.nativeHandler and p.committed and p.originalGrant
+ and p.winnerQualified and p.custodySettled and p.originalAck
+}
+function localRetirement using v(t:Timer,p:Proof):Boolean pure {
+ protectedOriginal(t,p) and p.kind = Kind::CancelSettled and t38Binding(p.binding) and p.waived and not p.closed
+}
+function anyRetirement using v(t:Timer,p:Proof):Boolean pure {
+ localRetirement(t,p) or (protectedOriginal(t,p)
+ and ((p.kind = Kind::ClosedSettled and p.closed and not p.waived)
+ or (p.kind = Kind::WaiverSettled and p.waived and not p.closed)))
+}
+// Logical retirement is the original terminal-commit fence. Physical timer
+// deletion may still be pending when the outbox has not yet been delivered.
+function commitFence using v(t:Timer,p:Proof):Timer pure {
+ if localRetirement(t,p) then
+ Timer {pin:t.pin,armed:false,retired:true,physicalPresent:t.physicalPresent,expired:t.expired,missed:t.missed,retainedFact:p.pin.factId}
+ else t
+}
+function applyRetirement using v(t:Timer,p:Proof):Timer pure {
+ if anyRetirement(t,p) then
+ Timer {pin:t.pin,armed:false,retired:true,physicalPresent:false,expired:t.expired,missed:t.missed,
+ retainedFact:if t.retainedFact = "" then p.pin.factId else t.retainedFact}
+ else t
+}
+function mayExpire using v(t:Timer):Boolean pure { t.armed and not t.retired }
+function changedPin using v(p:Pin,n:Int[0,15]):Pin pure {
+ Pin {requestOwner:if n = 0 then "foreign-owner" else p.requestOwner,
+ requestKey:if n = 1 then "foreign-key" else p.requestKey,
+ originalRequest:if n = 2 then "foreign-opening" else p.originalRequest,
+ admissionId:if n = 3 then "foreign-admission" else p.admissionId,
+ dutyInstance:if n = 4 then "foreign-duty" else p.dutyInstance,
+ terminalRevision:if n = 5 then "stale-terminal-revision" else p.terminalRevision,
+ clockOwner:if n = 6 then "foreign-clock-owner" else p.clockOwner,
+ clockId:if n = 7 then "recurring-or-other-clock" else p.clockId,
+ clockInstance:if n = 8 then "successor-clock" else p.clockInstance,
+ clockDomain:if n = 9 then "foreign-domainId" else p.clockDomain,
+ armingCause:if n = 10 then "foreign-arming-cause" else p.armingCause,
+ deadline:if n = 11 then 3 else p.deadline,
+ winnerId:if n = 12 then "foreign-winner" else p.winnerId,
+ acknowledgement:if n = 13 then "foreign-ack" else p.acknowledgement,
+ factId:if n = 14 then "new-replay-identity" else p.factId,
+ outboxId:if n = 15 then "foreign-outbox" else p.outboxId}
+}
+function badProof using v(p:Proof,n:Int[0,7]):Proof pure {
+ Proof {pin:p.pin,kind:p.kind,binding:if n = 7 then "unrelated-row" else p.binding,
+ nativeIssuer:n != 0,nativeHandler:n != 1,committed:n != 2,originalGrant:n != 3,
+ currentWorkflowGrant:p.currentWorkflowGrant,winnerQualified:n != 4,custodySettled:n != 5,
+ originalAck:n != 6,waived:p.waived,closed:p.closed}
+}
+function historical using v(p:Proof):Proof pure {
+ Proof {pin:p.pin,kind:p.kind,binding:p.binding,nativeIssuer:p.nativeIssuer,nativeHandler:p.nativeHandler,
+ committed:p.committed,originalGrant:p.originalGrant,currentWorkflowGrant:false,
+ winnerQualified:p.winnerQualified,custodySettled:p.custodySettled,originalAck:p.originalAck,
+ waived:p.waived,closed:p.closed}
+}
+function checkAll using v():Boolean pure {
+ let keys:Sequence<String>[2,2] = sequence["original-key-a","original-key-b"] in
+ let instances:Sequence<String>[2,2] = sequence["clock-a","clock-b"] in
+ let domains:Sequence<String>[2,2] = sequence["owner-domainId-a","owner-domainId-b"] in
+ let bindings:Sequence<String>[5,5] = sequence["M68_T38_one_shot_Due","M68_T38_one_shot_Assigned","M68_T38_one_shot_InProgress","M68_T38_one_shot_Waiting","M68_T38_one_shot_Overdue"] in
+ forall(key in keys: forall(instance in instances: forall(domainId in domains: forall(binding in bindings:
+ let p:Pin = pin(key,instance,domainId) in let t:Timer = armed(p,false) in
+ let q:Proof = proof(p,Kind::CancelSettled,binding) in let fenced:Timer = commitFence(t,q) in
+ let delivered:Timer = applyRetirement(fenced,q) in let repeated:Timer = applyRetirement(delivered,historical(q)) in
+ fenced.retired and not fenced.armed and fenced.physicalPresent and not mayExpire(fenced)
+ and delivered.retired and not delivered.physicalPresent and samePin(delivered.pin,p)
+ and repeated.retainedFact = p.factId and samePin(repeated.pin,p) and not repeated.armed
+ and repeated.pin.deadline = p.deadline and not repeated.missed
+ ))))
+ and (let p:Pin = pin("k","c","d") in let t:Timer = armed(p,false) in
+ let kinds:Sequence<Kind>[7,7] = sequence[Kind::ReadInput,Kind::StartInput,Kind::DeadlineInput,Kind::CancelRequest,Kind::RefusalInput,Kind::AttemptEnded,Kind::CandidateEvidence] in
+ forall(k in kinds: not applyRetirement(t,proof(p,k,"M68_T38_one_shot_Due")).retired and applyRetirement(t,proof(p,k,"M68_T38_one_shot_Due")).armed))
+ and (let p:Pin = pin("k","c","d") in let t:Timer = armed(p,false) in
+ let faults:Sequence<Int[0,15]>[16,16] = sequence[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15] in
+ forall(n in faults: not applyRetirement(t,proof(changedPin(p,n),Kind::CancelSettled,"M68_T38_one_shot_Due")).retired))
+ and (let p:Pin = pin("k","c","d") in let t:Timer = armed(p,false) in let q:Proof = proof(p,Kind::CancelSettled,"M68_T38_one_shot_Due") in
+ let faults:Sequence<Int[0,7]>[8,8] = sequence[0,1,2,3,4,5,6,7] in
+ forall(n in faults: not applyRetirement(t,badProof(q,n)).retired))
+ and (let p:Pin = pin("k","c","d") in
+ applyRetirement(armed(p,false),proof(p,Kind::ClosedSettled,"T18")).retired
+ and applyRetirement(armed(p,true),proof(p,Kind::WaiverSettled,"T23")).retired
+ and applyRetirement(armed(p,true),proof(p,Kind::WaiverSettled,"T23")).missed)
+}
+function negativeMixedRead using v():Boolean pure {
+ let p:Pin = pin("k","c","d") in let q:Proof = proof(p,Kind::ReadInput,"M68_T38_one_shot_Due") in
+ protectedOriginal(armed(p,false),q) = anyRetirement(armed(p,false),q)
+}
+function negativeMixedStart using v():Boolean pure {
+ let p:Pin = pin("k","c","d") in let q:Proof = proof(p,Kind::StartInput,"M68_T38_one_shot_Due") in
+ protectedOriginal(armed(p,false),q) = anyRetirement(armed(p,false),q)
+}
+function negativeMixedDeadline using v():Boolean pure {
+ let p:Pin = pin("k","c","d") in let q:Proof = proof(p,Kind::DeadlineInput,"M68_T38_one_shot_Due") in
+ protectedOriginal(armed(p,false),q) = anyRetirement(armed(p,false),q)
+}
+function negativeUncommittedCancel using v():Boolean pure {
+ let p:Pin = pin("k","c","d") in let q:Proof = badProof(proof(p,Kind::CancelSettled,"M68_T38_one_shot_Due"),2) in
+ (q.nativeIssuer and q.waived) = localRetirement(armed(p,false),q)
+}
+function negativeForeignClock using v():Boolean pure {
+ let p:Pin = pin("k","c","d") in let q:Proof = proof(changedPin(p,8),Kind::CancelSettled,"M68_T38_one_shot_Due") in
+ (q.nativeIssuer and q.committed and q.waived) = localRetirement(armed(p,false),q)
+}
+function negativeForeignDomain using v():Boolean pure {
+ let p:Pin = pin("k","c","d") in let q:Proof = proof(changedPin(p,9),Kind::CancelSettled,"M68_T38_one_shot_Due") in
+ (q.pin.clockInstance = p.clockInstance and q.committed) = localRetirement(armed(p,false),q)
+}
+function negativeWrongWinner using v():Boolean pure {
+ let p:Pin = pin("k","c","d") in let q:Proof = badProof(proof(p,Kind::CancelSettled,"M68_T38_one_shot_Due"),4) in
+ (q.committed and q.waived and q.nativeIssuer) = localRetirement(armed(p,false),q)
+}
+function negativeReplayRearm using v():Boolean pure {
+ let p:Pin = pin("k","c","d") in let q:Proof = proof(p,Kind::CancelSettled,"M68_T38_one_shot_Due") in
+ let replayed:Timer = applyRetirement(commitFence(armed(p,false),q),q) in
+ true = replayed.armed
+}
+function negativeNeedRenewedGrant using v():Boolean pure {
+ let p:Pin = pin("k","c","d") in let q:Proof = historical(proof(p,Kind::CancelSettled,"M68_T38_one_shot_Due")) in
+ (q.currentWorkflowGrant and localRetirement(armed(p,false),q)) = localRetirement(armed(p,false),q)
+}
