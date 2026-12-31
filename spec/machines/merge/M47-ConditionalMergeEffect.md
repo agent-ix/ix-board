@@ -21,4 +21,4 @@ Preserve the original decision, intent, reservation, attempt and spend receipt u
 | candidate | JsonObject | 1..1 | |
 | assignment | JsonObject | 1..1 | |
 | authorization_clock | JsonObject | 1..1 | |
-| qualified_guard_snapshot | JsonObject | 1..1 | Exact protected E199 owner decision and M47-MergeGuardEvidence cut, resolved and compared through the original M31 admission/claim chain. |
+| qualified_guard_snapshot | JsonObject | 1..1 | |

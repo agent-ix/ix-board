@@ -21,8 +21,8 @@ At E198 authorization, retain this immutable qualified cut with the original M47
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
 | subject | JsonObject | 1..1 | |
-| scope_revision | String | 1..1 | Immutable qualified decision-cut identity; every member retains its own source revision. |
-| source_authority | JsonObject | 1..1 | Attributed owner and authenticated issuer/grant for every required member. |
-| source_record | JsonObject | 1..1 | Resolvable original owner identities, revisions/fences and exact scope, including the independently derived complete required method set. |
+| scope_revision | String | 1..1 | |
+| source_authority | JsonObject | 1..1 | |
+| source_record | JsonObject | 1..1 | |
 | qualification | String | 1..1 | |
 | verdict | String | 1..1 | |
