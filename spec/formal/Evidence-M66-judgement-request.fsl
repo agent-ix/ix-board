@@ -1,0 +1,119 @@
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+enum Intervention { A, B }
+enum Life { Applied, Measuring, Terminal }
+enum Phase { Empty, Unissued, Pending, Admitted, Settled, NeverSent }
+record Core { intervention:Intervention; application:Int[1,2]; window:Int[1,2]; }
+record Policy { deadlineKnown:Boolean; clock:Boolean; purpose:Boolean; profiles:Boolean; grant:Boolean; scoped:Boolean; deadline:Integer; }
+record Intent { core:Core; life:Life; sample:Int[1,2]; phase:Phase; key:String; requestId:String; deadline:Integer; sends:Integer; localE274:Integer; originalCause:String; journal:String; }
+record Duty { core:Core; key:String; requestId:String; deadline:Integer; instance:Integer; assigned:Boolean; submitted:Boolean; accepted:Boolean; settled:Boolean; }
+record Receiver { one:Duty; two:Duty; }
+record Readback { readable:Boolean; ownerExact:Boolean; key:String; requestId:String; core:Core; deadline:Integer; instance:Integer; settled:Boolean; }
+function core using v(id:Intervention,cause:Int[1,2]):Core pure { Core {intervention:id,application:cause,window:cause} }
+function sameCore using v(a:Core,b:Core):Boolean pure { a.intervention = b.intervention and a.application = b.application and a.window = b.window }
+function coreKey using v(c:Core):String pure {
+ if c.intervention = Intervention::A then (if c.application = 1 then (if c.window = 1 then "A11" else "A12") else (if c.window = 1 then "A21" else "A22"))
+ else (if c.application = 1 then (if c.window = 1 then "B11" else "B12") else (if c.window = 1 then "B21" else "B22"))
+}
+function keyFor using v(c:Core,sample:Int[1,2],mut:Int[0,5]):String pure {
+ if mut = 1 and sample = 2 then (if c.intervention = Intervention::A then (if c.application = 1 then "A11-new-revision" else "A22-new-revision") else (if c.application = 1 then "B11-new-revision" else "B22-new-revision")) else coreKey(c)
+}
+function empty using v(c:Core,life:Life):Intent pure { Intent {core:c,life:life,sample:1,phase:Phase::Empty,key:"",requestId:"",deadline:0,sends:0,localE274:0,originalCause:coreKey(c),journal:""} }
+function view using v(s:Intent,life:Life,sample:Int[1,2],phase:Phase,key:String,requestId:String,deadline:Integer,sends:Integer,localE274:Integer,journal:String):Intent pure {
+ Intent {core:s.core,life:life,sample:sample,phase:phase,key:key,requestId:requestId,deadline:deadline,sends:sends,localE274:localE274,originalCause:s.originalCause,journal:journal}
+}
+function capture using v(s:Intent,observed:Core,sample:Int[1,2],mut:Int[0,5]):Intent pure {
+ if s.life != Life::Terminal and sameCore(s.core,observed) and (s.phase = Phase::Empty or (mut = 1 and s.key != keyFor(s.core,sample,mut)))
+ then view(s,s.life,sample,Phase::Unissued,keyFor(s.core,sample,mut),keyFor(s.core,sample,mut),0,s.sends,s.localE274,coreKey(s.core))
+ else view(s,s.life,sample,s.phase,s.key,s.requestId,s.deadline,s.sends,s.localE274,s.journal)
+}
+function policy using v(fault:Int[0,6]):Policy pure { Policy {deadlineKnown:fault != 1,clock:fault != 2,purpose:fault != 3,profiles:fault != 4,grant:fault != 5,scoped:fault != 6,deadline:3} }
+function issue using v(s:Intent,p:Policy,mut:Int[0,5]):Intent pure {
+ if s.life != Life::Terminal and s.phase = Phase::Unissued and (p.deadlineKnown or mut = 3) and p.clock and p.purpose and p.profiles and p.grant and p.scoped
+ then view(s,s.life,s.sample,Phase::Pending,s.key,s.requestId,if p.deadlineKnown then p.deadline else 2,s.sends+1,if mut = 4 then s.localE274+1 else s.localE274,s.journal) else s
+}
+function emptyDuty using v():Duty pure { Duty {core:core(Intervention::A,1),key:"",requestId:"",deadline:0,instance:0,assigned:false,submitted:false,accepted:false,settled:false} }
+function receiver using v():Receiver pure { Receiver {one:emptyDuty(),two:emptyDuty()} }
+function duty using v(s:Intent,n:Integer):Duty pure { Duty {core:s.core,key:s.key,requestId:s.requestId,deadline:s.deadline,instance:n,assigned:false,submitted:false,accepted:false,settled:false} }
+function admit using v(r:Receiver,s:Intent,independentGrant:Boolean):Receiver pure {
+ if not independentGrant or s.phase != Phase::Pending or s.deadline = 0 then r
+ else if r.one.key = s.key or r.two.key = s.key then r
+ else if r.one.instance = 0 then Receiver {one:duty(s,1),two:r.two}
+ else if r.two.instance = 0 then Receiver {one:r.one,two:duty(s,2)} else r
+}
+function admissions using v(r:Receiver):Integer pure { (if r.one.instance != 0 then 1 else 0) + (if r.two.instance != 0 then 1 else 0) }
+function stepDuty using v(d:Duty,key:String,step:Int[1,4],independent:Boolean):Duty pure {
+ if d.instance != 0 and d.key = key then Duty {core:d.core,key:d.key,requestId:d.requestId,deadline:d.deadline,instance:d.instance,
+ assigned:d.assigned or (step = 1 and independent),submitted:d.submitted or (step = 2 and d.assigned),
+ accepted:d.accepted or (step = 3 and d.submitted and independent),settled:d.settled or (step = 4 and d.accepted and independent)} else d
+}
+function receiverStep using v(r:Receiver,key:String,step:Int[1,4],independent:Boolean):Receiver pure { Receiver {one:stepDuty(r.one,key,step,independent),two:stepDuty(r.two,key,step,independent)} }
+function assignments using v(r:Receiver):Integer pure { (if r.one.assigned then 1 else 0) + (if r.two.assigned then 1 else 0) }
+function readDuty using v(d:Duty,readable:Boolean,ownerExact:Boolean):Readback pure { Readback {readable:readable,ownerExact:ownerExact,key:d.key,requestId:d.requestId,core:d.core,deadline:d.deadline,instance:d.instance,settled:d.settled} }
+function bind using v(s:Intent,b:Readback,mut:Int[0,5]):Intent pure {
+ let exact:Boolean = b.readable and b.ownerExact and b.instance != 0 and (mut = 2 or (sameCore(s.core,b.core) and s.key = b.key and s.requestId = b.requestId and s.deadline = b.deadline)) in
+ if s.phase != Phase::Empty and s.phase != Phase::Unissued and exact then view(s,s.life,s.sample,if b.settled then Phase::Settled else Phase::Admitted,s.key,s.requestId,s.deadline,s.sends,s.localE274,s.journal)
+ else if s.phase = Phase::Pending and not b.readable and mut = 5 then view(s,s.life,s.sample,Phase::Pending,s.key,s.requestId,s.deadline,s.sends+1,s.localE274,s.journal)
+ else s
+}
+function endLife using v(s:Intent):Intent pure { view(s,Life::Terminal,s.sample,if s.phase = Phase::Unissued or s.phase = Phase::Empty then Phase::NeverSent else s.phase,s.key,s.requestId,s.deadline,s.sends,s.localE274,s.journal) }
+function complete using v(r:Receiver,key:String):Receiver pure { receiverStep(receiverStep(receiverStep(receiverStep(r,key,1,true),key,2,true),key,3,true),key,4,true) }
+function unchanged using v(a:Intent,b:Intent):Boolean pure { a.key = b.key and a.requestId = b.requestId and a.originalCause = b.originalCause and a.journal = b.journal and a.deadline = b.deadline }
+function history using v(id:Intervention,cause:Int[1,2],life:Life):Boolean pure {
+ let c:Core = core(id,cause) in let local:Intent = capture(empty(c,life),c,1,0) in
+ let pending:Intent = issue(local,policy(0),0) in let r:Receiver = admit(receiver(),pending,true) in
+ let assigned:Receiver = receiverStep(r,pending.key,1,true) in let done:Receiver = complete(assigned,pending.key) in
+ let originalDuty:Duty = done.one in let recovered:Intent = bind(pending,readDuty(r.one,true,true),0) in
+ let unknownRead:Intent = bind(pending,readDuty(r.one,false,true),0) in
+ let terminal:Intent = endLife(pending) in let finalRead:Intent = bind(terminal,readDuty(originalDuty,true,true),0) in
+ local.phase = Phase::Unissued and local.sends = 0 and local.localE274 = 0
+ and pending.sends = 1 and pending.localE274 = 0 and admissions(r) = 1 and assignments(r) = 0
+ and assignments(assigned) = 1 and assignments(receiverStep(assigned,pending.key,1,true)) = 1
+ and admissions(admit(r,pending,true)) = 1 and admissions(admit(receiver(),pending,false)) = 0
+ and recovered.phase = Phase::Admitted and unknownRead.phase = Phase::Pending and unknownRead.sends = 1
+ and unchanged(pending,recovered) and unchanged(pending,unknownRead)
+ and capture(pending,c,2,0).key = pending.key and capture(recovered,c,2,0).sends = 1
+ and issue(pending,Policy {deadlineKnown:true,clock:true,purpose:true,profiles:true,grant:true,scoped:true,deadline:9},0).deadline = 3
+ and endLife(local).phase = Phase::NeverSent and issue(endLife(local),policy(0),0).sends = 0
+ and capture(endLife(empty(c,life)),c,1,0).phase = Phase::NeverSent
+ and terminal.phase = Phase::Pending and finalRead.life = Life::Terminal and finalRead.phase = Phase::Settled
+ and bind(terminal,readDuty(assigned.one,true,true),0).phase = Phase::Admitted
+ and not assigned.one.settled and unchanged(pending,finalRead)
+ and receiverStep(receiverStep(assigned,pending.key,2,true),pending.key,4,true).one.settled = false
+}
+function checkAll using v():Boolean pure {
+ let ids:Sequence<Intervention>[2,2] = sequence[Intervention::A,Intervention::B] in
+ let causes:Sequence<Int[1,2]>[2,2] = sequence[1,2] in let lives:Sequence<Life>[2,2] = sequence[Life::Applied,Life::Measuring] in
+ let faults:Sequence<Int[0,6]>[6,6] = sequence[1,2,3,4,5,6] in
+ let a:Core = core(Intervention::A,1) in let b:Core = core(Intervention::B,1) in
+ let local:Intent = capture(empty(a,Life::Applied),a,1,0) in let pending:Intent = issue(local,policy(0),0) in
+ let foreign:Receiver = admit(receiver(),issue(capture(empty(b,Life::Measuring),b,1,0),policy(0),0),true) in
+ forall(id in ids: forall(c in causes: forall(life in lives: history(id,c,life))))
+ and forall(f in faults: issue(local,policy(f),0).phase = Phase::Unissued and issue(local,policy(f),0).sends = 0)
+ and issue(issue(local,policy(1),0),policy(0),0).sends = 1
+ and bind(pending,readDuty(foreign.one,true,true),0).phase = Phase::Pending
+ and bind(pending,readDuty(admit(receiver(),pending,true).one,true,false),0).phase = Phase::Pending
+ and capture(empty(a,Life::Applied),b,1,0).phase = Phase::Empty
+ and coreKey(a) != coreKey(b) and coreKey(a) != coreKey(core(Intervention::A,2))
+}
+function negativeMutableRevisionKey using v():Boolean pure {
+ let c:Core = core(Intervention::A,1) in let originalIntent:Intent = issue(capture(empty(c,Life::Applied),c,1,1),policy(0),1) in
+ let r:Receiver = admit(receiver(),originalIntent,true) in let changed:Intent = issue(capture(originalIntent,c,2,1),policy(0),1) in
+ admissions(admit(r,changed,true)) = 1
+}
+function negativeForeignRoleAdmission using v():Boolean pure {
+ let a:Intent = issue(capture(empty(core(Intervention::A,1),Life::Applied),core(Intervention::A,1),1,0),policy(0),0) in
+ let b:Intent = issue(capture(empty(core(Intervention::B,1),Life::Measuring),core(Intervention::B,1),1,0),policy(0),0) in
+ bind(a,readDuty(admit(receiver(),b,true).one,true,true),2).phase = Phase::Pending
+}
+function negativeWindowDeadline using v():Boolean pure {
+ let c:Core = core(Intervention::A,1) in let local:Intent = capture(empty(c,Life::Applied),c,1,0) in
+ admissions(admit(receiver(),issue(local,policy(1),3),true)) = 0
+}
+function negativeLocalE274 using v():Boolean pure {
+ let c:Core = core(Intervention::A,1) in issue(capture(empty(c,Life::Applied),c,1,0),policy(0),4).localE274 = 0
+}
+function negativeLostReplyResend using v():Boolean pure {
+ let c:Core = core(Intervention::A,1) in let pending:Intent = issue(capture(empty(c,Life::Applied),c,1,0),policy(0),0) in
+ bind(pending,readDuty(admit(receiver(),pending,true).one,false,true),5).sends = 1
+}
