@@ -646,252 +646,252 @@ operating_contract:
       actor: authorized_native_dispatcher
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_dispatching_1_2
       operation: m31_t32_dispatching_1_2
       event: ix://agent-ix/ix-runtime/E384
       actor: authorized_launcher
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_dispatching_1_3
       operation: m31_t32_dispatching_1_3
       event: ix://agent-ix/ix-runtime/E384
       actor: authorized_operator
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_dispatching_2_1
       operation: m31_t32_dispatching_2_1
       event: ix://agent-ix/ix-runtime/E149
       actor: runtime_authority
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_dispatching_3_1
       operation: m31_t32_dispatching_3_1
       event: ix://agent-ix/ix-runtime/E162
       actor: native_harness
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_dispatching_3_2
       operation: m31_t32_dispatching_3_2
       event: ix://agent-ix/ix-runtime/E162
       actor: runtime
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_submitted_1_1
       operation: m31_t32_submitted_1_1
       event: ix://agent-ix/ix-runtime/E384
       actor: authorized_native_dispatcher
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_submitted_1_2
       operation: m31_t32_submitted_1_2
       event: ix://agent-ix/ix-runtime/E384
       actor: authorized_launcher
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_submitted_1_3
       operation: m31_t32_submitted_1_3
       event: ix://agent-ix/ix-runtime/E384
       actor: authorized_operator
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_submitted_2_1
       operation: m31_t32_submitted_2_1
       event: ix://agent-ix/ix-runtime/E149
       actor: runtime_authority
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_submitted_3_1
       operation: m31_t32_submitted_3_1
       event: ix://agent-ix/ix-runtime/E162
       actor: native_harness
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_submitted_3_2
       operation: m31_t32_submitted_3_2
       event: ix://agent-ix/ix-runtime/E162
       actor: runtime
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_readingback_1_1
       operation: m31_t32_readingback_1_1
       event: ix://agent-ix/ix-runtime/E384
       actor: authorized_native_dispatcher
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_readingback_1_2
       operation: m31_t32_readingback_1_2
       event: ix://agent-ix/ix-runtime/E384
       actor: authorized_launcher
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_readingback_1_3
       operation: m31_t32_readingback_1_3
       event: ix://agent-ix/ix-runtime/E384
       actor: authorized_operator
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_readingback_2_1
       operation: m31_t32_readingback_2_1
       event: ix://agent-ix/ix-runtime/E149
       actor: runtime_authority
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_readingback_3_1
       operation: m31_t32_readingback_3_1
       event: ix://agent-ix/ix-runtime/E162
       actor: native_harness
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_readingback_3_2
       operation: m31_t32_readingback_3_2
       event: ix://agent-ix/ix-runtime/E162
       actor: runtime
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_commitunknown_1_1
       operation: m31_t32_commitunknown_1_1
       event: ix://agent-ix/ix-runtime/E384
       actor: authorized_native_dispatcher
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_commitunknown_1_2
       operation: m31_t32_commitunknown_1_2
       event: ix://agent-ix/ix-runtime/E384
       actor: authorized_launcher
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_commitunknown_1_3
       operation: m31_t32_commitunknown_1_3
       event: ix://agent-ix/ix-runtime/E384
       actor: authorized_operator
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_commitunknown_2_1
       operation: m31_t32_commitunknown_2_1
       event: ix://agent-ix/ix-runtime/E149
       actor: runtime_authority
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_commitunknown_3_1
       operation: m31_t32_commitunknown_3_1
       event: ix://agent-ix/ix-runtime/E162
       actor: native_harness
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_commitunknown_3_2
       operation: m31_t32_commitunknown_3_2
       event: ix://agent-ix/ix-runtime/E162
       actor: runtime
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_verified_1_1
       operation: m31_t32_verified_1_1
       event: ix://agent-ix/ix-runtime/E384
       actor: authorized_native_dispatcher
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_verified_1_2
       operation: m31_t32_verified_1_2
       event: ix://agent-ix/ix-runtime/E384
       actor: authorized_launcher
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_verified_1_3
       operation: m31_t32_verified_1_3
       event: ix://agent-ix/ix-runtime/E384
       actor: authorized_operator
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_verified_2_1
       operation: m31_t32_verified_2_1
       event: ix://agent-ix/ix-runtime/E149
       actor: runtime_authority
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_verified_3_1
       operation: m31_t32_verified_3_1
       event: ix://agent-ix/ix-runtime/E162
       actor: native_harness
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_verified_3_2
       operation: m31_t32_verified_3_2
       event: ix://agent-ix/ix-runtime/E162
       actor: runtime
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_reconciling_1_1
       operation: m31_t32_reconciling_1_1
       event: ix://agent-ix/ix-runtime/E384
       actor: authorized_native_dispatcher
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_reconciling_1_2
       operation: m31_t32_reconciling_1_2
       event: ix://agent-ix/ix-runtime/E384
       actor: authorized_launcher
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_reconciling_1_3
       operation: m31_t32_reconciling_1_3
       event: ix://agent-ix/ix-runtime/E384
       actor: authorized_operator
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_reconciling_2_1
       operation: m31_t32_reconciling_2_1
       event: ix://agent-ix/ix-runtime/E149
       actor: runtime_authority
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_reconciling_3_1
       operation: m31_t32_reconciling_3_1
       event: ix://agent-ix/ix-runtime/E162
       actor: native_harness
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
     - id: m31_t32_reconciling_3_2
       operation: m31_t32_reconciling_3_2
       event: ix://agent-ix/ix-runtime/E162
       actor: runtime
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
-      emitted_events: ["ix://agent-ix/dev-team/E211"]
+      emitted_events: []
   guards:
     - clause: exact_committed_e391_readback
       evidence:
@@ -2471,3 +2471,9 @@ D-067 closes the operation list above. Pure reads belong to their existing evide
 ## Verification
 
 Run FSL 0.4.0 using the [structural prove inputs](formal/prove.json) and the [authority and adverse boundary inputs](formal/role-turn-boundary/prove.json). They check finite reachability, possible terminal paths and the named safety conditions. The [projection-order proof](formal/projection-order/prove.json) separates committed reservation, adapter claim, invocation, original E005 readback and M14 settlement. Provider and native qualification require independent evidence.
+
+## T32 reconciliation versus confirmed discrepancy
+
+Every T32 variant (six original custody states times the six authenticated E384/E149/E162 principal bindings) retains its existing ordinary guard, original conflict key/intent/attempt/generation, Reconciling move, independently verified readback and no-second-provider-call effect. A cancellation request, legitimate generation fence, interruption, possibly spent claim or unreadable outcome alone creates no E211. Do not require a confirmed discrepancy before ordinary reconciliation; unknown remains a named source diagnostic/hold with original custody.
+
+A separately qualified original Board/Runtime FR-019 publication boundary may publish E211 only after independently authenticated expected/observed original intent/provider/case records establish the supported classified discrepancy, with the immutable evidence, exact scope and stable original occurrence. The actual Board/Runtime owner and FR-019/M32 G32-1/G32-2 supply that comparison and original publication, not an unconditional T32 output or a new divergence taxonomy. Exact replay returns the same occurrence/outbox without another event, intent or provider call. This does not prohibit Board/Runtime publication: a confirmed original provider effect without its applicable recorded move still qualifies effect divergence, with any other independently supported types. T18's known conflicting receipt and T20's known failed exact compare remain unchanged.
