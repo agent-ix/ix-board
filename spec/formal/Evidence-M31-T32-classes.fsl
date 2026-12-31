@@ -1,7 +1,8 @@
 language "ix:native" edition "1-draft";
 profile v = "filament.value.complete/v1";
 record Rule { name:String; sourceState:String; eventKind:String; actor:String; }
-record Custody { row:String; conflictKey:String; intentId:String; attemptId:String; generation:Integer; providerCalls:Integer; readbacks:Integer; reconciling:Boolean; occurrence:String; divergences:Integer; }
+record Custody { row:String; conflictKey:String; intentId:String; attemptId:String; generation:Integer; providerCalls:Integer; readbacks:Integer; reconciling:Boolean; occurrence:String; divergences:Integer; types:String; }
+record Observation { authenticated:Boolean; cutMatches:Boolean; readable:Boolean; providerApplied:Boolean; moveRecorded:Boolean; completeCoverage:Boolean; requiredReceipt:Boolean; }
 function rows using v():Sequence<Rule>[36,36] pure { sequence[
  Rule {name:"m31_t32_dispatching_1_1",sourceState:"dispatching",eventKind:"ix://agent-ix/ix-runtime/E384",actor:"authorized_native_dispatcher"},
  Rule {name:"m31_t32_dispatching_1_2",sourceState:"dispatching",eventKind:"ix://agent-ix/ix-runtime/E384",actor:"authorized_launcher"},
@@ -40,31 +41,43 @@ function rows using v():Sequence<Rule>[36,36] pure { sequence[
  Rule {name:"m31_t32_reconciling_3_1",sourceState:"reconciling",eventKind:"ix://agent-ix/ix-runtime/E162",actor:"native_harness"},
  Rule {name:"m31_t32_reconciling_3_2",sourceState:"reconciling",eventKind:"ix://agent-ix/ix-runtime/E162",actor:"runtime"}
 ] }
-function initial using v(priorCall:Integer):Custody pure { Custody {row:"",conflictKey:"original-conflict-key",intentId:"original-intent",attemptId:"original-attempt",generation:1,providerCalls:priorCall,readbacks:0,reconciling:false,occurrence:"",divergences:0} }
+function initial using v(priorCall:Integer):Custody pure { Custody {row:"",conflictKey:"original-conflict-key",intentId:"original-intent",attemptId:"original-attempt",generation:1,providerCalls:priorCall,readbacks:0,reconciling:false,occurrence:"",divergences:0,types:""} }
 function reconcile using v(s:Custody,r:Rule,mut:Int[0,3]):Custody pure {
  Custody {row:r.name,conflictKey:if mut = 2 then "" else s.conflictKey,intentId:s.intentId,attemptId:s.attemptId,generation:s.generation,
  providerCalls:if mut = 3 then s.providerCalls+1 else s.providerCalls,readbacks:if s.reconciling then s.readbacks else s.readbacks+1,
- reconciling:true,occurrence:if mut = 1 then "unproved-divergence" else s.occurrence,divergences:if mut = 1 then 1 else s.divergences}
+ reconciling:true,occurrence:if mut = 1 then "unproved-divergence" else s.occurrence,divergences:if mut = 1 then 1 else s.divergences,types:if mut = 1 then "unproved" else s.types}
 }
-function publishConfirmed using v(s:Custody,authenticated:Boolean,exactCut:Boolean,discrepancy:Boolean):Custody pure {
- if s.occurrence != "" or not authenticated or not exactCut or not discrepancy then s
+function observed using v(fault:Int[0,4]):Observation pure { Observation {authenticated:fault != 1,cutMatches:fault != 2,readable:fault != 3,providerApplied:true,moveRecorded:fault = 4,completeCoverage:fault != 3,requiredReceipt:fault = 4} }
+function publishConfirmed using v(s:Custody,o:Observation,mut:Int[0,2]):Custody pure {
+ let effectMismatch:Boolean = o.providerApplied and not o.moveRecorded in
+ let evidenceAbsent:Boolean = o.completeCoverage and not o.requiredReceipt in
+ if mut = 1 or not o.authenticated or not o.cutMatches or not o.readable or (not effectMismatch and not evidenceAbsent) then s
+ else if s.occurrence != "" and mut != 2 then s
  else Custody {row:s.row,conflictKey:s.conflictKey,intentId:s.intentId,attemptId:s.attemptId,generation:s.generation,providerCalls:s.providerCalls,
- readbacks:s.readbacks,reconciling:s.reconciling,occurrence:"Board-or-Runtime-original-E211",divergences:1}
+ readbacks:s.readbacks,reconciling:s.reconciling,occurrence:if mut = 2 and s.occurrence != "" then "second-observation" else "Board-or-Runtime-original-E211",
+ divergences:s.divergences+1,types:if effectMismatch and evidenceAbsent then "effect+evidence" else if effectMismatch then "effect" else "evidence"}
 }
 function original using v(a:Custody,b:Custody):Boolean pure { a.conflictKey = b.conflictKey and a.intentId = b.intentId and a.attemptId = b.attemptId and a.generation = b.generation and a.providerCalls = b.providerCalls }
+record T08 { localDecision:Boolean; custodyHeld:Boolean; divergence:Boolean; calls:Integer; reason:String; }
+function t08 using v(unknownAuthority:Boolean,noClaimProved:Boolean):T08 pure { T08 {localDecision:noClaimProved,custodyHeld:not noClaimProved,divergence:false,calls:0,reason:if noClaimProved then (if unknownAuthority then "authority_unverified" else "grant_fenced") else "custody-unknown"} }
 function checkAll using v():Boolean pure {
- let priorCalls:Sequence<Integer>[2,2] = sequence[0,1] in
+ let priorCalls:Sequence<Integer>[2,2] = sequence[0,1] in let faults:Sequence<Int[0,4]>[4,4] = sequence[1,2,3,4] in
+ let flags:Sequence<Boolean>[2,2] = sequence[false,true] in
  forall(r in rows(): forall(prior in priorCalls:
  let start:Custody = initial(prior) in let unknownOnly:Custody = reconcile(start,r,0) in
- let replayed:Custody = reconcile(unknownOnly,r,0) in let confirmed:Custody = publishConfirmed(unknownOnly,true,true,true) in
+ let replayed:Custody = reconcile(unknownOnly,r,0) in let confirmed:Custody = publishConfirmed(unknownOnly,observed(0),0) in
  unknownOnly.reconciling and unknownOnly.readbacks = 1 and unknownOnly.divergences = 0 and unknownOnly.occurrence = "" and original(start,unknownOnly)
  and replayed.readbacks = 1 and replayed.divergences = 0 and original(start,replayed)
- and publishConfirmed(unknownOnly,true,true,false).divergences = 0
- and publishConfirmed(unknownOnly,false,true,true).divergences = 0 and publishConfirmed(unknownOnly,true,false,true).divergences = 0
- and confirmed.divergences = 1 and confirmed.occurrence = "Board-or-Runtime-original-E211" and original(start,confirmed)
- and publishConfirmed(reconcile(confirmed,r,0),true,true,true).divergences = 1
- and publishConfirmed(confirmed,true,true,false).occurrence = confirmed.occurrence))
+ and forall(f in faults: publishConfirmed(unknownOnly,observed(f),0).divergences = 0)
+ and confirmed.divergences = 1 and confirmed.types = "effect+evidence" and confirmed.occurrence = "Board-or-Runtime-original-E211" and original(start,confirmed)
+ and publishConfirmed(reconcile(confirmed,r,0),observed(0),0).divergences = 1
+ and publishConfirmed(confirmed,observed(3),0).occurrence = confirmed.occurrence))
+ and forall(unknownAuthority in flags: forall(noClaim in flags:
+ let sibling:T08 = t08(unknownAuthority,noClaim) in
+ sibling.localDecision = noClaim and sibling.custodyHeld = not noClaim and not sibling.divergence and sibling.calls = 0))
 }
 function negativePossibleDispatchDivergence using v():Boolean pure { forall(r in rows(): reconcile(initial(1),r,1).divergences = 0) }
 function negativeDropOriginalKey using v():Boolean pure { forall(r in rows(): original(initial(1),reconcile(initial(1),r,2))) }
 function negativeRetryOnCancellation using v():Boolean pure { forall(r in rows(): original(initial(1),reconcile(initial(1),r,3))) }
+function negativeSuppressConfirmed using v():Boolean pure { forall(r in rows(): publishConfirmed(reconcile(initial(1),r,0),observed(0),1).divergences = 1) }
+function negativeRepublishObservation using v():Boolean pure { forall(r in rows(): let s:Custody = publishConfirmed(reconcile(initial(1),r,0),observed(0),0) in publishConfirmed(s,observed(0),2).divergences = 1) }
