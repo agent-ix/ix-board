@@ -48,7 +48,7 @@ The radius may also hold the change's size, complexity factors, consequence, est
 
 | Flag | Part |
 |------|------|
-| `--depends-on <ticket>`, repeated | Tickets that must be finished first |
+| `--depends-on <ticket>`, repeated | Producing ticket selectors. Each must resolve to a uniquely matching FR-097 typed dependency edge supplied in the same edit or already recorded for the exact waiting and producing tickets. |
 | `--repo <owner/name>`, repeated | Repositories the change touches |
 | `--file <path>`, repeated | Files the change touches, by their path in the repository |
 | `--risk <level> --reason <text>`, together | The risk level, one the change pack's risk record declares, and why |
@@ -78,10 +78,10 @@ A batch takes changes of any repository. Whenever its members change (create, ad
 
 `plan next` ([FR-075](./FR-075-stored-plan.md)) then leaves out, listing each in `withheld` with the reason:
 
-- An item whose changes depend on a ticket the plan holds that is not in a final state. A ticket the plan does not hold is not judged.
+- An item whose changes have an open or unresolved FR-097 dependency. The declared evaluator determines release from the exact evidence. A required producing ticket missing from the plan is unresolved.
 - An item the lane does not hold yet that changes a file, in a repository both change, that an item in progress changes, or that an item offered before it in the queue changes. An item is in progress when it is not final and has a lane, or is a batch in a landing group that is not final. Items that share a change are one piece of work and do not withhold each other.
 
-Items that share no file are offered side by side. The order is otherwise the one of FR-075; no state is added.
+Evaluate the file rule as a derived `same_files` edge with exact waiting and producing tasks, repository, intersecting file set, reason-kind revision and original plan evidence cut. Keep its release condition and comparison with the existing queue order. The file projection, dependency waits, forecast and assignment all read the common evaluation. Items that share no file can be offered side by side when their other prerequisites hold. The order is otherwise the one of FR-075; no state is added.
 
 ### Review sized to the level
 

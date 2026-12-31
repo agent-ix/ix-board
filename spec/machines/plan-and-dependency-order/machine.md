@@ -697,7 +697,7 @@ self.m04_t04_03_verified = true
 
 ### M04Guard05
 
-E325 pass plus G04-membership-stable, G04-blockers-valid, G04-layers, G04-no-cycle, G04-layer-owner and G04-verification.
+E325 pass plus G04-membership-stable, G04-delivery-model, G04-blockers-valid, G04-layers, G04-no-cycle, G04-layer-owner and G04-verification.
 
 ```filament
 self.m04_t05_verified = true
@@ -921,7 +921,7 @@ self.m04_t20_02_verified = true
 
 ### M04ReadinessReady
 
-The original cause permits a readiness gain, the exact current M06 case is Planned and the planning controller verifies every currently required G06-start operand for this case on one immutable cut. It retains the exact eligibility decision and the attributable approvals. Apply the common exact request, current governing revision, current case revision and original cause checks at the owning readiness boundary. The Board planning controller supplies all three mutually exclusive verdict projections from the same verified evaluation cut. A missing required fact leaves the verdict projections unknown.
+The original cause permits a readiness gain, the exact current M06 case is Planned and the planning controller verifies every currently required G06-start operand for this case on one immutable cut, including its FR-098 dependency evaluation derived from the exact governing delivery plan. It retains the exact eligibility decision and the attributable approvals. Apply the common exact request, current governing revision, current case revision and original cause checks at the owning readiness boundary. The Board planning controller supplies all three mutually exclusive verdict projections from the same verified evaluation cut. A missing required fact leaves the verdict projections unknown.
 
 ```filament
 self.readiness_ready_verified = true and self.readiness_retirement_source = false
@@ -1272,7 +1272,7 @@ M04-CommitSatisfaction is owned by the Board planning controller. At the exact c
 | M04-T04-01 | Ordered | E026 `plan.item_added` | Planner | `M04Guard04Branch1`. G04-planner | Ordered | record | None. |
 | M04-T04-02 | Ordered | E027 `plan.order_set` | Planner | `M04Guard04Branch2`. G04-planner | Ordered | record | None. |
 | M04-T04-03 | Ordered | E028 `plan.constraints_set` | Planner | `M04Guard04Branch3`. G04-planner | Ordered | record | None. |
-| M04-T05 | Ordered | E325 `plan.validated` | Board planning controller | `M04Guard05`. E325 pass plus G04-membership-stable, G04-blockers-valid, G04-layers, G04-no-cycle, G04-layer-owner and G04-verification | Validated | none | None. |
+| M04-T05 | Ordered | E325 `plan.validated` | Board planning controller | `M04Guard05`. E325 pass plus G04-membership-stable, G04-delivery-model, G04-blockers-valid, G04-layers, G04-no-cycle, G04-layer-owner and G04-verification | Validated | none | None. |
 | M04-T06 | Ordered | E325 `plan.validated` | Board planning controller | `M04Guard06`. E325 fail with a recorded verified false validation condition for this exact order | Draft | return the named findings | None. |
 | M04-T07-01 | Validated | E026 `plan.item_added` | Planner | `M04Guard07Branch1`. G04-planner | Ordered | the validation result is discarded | None. |
 | M04-T07-02 | Validated | E027 `plan.order_set` | Planner | `M04Guard07Branch2`. G04-planner | Ordered | the validation result is discarded | None. |
@@ -1288,8 +1288,8 @@ M04-CommitSatisfaction is owned by the Board planning controller. At the exact c
 | M04-T14-01 | Committed | E026 `plan.item_added` | Planner | `M04Guard14Branch1`. Planner and exact current revision are verified and the requested item, ordering or constraint change is a distinct proposal | Committed | Stage a Draft successor without rewriting the governing revision. | None. |
 | M04-T14-02 | Committed | E027 `plan.order_set` | Planner | `M04Guard14Branch2`. Planner and exact current revision are verified and the requested item, ordering or constraint change is a distinct proposal | Committed | Stage a Draft successor without rewriting the governing revision. | None. |
 | M04-T14-03 | Committed | E028 `plan.constraints_set` | Planner | `M04Guard14Branch3`. Planner and exact current revision are verified and the requested item, ordering or constraint change is a distinct proposal | Committed | Stage a Draft successor without rewriting the governing revision. | None. |
-| M04-T15-01 | Committed | E205 `tracker.ticket_closed` | Linear adapter | `M04Guard15Branch1`. Event pins a verified terminal M06 member outcome (a tracker closure alone cannot qualify) | Committed | Re-evaluate dependent eligibility and route satisfaction qualification to M04-CommitSatisfaction. | Route exact affected dependents to the owning readiness decision. E038 requires a Planned case with independently verified start rules. |
-| M04-T15-02 | Committed | E048 `change.cancelled` | Authorized case owner | `M04Guard15Branch2`. Event pins a verified terminal M06 member outcome (a tracker closure alone cannot qualify) | Committed | Re-evaluate dependent eligibility and route satisfaction qualification to M04-CommitSatisfaction. | Route exact affected dependents to the owning readiness decision. E038 requires a Planned case with independently verified start rules. |
+| M04-T15-01 | Committed | E205 `tracker.ticket_closed` | Linear adapter | `M04Guard15Branch1`. Event pins a verified terminal M06 member outcome (a tracker closure alone cannot qualify) | Committed | Re-evaluate exact affected FR-098 edges at the same plan/evidence cut and route satisfaction qualification to M04-CommitSatisfaction. | Route exact affected dependents to the owning readiness decision. E038 requires a Planned case with independently verified start rules. |
+| M04-T15-02 | Committed | E048 `change.cancelled` | Authorized case owner | `M04Guard15Branch2`. Event pins a verified terminal M06 member outcome (a tracker closure alone cannot qualify) | Committed | Re-evaluate exact affected FR-098 edges at the same plan/evidence cut and route satisfaction qualification to M04-CommitSatisfaction. | Route exact affected dependents to the owning readiness decision. E038 requires a Planned case with independently verified start rules. |
 | M04-T16 | Committed | E326 `plan.satisfied` | Board plan projection reader | `M04Guard16`. Exact E326 identity and original M04-CommitSatisfaction receipt bind this plan revision, member outcomes and Committed to Satisfied result. | Satisfied | Project the recorded result. | None. |
 | M04-T17-01 | Draft | E327 `plan.cancelled` | Planner | `M04Guard17Branch1`. G04-planner, reason | Cancelled | none | None. |
 | M04-T17-02 | Ordered | E327 `plan.cancelled` | Planner | `M04Guard17Branch2`. G04-planner, reason | Cancelled | none | None. |
@@ -1298,8 +1298,8 @@ M04-CommitSatisfaction is owned by the Board planning controller. At the exact c
 | M04-T18-01-Unready | Committed | E327 `plan.cancelled` | Board planning controller | `M04Guard18Unready1`. Same exact cancellation and complete member readbacks with verified nonempty readiness outbox | Cancelled | Journal each qualifying retained Ready loss in the original protected cancellation commit | One E329 per qualified case. E048 belongs to the independent case route. |
 | M04-T18-02 | Held | E327 `plan.cancelled` | Board planning controller | `M04Guard18Branch2`. Exact Planner authority and complete member dispositions with verified empty readiness outbox | Cancelled | Record the original protected cancellation and every member disposition | No E329. E048 belongs to the independent case route. |
 | M04-T18-02-Unready | Held | E327 `plan.cancelled` | Board planning controller | `M04Guard18Unready2`. Same exact cancellation and complete member readbacks with verified nonempty readiness outbox | Cancelled | Journal each qualifying retained Ready loss in the original protected cancellation commit | One E329 per qualified case. E048 belongs to the independent case route. |
-| M04-T20-01 | Committed | E001 `evidence.observed` | Linear adapter | `M04Guard20Branch1`. E001 carries an exact attributable tracker blocker set/change for a current plan member | Committed | Record blocker evidence without changing the governing order. Reconcile plan inconsistency as a named obligation. | Route the exact affected case to the owning readiness decision. It may record E038, E329 or verified unchanged according to current proof. E084 remains separately attributed. |
-| M04-T20-02 | Held | E001 `evidence.observed` | Linear adapter | `M04Guard20Branch2`. E001 carries an exact attributable tracker blocker set/change for a current plan member | Held | Record blocker evidence without changing the governing order. Reconcile plan inconsistency as a named obligation. | Route the exact affected case to the owning readiness decision. It may record E038, E329 or verified unchanged according to current proof. E084 remains separately attributed. |
+| M04-T20-01 | Committed | E001 `evidence.observed` | Linear adapter | `M04Guard20Branch1`. E001 carries an exact attributable tracker blocker set/change for a current plan member | Committed | Record the attributable endpoints, resolve the plan's typed why and keep any missing reason unresolved, without changing the governing order. Reconcile plan inconsistency as a named obligation. | Route the exact affected case to the owning readiness decision. It may record E038, E329 or verified unchanged according to current proof. E084 remains separately attributed. |
+| M04-T20-02 | Held | E001 `evidence.observed` | Linear adapter | `M04Guard20Branch2`. E001 carries an exact attributable tracker blocker set/change for a current plan member | Held | Record the attributable endpoints, resolve the plan's typed why and keep any missing reason unresolved, without changing the governing order. Reconcile plan inconsistency as a named obligation. | Route the exact affected case to the owning readiness decision. It may record E038, E329 or verified unchanged according to current proof. E084 remains separately attributed. |
 
 Provider operations listed here are routed through the exact owning adapter. An operation that needs protected authority reserves it, dispatches once or reconciles the original, and verifies the provider readback before committing; the row description never bypasses that check. For a source row with several alternatives, the named event discriminator and verified current predicates identify one branch. Resolve bare event names to their issuer-qualified catalogue identities before comparison.
 
@@ -1326,9 +1326,10 @@ A verified impossible alternative is a diagnostic outcome. An unknown prerequisi
 | G04-program-active | Program is Active or Completing | M03 | no move |
 | G04-ticket | The ticket exists and belongs to the program scope | Tracker reading (M50) | no move |
 | G04-membership-stable | No member was added or removed since validation began | Plan revision | false |
-| G04-blockers-valid | Every blocker reference resolves to a ticket | Tracker reading | no move |
+| G04-delivery-model | Validate the single FR-075/097 plan, exact delivery sets, owner and done-when for each deliverable, reason-kind definitions, typed explicit and derived edges, milestone contents and links, and target references. Pin the revision and validation findings to E325. | Candidate plan, declared schemas and tracker observations | failed validation or unresolved, no pass |
+| G04-blockers-valid | Each observed blocker resolves its exact waiting and producing task where applicable, and a validated typed why. A missing or unmapped reason remains unresolved. | Attributed tracker readback plus the candidate plan edge | no move |
 | G04-layers | Every member has a layer and no member precedes its blocker's layer | Plan | false |
-| G04-no-cycle | The dependency graph has no cycle that the planner has not explicitly authorized | Plan graph | false |
+| G04-no-cycle | The current revision introduces no unreleasable wait cycle under FR-097; named output and independent mark releases are evaluated at the same cut | Plan graph | false |
 | G04-layer-owner | Every layer names an owner | Plan | false |
 | G04-verification | Every member declares its verification | Plan | false |
 | G04-validated-current | The passing E325 is for exactly this content | Plan revision hash | false |
@@ -1338,6 +1339,12 @@ A verified impossible alternative is a diagnostic outcome. An unknown prerequisi
 | G04-member-disposition | Every non-terminal member has a recorded disposition | Plan | no move |
 
 The source descriptions of false or refusal apply only when the named authority verifies the negative. A missing fact remains unknown and returns its expected source and owner. Current subject revision, actor binding, event producer and receipt identity apply to all conditions.
+
+## Delivery evaluation and publication
+
+E026 binds the ticket's delivery declarations. E028 resolves its wait constraints to the exact typed edge set, includes batch waits and records the candidate revision. The owner validates that set before publishing E325. The E029 and E031 receipts pin the governing revision consumed by the read models. An E030 dependency hold resolves exact typed edges and release evidence at the same cut. Reason prose is display metadata. A synchronized update of a deliverable or output, mark, milestone, declared dependency or typed evidence, including expiry or withdrawal, uses the existing exact readiness request for every affected case. It carries the original observation or plan write receipt and the exact case and plan revisions. Neither an obsolete positive observation nor an arbitrary new hold receipt can satisfy G06-start.
+
+`plan next`, the Gantt, M06, M12 and M63 use the one FR-098 evaluation. Return edge identity, endpoints, typed why, status, evidence and unresolved source from that cut. E038 and E329 cite the original readiness decision; their consumers use that record for the typed readback. A target date or placement in a later wave does not create a hold.
 
 ## Clock ownership
 

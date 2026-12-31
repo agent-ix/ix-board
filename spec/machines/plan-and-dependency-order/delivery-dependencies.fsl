@@ -1,0 +1,140 @@
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+
+enum Evidence { Met, Open, Unknown }
+enum Decision { Eligible, Held, Unresolved }
+enum Forecast { PlaceNow, AfterProducer, NoEstimate }
+
+record Edge {
+  waitingTask: Integer;
+  producerTask: Integer;
+  kindRevision: Integer;
+  subjectValid: Boolean;
+  producerRequired: Boolean;
+  evaluation: Evidence;
+}
+
+record PlanCut {
+  planRevision: Integer;
+  observedRevision: Integer;
+  caseMatches: Boolean;
+  deliverySetsDeclared: Boolean;
+  kindRevision: Integer;
+}
+
+record EdgeRevision {
+  edgeId: Integer;
+  reasonRevision: Integer;
+  sourceReceipt: Integer;
+}
+
+record EdgeChange {
+  priorEdge: EdgeRevision;
+  nextEdge: EdgeRevision;
+  beforePlan: Integer;
+  afterPlan: Integer;
+}
+
+function replayEdge using v(changeRecord: EdgeChange, planRevision: Integer): EdgeRevision pure {
+  if planRevision < changeRecord.afterPlan then changeRecord.priorEdge else changeRecord.nextEdge
+}
+
+function blocksValidation using v(edgeA: Edge, edgeB: Edge, independentRelease: Boolean): Boolean pure {
+  edgeA.evaluation = Evidence::Open and edgeB.evaluation = Evidence::Open
+    and edgeA.waitingTask = edgeB.producerTask and edgeB.waitingTask = edgeA.producerTask
+    and independentRelease = false
+}
+
+function qualifiesProgram using v(planPresent: Boolean, planVerified: Boolean,
+  absenceVerified: Boolean, hasPlanWork: Boolean): Boolean pure {
+  if planPresent then planVerified
+  else absenceVerified and hasPlanWork = false
+}
+
+function decision using v(cut: PlanCut, edge: Edge): Decision pure {
+  if cut.planRevision != cut.observedRevision or cut.caseMatches = false
+    or cut.deliverySetsDeclared = false or edge.waitingTask = 0
+    or edge.kindRevision = 0 or edge.kindRevision != cut.kindRevision
+    or edge.subjectValid = false or (edge.producerRequired and edge.producerTask = 0)
+    or edge.evaluation = Evidence::Unknown
+  then Decision::Unresolved
+  else if edge.evaluation = Evidence::Open then Decision::Held
+  else Decision::Eligible
+}
+
+function forecast using v(verdict: Decision, producerPlaceable: Boolean): Forecast pure {
+  if verdict = Decision::Eligible then Forecast::PlaceNow
+  else if verdict = Decision::Held and producerPlaceable then Forecast::AfterProducer
+  else Forecast::NoEstimate
+}
+
+function mayWrite using v(verdict: Decision, fenceCurrent: Boolean): Boolean pure {
+  verdict = Decision::Eligible and fenceCurrent
+}
+
+function milestoneDecision using v(explicitNeed: Boolean, namedInput: Boolean, milestoneLink: Boolean,
+  directEdge: Decision, implicitEdge: Decision): Decision pure {
+  if explicitNeed or namedInput then directEdge
+  else if milestoneLink then implicitEdge
+  else Decision::Eligible
+}
+
+function checkDeliveryDependencies using v(): Boolean pure {
+  let cut: PlanCut = PlanCut { planRevision: 7, observedRevision: 7, caseMatches: true,
+    deliverySetsDeclared: true, kindRevision: 31 } in
+  let stale: PlanCut = PlanCut { planRevision: 7, observedRevision: 6, caseMatches: true,
+    deliverySetsDeclared: true, kindRevision: 31 } in
+  let undeclared: PlanCut = PlanCut { planRevision: 7, observedRevision: 7, caseMatches: true,
+    deliverySetsDeclared: false, kindRevision: 31 } in
+  let met: Edge = Edge { waitingTask: 1, producerTask: 2, kindRevision: 31,
+    subjectValid: true, producerRequired: true, evaluation: Evidence::Met } in
+  let freeText: Edge = Edge { waitingTask: 1, producerTask: 2, kindRevision: 0,
+    subjectValid: false, producerRequired: true, evaluation: Evidence::Met } in
+  let noProducer: Edge = Edge { waitingTask: 1, producerTask: 0, kindRevision: 31,
+    subjectValid: true, producerRequired: true, evaluation: Evidence::Met } in
+  let foreignKindRevision: Edge = Edge { waitingTask: 1, producerTask: 2, kindRevision: 30,
+    subjectValid: true, producerRequired: true, evaluation: Evidence::Met } in
+  let openEdge: Edge = Edge { waitingTask: 1, producerTask: 2, kindRevision: 31,
+    subjectValid: true, producerRequired: true, evaluation: Evidence::Open } in
+  let markWait: Edge = Edge { waitingTask: 1, producerTask: 0, kindRevision: 31,
+    subjectValid: true, producerRequired: false, evaluation: Evidence::Open } in
+  let expired: Edge = Edge { waitingTask: 1, producerTask: 2, kindRevision: 31,
+    subjectValid: true, producerRequired: true, evaluation: Evidence::Unknown } in
+  let returnEdge: Edge = Edge { waitingTask: 2, producerTask: 1, kindRevision: 17,
+    subjectValid: true, producerRequired: true, evaluation: Evidence::Open } in
+  let beforeEdit: EdgeRevision = EdgeRevision { edgeId: 61, reasonRevision: 31, sourceReceipt: 47 } in
+  let afterEdit: EdgeRevision = EdgeRevision { edgeId: 61, reasonRevision: 32, sourceReceipt: 48 } in
+  let edit: EdgeChange = EdgeChange { priorEdge: beforeEdit, nextEdge: afterEdit, beforePlan: 7, afterPlan: 8 } in
+  let staleEdit: PlanCut = PlanCut { planRevision: edit.afterPlan, observedRevision: edit.beforePlan,
+    caseMatches: true, deliverySetsDeclared: true, kindRevision: afterEdit.reasonRevision } in
+  decision(cut,met) = Decision::Eligible
+    and decision(stale,met) = Decision::Unresolved
+    and decision(undeclared,met) = Decision::Unresolved
+    and decision(cut,freeText) = Decision::Unresolved
+    and decision(cut,noProducer) = Decision::Unresolved
+    and decision(cut,foreignKindRevision) = Decision::Unresolved
+    and decision(cut,openEdge) = Decision::Held
+    and decision(cut,expired) = Decision::Unresolved
+    and forecast(decision(cut,openEdge),true) = Forecast::AfterProducer
+    and forecast(decision(cut,markWait),false) = Forecast::NoEstimate
+    and forecast(decision(cut,expired),true) = Forecast::NoEstimate
+    and mayWrite(decision(cut,met),true)
+    and mayWrite(decision(cut,met),false) = false
+    and mayWrite(decision(cut,openEdge),true) = false
+    and mayWrite(decision(cut,expired),true) = false
+    and milestoneDecision(true,false,true,decision(cut,met),Decision::Held) = Decision::Eligible
+    and milestoneDecision(false,true,true,Decision::Held,Decision::Eligible) = Decision::Held
+    and milestoneDecision(false,false,true,Decision::Eligible,Decision::Held) = Decision::Held
+    and milestoneDecision(false,false,false,Decision::Eligible,Decision::Held) = Decision::Eligible
+    and qualifiesProgram(false,false,true,false)
+    and qualifiesProgram(false,false,false,false) = false
+    and qualifiesProgram(false,false,true,true) = false
+    and qualifiesProgram(true,false,true,false) = false
+    and qualifiesProgram(true,true,false,true)
+    and blocksValidation(openEdge,returnEdge,false)
+    and blocksValidation(openEdge,returnEdge,true) = false
+    and blocksValidation(met,returnEdge,false) = false
+    and replayEdge(edit,edit.beforePlan) = beforeEdit
+    and replayEdge(edit,edit.afterPlan) = afterEdit
+    and decision(staleEdit,met) = Decision::Unresolved
+}
