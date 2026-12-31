@@ -3470,6 +3470,8 @@ G06-tests has one successful-original-result rule for both T13 freeze and T23 ch
 
 The source descriptions of false or refusal apply only when the named authority verifies the negative. A missing fact remains unknown and returns its expected source and owner. Current subject revision, actor binding, event producer and receipt identity apply to all conditions.
 
+The focused [review-entry outcome proof](../../formal/Evidence-M47-review-entry-checks.md) covers both G06-tests uses, cancellation with exit zero, original binding/output failures, known-empty versus missing policy and unchanged-head/no-new-credit T24. It supplies bounded specification evidence only.
+
 ## Clock ownership
 
 | Clock | Start | Expiry | Cancellation anchor | Operating rule and status |

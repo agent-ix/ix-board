@@ -2786,7 +2786,7 @@ D-009 and M47-MergeClockPolicy define the original M47 issuer clock and 10-minut
 
 Keep Board review merge-ready guards and Runtime pin, generation and uncertainty contracts. Adapt the existing conditional provider merge to one protected M31 intent and original provider readback. Drop outside-direct and final-fix/rebase merge authority. D-009, D-010 and D-125 above govern, no new event wire fields. M06 owns case/freeze; M31 custody; M36 scoped tests; M42 receipt provenance; M43 batch and GitHub observation; M44 tested group; M45 review; M46 findings; M48 delivery. E211, E007, E008 remain owned by their declared issuers. SWM-1613's bounded proof covers exact pin and authority, one dispatch, expiry, uncertain and final refusal, exact provider result identity and base-only policy.
 
-M47-ConditionalMergeEffect is the sole external write permission in this machine. Its `m47_t016` operation admits only the original M31-allocated conditional provider write and its exact attempt key. It permits no blind replay.
+M47-ConditionalMergeEffect is the sole external write permission in this machine. Its `m47_t016` operation admits only the original M31-allocated conditional provider write and its exact attempt key. It permits no blind replay. The focused [current-cut proof](../../formal/Evidence-M47-review-entry-checks.md) retains authorization/admission cuts, both invalidation/claim orders and concrete stale-snapshot, membership and replay mutants; it does not qualify installed owner fences.
 
 M47-T01 qualified ingress, T02–T26 typed transitions including typed E200, T27–T29 common classification.
 
