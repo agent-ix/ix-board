@@ -50,7 +50,7 @@ impl GraphQl for Provider {
                 "body":"Waiting on SWM-1500, owned by Peter Krenesky"}}),
             );
         }
-        if query.contains("IssueHistory") {
+        if query.contains("ApprovalHistory") {
             let issue = [&self.held, &self.due]
                 .into_iter()
                 .find(|row| row["id"] == vars["id"])
