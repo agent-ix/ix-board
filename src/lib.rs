@@ -1051,6 +1051,38 @@ impl<S: WorkspaceSource, C: Clock> ReadService<S, C> {
         self.refresh(true)
     }
 
+    /// Reads a verified snapshot, refreshing when its source provenance is absent
+    /// or its ordinary cache lifetime has expired. A failed refresh returns its error.
+    pub(crate) fn verified_workspace_snapshot(
+        &mut self,
+        force: bool,
+    ) -> Result<WorkspaceSnapshot, Error> {
+        let revision = if force { self.cache.revision()? } else { None };
+        if !force
+            && let Some(snapshot) = self
+                .cache
+                .verified_workspace(self.clock.now_epoch_seconds(), true)?
+        {
+            return Ok(snapshot);
+        }
+        let _lock = self.cache.refresh_lock(None)?;
+        let started = self.clock.now_epoch_seconds();
+        if (!force || self.cache.revision()? != revision)
+            && let Some(snapshot) = self.cache.verified_workspace(started, true)?
+        {
+            return Ok(snapshot);
+        }
+        let baseline = self.cache.verified_workspace(started, false)?;
+        let mut snapshot = self
+            .source
+            .refresh_workspace_evaluated(baseline.as_ref(), None)
+            .map_err(Error::legacy_rate_limit)?;
+        snapshot.fetched_at = started;
+        self.cache
+            .replace_refresh(started, &snapshot, baseline.is_none())?;
+        Ok(snapshot)
+    }
+
     /// Removes this source's cached snapshot before a write or uncertain source state.
     pub fn invalidate_cache(&mut self) -> Result<(), Error> {
         self.cache.invalidate()
