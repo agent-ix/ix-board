@@ -48,9 +48,9 @@ relationships:
     target: ix://agent-ix/ix-board/M55-internal
   - type: raises
     target: ix://agent-ix/dev-team/E003
-  - type: raises
+  - type: consumes
     target: ix://agent-ix/ix-board/E161
-  - type: raises
+  - type: consumes
     target: ix://agent-ix/dev-team/E211
   - type: raises
     target: ix://agent-ix/ix-board/E237
@@ -210,8 +210,7 @@ operating_contract: {
         "ix://agent-ix/ix-board/M55-effects"
       ],
       "emitted_events": [
-        "ix://agent-ix/dev-team/E003",
-        "ix://agent-ix/dev-team/E211"
+        "ix://agent-ix/dev-team/E003"
       ]
     },
     {
@@ -269,9 +268,7 @@ operating_contract: {
       "permitted_effects": [
         "ix://agent-ix/ix-board/M55-effects"
       ],
-      "emitted_events": [
-        "ix://agent-ix/ix-board/E161"
-      ]
+      "emitted_events": []
     },
     {
       "id": "M55_T12_M55_internal_actor_3_12",
@@ -282,9 +279,7 @@ operating_contract: {
       "permitted_effects": [
         "ix://agent-ix/ix-board/M55-effects"
       ],
-      "emitted_events": [
-        "ix://agent-ix/dev-team/E211"
-      ]
+      "emitted_events": []
     },
     {
       "id": "M55_T13_E237_actor_1_13",
@@ -1159,6 +1154,11 @@ operating_contract: {
           "fact": "ix://agent-ix/ix-board/M55-subject",
           "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
           "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        },
+        {
+          "fact": "ix://agent-ix/ix-board/M55-owner-disposition",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
         }
       ],
       "on_unknown": "refuse"
@@ -1168,6 +1168,11 @@ operating_contract: {
       "evidence": [
         {
           "fact": "ix://agent-ix/ix-board/M55-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        },
+        {
+          "fact": "ix://agent-ix/ix-board/M55-owner-disposition",
           "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
           "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
         }
@@ -1978,13 +1983,13 @@ stateDiagram-v2
 | M55-T03 | Reading | E238 `source.gap_detected` | Ingestion controller | G55.3 false: sequence or interval missing, or the source read failed (E228) | Gap | Append the gap as a journal fact; dependent projections are marked incomplete for the interval; request append, with E240 issued solely by journal stage A | E238 |
 | M55-T04 | Validating | (per event) | Journal | G55.1, G55.2, G55.5 | Deduplicating | Decode through the versioned decoder into the catalogue event (mapping below) | none |
 | M55-T05 | Validating | E444 `journal.event_rejected` | Journal | G55.1 false (unknown kind for that source) or G55.2 false (producer not permitted for the kind) or G55.5 false (unknown model revision) | Deduplicating for the rest of the batch | The rejected record is kept in a rejected-input table with its cause; it is never appended and never moves a case | E444 |
-| M55-T06 | Validating | E003 `evidence.conflicted` | Journal | same event ID with different content, or two sources disagree about one subject revision | Conflict | Append the conflict as a journal fact; stop advancing this stream; other streams continue; request append, with E240 issued solely by journal stage A | E003, E211 |
+| M55-T06 | Validating | E003 `evidence.conflicted` | Journal | same event ID with different content, or two sources disagree about one subject revision; preserve original conflict observation for M32 qualification | Conflict | Append the original conflict as a journal fact; stop only this stream prefix; supply original competing records to M32 for its separate classification/occurrence. M55 issues no E211; E240 remains solely stage A | E003 |
 | M55-T07 | Deduplicating | (per event) | Journal | G55.4 (event ID not yet appended) | Appending | none | none |
 | M55-T08 | Deduplicating | (per event) | Journal | All exact duplicates already have durable accepted/refused disposition checkpoints at their original model/evidence cuts | Current | Return existing append sequences and dispositions; advance cursor only under G55.6 stage C. A duplicate with missing stage B must enter Folding through T24 | E237 |
 | M55-T09 | Appending | local append transaction committed | Journal | G55.6 stage A | Folding | Atomically append immutable batch facts, sequence, original model revision, original evidence cut and decision-input references. Do not move source cursor or case projection in stage A | E240 per original fact, from Journal only |
 | M55-T10 | Appending | append transaction failed | Journal | none | Current | Cursor unchanged; the batch is read again next time | none |
-| M55-T11 | Folding | (per appended event) | Journal fold | Original-cut transition accepts; G55.6 stage B; no disposition/move key already committed | Folding | Atomically commit this event/subject outcome, exact accepted-move key, expected case revision/poststate and disposition checkpoint. No provider effect is executed by folding | E161 where the move is a case move |
-| M55-T12 | Folding | (per appended event) | Journal fold | Original-cut transition refuses, blocks or is unknown; G55.6 stage B | Folding | Atomically retain the fact and its original-cut refusal/unknown disposition checkpoint; no case move. Later evidence requires a new causal event, never reinterpret this event at a later cut | E211 |
+| M55-T11 | Folding | (per appended event) | Journal fold | Original owning decision accepts at the original cut; original_owner_decision_current; G55.6 stage B; no journal disposition checkpoint already committed | Folding | Read the original owning decision/commit and, for a case move, original M29 E161/outbox identity; atomically checkpoint only its exact journal projection, original cut/source, pre/post case revision and move key. M31 proof is required only for its protected move. No case decision, second E161 or provider effect is issued by folding | none |
+| M55-T12 | Folding | (per appended event) | Journal fold | Verified original owner disposition refuses, blocks or is unknown at its original cut; original_owner_refusal_current; G55.6 stage B | Folding | Atomically retain the fact and exact original owner refusal/block/unknown reason and cut in its journal disposition checkpoint; no case move or E211. Missing accepted-decision readback remains unresolved stage B, not this completed disposition; later evidence requires a new causal event | none |
 | M55-T13 | Folding | E237 `source.cursor_committed` | Ingestion controller | G55.6 stage C: every fact in exact contiguous batch prefix has a durable stage-B disposition | Current | Atomically advance source cursor/checkpoint to that fully disposed prefix; no cursor can outrun a missing projection or refusal checkpoint | E237 |
 | M55-T14 | Folding | process interrupted | Journal recovery | At the next start after interruption at any stage; recovery can read authoritative append/disposition/cursor checkpoints | Current | Resume A only for absent facts, B for appended-but-undisposed facts, C only for fully disposed prefix. A committed move/disposition is never applied twice | none |
 | M55-T15 | Gap | repair read started (M54-T13 or T14) | Ingestion controller | none | Resuming | none | none |
@@ -2010,7 +2015,7 @@ stateDiagram-v2
 | G55.3 | The batch continues the stream's order with no missing sequence or interval | Stream cursor (M54) | Gap |
 | G55.4 | No event with this event ID is in the journal | Journal index | Treat as duplicate only on an exact content match; otherwise Conflict |
 | G55.5 | The subject is exact (kind, ID, revision) and the model revision is known to this build | Envelope; built-in model list | Reject |
-| G55.6 | Stages A/B/C below are atomic individually: A appends facts and original cuts; B atomically commits each original-cut disposition with its case/move checkpoint; C advances only a fully disposed contiguous prefix | Authoritative journal, case/checkpoint store; verified transactional/CAS adapter | Keep cursor and case at last committed checkpoints; recover, never guess completion |
+| G55.6 | Stages A/B/C below are atomic individually: A appends facts and original cuts; B atomically checkpoints the journal projection of a verified original owner disposition/move, never a second owning decision; C advances only a fully disposed contiguous prefix | Authoritative journal, case/checkpoint store; verified transactional/CAS adapter | Keep journal cursor/projection at its last checkpoints; the owning case may already have committed, so recover its original-key receipt without another decision |
 
 ## Decoding existing protocols into the catalogue
 
@@ -2023,7 +2028,7 @@ T3 6.14 says each existing protocol is kept and translated. This is the translat
 | plan | `item_added` | E026 `plan.item_added` | |
 | plan | `activity_recorded` | E001 `evidence.observed` | fact key `plan.activity`; it records a fact and moves nothing |
 | plan | `handoff_recorded` | E001 | typed before/after is evidence; action/adoption mapping remains unqualified (D079) |
-| plan | `moved` | E161 `turn.move_recorded` | historic moves decode to the specific E038 to E049 by target state |
+| plan | `moved` | original E161 `turn.move_recorded` readback only | Require exact original M29 decision/commit/outbox identity. A historic name/target state alone remains inert E001 until its actual owning legacy codec/receipt is qualified; never reconstruct or publish E161/E038–E049 |
 | plan | `assigned` | E039 `change.assigned` | |
 | plan | `order_set` | E027 `plan.order_set` | |
 | plan | `waits_set` | E028 `plan.constraints_set` | discriminator: waits |
@@ -2088,8 +2093,8 @@ Decoders are versioned. A decoder may only produce an event the current model de
 
 1. Replaying an already processed event cannot spend another grant or repeat an effect (T3 4.2).
 2. The journal is append-only; a correction is a new event.
-3. The cursor advances only after the exact contiguous batch prefix has committed stage-A facts and every stage-B accepted/refused disposition. There is no claimed all-batch transaction spanning A/B/C. Each stage is atomic, and accepted case moves and their disposition checkpoints share stage B.
-4. Folding calls the owning machine's transition function and has no rules of its own.
+3. The cursor advances only after the exact contiguous batch prefix has committed stage-A facts and every stage-B accepted/refused disposition. There is no claimed all-batch transaction spanning A/B/C. Each stage is atomic, and original accepted move receipts and their journal projection checkpoints share stage B; the owning case commit precedes its verified journal checkpoint.
+4. Folding reads or routes the original causal request to the owning transition authority and has no independent case-selection/commit rules. Its projection cannot issue the owner's event.
 5. A gap or conflict in one stream does not stop other streams and does not become empty history.
 6. A replay has no authority to issue a live move.
 
@@ -2116,7 +2121,7 @@ Decoders are versioned. A decoder may only produce an event the current model de
 
 ## Authority dispositions
 
-D079: FR-088 Kinds gives program-scoped editor, revision, typed before/after handoffs; it does not certify responsibility adoption. Decode as inert E001 with fact_key plan.handoff until a qualified versioned semantic action mapping supplies the exact authority and receipt for E073–E078/E105. D080: dispatch_recorded is explicitly batch, lane and stage(spec|code), legacy default code; decode E217, preserving stage. It never establishes E154 child custody. D081: factory.round_recorded is factory improvement-round evidence; decode E269 only for its explicitly identified intervention with before/after coverage, otherwise retain inert E001 round evidence; it never settles an M07 pass. D085: rejected input and conflicts link to M32 divergence, without a second operator surface.
+D079: FR-088 Kinds gives program-scoped editor, revision, typed before/after handoffs; it does not certify responsibility adoption. Decode as inert E001 with fact_key plan.handoff until a qualified versioned semantic action mapping supplies the exact authority and receipt for E073–E078/E105. D080: dispatch_recorded is explicitly batch, lane and stage(spec|code), legacy default code; decode E217, preserving stage. It never establishes E154 child custody. D081: factory.round_recorded is factory improvement-round evidence; decode E269 only for its explicitly identified intervention with before/after coverage, otherwise retain inert E001 round evidence; it never settles an M07 pass. D085: rejected input and conflicts supply original observations to M32, without a second operator surface. Only an actually qualified original M32 divergence record can supply E211; ordinary refusal/block/unknown is not divergence.
 
 ## Input and output closure
 
@@ -2171,6 +2176,10 @@ M50 transports source work; M51 owns cache generations; M52/M53 own admission/ac
 | projection_checkpoint | String | 0..1 |  |
 | committed_cursor | String | 0..1 |  |
 | accepted_move_receipts | String | 0..1 |  |
+| original_owner_disposition | JsonObject | 0..1 | |
+| original_owner_decision_current | Boolean | 1..1 | |
+| original_owner_refusal_current | Boolean | 1..1 | |
+| original_divergence_record | JsonObject | 0..1 | |
 | pinned_model_revision | String | 0..1 |  |
 | known_at | Timestamp | 0..1 |  |
 | coverage | JsonObject | 0..1 |  |
@@ -2302,7 +2311,7 @@ self.selected_authority_slot = "actor_2" and (self.authority_phase = "new_action
 Binding M55_T11_M55_internal_actor_3_11 additionally requires the exact authenticated actor/event and source row M55_T11. eligible_M55_T11 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.selected_authority_slot = "actor_3" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M55_T11 = true and self.current_state = "Folding" and self.resolved_target = "Folding" and self.expected_revision = self.subject_revision
+self.original_owner_decision_current = true and self.selected_authority_slot = "actor_3" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M55_T11 = true and self.current_state = "Folding" and self.resolved_target = "Folding" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M55_T12_M55_internal_actor_3_12
@@ -2310,7 +2319,7 @@ self.selected_authority_slot = "actor_3" and (self.authority_phase = "new_action
 Binding M55_T12_M55_internal_actor_3_12 additionally requires the exact authenticated actor/event and source row M55_T12. eligible_M55_T12 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.selected_authority_slot = "actor_3" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M55_T12 = true and self.current_state = "Folding" and self.resolved_target = "Folding" and self.expected_revision = self.subject_revision
+self.original_owner_refusal_current = true and self.selected_authority_slot = "actor_3" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M55_T12 = true and self.current_state = "Folding" and self.resolved_target = "Folding" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M55_T13_E237_actor_1_13
@@ -2889,7 +2898,7 @@ Pre: Qualified_M55_T05_E444_actor_2_5
 
 ### M55_T06_E003_actor_2_6
 
-Source row M55-T06; event E003; actor Journal. Full guard: same event ID with different content, or two sources disagree about one subject revision. Effects: Append the conflict as a journal fact; stop advancing this stream; other streams continue; request append, with E240 issued solely by journal stage A. Emission: E003, E211. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M55-T06; event E003; actor Journal. Full guard: same event ID with different content, or two sources disagree about one subject revision; preserve original conflict observation for M32 qualification. Effects: Append the original conflict as a journal fact; stop only this stream prefix; supply original competing records to M32 for its separate classification/occurrence. M55 issues no E211; E240 remains solely stage A. Emission: E003. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M55_T06_E003_actor_2_6
 
@@ -2919,13 +2928,13 @@ Pre: Qualified_M55_T10_M55_internal_actor_2_10
 
 ### M55_T11_M55_internal_actor_3_11
 
-Source row M55-T11; event M55-internal; actor Journal fold. Full guard: Original-cut transition accepts; G55.6 stage B; no disposition/move key already committed. Effects: Atomically commit this event/subject outcome, exact accepted-move key, expected case revision/poststate and disposition checkpoint. No provider effect is executed by folding. Emission: E161 where the move is a case move. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M55-T11; event M55-internal; actor Journal fold. Full guard: Original owning decision accepts at the original cut; original_owner_decision_current; G55.6 stage B; no journal disposition checkpoint already committed. Effects: Read the original owning decision/commit and, for a case move, original M29 E161/outbox identity; atomically checkpoint only its exact journal projection, original cut/source, pre/post case revision and move key. M31 proof is required only for its protected move. No case decision, second E161 or provider effect is issued by folding. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M55_T11_M55_internal_actor_3_11
 
 ### M55_T12_M55_internal_actor_3_12
 
-Source row M55-T12; event M55-internal; actor Journal fold. Full guard: Original-cut transition refuses, blocks or is unknown; G55.6 stage B. Effects: Atomically retain the fact and its original-cut refusal/unknown disposition checkpoint; no case move. Later evidence requires a new causal event, never reinterpret this event at a later cut. Emission: E211. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M55-T12; event M55-internal; actor Journal fold. Full guard: Verified original owner disposition refuses, blocks or is unknown at its original cut; original_owner_refusal_current; G55.6 stage B. Effects: Atomically retain the fact and exact original owner refusal/block/unknown reason and cut in its journal disposition checkpoint; no case move or E211. Missing accepted-decision readback remains unresolved stage B, not this completed disposition; later evidence requires a new causal event. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M55_T12_M55_internal_actor_3_12
 
@@ -3447,7 +3456,7 @@ Authored 27 source decision rows, 12 states and 80 exact event/actor operating r
 
 ## Durable journal stages
 
-Stage A stores each immutable original fact plus source sequence, original model revision and immutable decision evidence cut/reference set. Stage B processes those facts in replay order; for each routed subject the acceptance/refusal/unknown result, accepted move key (event, subject, original model), expected case revision and resulting case projection commit atomically. An append without stage B is recoverable work, never a completed duplicate. Stage C stores only the last contiguous fully disposed cursor prefix; crash before C repeats checkpoints, not moves. A conflict blocks that stream prefix pending M32 while unrelated streams continue. Recovery never reevaluates the old fact using new truth; new truth is a newly identified causal event. E240 is an out-of-band receipt for stage A, keyed to the original fact/sequence; E240 itself is not recursively appended as another domain fact. Fold/replay has no permission to invoke external effects.
+Stage A stores each immutable original fact plus source sequence, original model revision and immutable decision evidence cut/reference set. Stage B processes those facts in replay order and reads the original owning decision/source/cut first. For a case acceptance, join the original M29 commit and stable E161 outbox/move identity, plus M31 proof only where protected. Only its journal projection, original move receipt and disposition checkpoint commit atomically here. The independent owner commit is not part of a claimed cross-store transaction; recovery reads its original key rather than reissuing the decision or E161. An append without stage B is recoverable work, never a completed duplicate. Stage C stores only the last contiguous fully disposed cursor prefix; crash before C repeats checkpoints, not moves. A conflict blocks that stream prefix pending M32 while unrelated streams continue. Recovery never reevaluates the old fact using new truth; new truth is a newly identified causal event. E240 is an out-of-band receipt for stage A, keyed to the original fact/sequence; E240 itself is not recursively appended as another domain fact. Fold/replay has no permission to invoke external effects.
 
 ## Append receipt input
 
@@ -3479,3 +3488,7 @@ These are stable capability/issuer slots, not an enumeration of workflow role de
 ## Canonical event and local predicate boundary
 
 Machine event inventories and operating bindings target canonical event declarations. Every eligible_Mxx_Tnn fact additionally requires the named versioned decoder to validate the canonical logical required fields, issuer/subject/coordinates and conditional/enum arms before constructing this machine's expanded evidence view. Local E###-board-codec IDs never substitute for canonical event kinds. The exact canonical→expanded interface is [EVIDENCE-INTERFACES](ix://agent-ix/ix-board/EVIDENCE-INTERFACES). Unknown, unsupported or incomplete decoding prevents qualified eligibility and is recorded at its original evidence cut; no caller Boolean bypasses it.
+
+## Original owner decision and divergence authority
+
+[M55-owner-disposition](ix://agent-ix/ix-board/M55-owner-disposition) is mandatory for T11/T12 and checkpoint recovery. original_owner_decision_current and original_owner_refusal_current are disjoint, independently derived joins to the actual original owner result/source/model/cut/subject, not caller flags or later reevaluation. A case acceptance verifies original M29 E161 and stable outbox identity before checkpointing; M31 evidence is conditional on a protected move. An ordinary owner refusal/block/unknown retains its original disposition with no E211. T06 supplies E003/competing facts to M32; only its authentic original divergence record may be consumed as E211. Neither M55 fold, recovery nor replay raises E161/E211. Unreadable acceptance/commit keeps stage B unresolved and the cursor behind that prefix; replay cannot choose another move.

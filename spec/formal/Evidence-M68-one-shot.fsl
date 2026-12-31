@@ -1,0 +1,205 @@
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+// Bounded normalized owner-reference projections, not new owner codecs.
+// Authentic owner/readback, exact open role/task/case pins and real native profile
+// checks are explicit proof inputs, independently falseable below.
+enum State { Pending, Due, Assigned, InProgress, Submitted, Accepted, Closed, Waived, Overdue }
+record Terms { owner:String; key:String; source:String; open:String; caseScope:String; profileQualified:String; deadline:Int[1,3]; clockProof:String; }
+record Proof { terms:Terms; handler:Boolean; originalIssuer:Boolean; currentGrant:Boolean; pins:Boolean; profileQualified:Boolean; clockProof:Boolean; custody:Boolean; independent:Boolean; outcomeQualified:Boolean; }
+record Duty { state:State; terms:Terms; admitted:Boolean; admissions:Int[0,2]; dispatches:Int[0,2]; instance:String; outcome:String; missed:Boolean; acknowledgement:String; settlements:Int[0,2]; successors:Int[0,2]; }
+function terms using v(key:String,caseScope:String):Terms pure {
+ Terms {owner:"owner-a",key:key,source:"original-request-r1",open:"original-E508-or-protected-plan-request",caseScope:caseScope,profileQualified:"actual-owner-profile-r1",deadline:2,clockProof:"owner-clockProof-domain/instance"}
+}
+function same using v(a:Terms,b:Terms):Boolean pure {
+ a.owner = b.owner and a.key = b.key and a.source = b.source and a.open = b.open and a.caseScope = b.caseScope and a.profileQualified = b.profileQualified and a.deadline = b.deadline and a.clockProof = b.clockProof
+}
+function proof using v(t:Terms):Proof pure {
+ Proof {terms:t,handler:true,originalIssuer:true,currentGrant:true,pins:true,profileQualified:true,clockProof:true,custody:true,independent:true,outcomeQualified:true}
+}
+function empty using v(t:Terms):Duty pure {
+ Duty {state:State::Pending,terms:t,admitted:false,admissions:0,dispatches:0,instance:"",outcome:"",missed:false,acknowledgement:"",settlements:0,successors:0}
+}
+function copy using v(s:Duty,state:State,dispatches:Int[0,2],outcome:String,missed:Boolean,ack:String,settlements:Int[0,2]):Duty pure {
+ Duty {state:state,terms:s.terms,admitted:s.admitted,admissions:s.admissions,dispatches:dispatches,instance:s.instance,outcome:outcome,missed:missed,acknowledgement:ack,settlements:settlements,successors:s.successors}
+}
+function requestQualified using v(p:Proof):Boolean pure {
+ p.handler and p.originalIssuer and p.currentGrant and p.pins and p.profileQualified and p.clockProof and p.terms.owner != "" and p.terms.key != "" and p.terms.source != "" and p.terms.open != "" and p.terms.caseScope != "" and p.terms.clockProof != ""
+}
+// T34: store original tuple once; repeat/conflict never replaces it.
+function admit using v(s:Duty,p:Proof):Duty pure {
+ if s.admitted then s else if requestQualified(p) and same(s.terms,p.terms) then
+ Duty {state:State::Due,terms:p.terms,admitted:true,admissions:1,dispatches:0,instance:"M68-original-instance",outcome:"",missed:false,acknowledgement:"",settlements:0,successors:0}
+ else s
+}
+// T35 native read authority + original proof, not a refreshed workflow grant.
+function readQualified using v(s:Duty,p:Proof):Boolean pure {
+ s.admitted and p.handler and p.originalIssuer and p.pins and same(s.terms,p.terms)
+}
+// T04/T21 persists the sole attempt before routing, T40 observes original start.
+function dispatch using v(s:Duty,p:Proof):Duty pure {
+ if s.admitted and s.state = State::Due and s.dispatches = 0 and requestQualified(p) and same(s.terms,p.terms) then copy(s,State::Assigned,1,s.outcome,s.missed,s.acknowledgement,s.settlements) else s
+}
+function start using v(s:Duty,p:Proof):Duty pure {
+ if s.state = State::Assigned and s.dispatches = 1 and readQualified(s,p) and p.profileQualified then copy(s,State::InProgress,1,s.outcome,s.missed,s.acknowledgement,s.settlements) else s
+}
+// T37: original M74/M76 outcomeValue is candidate evidence, never independent acceptance.
+function outcome using v(s:Duty,p:Proof,instance:String,outcomeValue:String):Duty pure {
+ if (s.state = State::Assigned or s.state = State::InProgress or s.state = State::Overdue)
+ and readQualified(s,p) and instance = s.instance and outcomeValue != "" and p.custody and p.outcomeQualified
+ then copy(s,State::Submitted,s.dispatches,outcomeValue,s.missed,"",0) else s
+}
+function accept using v(s:Duty,p:Proof):Duty pure {
+ if s.state = State::Submitted and readQualified(s,p) and p.independent and p.currentGrant and s.outcome != ""
+ then copy(s,State::Accepted,s.dispatches,s.outcome,s.missed,"",0) else s
+}
+// T18: exact original outcome, independent receiver and custody joined in ack.
+function settle using v(s:Duty,p:Proof,instance:String,outcomeValue:String):Duty pure {
+ if s.state = State::Accepted and readQualified(s,p) and p.custody and p.independent
+ and instance = s.instance and outcomeValue = s.outcome and outcomeValue != ""
+ then copy(s,State::Closed,s.dispatches,s.outcome,s.missed,"M68-original-ack",1) else s
+}
+function terminal using v(s:Duty):Boolean pure { s.state = State::Closed or s.state = State::Waived }
+function expiry using v(s:Duty,p:Proof,now:Int[0,3]):Duty pure {
+ if readQualified(s,p) and p.clockProof and now >= s.terms.deadline
+ and (s.state = State::Due or s.state = State::Assigned or s.state = State::InProgress)
+ then copy(s,State::Overdue,s.dispatches,s.outcome,true,s.acknowledgement,s.settlements) else s
+}
+// T38: strict before-deadline + original protected winner, not receive order.
+function cancellationWins using v(s:Duty,p:Proof,commitAt:Int[0,3],cancelSequence:Int[0,3],expirySequence:Int[0,3]):Boolean pure {
+ readQualified(s,p) and p.currentGrant and p.custody and p.clockProof
+ and not terminal(s) and s.state != State::Submitted and s.state != State::Accepted
+ and commitAt < s.terms.deadline and cancelSequence < expirySequence and not s.missed
+}
+function cancelDuty using v(s:Duty,p:Proof,commitAt:Int[0,3],cancelSequence:Int[0,3],expirySequence:Int[0,3]):Duty pure {
+ if cancellationWins(s,p,commitAt,cancelSequence,expirySequence)
+ then copy(s,State::Waived,s.dispatches,"original-authorized-cancellation",s.missed,"M68-original-cancelDuty-ack",1) else s
+}
+function revoked using v(p:Proof):Proof pure {
+ Proof {terms:p.terms,handler:p.handler,originalIssuer:p.originalIssuer,currentGrant:false,pins:p.pins,profileQualified:p.profileQualified,clockProof:p.clockProof,custody:p.custody,independent:p.independent,outcomeQualified:p.outcomeQualified}
+}
+function faulty using v(p:Proof,which:Int[0,8]):Proof pure {
+ Proof {terms:p.terms,handler:which != 0,originalIssuer:which != 1,currentGrant:which != 2,pins:which != 3,profileQualified:which != 4,clockProof:which != 5,custody:which != 6,independent:which != 7,outcomeQualified:which != 8}
+}
+function complete using v(t:Terms):Duty pure {
+ let p:Proof = proof(t) in let a:Duty = admit(empty(t),p) in let d:Duty = dispatch(a,p) in
+ let started:Duty = start(d,p) in let submitted:Duty = outcome(started,p,a.instance,"Confirmed") in
+ settle(accept(submitted,p),p,a.instance,submitted.outcome)
+}
+function checkAll using v():Boolean pure {
+ checkExactTerms() and (
+ let keys:Sequence<String>[2,2] = sequence["original-key-a","original-key-b"] in
+ let scopes:Sequence<String>[2,2] = sequence["non-ticket-case-A/role-X/task-Y","non-ticket-case-B/role-Z/task-W"] in
+ forall(key in keys: forall(caseScope in scopes:
+ let t:Terms = terms(key,caseScope) in let p:Proof = proof(t) in
+ let a:Duty = admit(empty(t),p) in let d:Duty = dispatch(a,p) in
+ let submitted:Duty = outcome(start(d,p),p,a.instance,"Confirmed") in
+ let done:Duty = complete(t) in let cancelled:Duty = cancelDuty(a,p,1,1,2) in
+ let late:Duty = expiry(d,p,2) in
+ a.admitted and a.state = State::Due and a.admissions = 1 and a.terms.deadline = 2
+ and admit(a,p).admissions = 1 and dispatch(d,p).dispatches = 1
+ and submitted.state = State::Submitted and submitted.acknowledgement = ""
+ and done.state = State::Closed and done.settlements = 1 and done.successors = 0
+ and readQualified(done,revoked(p)) and settle(done,p,a.instance,done.outcome).settlements = 1
+ and not requestQualified(revoked(p))
+ and cancelled.state = State::Waived and cancelled.settlements = 1 and cancelled.successors = 0
+ and late.state = State::Overdue and late.missed
+ and cancelDuty(late,p,1,1,2).state = State::Overdue
+ and cancelDuty(a,p,2,1,2).state = State::Due
+ and cancelDuty(a,p,1,2,1).state = State::Due
+ and outcome(d,p,"foreign-instance","original-outcomeValue").state = State::Assigned
+ and settle(accept(submitted,p),p,a.instance,"foreign-outcome").state = State::Accepted
+ and accept(submitted,faulty(p,7)).state = State::Submitted
+ and outcome(d,faulty(p,6),a.instance,"outcomeValue").state = State::Assigned
+ and outcome(d,faulty(p,8),a.instance,"unqualified-result").state = State::Assigned
+ and not readQualified(a,proof(terms("foreign-key",caseScope)))
+ and not readQualified(a,proof(terms(key,"foreign-case")))
+ and admit(a,proof(terms(key,"foreign-case"))).terms.caseScope = caseScope
+ and complete(t).terms.open = t.open
+ ))
+ and (let t:Terms = terms("k","s") in let p:Proof = proof(t) in
+ let faults:Sequence<Int[0,7]>[6,6] = sequence[0,1,2,3,4,5] in
+ forall(f in faults: not admit(empty(t),faulty(p,f)).admitted))
+ )
+}
+function negativeWrongKey using v():Boolean pure {
+ let a:Duty = admit(empty(terms("k","case")),proof(terms("k","case"))) in
+ let foreign:Proof = proof(terms("other","case")) in
+ (foreign.handler and foreign.originalIssuer) = readQualified(a,foreign)
+}
+function negativeAutomaticCredit using v():Boolean pure {
+ let t:Terms = terms("k","case") in let p:Proof = proof(t) in
+ let a:Duty = dispatch(admit(empty(t),p),p) in let outcomeValue:Duty = outcome(a,p,a.instance,"E319-original") in
+ outcomeValue.state = State::Closed
+}
+function negativeDeadlineEquality using v():Boolean pure {
+ let t:Terms = terms("k","case") in let p:Proof = proof(t) in let a:Duty = admit(empty(t),p) in
+ (2 <= t.deadline) = cancellationWins(a,p,2,1,2)
+}
+function negativeReplayRearm using v():Boolean pure {
+ let s:Duty = complete(terms("k","case")) in let mutatedSuccessors:Int[0,2] = 1 in
+ mutatedSuccessors = s.successors
+}
+function negativeMissingIndependentReceiver using v():Boolean pure {
+ let t:Terms = terms("k","case") in let p:Proof = faulty(proof(t),7) in
+ let s:Duty = outcome(dispatch(admit(empty(t),proof(t)),proof(t)),proof(t),"M68-original-instance","outcomeValue") in
+ (s.state = State::Submitted and p.handler) = (accept(s,p).state = State::Accepted)
+}
+function negativeRevokedHistoricalRead using v():Boolean pure {
+ let t:Terms = terms("k","case") in let p:Proof = revoked(proof(t)) in let s:Duty = complete(t) in
+ (p.currentGrant and readQualified(s,p)) = readQualified(s,p)
+}
+function negativeWrongOutcome using v():Boolean pure {
+ let t:Terms = terms("k","case") in let p:Proof = proof(t) in let a:Duty = admit(empty(t),p) in
+ let s:Duty = accept(outcome(dispatch(a,p),p,a.instance,"Confirmed"),p) in
+ (readQualified(s,p) and p.independent and p.custody) = (settle(s,p,a.instance,"Withdrawn").state = State::Closed)
+}
+
+// Exact immutable source/open/clock terms remain compared, not just key/scope.
+function changedTerms using v(t:Terms,n:Int[0,5]):Terms pure {
+ Terms {owner:t.owner,key:t.key,source:if n = 0 then "foreign-request" else t.source,
+ open:if n = 1 then "foreign-original-E508" else t.open,
+ caseScope:if n = 2 then "foreign-case" else t.caseScope,
+ profileQualified:if n = 3 then "foreign-owner-profile" else t.profileQualified,
+ deadline:if n = 4 then 3 else t.deadline,
+ clockProof:if n = 5 then "foreign-clock-domain-instance" else t.clockProof}
+}
+enum InputKind { Admission, Read, Outcome, Cancellation, Deadline, Start, Ended }
+enum InputClass { NewAdmission, OriginalRead, Refusal, OwnerOutcome, Cancellation, Deadline, Start, Ended }
+function classify using v(stored:Boolean,matches:Boolean,processed:Boolean,input:InputKind):InputClass pure {
+ if stored and not matches then InputClass::Refusal
+ else if stored and (processed or input = InputKind::Read or input = InputKind::Admission) then InputClass::OriginalRead
+ else if not stored then (if input = InputKind::Admission then InputClass::NewAdmission else InputClass::Refusal)
+ else if input = InputKind::Outcome then InputClass::OwnerOutcome
+ else if input = InputKind::Cancellation then InputClass::Cancellation
+ else if input = InputKind::Deadline then InputClass::Deadline
+ else if input = InputKind::Start then InputClass::Start else InputClass::Ended
+}
+function checkExactTerms using v():Boolean pure {
+ let t:Terms = terms("original-key","case") in let p:Proof = proof(t) in let a:Duty = admit(empty(t),p) in
+ let faults:Sequence<Int[0,5]>[6,6] = sequence[0,1,2,3,4,5] in
+ forall(n in faults: not readQualified(a,proof(changedTerms(t,n))) and same(admit(a,proof(changedTerms(t,n))).terms,t))
+ and classify(true,false,false,InputKind::Admission) = InputClass::Refusal
+ and classify(true,true,false,InputKind::Admission) = InputClass::OriginalRead
+ and classify(false,true,false,InputKind::Admission) = InputClass::NewAdmission
+ and classify(true,true,true,InputKind::Outcome) = InputClass::OriginalRead
+ and classify(true,true,false,InputKind::Outcome) = InputClass::OwnerOutcome
+}
+function negativeWrongOriginalOpen using v():Boolean pure {
+ let t:Terms = terms("k","case") in let p:Proof = proof(changedTerms(t,1)) in let a:Duty = admit(empty(t),proof(t)) in
+ (p.terms.key = a.terms.key and p.terms.caseScope = a.terms.caseScope and p.originalIssuer) = readQualified(a,p)
+}
+function negativeForeignClock using v():Boolean pure {
+ let t:Terms = terms("k","case") in let p:Proof = proof(changedTerms(t,5)) in let a:Duty = admit(empty(t),proof(t)) in
+ (p.terms.key = a.terms.key and p.clockProof) = readQualified(a,p)
+}
+function negativeConflictingAdmission using v():Boolean pure {
+ let t:Terms = terms("k","case") in let a:Duty = admit(empty(t),proof(t)) in
+ let foreign:Terms = changedTerms(t,2) in
+ admit(a,proof(foreign)).terms.caseScope = foreign.caseScope
+}
+
+function negativeUnqualifiedOwnerOutcome using v():Boolean pure {
+ let t:Terms = terms("k","case") in let p:Proof = faulty(proof(t),8) in
+ let a:Duty = dispatch(admit(empty(t),proof(t)),proof(t)) in
+ (readQualified(a,p) and p.custody) = (outcome(a,p,a.instance,"foreign-outcome").state = State::Submitted)
+}

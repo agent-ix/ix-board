@@ -39,15 +39,15 @@ A reference to this contract is qualified by the exact operating transition_bind
 | M68-T15 | Record acceptance and its evidence |
 | M68-T16 | Record the reason; the duty is owed again under the same instance |
 | M68-T17 | Refuse; name the missing evidence |
-| M68-T18 | Atomically close this instance and idempotently ensure its declaration-derived successor key; terminal outcome is done/done_late, not recurrence authority removal |
+| M68-T18 | Atomically close with exact independent acceptance/custody and source terminal evidence. Recurring mode ensures its successor; one-shot mode stores the stable original-key M68 settlement acknowledgement and creates no successor |
 | M68-T19 | Mark overdue. M14 opens one intervention for the duty owner |
 | M68-T20 | Store the artifact, marked late |
 | M68-T21 | Bind the role holder; stays Overdue |
 | M68-T22 | Close lapsed with miss retained; reuse/ensure the already newer due instance by exact recurrence key, never create a duplicate or reset its deadline |
-| M68-T23 | Atomically record waiver and withdraw this instance's M14 intervention; idempotently ensure the next instance under the still-enabled declaration. Waiver never revokes recurrence |
+| M68-T23 | Atomically record authorized waiver and withdraw this instance's M14 intervention. Recurring mode ensures its still-enabled successor; one-shot mode retains original source outcome/waiver and stores its stable original-key settlement acknowledgement without a successor |
 | M68-T24 | Refuse: the work is done; accept or return it |
 | M68-T25 | No move: nothing more is owed by the duty owner |
-| M68-T26 | Treated as the acceptance evidence for T15 |
+| M68-T26 | Retain original completed assessment as candidate evidence only; separate independent G68-8/T15 governs acceptance; Incomplete is not settlement |
 | M68-T27 | None |
 | M68-T28 | Refuse; keep as late evidence |
 | M68-T29 | Unbind; the duty is assigned again to the successor by T04 |
@@ -55,3 +55,18 @@ A reference to this contract is qualified by the exact operating transition_bind
 | M68-T31 | Refuse; due instances keep their captured terms |
 | M68-T32 | Refuse only the unbound declaration; require current provisional D110 or explicit superseding owner policy; never guess lapse/carry |
 | M68-T33 | Preserve outstanding duty and resume coverage; cancellation is not a waiver |
+
+| Row | Exact one-shot effect boundary |
+|---|---|
+| M68-T34 | Compare original owner/key/terms, current requester grant and actual deadline/profile; no existing admission. Atomically store one admission and Due instance; no E243, recurring clock or successor |
+| M68-T35 | Exact scoped original-key read or recorded command repeat, selected before new action eligibility. Return original admission/claim/settlement; no new effect |
+| M68-T36 | Conflicting terms, stale revision, unavailable proof or invalid/ineligible command; no other one-shot branch qualifies. Refuse/hold exact operation, retain original key/custody/deadline |
+| M68-T37 | Exact original request/admission/instance and qualified owner terminal outcome/custody. Store completion artifact with late history; independent acceptance still pending, no settlement |
+| M68-T38 | Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome; no successor |
+| M68-T39 | Exact original deadline instance/domain/arming cause and protected expiry fence; no earlier terminal winner. Record original miss and one M14 intervention; no settlement or rearm |
+| M68-T40 | Exact original sole start/dispatch claim and duty/principal/profile/generation, G68-4 at original action cut. Record original start with no new invocation |
+| M68-T41 | Exact original failed/cancelled attempt, G68-4 at original action cut and verified settled custody. Duty stays owed under same key/deadline; new attempt requires fresh ordinary admission |
+
+## One-shot effect qualification
+
+T04/T21 persist and route at most one original-key duty dispatch claim under exact current principal/task/case authority. Duplicate/uncertain claims are read/reconciled, not invoked again. T18/T23/T38 one-shot terminal commits atomically retain the stable M68 acknowledgement and exact original request/admission/instance/source terminal disposition, independent acceptance/waiver/cancellation proof and settled custody, with no successor/rearm. See M68-one-shot-duty for exact winner/readback/phase rules. Canonical wire fields and native issuer/custody authority stay unchanged.

@@ -40,6 +40,8 @@ relationships:
     target: ix://agent-ix/ix-board/E495
   - type: consumes
     target: ix://agent-ix/ix-board/M68-internal
+  - type: consumes
+    target: ix://agent-ix/ix-board/M68-one-shot-input
   - type: raises
     target: ix://agent-ix/ix-board/E274
   - type: raises
@@ -1107,6 +1109,351 @@ operating_contract: {
         "ix://agent-ix/ix-board/M68-effects"
       ],
       "emitted_events": []
+    },
+    {
+      "id": "M68_T34_one_shot_Scheduled",
+      "operation": "M68_T34_one_shot_Scheduled",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M68-one-shot-input",
+      "actor": "actor_4",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M68-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M68_T35_one_shot_Scheduled",
+      "operation": "M68_T35_one_shot_Scheduled",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M68-one-shot-input",
+      "actor": "actor_4",
+      "permitted_effects": [],
+      "emitted_events": []
+    },
+    {
+      "id": "M68_T35_one_shot_Due",
+      "operation": "M68_T35_one_shot_Due",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M68-one-shot-input",
+      "actor": "actor_4",
+      "permitted_effects": [],
+      "emitted_events": []
+    },
+    {
+      "id": "M68_T35_one_shot_Assigned",
+      "operation": "M68_T35_one_shot_Assigned",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M68-one-shot-input",
+      "actor": "actor_4",
+      "permitted_effects": [],
+      "emitted_events": []
+    },
+    {
+      "id": "M68_T35_one_shot_InProgress",
+      "operation": "M68_T35_one_shot_InProgress",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M68-one-shot-input",
+      "actor": "actor_4",
+      "permitted_effects": [],
+      "emitted_events": []
+    },
+    {
+      "id": "M68_T35_one_shot_Waiting",
+      "operation": "M68_T35_one_shot_Waiting",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M68-one-shot-input",
+      "actor": "actor_4",
+      "permitted_effects": [],
+      "emitted_events": []
+    },
+    {
+      "id": "M68_T35_one_shot_Submitted",
+      "operation": "M68_T35_one_shot_Submitted",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M68-one-shot-input",
+      "actor": "actor_4",
+      "permitted_effects": [],
+      "emitted_events": []
+    },
+    {
+      "id": "M68_T35_one_shot_Accepted",
+      "operation": "M68_T35_one_shot_Accepted",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M68-one-shot-input",
+      "actor": "actor_4",
+      "permitted_effects": [],
+      "emitted_events": []
+    },
+    {
+      "id": "M68_T35_one_shot_Closed",
+      "operation": "M68_T35_one_shot_Closed",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M68-one-shot-input",
+      "actor": "actor_4",
+      "permitted_effects": [],
+      "emitted_events": []
+    },
+    {
+      "id": "M68_T35_one_shot_Overdue",
+      "operation": "M68_T35_one_shot_Overdue",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M68-one-shot-input",
+      "actor": "actor_4",
+      "permitted_effects": [],
+      "emitted_events": []
+    },
+    {
+      "id": "M68_T35_one_shot_Waived",
+      "operation": "M68_T35_one_shot_Waived",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M68-one-shot-input",
+      "actor": "actor_4",
+      "permitted_effects": [],
+      "emitted_events": []
+    },
+    {
+      "id": "M68_T36_one_shot_Scheduled",
+      "operation": "M68_T36_one_shot_Scheduled",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M68-one-shot-input",
+      "actor": "actor_4",
+      "permitted_effects": [],
+      "emitted_events": []
+    },
+    {
+      "id": "M68_T36_one_shot_Due",
+      "operation": "M68_T36_one_shot_Due",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M68-one-shot-input",
+      "actor": "actor_4",
+      "permitted_effects": [],
+      "emitted_events": []
+    },
+    {
+      "id": "M68_T36_one_shot_Assigned",
+      "operation": "M68_T36_one_shot_Assigned",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M68-one-shot-input",
+      "actor": "actor_4",
+      "permitted_effects": [],
+      "emitted_events": []
+    },
+    {
+      "id": "M68_T36_one_shot_InProgress",
+      "operation": "M68_T36_one_shot_InProgress",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M68-one-shot-input",
+      "actor": "actor_4",
+      "permitted_effects": [],
+      "emitted_events": []
+    },
+    {
+      "id": "M68_T36_one_shot_Waiting",
+      "operation": "M68_T36_one_shot_Waiting",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M68-one-shot-input",
+      "actor": "actor_4",
+      "permitted_effects": [],
+      "emitted_events": []
+    },
+    {
+      "id": "M68_T36_one_shot_Submitted",
+      "operation": "M68_T36_one_shot_Submitted",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M68-one-shot-input",
+      "actor": "actor_4",
+      "permitted_effects": [],
+      "emitted_events": []
+    },
+    {
+      "id": "M68_T36_one_shot_Accepted",
+      "operation": "M68_T36_one_shot_Accepted",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M68-one-shot-input",
+      "actor": "actor_4",
+      "permitted_effects": [],
+      "emitted_events": []
+    },
+    {
+      "id": "M68_T36_one_shot_Closed",
+      "operation": "M68_T36_one_shot_Closed",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M68-one-shot-input",
+      "actor": "actor_4",
+      "permitted_effects": [],
+      "emitted_events": []
+    },
+    {
+      "id": "M68_T36_one_shot_Overdue",
+      "operation": "M68_T36_one_shot_Overdue",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M68-one-shot-input",
+      "actor": "actor_4",
+      "permitted_effects": [],
+      "emitted_events": []
+    },
+    {
+      "id": "M68_T36_one_shot_Waived",
+      "operation": "M68_T36_one_shot_Waived",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M68-one-shot-input",
+      "actor": "actor_4",
+      "permitted_effects": [],
+      "emitted_events": []
+    },
+    {
+      "id": "M68_T37_one_shot_Assigned",
+      "operation": "M68_T37_one_shot_Assigned",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M68-one-shot-input",
+      "actor": "actor_4",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M68-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M68_T37_one_shot_InProgress",
+      "operation": "M68_T37_one_shot_InProgress",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M68-one-shot-input",
+      "actor": "actor_4",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M68-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M68_T37_one_shot_Overdue",
+      "operation": "M68_T37_one_shot_Overdue",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M68-one-shot-input",
+      "actor": "actor_4",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M68-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M68_T38_one_shot_Due",
+      "operation": "M68_T38_one_shot_Due",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M68-one-shot-input",
+      "actor": "actor_4",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M68-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M68_T38_one_shot_Assigned",
+      "operation": "M68_T38_one_shot_Assigned",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M68-one-shot-input",
+      "actor": "actor_4",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M68-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M68_T38_one_shot_InProgress",
+      "operation": "M68_T38_one_shot_InProgress",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M68-one-shot-input",
+      "actor": "actor_4",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M68-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M68_T38_one_shot_Waiting",
+      "operation": "M68_T38_one_shot_Waiting",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M68-one-shot-input",
+      "actor": "actor_4",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M68-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M68_T38_one_shot_Overdue",
+      "operation": "M68_T38_one_shot_Overdue",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M68-one-shot-input",
+      "actor": "actor_4",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M68-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M68_T39_one_shot_Due",
+      "operation": "M68_T39_one_shot_Due",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M68-one-shot-input",
+      "actor": "actor_4",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M68-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M68_T39_one_shot_Assigned",
+      "operation": "M68_T39_one_shot_Assigned",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M68-one-shot-input",
+      "actor": "actor_4",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M68-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M68_T39_one_shot_InProgress",
+      "operation": "M68_T39_one_shot_InProgress",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M68-one-shot-input",
+      "actor": "actor_4",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M68-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M68_T39_one_shot_Waiting",
+      "operation": "M68_T39_one_shot_Waiting",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M68-one-shot-input",
+      "actor": "actor_4",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M68-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M68_T40_one_shot_Assigned",
+      "operation": "M68_T40_one_shot_Assigned",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M68-one-shot-input",
+      "actor": "actor_4",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M68-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M68_T41_one_shot_InProgress",
+      "operation": "M68_T41_one_shot_InProgress",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M68-one-shot-input",
+      "actor": "actor_4",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M68-effects"
+      ],
+      "emitted_events": []
     }
   ],
   "guards": [
@@ -2121,6 +2468,391 @@ operating_contract: {
         }
       ],
       "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M68_T34_one_shot_Scheduled",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M68-one-shot-duty",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M68_T35_one_shot_Scheduled",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M68-one-shot-duty",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M68_T35_one_shot_Due",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M68-one-shot-duty",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M68_T35_one_shot_Assigned",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M68-one-shot-duty",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M68_T35_one_shot_InProgress",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M68-one-shot-duty",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M68_T35_one_shot_Waiting",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M68-one-shot-duty",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M68_T35_one_shot_Submitted",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M68-one-shot-duty",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M68_T35_one_shot_Accepted",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M68-one-shot-duty",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M68_T35_one_shot_Closed",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M68-one-shot-duty",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M68_T35_one_shot_Overdue",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M68-one-shot-duty",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M68_T35_one_shot_Waived",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M68-one-shot-duty",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M68_T36_one_shot_Scheduled",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M68-one-shot-duty",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M68_T36_one_shot_Due",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M68-one-shot-duty",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M68_T36_one_shot_Assigned",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M68-one-shot-duty",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M68_T36_one_shot_InProgress",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M68-one-shot-duty",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M68_T36_one_shot_Waiting",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M68-one-shot-duty",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M68_T36_one_shot_Submitted",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M68-one-shot-duty",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M68_T36_one_shot_Accepted",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M68-one-shot-duty",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M68_T36_one_shot_Closed",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M68-one-shot-duty",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M68_T36_one_shot_Overdue",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M68-one-shot-duty",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M68_T36_one_shot_Waived",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M68-one-shot-duty",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M68_T37_one_shot_Assigned",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M68-one-shot-duty",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M68_T37_one_shot_InProgress",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M68-one-shot-duty",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M68_T37_one_shot_Overdue",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M68-one-shot-duty",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M68_T38_one_shot_Due",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M68-one-shot-duty",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M68_T38_one_shot_Assigned",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M68-one-shot-duty",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M68_T38_one_shot_InProgress",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M68-one-shot-duty",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M68_T38_one_shot_Waiting",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M68-one-shot-duty",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M68_T38_one_shot_Overdue",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M68-one-shot-duty",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M68_T39_one_shot_Due",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M68-one-shot-duty",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M68_T39_one_shot_Assigned",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M68-one-shot-duty",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M68_T39_one_shot_InProgress",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M68-one-shot-duty",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M68_T39_one_shot_Waiting",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M68-one-shot-duty",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M68_T40_one_shot_Assigned",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M68-one-shot-duty",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M68_T41_one_shot_InProgress",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M68-one-shot-duty",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
     }
   ],
   "clocks": [
@@ -2141,6 +2873,17 @@ operating_contract: {
       "starts_on": "ix://agent-ix/dev-team/E244",
       "expires_as": "ix://agent-ix/dev-team/E248",
       "duration_rule": "ix://agent-ix/ix-board/EVIDENCE-CLOCKS",
+      "cancel_on": [
+        "ix://agent-ix/ix-board/E494",
+        "ix://agent-ix/ix-board/E276"
+      ]
+    },
+    {
+      "id": "one_shot_deadline",
+      "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+      "starts_on": "ix://agent-ix/ix-board/M68-one-shot-input",
+      "expires_as": "ix://agent-ix/ix-board/M68-one-shot-input",
+      "duration_rule": "ix://agent-ix/ix-board/M68-one-shot-duty",
       "cancel_on": [
         "ix://agent-ix/ix-board/E494",
         "ix://agent-ix/ix-board/E276"
@@ -2212,15 +2955,15 @@ stateDiagram-v2
 | M68-T15 | Submitted | E275 `obligation.accepted` | Authorized receiver (see section "Who accepts") | G68-8 | Accepted | Record acceptance and its evidence | none |
 | M68-T16 | Submitted | E492 `obligation.returned` | Authorized receiver | G68-9 | InProgress | Record the reason; the duty is owed again under the same instance | none |
 | M68-T17 | Submitted | E275 | Authorized receiver | G68-8 false or unknown | Submitted | Refuse; name the missing evidence | none |
-| M68-T18 | Accepted | E494 `obligation.closed` | Board schedule controller | G68-10 | Closed | Atomically close this instance and idempotently ensure its declaration-derived successor key; terminal outcome is done/done_late, not recurrence authority removal | E494 |
-| M68-T19 | Due, Assigned, InProgress, Waiting | E248 `schedule.overdue` | Scheduler | none | Overdue | Mark overdue. M14 opens one intervention for the duty owner | none |
+| M68-T18 | Accepted | E494 `obligation.closed` | Board schedule controller | G68-10 | Closed | Atomically close with exact independent acceptance/custody and source terminal evidence. Recurring mode ensures its successor; one-shot mode stores the stable original-key M68 settlement acknowledgement and creates no successor | E494 |
+| M68-T19 | Due, Assigned, InProgress, Waiting | E248 `schedule.overdue` | Scheduler | recurring mode; exact original instance/deadline fence | Overdue | Mark overdue. M14 opens one intervention for the duty owner | none |
 | M68-T20 | Overdue | E247 success or E272 | Duty owner | G68-6 | Submitted | Store the artifact, marked late | none |
 | M68-T21 | Overdue | E274 | Board schedule controller | G68-3 | Overdue | Bind the role holder; stays Overdue | E274 |
 | M68-T22 | Overdue | E495 `obligation.lapsed` | Board schedule controller | G68-11 | Closed | Close lapsed with miss retained; reuse/ensure the already newer due instance by exact recurrence key, never create a duplicate or reset its deadline | E495, E494 |
-| M68-T23 | Scheduled, Due, Assigned, InProgress, Waiting, Overdue | E276 `obligation.waived` | Authorized owner | G68-12 | Waived | Atomically record waiver and withdraw this instance's M14 intervention; idempotently ensure the next instance under the still-enabled declaration. Waiver never revokes recurrence | none |
+| M68-T23 | Scheduled, Due, Assigned, InProgress, Waiting, Overdue | E276 `obligation.waived` | Authorized owner | G68-12 | Waived | Atomically record authorized waiver and withdraw this instance's M14 intervention. Recurring mode ensures its still-enabled successor; one-shot mode retains original source outcome/waiver and stores its stable original-key settlement acknowledgement without a successor | none |
 | M68-T24 | Submitted, Accepted | E276 | Authorized owner | none | same | Refuse: the work is done; accept or return it | none |
 | M68-T25 | Submitted, Accepted | E248 | Scheduler | none | same | No move: nothing more is owed by the duty owner | none |
-| M68-T26 | any | E273 `assessment.completed` for an assessment duty | Assessment owner | none | per T15 | Treated as the acceptance evidence for T15 | none |
+| M68-T26 | any | E273 `assessment.completed` for an assessment duty | Assessment owner | exact original completed assessment and admitted duty scope; candidate only | same | Retain original candidate evidence; G68-8/T15 requires separate independent M68 receiver acceptance. Incomplete is not settlement | none |
 | M68-T27 | any | any event already processed | Authenticated original event producer | duplicate | same | None | none |
 | M68-T28 | Closed, Waived | any | Authenticated original event producer | none | same | Refuse; keep as late evidence | none |
 | M68-T29 | Assigned, InProgress, Waiting | the exact bound principal ended or was replaced: E066/E116 for Runtime profiles; M68-internal owner lifecycle readback for service profiles | Board schedule controller | G68-13 | Due | Unbind; the duty is assigned again to the successor by T04 | none |
@@ -2229,24 +2972,40 @@ stateDiagram-v2
 | M68-T31 | any | E243 stale declaration | Board schedule controller | expected declaration revision differs | same | Refuse; due instances keep their captured terms | none |
 | M68-T32 | Scheduled | E243 wake or triage | Board schedule controller | current missed-policy binding absent, unresolved or mismatched | Scheduled | Refuse only the unbound declaration; require current provisional D110 or explicit superseding owner policy; never guess lapse/carry | none |
 | M68-T33 | InProgress, Waiting | E247 cancelled | Duty owner | G68-4; exact profile-qualified principal/lifecycle generation and cancelled attempt receipt | Assigned | Preserve outstanding duty and resume coverage; cancellation is not a waiver | none |
+| M68-T34 | (none) | M68-one-shot-input admission | Board schedule controller | G68-14; Compare original owner/key/terms, current requester grant and actual deadline/profile; no existing admission. Atomically store one admission and Due instance; no E243, recurring clock or successor | Due | Compare original owner/key/terms, current requester grant and actual deadline/profile; no existing admission. Atomically store one admission and Due instance; no E243, recurring clock or successor | none |
+| M68-T35 | Scheduled, Due, Assigned, InProgress, Waiting, Submitted, Accepted, Closed, Overdue, Waived | M68-one-shot-input exact read/repeat | Board schedule controller | G68-15; Exact scoped original-key read or recorded command repeat, selected before new action eligibility. Return original admission/claim/settlement; no new effect | same | Exact scoped original-key read or recorded command repeat, selected before new action eligibility. Return original admission/claim/settlement; no new effect | none |
+| M68-T36 | Scheduled, Due, Assigned, InProgress, Waiting, Submitted, Accepted, Closed, Overdue, Waived | M68-one-shot-input invalid/conflict/unknown | Board schedule controller | G68-16; Conflicting terms, stale revision, unavailable proof or invalid/ineligible command; no other one-shot branch qualifies. Refuse/hold exact operation, retain original key/custody/deadline | same | Conflicting terms, stale revision, unavailable proof or invalid/ineligible command; no other one-shot branch qualifies. Refuse/hold exact operation, retain original key/custody/deadline | none |
+| M68-T37 | Assigned, InProgress, Overdue | M68-one-shot-input owner_outcome | Board schedule controller | G68-17; Exact original request/admission/instance and qualified owner terminal outcome/custody. Store completion artifact with late history; independent acceptance still pending, no settlement | Submitted | Exact original request/admission/instance and qualified owner terminal outcome/custody. Store completion artifact with late history; independent acceptance still pending, no settlement | none |
+| M68-T38 | Due, Assigned, InProgress, Waiting, Overdue | M68-one-shot-input cancel | Board schedule controller | G68-18; Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome; no successor | Waived | Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome; no successor | none |
+| M68-T39 | Due, Assigned, InProgress, Waiting | M68-one-shot-input deadline | Board schedule controller | G68-19; Exact original deadline instance/domain/arming cause and protected expiry fence; no earlier terminal winner. Record original miss and one M14 intervention; no settlement or rearm | Overdue | Exact original deadline instance/domain/arming cause and protected expiry fence; no earlier terminal winner. Record original miss and one M14 intervention; no settlement or rearm | none |
+| M68-T40 | Assigned | M68-one-shot-input start | Board schedule controller | G68-20; Exact original sole start/dispatch claim and duty/principal/profile/generation, G68-4 at original action cut. Record original start with no new invocation | InProgress | Exact original sole start/dispatch claim and duty/principal/profile/generation, G68-4 at original action cut. Record original start with no new invocation | none |
+| M68-T41 | InProgress | M68-one-shot-input attempt_ended | Board schedule controller | G68-21; Exact original failed/cancelled attempt, G68-4 at original action cut and verified settled custody. Duty stays owed under same key/deadline; new attempt requires fresh ordinary admission | Assigned | Exact original failed/cancelled attempt, G68-4 at original action cut and verified settled custody. Duty stays owed under same key/deadline; new attempt requires fresh ordinary admission | none |
 
 ## Guards
 
 | Guard | True when | Evidence and authority | When unknown |
 |---|---|---|---|
-| G68-1 valid declaration | The duty declaration pins its immutable role definition/revision, task-kind definition/revision, owning case/revision and principal_profile_ref/revision with a compatible duty capability/evidence profile; its owner-authenticated profile selects the principal/lifecycle authority and conditional session, epoch, seat and Runtime-wait requirements, never a caller-selected service mode; it has an id, exactly one of an interval or clock times with a zone and window, a named artifact or receipt, and a missed-instance policy (`carry` or `lapse`). Assigned duties resolve the real M12 Assignment/AssignmentCaseBinding; autonomous duties require positive owning no-assignment proof | The declared duty table | Refuse |
-| G68-2 due | The interval since the last closed instance has passed, or the window of the next clock time has opened | Schedule clock, last instance | No move |
+| G68-1 valid declaration | The immutable mode is recurring. The duty declaration pins its immutable role definition/revision, task-kind definition/revision, owning case/revision and principal_profile_ref/revision with a compatible duty capability/evidence profile; its owner-authenticated profile selects the principal/lifecycle authority and conditional session, epoch, seat and Runtime-wait requirements, never a caller-selected service mode; it has an id, exactly one of an interval or clock times with a zone and window, a named artifact or receipt, and a missed-instance policy (`carry` or `lapse`). Assigned duties resolve the real M12 Assignment/AssignmentCaseBinding; autonomous duties require positive owning no-assignment proof | The declared duty table | Refuse |
+| G68-2 due | The immutable mode is recurring and the interval since the last closed instance has passed, or the window of the next clock time has opened | Schedule clock, last instance | No move |
 | G68-3 role held | principal_profile_current and principal_binding_current are true: the exact authenticated live principal holds the declared role/task-kind/case grant for this duty. Runtime-session profiles require their actual Runtime session/generation and owner-required epoch/seat evidence; service-instance profiles require the actual service principal, instance and owner lifecycle generation, with positive no-assignment proof where autonomous. Compare the immutable owning profile before choosing either proof path | Profile-pinned Runtime/Relay or service-owner lifecycle readback and original grant; actual M12 binding where required | No move |
 | G68-4 owner is the role holder | principal_profile_current and principal_binding_current are true for the exact bound principal, profile and lifecycle generation at the applicable phase cut; the actor matches that binding. Require Runtime session/epoch/seat evidence only where the actual governing profile demands it; service principals use genuine instance/generation evidence, never a synthetic session | Actual profile-pinned principal/lifecycle owner; Runtime only for its declared profile requirements | Refuse |
 | G68-5 registered wait | runtime_wait_binding_current is true: the actual immutable principal profile and real Runtime peer contract support this wait, and Runtime owns a registered M24 wait covering this exact duty/principal/generation with any profile-required real session evidence. A service-mode label or local timer cannot create a Runtime wait | Runtime resume authority | Refuse |
-| G68-6 declared and evidenced | The duty id is declared for this program, and the artifact or receipt the declaration names exists | Declared table; the artifact's own record | Refuse |
-| G68-7 inside the window | For a clock-time duty: the action time is no earlier than the window before the deadline. For an interval duty: always true | Action time | Refuse |
+| G68-6 declared and evidenced | Recurring mode resolves its declared program duty; one-shot mode resolves the exact captured duty/purpose/case definition and original admission. The named artifact/receipt exists under its actual owner and exact scope | Declared table; the artifact's own record | Refuse |
+| G68-7 inside the window | For a recurring clock-time duty: the original action is no earlier than its captured window; for a recurring interval duty: true. For one-shot, compare any actual owner-declared completion window through its original admission/policy; no recurring window is invented. Original deadline evidence classifies lateness and never supplies acceptance | Action time | Refuse |
 | G68-8 acceptance evidence | The evidence named for this duty in "Who accepts" is verified under the exact declared receiver capability/owner and current role/task-kind/case pins; neither a role title nor self-submission proves acceptance | See that table | Refuse |
 | G68-9 return reason | The receiver has the exact independently declared acceptance/return capability for this duty and names what is missing | Payload | Refuse |
-| G68-10 accepted | The instance is Accepted | Instance | n/a |
-| G68-11 lapse allowed | The duty's policy is `lapse` and a newer instance of the same duty is Due or later | Declared table; instances | Refuse |
-| G68-12 waiver authority | The actor is the owner, or holds the owner's decision (M23), and gives a reason | Decision receipt | Refuse |
+| G68-10 accepted | The instance is Accepted; one-shot mode also requires one_shot_settlement_ready: exact original request/admission/instance/source terminal outcome, independent acceptance and verified custody with the stable acknowledgement reserved atomically | Instance | n/a |
+| G68-11 lapse allowed | The immutable mode is recurring and the duty's policy is `lapse` and a newer instance of the same duty is Due or later | Declared table; instances | Refuse |
+| G68-12 waiver authority | The actor is the owner, or holds the owner's decision (M23), and gives a reason; one-shot mode requires one_shot_settlement_ready with exact original request/admission/instance/source outcome/waiver and verified custody; a late waiver retains the original deadline miss | Decision receipt | Refuse |
 | G68-13 principal retired | principal_profile_current and principal_retirement_current are true: the actual lifecycle owner proves the exact bound principal/instance/generation ended or was replaced, with profile-required original binding session/epoch/seat proofs and current wait/custody disposition; those original identity proofs need not remain live. An event alone never proves retirement. E066/E116 apply only to compatible Runtime profiles; service profiles use authentic owner readback through M68-internal, never a fake Runtime session event. Absence/silence is not proof | Pinned lifecycle owner and immutable original binding, current native handler, actual custody/Runtime owner where required | Keep binding/fences and record the missing owner evidence |
+| G68-14 admission | Compare original owner/key/terms, current requester grant and actual deadline/profile; no existing admission. Atomically store one admission and Due instance; no E243, recurring clock or successor; exact command partition before eligibility | M68-one-shot-duty original owner records, captured clock and current native controller; current action grant for admission/cancellation | Refuse/hold this operation under original key |
+| G68-15 exact read/repeat | Exact scoped original-key read or recorded command repeat, selected before new action eligibility. Return original admission/claim/settlement; no new effect; exact command partition before eligibility | M68-one-shot-duty original owner records, captured clock and current native controller; current action grant for admission/cancellation | Refuse/hold this operation under original key |
+| G68-16 invalid/conflict/unknown | Conflicting terms, stale revision, unavailable proof or invalid/ineligible command; no other one-shot branch qualifies. Refuse/hold exact operation, retain original key/custody/deadline; exact command partition before eligibility | M68-one-shot-duty original owner records, captured clock and current native controller; current action grant for admission/cancellation | Refuse/hold this operation under original key |
+| G68-17 owner_outcome | Exact original request/admission/instance and qualified owner terminal outcome/custody. Store completion artifact with late history; independent acceptance still pending, no settlement; exact command partition before eligibility | M68-one-shot-duty original owner records, captured clock and current native controller; current action grant for admission/cancellation | Refuse/hold this operation under original key |
+| G68-18 cancel | Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome; no successor; exact command partition before eligibility | M68-one-shot-duty original owner records, captured clock and current native controller; current action grant for admission/cancellation | Refuse/hold this operation under original key |
+| G68-19 deadline | Exact original deadline instance/domain/arming cause and protected expiry fence; no earlier terminal winner. Record original miss and one M14 intervention; no settlement or rearm; exact command partition before eligibility | M68-one-shot-duty original owner records, captured clock and current native controller; current action grant for admission/cancellation | Refuse/hold this operation under original key |
+| G68-20 start | Exact original sole start/dispatch claim and duty/principal/profile/generation, G68-4 at original action cut. Record original start with no new invocation; exact command partition before eligibility | M68-one-shot-duty original owner records, captured clock and current native controller; current action grant for admission/cancellation | Refuse/hold this operation under original key |
+| G68-21 attempt_ended | Exact original failed/cancelled attempt, G68-4 at original action cut and verified settled custody. Duty stays owed under same key/deadline; new attempt requires fresh ordinary admission; exact command partition before eligibility | M68-one-shot-duty original owner records, captured clock and current native controller; current action grant for admission/cancellation | Refuse/hold this operation under original key |
 
 ## Clocks
 
@@ -2361,6 +3120,21 @@ M50 transports source work; M51 owns cache generations; M52/M53 own admission/ac
 | authority_binding_current | Boolean | 1..1 | |
 | assignment_binding_current | Boolean | 1..1 | |
 | autonomous_authority_current | Boolean | 1..1 | |
+| duty_mode | String | 0..1 | |
+| one_shot_request | JsonObject | 0..1 | |
+| one_shot_admission | JsonObject | 0..1 | |
+| one_shot_settlement | JsonObject | 0..1 | |
+| one_shot_request_key | String | 0..1 | |
+| one_shot_command_class | String | 0..1 | |
+| one_shot_admission_current | Boolean | 1..1 | |
+| one_shot_read_current | Boolean | 1..1 | |
+| one_shot_refusal_current | Boolean | 1..1 | |
+| one_shot_outcome_current | Boolean | 1..1 | |
+| one_shot_cancel_current | Boolean | 1..1 | |
+| one_shot_deadline_current | Boolean | 1..1 | |
+| one_shot_attempt_current | Boolean | 1..1 | |
+| one_shot_dispatch_current | Boolean | 1..1 | |
+| one_shot_settlement_ready | Boolean | 1..1 | |
 | duty | String | 0..1 |  |
 | program | String | 0..1 |  |
 | period | String | 0..1 |  |
@@ -2421,6 +3195,14 @@ M50 transports source work; M51 owns cache generations; M52/M53 own admission/ac
 | eligible_M68_T31 | Boolean | 1..1 | |
 | eligible_M68_T32 | Boolean | 1..1 | |
 | eligible_M68_T33 | Boolean | 1..1 | |
+| eligible_M68_T34 | Boolean | 1..1 | |
+| eligible_M68_T35 | Boolean | 1..1 | |
+| eligible_M68_T36 | Boolean | 1..1 | |
+| eligible_M68_T37 | Boolean | 1..1 | |
+| eligible_M68_T38 | Boolean | 1..1 | |
+| eligible_M68_T39 | Boolean | 1..1 | |
+| eligible_M68_T40 | Boolean | 1..1 | |
+| eligible_M68_T41 | Boolean | 1..1 | |
 | resolved_target | String | 1..1 | |
 
 ## Context requirements
@@ -2434,7 +3216,7 @@ These optional storage fields become mandatory exactly on the rows that read the
 Binding M68_T01_E243_actor_1_0 additionally requires the exact authenticated actor/event and source row M68_T01. eligible_M68_T01 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.principal_profile_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_1" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T01 = true and self.current_state = "Scheduled" and self.resolved_target = "Scheduled" and self.expected_revision = self.subject_revision
+self.duty_mode = "recurring" and self.principal_profile_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_1" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T01 = true and self.current_state = "Scheduled" and self.resolved_target = "Scheduled" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T01_E243_actor_2_1
@@ -2442,7 +3224,7 @@ self.principal_profile_current = true and self.duty_binding_current = true and s
 Binding M68_T01_E243_actor_2_1 additionally requires the exact authenticated actor/event and source row M68_T01. eligible_M68_T01 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.principal_profile_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_2" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T01 = true and self.current_state = "Scheduled" and self.resolved_target = "Scheduled" and self.expected_revision = self.subject_revision
+self.duty_mode = "recurring" and self.principal_profile_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_2" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T01 = true and self.current_state = "Scheduled" and self.resolved_target = "Scheduled" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T02_E243_actor_1_2
@@ -2450,7 +3232,7 @@ self.principal_profile_current = true and self.duty_binding_current = true and s
 Binding M68_T02_E243_actor_1_2 additionally requires the exact authenticated actor/event and source row M68_T02. eligible_M68_T02 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.selected_authority_slot = "actor_1" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T02 = true and self.current_state = "Scheduled" and self.resolved_target = "Scheduled" and self.expected_revision = self.subject_revision
+self.duty_mode = "recurring" and self.selected_authority_slot = "actor_1" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T02 = true and self.current_state = "Scheduled" and self.resolved_target = "Scheduled" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T02_E243_actor_2_3
@@ -2458,7 +3240,7 @@ self.selected_authority_slot = "actor_1" and (self.authority_phase = "new_action
 Binding M68_T02_E243_actor_2_3 additionally requires the exact authenticated actor/event and source row M68_T02. eligible_M68_T02 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.selected_authority_slot = "actor_2" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T02 = true and self.current_state = "Scheduled" and self.resolved_target = "Scheduled" and self.expected_revision = self.subject_revision
+self.duty_mode = "recurring" and self.selected_authority_slot = "actor_2" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T02 = true and self.current_state = "Scheduled" and self.resolved_target = "Scheduled" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T03_E244_actor_3_4
@@ -2466,7 +3248,7 @@ self.selected_authority_slot = "actor_2" and (self.authority_phase = "new_action
 Binding M68_T03_E244_actor_3_4 additionally requires the exact authenticated actor/event and source row M68_T03. eligible_M68_T03 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_3" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T03 = true and self.current_state = "Scheduled" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
+self.duty_mode = "recurring" and self.duty_binding_current = true and self.selected_authority_slot = "actor_3" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T03 = true and self.current_state = "Scheduled" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T04_E274_actor_4_5
@@ -2474,7 +3256,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_3" an
 Binding M68_T04_E274_actor_4_5 additionally requires the exact authenticated actor/event and source row M68_T04. eligible_M68_T04 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.principal_profile_current = true and self.principal_binding_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T04 = true and self.current_state = "Due" and self.resolved_target = "Assigned" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or self.one_shot_dispatch_current = true) and (self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.principal_profile_current = true and self.principal_binding_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T04 = true and self.current_state = "Due" and self.resolved_target = "Assigned" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T05_E274_actor_4_6
@@ -2482,7 +3264,7 @@ self.principal_profile_current = true and self.principal_binding_current = true 
 Binding M68_T05_E274_actor_4_6 additionally requires the exact authenticated actor/event and source row M68_T05. eligible_M68_T05 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T05 = true and self.current_state = "Due" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T05 = true and self.current_state = "Due" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T06_E246_actor_5_7
@@ -2490,7 +3272,7 @@ self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action
 Binding M68_T06_E246_actor_5_7 additionally requires the exact authenticated actor/event and source row M68_T06. eligible_M68_T06 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.principal_profile_current = true and self.principal_binding_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T06 = true and self.current_state = "Assigned" and self.resolved_target = "InProgress" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.principal_profile_current = true and self.principal_binding_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T06 = true and self.current_state = "Assigned" and self.resolved_target = "InProgress" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T06_E271_actor_5_8
@@ -2498,7 +3280,7 @@ self.principal_profile_current = true and self.principal_binding_current = true 
 Binding M68_T06_E271_actor_5_8 additionally requires the exact authenticated actor/event and source row M68_T06. eligible_M68_T06 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.principal_profile_current = true and self.principal_binding_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T06 = true and self.current_state = "Assigned" and self.resolved_target = "InProgress" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.principal_profile_current = true and self.principal_binding_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T06 = true and self.current_state = "Assigned" and self.resolved_target = "InProgress" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T07_E493_actor_6_9
@@ -2506,7 +3288,7 @@ self.principal_profile_current = true and self.principal_binding_current = true 
 Binding M68_T07_E493_actor_6_9 additionally requires the exact authenticated actor/event and source row M68_T07. eligible_M68_T07 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.principal_profile_current = true and self.runtime_wait_binding_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_6" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T07 = true and self.current_state = "InProgress" and self.resolved_target = "Waiting" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.principal_profile_current = true and self.runtime_wait_binding_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_6" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T07 = true and self.current_state = "InProgress" and self.resolved_target = "Waiting" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T08_E493_actor_7_10
@@ -2514,7 +3296,7 @@ self.principal_profile_current = true and self.runtime_wait_binding_current = tr
 Binding M68_T08_E493_actor_7_10 additionally requires the exact authenticated actor/event and source row M68_T08. eligible_M68_T08 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.principal_profile_current = true and self.runtime_wait_binding_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_7" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T08 = true and self.current_state = "Waiting" and self.resolved_target = "InProgress" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.principal_profile_current = true and self.runtime_wait_binding_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_7" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T08 = true and self.current_state = "Waiting" and self.resolved_target = "InProgress" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T09_E493_actor_5_11
@@ -2522,7 +3304,7 @@ self.principal_profile_current = true and self.runtime_wait_binding_current = tr
 Binding M68_T09_E493_actor_5_11 additionally requires the exact authenticated actor/event and source row M68_T09. eligible_M68_T09 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T09 = true and self.current_state = "InProgress" and self.resolved_target = "InProgress" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T09 = true and self.current_state = "InProgress" and self.resolved_target = "InProgress" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T10_E247_actor_5_12
@@ -2530,7 +3312,7 @@ self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action
 Binding M68_T10_E247_actor_5_12 additionally requires the exact authenticated actor/event and source row M68_T10. eligible_M68_T10 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.principal_profile_current = true and self.principal_binding_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T10 = true and self.current_state = "InProgress" and self.resolved_target = "Submitted" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.principal_profile_current = true and self.principal_binding_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T10 = true and self.current_state = "InProgress" and self.resolved_target = "Submitted" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T10_E272_actor_5_13
@@ -2538,7 +3320,7 @@ self.principal_profile_current = true and self.principal_binding_current = true 
 Binding M68_T10_E272_actor_5_13 additionally requires the exact authenticated actor/event and source row M68_T10. eligible_M68_T10 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.principal_profile_current = true and self.principal_binding_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T10 = true and self.current_state = "InProgress" and self.resolved_target = "Submitted" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.principal_profile_current = true and self.principal_binding_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T10 = true and self.current_state = "InProgress" and self.resolved_target = "Submitted" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T11_E247_actor_5_14
@@ -2546,7 +3328,7 @@ self.principal_profile_current = true and self.principal_binding_current = true 
 Binding M68_T11_E247_actor_5_14 additionally requires the exact authenticated actor/event and source row M68_T11. eligible_M68_T11 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.principal_profile_current = true and self.principal_binding_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T11 = true and self.current_state = "Assigned" and self.resolved_target = "Submitted" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.principal_profile_current = true and self.principal_binding_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T11 = true and self.current_state = "Assigned" and self.resolved_target = "Submitted" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T11_E272_actor_5_15
@@ -2554,7 +3336,7 @@ self.principal_profile_current = true and self.principal_binding_current = true 
 Binding M68_T11_E272_actor_5_15 additionally requires the exact authenticated actor/event and source row M68_T11. eligible_M68_T11 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.principal_profile_current = true and self.principal_binding_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T11 = true and self.current_state = "Assigned" and self.resolved_target = "Submitted" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.principal_profile_current = true and self.principal_binding_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T11 = true and self.current_state = "Assigned" and self.resolved_target = "Submitted" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T12_E247_actor_5_16
@@ -2562,7 +3344,7 @@ self.principal_profile_current = true and self.principal_binding_current = true 
 Binding M68_T12_E247_actor_5_16 additionally requires the exact authenticated actor/event and source row M68_T12. eligible_M68_T12 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T12 = true and self.current_state = "Assigned" and self.resolved_target = "Assigned" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T12 = true and self.current_state = "Assigned" and self.resolved_target = "Assigned" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T12_E247_actor_5_17
@@ -2570,7 +3352,7 @@ self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action
 Binding M68_T12_E247_actor_5_17 additionally requires the exact authenticated actor/event and source row M68_T12. eligible_M68_T12 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T12 = true and self.current_state = "InProgress" and self.resolved_target = "InProgress" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T12 = true and self.current_state = "InProgress" and self.resolved_target = "InProgress" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T12_E272_actor_5_18
@@ -2578,7 +3360,7 @@ self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action
 Binding M68_T12_E272_actor_5_18 additionally requires the exact authenticated actor/event and source row M68_T12. eligible_M68_T12 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T12 = true and self.current_state = "Assigned" and self.resolved_target = "Assigned" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T12 = true and self.current_state = "Assigned" and self.resolved_target = "Assigned" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T12_E272_actor_5_19
@@ -2586,7 +3368,7 @@ self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action
 Binding M68_T12_E272_actor_5_19 additionally requires the exact authenticated actor/event and source row M68_T12. eligible_M68_T12 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T12 = true and self.current_state = "InProgress" and self.resolved_target = "InProgress" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T12 = true and self.current_state = "InProgress" and self.resolved_target = "InProgress" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T13_E247_actor_5_20
@@ -2594,7 +3376,7 @@ self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action
 Binding M68_T13_E247_actor_5_20 additionally requires the exact authenticated actor/event and source row M68_T13. eligible_M68_T13 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T13 = true and self.current_state = "Assigned" and self.resolved_target = "Assigned" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T13 = true and self.current_state = "Assigned" and self.resolved_target = "Assigned" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T13_E247_actor_5_21
@@ -2602,7 +3384,7 @@ self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action
 Binding M68_T13_E247_actor_5_21 additionally requires the exact authenticated actor/event and source row M68_T13. eligible_M68_T13 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T13 = true and self.current_state = "InProgress" and self.resolved_target = "InProgress" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T13 = true and self.current_state = "InProgress" and self.resolved_target = "InProgress" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T13_E272_actor_5_22
@@ -2610,7 +3392,7 @@ self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action
 Binding M68_T13_E272_actor_5_22 additionally requires the exact authenticated actor/event and source row M68_T13. eligible_M68_T13 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T13 = true and self.current_state = "Assigned" and self.resolved_target = "Assigned" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T13 = true and self.current_state = "Assigned" and self.resolved_target = "Assigned" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T13_E272_actor_5_23
@@ -2618,7 +3400,7 @@ self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action
 Binding M68_T13_E272_actor_5_23 additionally requires the exact authenticated actor/event and source row M68_T13. eligible_M68_T13 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T13 = true and self.current_state = "InProgress" and self.resolved_target = "InProgress" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T13 = true and self.current_state = "InProgress" and self.resolved_target = "InProgress" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T14_E247_actor_5_24
@@ -2626,7 +3408,7 @@ self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action
 Binding M68_T14_E247_actor_5_24 additionally requires the exact authenticated actor/event and source row M68_T14. eligible_M68_T14 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.principal_profile_current = true and self.principal_binding_current = true and self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T14 = true and self.current_state = "InProgress" and self.resolved_target = "Assigned" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.principal_profile_current = true and self.principal_binding_current = true and self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T14 = true and self.current_state = "InProgress" and self.resolved_target = "Assigned" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T15_E275_actor_8_25
@@ -2634,7 +3416,7 @@ self.principal_profile_current = true and self.principal_binding_current = true 
 Binding M68_T15_E275_actor_8_25 additionally requires the exact authenticated actor/event and source row M68_T15. eligible_M68_T15 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_8" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T15 = true and self.current_state = "Submitted" and self.resolved_target = "Accepted" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.duty_binding_current = true and self.selected_authority_slot = "actor_8" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T15 = true and self.current_state = "Submitted" and self.resolved_target = "Accepted" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T16_E492_actor_9_26
@@ -2642,7 +3424,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_8" an
 Binding M68_T16_E492_actor_9_26 additionally requires the exact authenticated actor/event and source row M68_T16. eligible_M68_T16 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_9" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T16 = true and self.current_state = "Submitted" and self.resolved_target = "InProgress" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.duty_binding_current = true and self.selected_authority_slot = "actor_9" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T16 = true and self.current_state = "Submitted" and self.resolved_target = "InProgress" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T17_E275_actor_9_27
@@ -2650,7 +3432,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_9" an
 Binding M68_T17_E275_actor_9_27 additionally requires the exact authenticated actor/event and source row M68_T17. eligible_M68_T17 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_9" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T17 = true and self.current_state = "Submitted" and self.resolved_target = "Submitted" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.duty_binding_current = true and self.selected_authority_slot = "actor_9" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T17 = true and self.current_state = "Submitted" and self.resolved_target = "Submitted" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T18_E494_actor_4_28
@@ -2658,7 +3440,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_9" an
 Binding M68_T18_E494_actor_4_28 additionally requires the exact authenticated actor/event and source row M68_T18. eligible_M68_T18 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T18 = true and self.current_state = "Accepted" and self.resolved_target = "Closed" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and (self.duty_mode = "recurring" or self.one_shot_settlement_ready = true) and self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T18 = true and self.current_state = "Accepted" and self.resolved_target = "Closed" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T19_E248_actor_3_29
@@ -2666,7 +3448,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_4" an
 Binding M68_T19_E248_actor_3_29 additionally requires the exact authenticated actor/event and source row M68_T19. eligible_M68_T19 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_3" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T19 = true and self.current_state = "Due" and self.resolved_target = "Overdue" and self.expected_revision = self.subject_revision
+self.duty_mode = "recurring" and self.duty_binding_current = true and self.selected_authority_slot = "actor_3" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T19 = true and self.current_state = "Due" and self.resolved_target = "Overdue" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T19_E248_actor_3_30
@@ -2674,7 +3456,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_3" an
 Binding M68_T19_E248_actor_3_30 additionally requires the exact authenticated actor/event and source row M68_T19. eligible_M68_T19 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_3" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T19 = true and self.current_state = "Assigned" and self.resolved_target = "Overdue" and self.expected_revision = self.subject_revision
+self.duty_mode = "recurring" and self.duty_binding_current = true and self.selected_authority_slot = "actor_3" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T19 = true and self.current_state = "Assigned" and self.resolved_target = "Overdue" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T19_E248_actor_3_31
@@ -2682,7 +3464,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_3" an
 Binding M68_T19_E248_actor_3_31 additionally requires the exact authenticated actor/event and source row M68_T19. eligible_M68_T19 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_3" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T19 = true and self.current_state = "InProgress" and self.resolved_target = "Overdue" and self.expected_revision = self.subject_revision
+self.duty_mode = "recurring" and self.duty_binding_current = true and self.selected_authority_slot = "actor_3" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T19 = true and self.current_state = "InProgress" and self.resolved_target = "Overdue" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T19_E248_actor_3_32
@@ -2690,7 +3472,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_3" an
 Binding M68_T19_E248_actor_3_32 additionally requires the exact authenticated actor/event and source row M68_T19. eligible_M68_T19 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_3" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T19 = true and self.current_state = "Waiting" and self.resolved_target = "Overdue" and self.expected_revision = self.subject_revision
+self.duty_mode = "recurring" and self.duty_binding_current = true and self.selected_authority_slot = "actor_3" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T19 = true and self.current_state = "Waiting" and self.resolved_target = "Overdue" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T20_E247_actor_5_33
@@ -2698,7 +3480,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_3" an
 Binding M68_T20_E247_actor_5_33 additionally requires the exact authenticated actor/event and source row M68_T20. eligible_M68_T20 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.principal_profile_current = true and self.principal_binding_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T20 = true and self.current_state = "Overdue" and self.resolved_target = "Submitted" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.principal_profile_current = true and self.principal_binding_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T20 = true and self.current_state = "Overdue" and self.resolved_target = "Submitted" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T20_E272_actor_5_34
@@ -2706,7 +3488,7 @@ self.principal_profile_current = true and self.principal_binding_current = true 
 Binding M68_T20_E272_actor_5_34 additionally requires the exact authenticated actor/event and source row M68_T20. eligible_M68_T20 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.principal_profile_current = true and self.principal_binding_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T20 = true and self.current_state = "Overdue" and self.resolved_target = "Submitted" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.principal_profile_current = true and self.principal_binding_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T20 = true and self.current_state = "Overdue" and self.resolved_target = "Submitted" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T21_E274_actor_4_35
@@ -2714,7 +3496,7 @@ self.principal_profile_current = true and self.principal_binding_current = true 
 Binding M68_T21_E274_actor_4_35 additionally requires the exact authenticated actor/event and source row M68_T21. eligible_M68_T21 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.principal_profile_current = true and self.principal_binding_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T21 = true and self.current_state = "Overdue" and self.resolved_target = "Overdue" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or self.one_shot_dispatch_current = true) and (self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.principal_profile_current = true and self.principal_binding_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T21 = true and self.current_state = "Overdue" and self.resolved_target = "Overdue" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T22_E495_actor_4_36
@@ -2722,7 +3504,7 @@ self.principal_profile_current = true and self.principal_binding_current = true 
 Binding M68_T22_E495_actor_4_36 additionally requires the exact authenticated actor/event and source row M68_T22. eligible_M68_T22 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T22 = true and self.current_state = "Overdue" and self.resolved_target = "Closed" and self.expected_revision = self.subject_revision
+self.duty_mode = "recurring" and self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T22 = true and self.current_state = "Overdue" and self.resolved_target = "Closed" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T23_E276_actor_10_37
@@ -2730,7 +3512,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_4" an
 Binding M68_T23_E276_actor_10_37 additionally requires the exact authenticated actor/event and source row M68_T23. eligible_M68_T23 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_10" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T23 = true and self.current_state = "Scheduled" and self.resolved_target = "Waived" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and (self.duty_mode = "recurring" or self.one_shot_settlement_ready = true) and self.duty_binding_current = true and self.selected_authority_slot = "actor_10" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T23 = true and self.current_state = "Scheduled" and self.resolved_target = "Waived" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T23_E276_actor_10_38
@@ -2738,7 +3520,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_10" a
 Binding M68_T23_E276_actor_10_38 additionally requires the exact authenticated actor/event and source row M68_T23. eligible_M68_T23 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_10" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T23 = true and self.current_state = "Due" and self.resolved_target = "Waived" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and (self.duty_mode = "recurring" or self.one_shot_settlement_ready = true) and self.duty_binding_current = true and self.selected_authority_slot = "actor_10" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T23 = true and self.current_state = "Due" and self.resolved_target = "Waived" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T23_E276_actor_10_39
@@ -2746,7 +3528,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_10" a
 Binding M68_T23_E276_actor_10_39 additionally requires the exact authenticated actor/event and source row M68_T23. eligible_M68_T23 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_10" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T23 = true and self.current_state = "Assigned" and self.resolved_target = "Waived" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and (self.duty_mode = "recurring" or self.one_shot_settlement_ready = true) and self.duty_binding_current = true and self.selected_authority_slot = "actor_10" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T23 = true and self.current_state = "Assigned" and self.resolved_target = "Waived" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T23_E276_actor_10_40
@@ -2754,7 +3536,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_10" a
 Binding M68_T23_E276_actor_10_40 additionally requires the exact authenticated actor/event and source row M68_T23. eligible_M68_T23 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_10" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T23 = true and self.current_state = "InProgress" and self.resolved_target = "Waived" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and (self.duty_mode = "recurring" or self.one_shot_settlement_ready = true) and self.duty_binding_current = true and self.selected_authority_slot = "actor_10" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T23 = true and self.current_state = "InProgress" and self.resolved_target = "Waived" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T23_E276_actor_10_41
@@ -2762,7 +3544,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_10" a
 Binding M68_T23_E276_actor_10_41 additionally requires the exact authenticated actor/event and source row M68_T23. eligible_M68_T23 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_10" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T23 = true and self.current_state = "Waiting" and self.resolved_target = "Waived" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and (self.duty_mode = "recurring" or self.one_shot_settlement_ready = true) and self.duty_binding_current = true and self.selected_authority_slot = "actor_10" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T23 = true and self.current_state = "Waiting" and self.resolved_target = "Waived" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T23_E276_actor_10_42
@@ -2770,7 +3552,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_10" a
 Binding M68_T23_E276_actor_10_42 additionally requires the exact authenticated actor/event and source row M68_T23. eligible_M68_T23 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_10" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T23 = true and self.current_state = "Overdue" and self.resolved_target = "Waived" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and (self.duty_mode = "recurring" or self.one_shot_settlement_ready = true) and self.duty_binding_current = true and self.selected_authority_slot = "actor_10" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T23 = true and self.current_state = "Overdue" and self.resolved_target = "Waived" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T24_E276_actor_10_43
@@ -2778,7 +3560,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_10" a
 Binding M68_T24_E276_actor_10_43 additionally requires the exact authenticated actor/event and source row M68_T24. eligible_M68_T24 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_10" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T24 = true and self.current_state = "Submitted" and self.resolved_target = "Submitted" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.duty_binding_current = true and self.selected_authority_slot = "actor_10" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T24 = true and self.current_state = "Submitted" and self.resolved_target = "Submitted" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T24_E276_actor_10_44
@@ -2786,7 +3568,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_10" a
 Binding M68_T24_E276_actor_10_44 additionally requires the exact authenticated actor/event and source row M68_T24. eligible_M68_T24 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_10" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T24 = true and self.current_state = "Accepted" and self.resolved_target = "Accepted" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.duty_binding_current = true and self.selected_authority_slot = "actor_10" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T24 = true and self.current_state = "Accepted" and self.resolved_target = "Accepted" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T25_E248_actor_3_45
@@ -2794,7 +3576,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_10" a
 Binding M68_T25_E248_actor_3_45 additionally requires the exact authenticated actor/event and source row M68_T25. eligible_M68_T25 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_3" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T25 = true and self.current_state = "Submitted" and self.resolved_target = "Submitted" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.duty_binding_current = true and self.selected_authority_slot = "actor_3" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T25 = true and self.current_state = "Submitted" and self.resolved_target = "Submitted" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T25_E248_actor_3_46
@@ -2802,7 +3584,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_3" an
 Binding M68_T25_E248_actor_3_46 additionally requires the exact authenticated actor/event and source row M68_T25. eligible_M68_T25 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_3" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T25 = true and self.current_state = "Accepted" and self.resolved_target = "Accepted" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.duty_binding_current = true and self.selected_authority_slot = "actor_3" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T25 = true and self.current_state = "Accepted" and self.resolved_target = "Accepted" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T26_E273_actor_11_47
@@ -2810,7 +3592,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_3" an
 Binding M68_T26_E273_actor_11_47 additionally requires the exact authenticated actor/event and source row M68_T26. eligible_M68_T26 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_11" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T26 = true and self.current_state = "Scheduled" and self.resolved_target = "Scheduled" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.duty_binding_current = true and self.selected_authority_slot = "actor_11" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T26 = true and self.current_state = "Scheduled" and self.resolved_target = "Scheduled" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T26_E273_actor_11_48
@@ -2818,7 +3600,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_11" a
 Binding M68_T26_E273_actor_11_48 additionally requires the exact authenticated actor/event and source row M68_T26. eligible_M68_T26 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_11" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T26 = true and self.current_state = "Due" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.duty_binding_current = true and self.selected_authority_slot = "actor_11" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T26 = true and self.current_state = "Due" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T26_E273_actor_11_49
@@ -2826,7 +3608,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_11" a
 Binding M68_T26_E273_actor_11_49 additionally requires the exact authenticated actor/event and source row M68_T26. eligible_M68_T26 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_11" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T26 = true and self.current_state = "Assigned" and self.resolved_target = "Assigned" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.duty_binding_current = true and self.selected_authority_slot = "actor_11" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T26 = true and self.current_state = "Assigned" and self.resolved_target = "Assigned" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T26_E273_actor_11_50
@@ -2834,7 +3616,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_11" a
 Binding M68_T26_E273_actor_11_50 additionally requires the exact authenticated actor/event and source row M68_T26. eligible_M68_T26 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_11" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T26 = true and self.current_state = "InProgress" and self.resolved_target = "InProgress" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.duty_binding_current = true and self.selected_authority_slot = "actor_11" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T26 = true and self.current_state = "InProgress" and self.resolved_target = "InProgress" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T26_E273_actor_11_51
@@ -2842,7 +3624,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_11" a
 Binding M68_T26_E273_actor_11_51 additionally requires the exact authenticated actor/event and source row M68_T26. eligible_M68_T26 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_11" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T26 = true and self.current_state = "Waiting" and self.resolved_target = "Waiting" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.duty_binding_current = true and self.selected_authority_slot = "actor_11" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T26 = true and self.current_state = "Waiting" and self.resolved_target = "Waiting" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T26_E273_actor_11_52
@@ -2850,7 +3632,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_11" a
 Binding M68_T26_E273_actor_11_52 additionally requires the exact authenticated actor/event and source row M68_T26. eligible_M68_T26 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_11" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T26 = true and self.current_state = "Submitted" and self.resolved_target = "Accepted" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.duty_binding_current = true and self.selected_authority_slot = "actor_11" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T26 = true and self.current_state = "Submitted" and self.resolved_target = "Submitted" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T26_E273_actor_11_53
@@ -2858,7 +3640,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_11" a
 Binding M68_T26_E273_actor_11_53 additionally requires the exact authenticated actor/event and source row M68_T26. eligible_M68_T26 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_11" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T26 = true and self.current_state = "Accepted" and self.resolved_target = "Accepted" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.duty_binding_current = true and self.selected_authority_slot = "actor_11" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T26 = true and self.current_state = "Accepted" and self.resolved_target = "Accepted" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T26_E273_actor_11_54
@@ -2866,7 +3648,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_11" a
 Binding M68_T26_E273_actor_11_54 additionally requires the exact authenticated actor/event and source row M68_T26. eligible_M68_T26 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_11" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T26 = true and self.current_state = "Closed" and self.resolved_target = "Closed" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.duty_binding_current = true and self.selected_authority_slot = "actor_11" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T26 = true and self.current_state = "Closed" and self.resolved_target = "Closed" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T26_E273_actor_11_55
@@ -2874,7 +3656,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_11" a
 Binding M68_T26_E273_actor_11_55 additionally requires the exact authenticated actor/event and source row M68_T26. eligible_M68_T26 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_11" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T26 = true and self.current_state = "Overdue" and self.resolved_target = "Overdue" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.duty_binding_current = true and self.selected_authority_slot = "actor_11" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T26 = true and self.current_state = "Overdue" and self.resolved_target = "Overdue" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T26_E273_actor_11_56
@@ -2882,7 +3664,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_11" a
 Binding M68_T26_E273_actor_11_56 additionally requires the exact authenticated actor/event and source row M68_T26. eligible_M68_T26 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_11" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T26 = true and self.current_state = "Waived" and self.resolved_target = "Waived" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.duty_binding_current = true and self.selected_authority_slot = "actor_11" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T26 = true and self.current_state = "Waived" and self.resolved_target = "Waived" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T27_M68_internal_actor_12_57
@@ -2890,7 +3672,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_11" a
 Binding M68_T27_M68_internal_actor_12_57 additionally requires the exact authenticated actor/event and source row M68_T27. eligible_M68_T27 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.selected_authority_slot = "actor_12" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T27 = true and self.current_state = "Scheduled" and self.resolved_target = "Scheduled" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.selected_authority_slot = "actor_12" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T27 = true and self.current_state = "Scheduled" and self.resolved_target = "Scheduled" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T27_M68_internal_actor_12_58
@@ -2898,7 +3680,7 @@ self.selected_authority_slot = "actor_12" and (self.authority_phase = "new_actio
 Binding M68_T27_M68_internal_actor_12_58 additionally requires the exact authenticated actor/event and source row M68_T27. eligible_M68_T27 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.selected_authority_slot = "actor_12" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T27 = true and self.current_state = "Due" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.selected_authority_slot = "actor_12" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T27 = true and self.current_state = "Due" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T27_M68_internal_actor_12_59
@@ -2906,7 +3688,7 @@ self.selected_authority_slot = "actor_12" and (self.authority_phase = "new_actio
 Binding M68_T27_M68_internal_actor_12_59 additionally requires the exact authenticated actor/event and source row M68_T27. eligible_M68_T27 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.selected_authority_slot = "actor_12" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T27 = true and self.current_state = "Assigned" and self.resolved_target = "Assigned" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.selected_authority_slot = "actor_12" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T27 = true and self.current_state = "Assigned" and self.resolved_target = "Assigned" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T27_M68_internal_actor_12_60
@@ -2914,7 +3696,7 @@ self.selected_authority_slot = "actor_12" and (self.authority_phase = "new_actio
 Binding M68_T27_M68_internal_actor_12_60 additionally requires the exact authenticated actor/event and source row M68_T27. eligible_M68_T27 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.selected_authority_slot = "actor_12" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T27 = true and self.current_state = "InProgress" and self.resolved_target = "InProgress" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.selected_authority_slot = "actor_12" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T27 = true and self.current_state = "InProgress" and self.resolved_target = "InProgress" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T27_M68_internal_actor_12_61
@@ -2922,7 +3704,7 @@ self.selected_authority_slot = "actor_12" and (self.authority_phase = "new_actio
 Binding M68_T27_M68_internal_actor_12_61 additionally requires the exact authenticated actor/event and source row M68_T27. eligible_M68_T27 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.selected_authority_slot = "actor_12" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T27 = true and self.current_state = "Waiting" and self.resolved_target = "Waiting" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.selected_authority_slot = "actor_12" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T27 = true and self.current_state = "Waiting" and self.resolved_target = "Waiting" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T27_M68_internal_actor_12_62
@@ -2930,7 +3712,7 @@ self.selected_authority_slot = "actor_12" and (self.authority_phase = "new_actio
 Binding M68_T27_M68_internal_actor_12_62 additionally requires the exact authenticated actor/event and source row M68_T27. eligible_M68_T27 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.selected_authority_slot = "actor_12" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T27 = true and self.current_state = "Submitted" and self.resolved_target = "Submitted" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.selected_authority_slot = "actor_12" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T27 = true and self.current_state = "Submitted" and self.resolved_target = "Submitted" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T27_M68_internal_actor_12_63
@@ -2938,7 +3720,7 @@ self.selected_authority_slot = "actor_12" and (self.authority_phase = "new_actio
 Binding M68_T27_M68_internal_actor_12_63 additionally requires the exact authenticated actor/event and source row M68_T27. eligible_M68_T27 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.selected_authority_slot = "actor_12" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T27 = true and self.current_state = "Accepted" and self.resolved_target = "Accepted" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.selected_authority_slot = "actor_12" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T27 = true and self.current_state = "Accepted" and self.resolved_target = "Accepted" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T27_M68_internal_actor_12_64
@@ -2946,7 +3728,7 @@ self.selected_authority_slot = "actor_12" and (self.authority_phase = "new_actio
 Binding M68_T27_M68_internal_actor_12_64 additionally requires the exact authenticated actor/event and source row M68_T27. eligible_M68_T27 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.selected_authority_slot = "actor_12" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T27 = true and self.current_state = "Closed" and self.resolved_target = "Closed" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.selected_authority_slot = "actor_12" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T27 = true and self.current_state = "Closed" and self.resolved_target = "Closed" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T27_M68_internal_actor_12_65
@@ -2954,7 +3736,7 @@ self.selected_authority_slot = "actor_12" and (self.authority_phase = "new_actio
 Binding M68_T27_M68_internal_actor_12_65 additionally requires the exact authenticated actor/event and source row M68_T27. eligible_M68_T27 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.selected_authority_slot = "actor_12" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T27 = true and self.current_state = "Overdue" and self.resolved_target = "Overdue" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.selected_authority_slot = "actor_12" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T27 = true and self.current_state = "Overdue" and self.resolved_target = "Overdue" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T27_M68_internal_actor_12_66
@@ -2962,7 +3744,7 @@ self.selected_authority_slot = "actor_12" and (self.authority_phase = "new_actio
 Binding M68_T27_M68_internal_actor_12_66 additionally requires the exact authenticated actor/event and source row M68_T27. eligible_M68_T27 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.selected_authority_slot = "actor_12" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T27 = true and self.current_state = "Waived" and self.resolved_target = "Waived" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.selected_authority_slot = "actor_12" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T27 = true and self.current_state = "Waived" and self.resolved_target = "Waived" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T28_M68_internal_actor_12_67
@@ -2970,7 +3752,7 @@ self.selected_authority_slot = "actor_12" and (self.authority_phase = "new_actio
 Binding M68_T28_M68_internal_actor_12_67 additionally requires the exact authenticated actor/event and source row M68_T28. eligible_M68_T28 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.selected_authority_slot = "actor_12" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T28 = true and self.current_state = "Closed" and self.resolved_target = "Closed" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.selected_authority_slot = "actor_12" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T28 = true and self.current_state = "Closed" and self.resolved_target = "Closed" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T28_M68_internal_actor_12_68
@@ -2978,7 +3760,7 @@ self.selected_authority_slot = "actor_12" and (self.authority_phase = "new_actio
 Binding M68_T28_M68_internal_actor_12_68 additionally requires the exact authenticated actor/event and source row M68_T28. eligible_M68_T28 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.selected_authority_slot = "actor_12" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T28 = true and self.current_state = "Waived" and self.resolved_target = "Waived" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.selected_authority_slot = "actor_12" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T28 = true and self.current_state = "Waived" and self.resolved_target = "Waived" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T29_E066_actor_4_69
@@ -2986,7 +3768,7 @@ self.selected_authority_slot = "actor_12" and (self.authority_phase = "new_actio
 Binding M68_T29_E066_actor_4_69 additionally requires the exact authenticated actor/event and source row M68_T29. eligible_M68_T29 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.principal_profile_kind = "runtime_session" and self.principal_profile_current = true and self.principal_retirement_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T29 = true and self.current_state = "Assigned" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.principal_profile_kind = "runtime_session" and self.principal_profile_current = true and self.principal_retirement_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T29 = true and self.current_state = "Assigned" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T29_E066_actor_4_70
@@ -2994,7 +3776,7 @@ self.principal_profile_kind = "runtime_session" and self.principal_profile_curre
 Binding M68_T29_E066_actor_4_70 additionally requires the exact authenticated actor/event and source row M68_T29. eligible_M68_T29 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.principal_profile_kind = "runtime_session" and self.principal_profile_current = true and self.principal_retirement_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T29 = true and self.current_state = "InProgress" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.principal_profile_kind = "runtime_session" and self.principal_profile_current = true and self.principal_retirement_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T29 = true and self.current_state = "InProgress" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T29_E066_actor_4_71
@@ -3002,7 +3784,7 @@ self.principal_profile_kind = "runtime_session" and self.principal_profile_curre
 Binding M68_T29_E066_actor_4_71 additionally requires the exact authenticated actor/event and source row M68_T29. eligible_M68_T29 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.principal_profile_kind = "runtime_session" and self.principal_profile_current = true and self.principal_retirement_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T29 = true and self.current_state = "Waiting" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.principal_profile_kind = "runtime_session" and self.principal_profile_current = true and self.principal_retirement_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T29 = true and self.current_state = "Waiting" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T29_E116_actor_4_72
@@ -3010,7 +3792,7 @@ self.principal_profile_kind = "runtime_session" and self.principal_profile_curre
 Binding M68_T29_E116_actor_4_72 additionally requires the exact authenticated actor/event and source row M68_T29. eligible_M68_T29 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.principal_profile_kind = "runtime_session" and self.principal_profile_current = true and self.principal_retirement_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T29 = true and self.current_state = "Assigned" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.principal_profile_kind = "runtime_session" and self.principal_profile_current = true and self.principal_retirement_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T29 = true and self.current_state = "Assigned" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T29_E116_actor_4_73
@@ -3018,7 +3800,7 @@ self.principal_profile_kind = "runtime_session" and self.principal_profile_curre
 Binding M68_T29_E116_actor_4_73 additionally requires the exact authenticated actor/event and source row M68_T29. eligible_M68_T29 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.principal_profile_kind = "runtime_session" and self.principal_profile_current = true and self.principal_retirement_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T29 = true and self.current_state = "InProgress" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.principal_profile_kind = "runtime_session" and self.principal_profile_current = true and self.principal_retirement_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T29 = true and self.current_state = "InProgress" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T29_E116_actor_4_74
@@ -3026,7 +3808,7 @@ self.principal_profile_kind = "runtime_session" and self.principal_profile_curre
 Binding M68_T29_E116_actor_4_74 additionally requires the exact authenticated actor/event and source row M68_T29. eligible_M68_T29 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.principal_profile_kind = "runtime_session" and self.principal_profile_current = true and self.principal_retirement_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T29 = true and self.current_state = "Waiting" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.principal_profile_kind = "runtime_session" and self.principal_profile_current = true and self.principal_retirement_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T29 = true and self.current_state = "Waiting" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T30_E243_actor_2_75
@@ -3034,7 +3816,7 @@ self.principal_profile_kind = "runtime_session" and self.principal_profile_curre
 Binding M68_T30_E243_actor_2_75 additionally requires the exact authenticated actor/event and source row M68_T30. eligible_M68_T30 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.principal_profile_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_2" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T30 = true and self.current_state = "Scheduled" and self.resolved_target = "Scheduled" and self.expected_revision = self.subject_revision
+self.duty_mode = "recurring" and self.principal_profile_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_2" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T30 = true and self.current_state = "Scheduled" and self.resolved_target = "Scheduled" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T31_E243_actor_4_76
@@ -3042,7 +3824,7 @@ self.principal_profile_current = true and self.duty_binding_current = true and s
 Binding M68_T31_E243_actor_4_76 additionally requires the exact authenticated actor/event and source row M68_T31. eligible_M68_T31 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T31 = true and self.current_state = "Scheduled" and self.resolved_target = "Scheduled" and self.expected_revision = self.subject_revision
+self.duty_mode = "recurring" and self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T31 = true and self.current_state = "Scheduled" and self.resolved_target = "Scheduled" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T31_E243_actor_4_77
@@ -3050,7 +3832,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_4" an
 Binding M68_T31_E243_actor_4_77 additionally requires the exact authenticated actor/event and source row M68_T31. eligible_M68_T31 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T31 = true and self.current_state = "Due" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
+self.duty_mode = "recurring" and self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T31 = true and self.current_state = "Due" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T31_E243_actor_4_78
@@ -3058,7 +3840,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_4" an
 Binding M68_T31_E243_actor_4_78 additionally requires the exact authenticated actor/event and source row M68_T31. eligible_M68_T31 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T31 = true and self.current_state = "Assigned" and self.resolved_target = "Assigned" and self.expected_revision = self.subject_revision
+self.duty_mode = "recurring" and self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T31 = true and self.current_state = "Assigned" and self.resolved_target = "Assigned" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T31_E243_actor_4_79
@@ -3066,7 +3848,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_4" an
 Binding M68_T31_E243_actor_4_79 additionally requires the exact authenticated actor/event and source row M68_T31. eligible_M68_T31 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T31 = true and self.current_state = "InProgress" and self.resolved_target = "InProgress" and self.expected_revision = self.subject_revision
+self.duty_mode = "recurring" and self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T31 = true and self.current_state = "InProgress" and self.resolved_target = "InProgress" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T31_E243_actor_4_80
@@ -3074,7 +3856,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_4" an
 Binding M68_T31_E243_actor_4_80 additionally requires the exact authenticated actor/event and source row M68_T31. eligible_M68_T31 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T31 = true and self.current_state = "Waiting" and self.resolved_target = "Waiting" and self.expected_revision = self.subject_revision
+self.duty_mode = "recurring" and self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T31 = true and self.current_state = "Waiting" and self.resolved_target = "Waiting" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T31_E243_actor_4_81
@@ -3082,7 +3864,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_4" an
 Binding M68_T31_E243_actor_4_81 additionally requires the exact authenticated actor/event and source row M68_T31. eligible_M68_T31 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T31 = true and self.current_state = "Submitted" and self.resolved_target = "Submitted" and self.expected_revision = self.subject_revision
+self.duty_mode = "recurring" and self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T31 = true and self.current_state = "Submitted" and self.resolved_target = "Submitted" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T31_E243_actor_4_82
@@ -3090,7 +3872,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_4" an
 Binding M68_T31_E243_actor_4_82 additionally requires the exact authenticated actor/event and source row M68_T31. eligible_M68_T31 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T31 = true and self.current_state = "Accepted" and self.resolved_target = "Accepted" and self.expected_revision = self.subject_revision
+self.duty_mode = "recurring" and self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T31 = true and self.current_state = "Accepted" and self.resolved_target = "Accepted" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T31_E243_actor_4_83
@@ -3098,7 +3880,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_4" an
 Binding M68_T31_E243_actor_4_83 additionally requires the exact authenticated actor/event and source row M68_T31. eligible_M68_T31 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T31 = true and self.current_state = "Closed" and self.resolved_target = "Closed" and self.expected_revision = self.subject_revision
+self.duty_mode = "recurring" and self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T31 = true and self.current_state = "Closed" and self.resolved_target = "Closed" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T31_E243_actor_4_84
@@ -3106,7 +3888,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_4" an
 Binding M68_T31_E243_actor_4_84 additionally requires the exact authenticated actor/event and source row M68_T31. eligible_M68_T31 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T31 = true and self.current_state = "Overdue" and self.resolved_target = "Overdue" and self.expected_revision = self.subject_revision
+self.duty_mode = "recurring" and self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T31 = true and self.current_state = "Overdue" and self.resolved_target = "Overdue" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T31_E243_actor_4_85
@@ -3114,7 +3896,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_4" an
 Binding M68_T31_E243_actor_4_85 additionally requires the exact authenticated actor/event and source row M68_T31. eligible_M68_T31 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T31 = true and self.current_state = "Waived" and self.resolved_target = "Waived" and self.expected_revision = self.subject_revision
+self.duty_mode = "recurring" and self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T31 = true and self.current_state = "Waived" and self.resolved_target = "Waived" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T32_E243_actor_4_86
@@ -3122,7 +3904,7 @@ self.duty_binding_current = true and self.selected_authority_slot = "actor_4" an
 Binding M68_T32_E243_actor_4_86 additionally requires the exact authenticated actor/event and source row M68_T32. eligible_M68_T32 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T32 = true and self.current_state = "Scheduled" and self.resolved_target = "Scheduled" and self.expected_revision = self.subject_revision
+self.duty_mode = "recurring" and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T32 = true and self.current_state = "Scheduled" and self.resolved_target = "Scheduled" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T33_E247_actor_5_87
@@ -3130,7 +3912,7 @@ self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action
 Binding M68_T33_E247_actor_5_87 additionally requires the exact authenticated actor/event and source row M68_T33. eligible_M68_T33 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.principal_profile_current = true and self.principal_binding_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T33 = true and self.current_state = "InProgress" and self.resolved_target = "Assigned" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.principal_profile_current = true and self.principal_binding_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T33 = true and self.current_state = "InProgress" and self.resolved_target = "Assigned" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T33_E247_actor_5_88
@@ -3138,7 +3920,7 @@ self.principal_profile_current = true and self.principal_binding_current = true 
 Binding M68_T33_E247_actor_5_88 additionally requires the exact authenticated actor/event and source row M68_T33. eligible_M68_T33 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.principal_profile_current = true and self.principal_binding_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T33 = true and self.current_state = "Waiting" and self.resolved_target = "Assigned" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.principal_profile_current = true and self.principal_binding_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T33 = true and self.current_state = "Waiting" and self.resolved_target = "Assigned" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T29_M68_internal_actor_4_89
@@ -3146,7 +3928,7 @@ self.principal_profile_current = true and self.principal_binding_current = true 
 Binding M68_T29_M68_internal_actor_4_89 additionally requires the exact authenticated actor/event and source row M68_T29. eligible_M68_T29 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.principal_profile_kind = "service_instance" and self.principal_profile_current = true and self.principal_retirement_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T29 = true and self.current_state = "Assigned" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.principal_profile_kind = "service_instance" and self.principal_profile_current = true and self.principal_retirement_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T29 = true and self.current_state = "Assigned" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T29_M68_internal_actor_4_90
@@ -3154,7 +3936,7 @@ self.principal_profile_kind = "service_instance" and self.principal_profile_curr
 Binding M68_T29_M68_internal_actor_4_90 additionally requires the exact authenticated actor/event and source row M68_T29. eligible_M68_T29 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.principal_profile_kind = "service_instance" and self.principal_profile_current = true and self.principal_retirement_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T29 = true and self.current_state = "InProgress" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.principal_profile_kind = "service_instance" and self.principal_profile_current = true and self.principal_retirement_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T29 = true and self.current_state = "InProgress" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M68_T29_M68_internal_actor_4_91
@@ -3162,7 +3944,287 @@ self.principal_profile_kind = "service_instance" and self.principal_profile_curr
 Binding M68_T29_M68_internal_actor_4_91 additionally requires the exact authenticated actor/event and source row M68_T29. eligible_M68_T29 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.principal_profile_kind = "service_instance" and self.principal_profile_current = true and self.principal_retirement_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T29 = true and self.current_state = "Waiting" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
+(self.duty_mode = "recurring" or (self.duty_mode = "one_shot" and self.one_shot_admission_current = true)) and self.principal_profile_kind = "service_instance" and self.principal_profile_current = true and self.principal_retirement_current = true and self.duty_binding_current = true and self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M68_T29 = true and self.current_state = "Waiting" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M68_T34_one_shot_Scheduled
+
+G68-14, exact admission binding for M68-T34. Compare original owner/key/terms, current requester grant and actual deadline/profile; no existing admission. Atomically store one admission and Due instance; no E243, recurring clock or successor. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+
+```filament
+self.one_shot_command_class = "new_admission" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "new_action" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_admission_current = true and self.eligible_M68_T34 = true and self.current_state = "Scheduled" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M68_T35_one_shot_Scheduled
+
+G68-15, exact exact read/repeat binding for M68-T35. Exact scoped original-key read or recorded command repeat, selected before new action eligibility. Return original admission/claim/settlement; no new effect. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+
+```filament
+self.one_shot_command_class = "original_key_read" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "recorded_fact" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_read_current = true and self.eligible_M68_T35 = true and self.current_state = "Scheduled" and self.resolved_target = "Scheduled" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M68_T35_one_shot_Due
+
+G68-15, exact exact read/repeat binding for M68-T35. Exact scoped original-key read or recorded command repeat, selected before new action eligibility. Return original admission/claim/settlement; no new effect. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+
+```filament
+self.one_shot_command_class = "original_key_read" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "recorded_fact" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_read_current = true and self.eligible_M68_T35 = true and self.current_state = "Due" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M68_T35_one_shot_Assigned
+
+G68-15, exact exact read/repeat binding for M68-T35. Exact scoped original-key read or recorded command repeat, selected before new action eligibility. Return original admission/claim/settlement; no new effect. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+
+```filament
+self.one_shot_command_class = "original_key_read" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "recorded_fact" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_read_current = true and self.eligible_M68_T35 = true and self.current_state = "Assigned" and self.resolved_target = "Assigned" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M68_T35_one_shot_InProgress
+
+G68-15, exact exact read/repeat binding for M68-T35. Exact scoped original-key read or recorded command repeat, selected before new action eligibility. Return original admission/claim/settlement; no new effect. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+
+```filament
+self.one_shot_command_class = "original_key_read" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "recorded_fact" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_read_current = true and self.eligible_M68_T35 = true and self.current_state = "InProgress" and self.resolved_target = "InProgress" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M68_T35_one_shot_Waiting
+
+G68-15, exact exact read/repeat binding for M68-T35. Exact scoped original-key read or recorded command repeat, selected before new action eligibility. Return original admission/claim/settlement; no new effect. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+
+```filament
+self.one_shot_command_class = "original_key_read" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "recorded_fact" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_read_current = true and self.eligible_M68_T35 = true and self.current_state = "Waiting" and self.resolved_target = "Waiting" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M68_T35_one_shot_Submitted
+
+G68-15, exact exact read/repeat binding for M68-T35. Exact scoped original-key read or recorded command repeat, selected before new action eligibility. Return original admission/claim/settlement; no new effect. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+
+```filament
+self.one_shot_command_class = "original_key_read" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "recorded_fact" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_read_current = true and self.eligible_M68_T35 = true and self.current_state = "Submitted" and self.resolved_target = "Submitted" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M68_T35_one_shot_Accepted
+
+G68-15, exact exact read/repeat binding for M68-T35. Exact scoped original-key read or recorded command repeat, selected before new action eligibility. Return original admission/claim/settlement; no new effect. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+
+```filament
+self.one_shot_command_class = "original_key_read" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "recorded_fact" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_read_current = true and self.eligible_M68_T35 = true and self.current_state = "Accepted" and self.resolved_target = "Accepted" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M68_T35_one_shot_Closed
+
+G68-15, exact exact read/repeat binding for M68-T35. Exact scoped original-key read or recorded command repeat, selected before new action eligibility. Return original admission/claim/settlement; no new effect. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+
+```filament
+self.one_shot_command_class = "original_key_read" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "recorded_fact" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_read_current = true and self.eligible_M68_T35 = true and self.current_state = "Closed" and self.resolved_target = "Closed" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M68_T35_one_shot_Overdue
+
+G68-15, exact exact read/repeat binding for M68-T35. Exact scoped original-key read or recorded command repeat, selected before new action eligibility. Return original admission/claim/settlement; no new effect. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+
+```filament
+self.one_shot_command_class = "original_key_read" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "recorded_fact" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_read_current = true and self.eligible_M68_T35 = true and self.current_state = "Overdue" and self.resolved_target = "Overdue" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M68_T35_one_shot_Waived
+
+G68-15, exact exact read/repeat binding for M68-T35. Exact scoped original-key read or recorded command repeat, selected before new action eligibility. Return original admission/claim/settlement; no new effect. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+
+```filament
+self.one_shot_command_class = "original_key_read" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "recorded_fact" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_read_current = true and self.eligible_M68_T35 = true and self.current_state = "Waived" and self.resolved_target = "Waived" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M68_T36_one_shot_Scheduled
+
+G68-16, exact invalid/conflict/unknown binding for M68-T36. Conflicting terms, stale revision, unavailable proof or invalid/ineligible command; no other one-shot branch qualifies. Refuse/hold exact operation, retain original key/custody/deadline. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+
+```filament
+self.one_shot_command_class = "refusal" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "recorded_fact" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_refusal_current = true and self.eligible_M68_T36 = true and self.current_state = "Scheduled" and self.resolved_target = "Scheduled" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M68_T36_one_shot_Due
+
+G68-16, exact invalid/conflict/unknown binding for M68-T36. Conflicting terms, stale revision, unavailable proof or invalid/ineligible command; no other one-shot branch qualifies. Refuse/hold exact operation, retain original key/custody/deadline. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+
+```filament
+self.one_shot_command_class = "refusal" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "recorded_fact" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_refusal_current = true and self.eligible_M68_T36 = true and self.current_state = "Due" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M68_T36_one_shot_Assigned
+
+G68-16, exact invalid/conflict/unknown binding for M68-T36. Conflicting terms, stale revision, unavailable proof or invalid/ineligible command; no other one-shot branch qualifies. Refuse/hold exact operation, retain original key/custody/deadline. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+
+```filament
+self.one_shot_command_class = "refusal" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "recorded_fact" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_refusal_current = true and self.eligible_M68_T36 = true and self.current_state = "Assigned" and self.resolved_target = "Assigned" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M68_T36_one_shot_InProgress
+
+G68-16, exact invalid/conflict/unknown binding for M68-T36. Conflicting terms, stale revision, unavailable proof or invalid/ineligible command; no other one-shot branch qualifies. Refuse/hold exact operation, retain original key/custody/deadline. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+
+```filament
+self.one_shot_command_class = "refusal" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "recorded_fact" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_refusal_current = true and self.eligible_M68_T36 = true and self.current_state = "InProgress" and self.resolved_target = "InProgress" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M68_T36_one_shot_Waiting
+
+G68-16, exact invalid/conflict/unknown binding for M68-T36. Conflicting terms, stale revision, unavailable proof or invalid/ineligible command; no other one-shot branch qualifies. Refuse/hold exact operation, retain original key/custody/deadline. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+
+```filament
+self.one_shot_command_class = "refusal" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "recorded_fact" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_refusal_current = true and self.eligible_M68_T36 = true and self.current_state = "Waiting" and self.resolved_target = "Waiting" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M68_T36_one_shot_Submitted
+
+G68-16, exact invalid/conflict/unknown binding for M68-T36. Conflicting terms, stale revision, unavailable proof or invalid/ineligible command; no other one-shot branch qualifies. Refuse/hold exact operation, retain original key/custody/deadline. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+
+```filament
+self.one_shot_command_class = "refusal" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "recorded_fact" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_refusal_current = true and self.eligible_M68_T36 = true and self.current_state = "Submitted" and self.resolved_target = "Submitted" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M68_T36_one_shot_Accepted
+
+G68-16, exact invalid/conflict/unknown binding for M68-T36. Conflicting terms, stale revision, unavailable proof or invalid/ineligible command; no other one-shot branch qualifies. Refuse/hold exact operation, retain original key/custody/deadline. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+
+```filament
+self.one_shot_command_class = "refusal" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "recorded_fact" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_refusal_current = true and self.eligible_M68_T36 = true and self.current_state = "Accepted" and self.resolved_target = "Accepted" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M68_T36_one_shot_Closed
+
+G68-16, exact invalid/conflict/unknown binding for M68-T36. Conflicting terms, stale revision, unavailable proof or invalid/ineligible command; no other one-shot branch qualifies. Refuse/hold exact operation, retain original key/custody/deadline. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+
+```filament
+self.one_shot_command_class = "refusal" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "recorded_fact" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_refusal_current = true and self.eligible_M68_T36 = true and self.current_state = "Closed" and self.resolved_target = "Closed" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M68_T36_one_shot_Overdue
+
+G68-16, exact invalid/conflict/unknown binding for M68-T36. Conflicting terms, stale revision, unavailable proof or invalid/ineligible command; no other one-shot branch qualifies. Refuse/hold exact operation, retain original key/custody/deadline. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+
+```filament
+self.one_shot_command_class = "refusal" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "recorded_fact" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_refusal_current = true and self.eligible_M68_T36 = true and self.current_state = "Overdue" and self.resolved_target = "Overdue" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M68_T36_one_shot_Waived
+
+G68-16, exact invalid/conflict/unknown binding for M68-T36. Conflicting terms, stale revision, unavailable proof or invalid/ineligible command; no other one-shot branch qualifies. Refuse/hold exact operation, retain original key/custody/deadline. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+
+```filament
+self.one_shot_command_class = "refusal" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "recorded_fact" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_refusal_current = true and self.eligible_M68_T36 = true and self.current_state = "Waived" and self.resolved_target = "Waived" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M68_T37_one_shot_Assigned
+
+G68-17, exact owner_outcome binding for M68-T37. Exact original request/admission/instance and qualified owner terminal outcome/custody. Store completion artifact with late history; independent acceptance still pending, no settlement. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+
+```filament
+self.one_shot_command_class = "owner_outcome" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "recorded_fact" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_outcome_current = true and self.eligible_M68_T37 = true and self.current_state = "Assigned" and self.resolved_target = "Submitted" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M68_T37_one_shot_InProgress
+
+G68-17, exact owner_outcome binding for M68-T37. Exact original request/admission/instance and qualified owner terminal outcome/custody. Store completion artifact with late history; independent acceptance still pending, no settlement. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+
+```filament
+self.one_shot_command_class = "owner_outcome" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "recorded_fact" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_outcome_current = true and self.eligible_M68_T37 = true and self.current_state = "InProgress" and self.resolved_target = "Submitted" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M68_T37_one_shot_Overdue
+
+G68-17, exact owner_outcome binding for M68-T37. Exact original request/admission/instance and qualified owner terminal outcome/custody. Store completion artifact with late history; independent acceptance still pending, no settlement. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+
+```filament
+self.one_shot_command_class = "owner_outcome" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "recorded_fact" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_outcome_current = true and self.eligible_M68_T37 = true and self.current_state = "Overdue" and self.resolved_target = "Submitted" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M68_T38_one_shot_Due
+
+G68-18, exact cancel binding for M68-T38. Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome; no successor. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+
+```filament
+self.one_shot_command_class = "cancel" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "new_action" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_cancel_current = true and self.eligible_M68_T38 = true and self.current_state = "Due" and self.resolved_target = "Waived" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M68_T38_one_shot_Assigned
+
+G68-18, exact cancel binding for M68-T38. Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome; no successor. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+
+```filament
+self.one_shot_command_class = "cancel" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "new_action" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_cancel_current = true and self.eligible_M68_T38 = true and self.current_state = "Assigned" and self.resolved_target = "Waived" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M68_T38_one_shot_InProgress
+
+G68-18, exact cancel binding for M68-T38. Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome; no successor. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+
+```filament
+self.one_shot_command_class = "cancel" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "new_action" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_cancel_current = true and self.eligible_M68_T38 = true and self.current_state = "InProgress" and self.resolved_target = "Waived" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M68_T38_one_shot_Waiting
+
+G68-18, exact cancel binding for M68-T38. Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome; no successor. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+
+```filament
+self.one_shot_command_class = "cancel" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "new_action" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_cancel_current = true and self.eligible_M68_T38 = true and self.current_state = "Waiting" and self.resolved_target = "Waived" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M68_T38_one_shot_Overdue
+
+G68-18, exact cancel binding for M68-T38. Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome; no successor. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+
+```filament
+self.one_shot_command_class = "cancel" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "new_action" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_cancel_current = true and self.eligible_M68_T38 = true and self.current_state = "Overdue" and self.resolved_target = "Waived" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M68_T39_one_shot_Due
+
+G68-19, exact deadline binding for M68-T39. Exact original deadline instance/domain/arming cause and protected expiry fence; no earlier terminal winner. Record original miss and one M14 intervention; no settlement or rearm. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+
+```filament
+self.one_shot_command_class = "deadline" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "recorded_fact" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_deadline_current = true and self.eligible_M68_T39 = true and self.current_state = "Due" and self.resolved_target = "Overdue" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M68_T39_one_shot_Assigned
+
+G68-19, exact deadline binding for M68-T39. Exact original deadline instance/domain/arming cause and protected expiry fence; no earlier terminal winner. Record original miss and one M14 intervention; no settlement or rearm. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+
+```filament
+self.one_shot_command_class = "deadline" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "recorded_fact" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_deadline_current = true and self.eligible_M68_T39 = true and self.current_state = "Assigned" and self.resolved_target = "Overdue" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M68_T39_one_shot_InProgress
+
+G68-19, exact deadline binding for M68-T39. Exact original deadline instance/domain/arming cause and protected expiry fence; no earlier terminal winner. Record original miss and one M14 intervention; no settlement or rearm. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+
+```filament
+self.one_shot_command_class = "deadline" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "recorded_fact" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_deadline_current = true and self.eligible_M68_T39 = true and self.current_state = "InProgress" and self.resolved_target = "Overdue" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M68_T39_one_shot_Waiting
+
+G68-19, exact deadline binding for M68-T39. Exact original deadline instance/domain/arming cause and protected expiry fence; no earlier terminal winner. Record original miss and one M14 intervention; no settlement or rearm. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+
+```filament
+self.one_shot_command_class = "deadline" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "recorded_fact" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_deadline_current = true and self.eligible_M68_T39 = true and self.current_state = "Waiting" and self.resolved_target = "Overdue" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M68_T40_one_shot_Assigned
+
+G68-20, exact start binding for M68-T40. Exact original sole start/dispatch claim and duty/principal/profile/generation, G68-4 at original action cut. Record original start with no new invocation. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+
+```filament
+self.one_shot_command_class = "start" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "recorded_fact" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_attempt_current = true and self.eligible_M68_T40 = true and self.current_state = "Assigned" and self.resolved_target = "InProgress" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M68_T41_one_shot_InProgress
+
+G68-21, exact attempt_ended binding for M68-T41. Exact original failed/cancelled attempt, G68-4 at original action cut and verified settled custody. Duty stays owed under same key/deadline; new attempt requires fresh ordinary admission. Complete M68-one-shot-duty original-key/source/authority/clock/custody joins and independently derived disjoint command eligibility are mandatory; these are never caller flags.
+
+```filament
+self.one_shot_command_class = "attempt_ended" and self.duty_mode = "one_shot" and self.selected_authority_slot = "actor_4" and self.authority_phase = "recorded_fact" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.one_shot_attempt_current = true and self.eligible_M68_T41 = true and self.current_state = "InProgress" and self.resolved_target = "Assigned" and self.expected_revision = self.subject_revision
 ```
 
 ## Operations
@@ -3337,31 +4399,31 @@ Pre: Qualified_M68_T17_E275_actor_9_27
 
 ### M68_T18_E494_actor_4_28
 
-Source row M68-T18; event E494; actor Board schedule controller. Full guard: G68-10. Effects: Atomically close this instance and idempotently ensure its declaration-derived successor key; terminal outcome is done/done_late, not recurrence authority removal. Emission: E494. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M68-T18; event E494; actor Board schedule controller. Full guard: G68-10. Effects: Atomically close with exact independent acceptance/custody and source terminal evidence. Recurring mode ensures its successor; one-shot mode stores the stable original-key M68 settlement acknowledgement and creates no successor. Emission: E494. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M68_T18_E494_actor_4_28
 
 ### M68_T19_E248_actor_3_29
 
-Source row M68-T19; event E248; actor Scheduler. Full guard: none. Effects: Mark overdue. M14 opens one intervention for the duty owner. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M68-T19; event E248; actor Scheduler. Full guard: recurring mode; exact original instance/deadline fence. Effects: Mark overdue. M14 opens one intervention for the duty owner. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M68_T19_E248_actor_3_29
 
 ### M68_T19_E248_actor_3_30
 
-Source row M68-T19; event E248; actor Scheduler. Full guard: none. Effects: Mark overdue. M14 opens one intervention for the duty owner. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M68-T19; event E248; actor Scheduler. Full guard: recurring mode; exact original instance/deadline fence. Effects: Mark overdue. M14 opens one intervention for the duty owner. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M68_T19_E248_actor_3_30
 
 ### M68_T19_E248_actor_3_31
 
-Source row M68-T19; event E248; actor Scheduler. Full guard: none. Effects: Mark overdue. M14 opens one intervention for the duty owner. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M68-T19; event E248; actor Scheduler. Full guard: recurring mode; exact original instance/deadline fence. Effects: Mark overdue. M14 opens one intervention for the duty owner. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M68_T19_E248_actor_3_31
 
 ### M68_T19_E248_actor_3_32
 
-Source row M68-T19; event E248; actor Scheduler. Full guard: none. Effects: Mark overdue. M14 opens one intervention for the duty owner. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M68-T19; event E248; actor Scheduler. Full guard: recurring mode; exact original instance/deadline fence. Effects: Mark overdue. M14 opens one intervention for the duty owner. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M68_T19_E248_actor_3_32
 
@@ -3391,37 +4453,37 @@ Pre: Qualified_M68_T22_E495_actor_4_36
 
 ### M68_T23_E276_actor_10_37
 
-Source row M68-T23; event E276; actor Authorized owner. Full guard: G68-12. Effects: Atomically record waiver and withdraw this instance's M14 intervention; idempotently ensure the next instance under the still-enabled declaration. Waiver never revokes recurrence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M68-T23; event E276; actor Authorized owner. Full guard: G68-12. Effects: Atomically record authorized waiver and withdraw this instance's M14 intervention. Recurring mode ensures its still-enabled successor; one-shot mode retains original source outcome/waiver and stores its stable original-key settlement acknowledgement without a successor. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M68_T23_E276_actor_10_37
 
 ### M68_T23_E276_actor_10_38
 
-Source row M68-T23; event E276; actor Authorized owner. Full guard: G68-12. Effects: Atomically record waiver and withdraw this instance's M14 intervention; idempotently ensure the next instance under the still-enabled declaration. Waiver never revokes recurrence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M68-T23; event E276; actor Authorized owner. Full guard: G68-12. Effects: Atomically record authorized waiver and withdraw this instance's M14 intervention. Recurring mode ensures its still-enabled successor; one-shot mode retains original source outcome/waiver and stores its stable original-key settlement acknowledgement without a successor. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M68_T23_E276_actor_10_38
 
 ### M68_T23_E276_actor_10_39
 
-Source row M68-T23; event E276; actor Authorized owner. Full guard: G68-12. Effects: Atomically record waiver and withdraw this instance's M14 intervention; idempotently ensure the next instance under the still-enabled declaration. Waiver never revokes recurrence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M68-T23; event E276; actor Authorized owner. Full guard: G68-12. Effects: Atomically record authorized waiver and withdraw this instance's M14 intervention. Recurring mode ensures its still-enabled successor; one-shot mode retains original source outcome/waiver and stores its stable original-key settlement acknowledgement without a successor. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M68_T23_E276_actor_10_39
 
 ### M68_T23_E276_actor_10_40
 
-Source row M68-T23; event E276; actor Authorized owner. Full guard: G68-12. Effects: Atomically record waiver and withdraw this instance's M14 intervention; idempotently ensure the next instance under the still-enabled declaration. Waiver never revokes recurrence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M68-T23; event E276; actor Authorized owner. Full guard: G68-12. Effects: Atomically record authorized waiver and withdraw this instance's M14 intervention. Recurring mode ensures its still-enabled successor; one-shot mode retains original source outcome/waiver and stores its stable original-key settlement acknowledgement without a successor. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M68_T23_E276_actor_10_40
 
 ### M68_T23_E276_actor_10_41
 
-Source row M68-T23; event E276; actor Authorized owner. Full guard: G68-12. Effects: Atomically record waiver and withdraw this instance's M14 intervention; idempotently ensure the next instance under the still-enabled declaration. Waiver never revokes recurrence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M68-T23; event E276; actor Authorized owner. Full guard: G68-12. Effects: Atomically record authorized waiver and withdraw this instance's M14 intervention. Recurring mode ensures its still-enabled successor; one-shot mode retains original source outcome/waiver and stores its stable original-key settlement acknowledgement without a successor. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M68_T23_E276_actor_10_41
 
 ### M68_T23_E276_actor_10_42
 
-Source row M68-T23; event E276; actor Authorized owner. Full guard: G68-12. Effects: Atomically record waiver and withdraw this instance's M14 intervention; idempotently ensure the next instance under the still-enabled declaration. Waiver never revokes recurrence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M68-T23; event E276; actor Authorized owner. Full guard: G68-12. Effects: Atomically record authorized waiver and withdraw this instance's M14 intervention. Recurring mode ensures its still-enabled successor; one-shot mode retains original source outcome/waiver and stores its stable original-key settlement acknowledgement without a successor. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M68_T23_E276_actor_10_42
 
@@ -3451,61 +4513,61 @@ Pre: Qualified_M68_T25_E248_actor_3_46
 
 ### M68_T26_E273_actor_11_47
 
-Source row M68-T26; event E273; actor Assessment owner. Full guard: none. Effects: Treated as the acceptance evidence for T15. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M68-T26; event E273; actor Assessment owner. Full guard: exact original completed assessment and admitted duty scope; candidate only. Effects: Retain original candidate evidence; independent G68-8/T15 still governs acceptance and Incomplete supplies no settlement. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M68_T26_E273_actor_11_47
 
 ### M68_T26_E273_actor_11_48
 
-Source row M68-T26; event E273; actor Assessment owner. Full guard: none. Effects: Treated as the acceptance evidence for T15. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M68-T26; event E273; actor Assessment owner. Full guard: exact original completed assessment and admitted duty scope; candidate only. Effects: Retain original candidate evidence; independent G68-8/T15 still governs acceptance and Incomplete supplies no settlement. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M68_T26_E273_actor_11_48
 
 ### M68_T26_E273_actor_11_49
 
-Source row M68-T26; event E273; actor Assessment owner. Full guard: none. Effects: Treated as the acceptance evidence for T15. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M68-T26; event E273; actor Assessment owner. Full guard: exact original completed assessment and admitted duty scope; candidate only. Effects: Retain original candidate evidence; independent G68-8/T15 still governs acceptance and Incomplete supplies no settlement. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M68_T26_E273_actor_11_49
 
 ### M68_T26_E273_actor_11_50
 
-Source row M68-T26; event E273; actor Assessment owner. Full guard: none. Effects: Treated as the acceptance evidence for T15. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M68-T26; event E273; actor Assessment owner. Full guard: exact original completed assessment and admitted duty scope; candidate only. Effects: Retain original candidate evidence; independent G68-8/T15 still governs acceptance and Incomplete supplies no settlement. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M68_T26_E273_actor_11_50
 
 ### M68_T26_E273_actor_11_51
 
-Source row M68-T26; event E273; actor Assessment owner. Full guard: none. Effects: Treated as the acceptance evidence for T15. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M68-T26; event E273; actor Assessment owner. Full guard: exact original completed assessment and admitted duty scope; candidate only. Effects: Retain original candidate evidence; independent G68-8/T15 still governs acceptance and Incomplete supplies no settlement. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M68_T26_E273_actor_11_51
 
 ### M68_T26_E273_actor_11_52
 
-Source row M68-T26; event E273; actor Assessment owner. Full guard: none. Effects: Treated as the acceptance evidence for T15. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M68-T26; event E273; actor Assessment owner. Full guard: exact original completed assessment and admitted duty scope; candidate only. Effects: Retain original candidate evidence; independent G68-8/T15 still governs acceptance and Incomplete supplies no settlement. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M68_T26_E273_actor_11_52
 
 ### M68_T26_E273_actor_11_53
 
-Source row M68-T26; event E273; actor Assessment owner. Full guard: none. Effects: Treated as the acceptance evidence for T15. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M68-T26; event E273; actor Assessment owner. Full guard: exact original completed assessment and admitted duty scope; candidate only. Effects: Retain original candidate evidence; independent G68-8/T15 still governs acceptance and Incomplete supplies no settlement. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M68_T26_E273_actor_11_53
 
 ### M68_T26_E273_actor_11_54
 
-Source row M68-T26; event E273; actor Assessment owner. Full guard: none. Effects: Treated as the acceptance evidence for T15. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M68-T26; event E273; actor Assessment owner. Full guard: exact original completed assessment and admitted duty scope; candidate only. Effects: Retain original candidate evidence; independent G68-8/T15 still governs acceptance and Incomplete supplies no settlement. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M68_T26_E273_actor_11_54
 
 ### M68_T26_E273_actor_11_55
 
-Source row M68-T26; event E273; actor Assessment owner. Full guard: none. Effects: Treated as the acceptance evidence for T15. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M68-T26; event E273; actor Assessment owner. Full guard: exact original completed assessment and admitted duty scope; candidate only. Effects: Retain original candidate evidence; independent G68-8/T15 still governs acceptance and Incomplete supplies no settlement. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M68_T26_E273_actor_11_55
 
 ### M68_T26_E273_actor_11_56
 
-Source row M68-T26; event E273; actor Assessment owner. Full guard: none. Effects: Treated as the acceptance evidence for T15. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M68-T26; event E273; actor Assessment owner. Full guard: exact original completed assessment and admitted duty scope; candidate only. Effects: Retain original candidate evidence; independent G68-8/T15 still governs acceptance and Incomplete supplies no settlement. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M68_T26_E273_actor_11_56
 
@@ -3719,6 +4781,216 @@ Source row M68-T29; event M68-internal; actor Board schedule controller. Full gu
 
 Pre: Qualified_M68_T29_M68_internal_actor_4_91
 
+### M68_T34_one_shot_Scheduled
+
+Source row M68-T34; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Compare original owner/key/terms, current requester grant and actual deadline/profile; no existing admission. Atomically store one admission and Due instance; no E243, recurring clock or successor. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+
+Pre: Qualified_M68_T34_one_shot_Scheduled
+
+### M68_T35_one_shot_Scheduled
+
+Source row M68-T35; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Exact scoped original-key read or recorded command repeat, selected before new action eligibility. Return original admission/claim/settlement; no new effect. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+
+Pre: Qualified_M68_T35_one_shot_Scheduled
+
+### M68_T35_one_shot_Due
+
+Source row M68-T35; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Exact scoped original-key read or recorded command repeat, selected before new action eligibility. Return original admission/claim/settlement; no new effect. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+
+Pre: Qualified_M68_T35_one_shot_Due
+
+### M68_T35_one_shot_Assigned
+
+Source row M68-T35; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Exact scoped original-key read or recorded command repeat, selected before new action eligibility. Return original admission/claim/settlement; no new effect. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+
+Pre: Qualified_M68_T35_one_shot_Assigned
+
+### M68_T35_one_shot_InProgress
+
+Source row M68-T35; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Exact scoped original-key read or recorded command repeat, selected before new action eligibility. Return original admission/claim/settlement; no new effect. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+
+Pre: Qualified_M68_T35_one_shot_InProgress
+
+### M68_T35_one_shot_Waiting
+
+Source row M68-T35; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Exact scoped original-key read or recorded command repeat, selected before new action eligibility. Return original admission/claim/settlement; no new effect. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+
+Pre: Qualified_M68_T35_one_shot_Waiting
+
+### M68_T35_one_shot_Submitted
+
+Source row M68-T35; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Exact scoped original-key read or recorded command repeat, selected before new action eligibility. Return original admission/claim/settlement; no new effect. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+
+Pre: Qualified_M68_T35_one_shot_Submitted
+
+### M68_T35_one_shot_Accepted
+
+Source row M68-T35; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Exact scoped original-key read or recorded command repeat, selected before new action eligibility. Return original admission/claim/settlement; no new effect. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+
+Pre: Qualified_M68_T35_one_shot_Accepted
+
+### M68_T35_one_shot_Closed
+
+Source row M68-T35; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Exact scoped original-key read or recorded command repeat, selected before new action eligibility. Return original admission/claim/settlement; no new effect. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+
+Pre: Qualified_M68_T35_one_shot_Closed
+
+### M68_T35_one_shot_Overdue
+
+Source row M68-T35; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Exact scoped original-key read or recorded command repeat, selected before new action eligibility. Return original admission/claim/settlement; no new effect. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+
+Pre: Qualified_M68_T35_one_shot_Overdue
+
+### M68_T35_one_shot_Waived
+
+Source row M68-T35; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Exact scoped original-key read or recorded command repeat, selected before new action eligibility. Return original admission/claim/settlement; no new effect. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+
+Pre: Qualified_M68_T35_one_shot_Waived
+
+### M68_T36_one_shot_Scheduled
+
+Source row M68-T36; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Conflicting terms, stale revision, unavailable proof or invalid/ineligible command; no other one-shot branch qualifies. Refuse/hold exact operation, retain original key/custody/deadline. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+
+Pre: Qualified_M68_T36_one_shot_Scheduled
+
+### M68_T36_one_shot_Due
+
+Source row M68-T36; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Conflicting terms, stale revision, unavailable proof or invalid/ineligible command; no other one-shot branch qualifies. Refuse/hold exact operation, retain original key/custody/deadline. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+
+Pre: Qualified_M68_T36_one_shot_Due
+
+### M68_T36_one_shot_Assigned
+
+Source row M68-T36; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Conflicting terms, stale revision, unavailable proof or invalid/ineligible command; no other one-shot branch qualifies. Refuse/hold exact operation, retain original key/custody/deadline. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+
+Pre: Qualified_M68_T36_one_shot_Assigned
+
+### M68_T36_one_shot_InProgress
+
+Source row M68-T36; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Conflicting terms, stale revision, unavailable proof or invalid/ineligible command; no other one-shot branch qualifies. Refuse/hold exact operation, retain original key/custody/deadline. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+
+Pre: Qualified_M68_T36_one_shot_InProgress
+
+### M68_T36_one_shot_Waiting
+
+Source row M68-T36; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Conflicting terms, stale revision, unavailable proof or invalid/ineligible command; no other one-shot branch qualifies. Refuse/hold exact operation, retain original key/custody/deadline. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+
+Pre: Qualified_M68_T36_one_shot_Waiting
+
+### M68_T36_one_shot_Submitted
+
+Source row M68-T36; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Conflicting terms, stale revision, unavailable proof or invalid/ineligible command; no other one-shot branch qualifies. Refuse/hold exact operation, retain original key/custody/deadline. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+
+Pre: Qualified_M68_T36_one_shot_Submitted
+
+### M68_T36_one_shot_Accepted
+
+Source row M68-T36; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Conflicting terms, stale revision, unavailable proof or invalid/ineligible command; no other one-shot branch qualifies. Refuse/hold exact operation, retain original key/custody/deadline. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+
+Pre: Qualified_M68_T36_one_shot_Accepted
+
+### M68_T36_one_shot_Closed
+
+Source row M68-T36; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Conflicting terms, stale revision, unavailable proof or invalid/ineligible command; no other one-shot branch qualifies. Refuse/hold exact operation, retain original key/custody/deadline. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+
+Pre: Qualified_M68_T36_one_shot_Closed
+
+### M68_T36_one_shot_Overdue
+
+Source row M68-T36; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Conflicting terms, stale revision, unavailable proof or invalid/ineligible command; no other one-shot branch qualifies. Refuse/hold exact operation, retain original key/custody/deadline. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+
+Pre: Qualified_M68_T36_one_shot_Overdue
+
+### M68_T36_one_shot_Waived
+
+Source row M68-T36; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Conflicting terms, stale revision, unavailable proof or invalid/ineligible command; no other one-shot branch qualifies. Refuse/hold exact operation, retain original key/custody/deadline. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+
+Pre: Qualified_M68_T36_one_shot_Waived
+
+### M68_T37_one_shot_Assigned
+
+Source row M68-T37; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Exact original request/admission/instance and qualified owner terminal outcome/custody. Store completion artifact with late history; independent acceptance still pending, no settlement. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+
+Pre: Qualified_M68_T37_one_shot_Assigned
+
+### M68_T37_one_shot_InProgress
+
+Source row M68-T37; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Exact original request/admission/instance and qualified owner terminal outcome/custody. Store completion artifact with late history; independent acceptance still pending, no settlement. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+
+Pre: Qualified_M68_T37_one_shot_InProgress
+
+### M68_T37_one_shot_Overdue
+
+Source row M68-T37; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Exact original request/admission/instance and qualified owner terminal outcome/custody. Store completion artifact with late history; independent acceptance still pending, no settlement. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+
+Pre: Qualified_M68_T37_one_shot_Overdue
+
+### M68_T38_one_shot_Due
+
+Source row M68-T38; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome; no successor. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+
+Pre: Qualified_M68_T38_one_shot_Due
+
+### M68_T38_one_shot_Assigned
+
+Source row M68-T38; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome; no successor. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+
+Pre: Qualified_M68_T38_one_shot_Assigned
+
+### M68_T38_one_shot_InProgress
+
+Source row M68-T38; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome; no successor. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+
+Pre: Qualified_M68_T38_one_shot_InProgress
+
+### M68_T38_one_shot_Waiting
+
+Source row M68-T38; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome; no successor. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+
+Pre: Qualified_M68_T38_one_shot_Waiting
+
+### M68_T38_one_shot_Overdue
+
+Source row M68-T38; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Exact protected cancellation wins original deadline/terminal order, with independent current cancellation grant and settled custody. Commit stable original-key M68 waiver/settlement acknowledgement with exact original source outcome; no successor. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+
+Pre: Qualified_M68_T38_one_shot_Overdue
+
+### M68_T39_one_shot_Due
+
+Source row M68-T39; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Exact original deadline instance/domain/arming cause and protected expiry fence; no earlier terminal winner. Record original miss and one M14 intervention; no settlement or rearm. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+
+Pre: Qualified_M68_T39_one_shot_Due
+
+### M68_T39_one_shot_Assigned
+
+Source row M68-T39; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Exact original deadline instance/domain/arming cause and protected expiry fence; no earlier terminal winner. Record original miss and one M14 intervention; no settlement or rearm. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+
+Pre: Qualified_M68_T39_one_shot_Assigned
+
+### M68_T39_one_shot_InProgress
+
+Source row M68-T39; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Exact original deadline instance/domain/arming cause and protected expiry fence; no earlier terminal winner. Record original miss and one M14 intervention; no settlement or rearm. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+
+Pre: Qualified_M68_T39_one_shot_InProgress
+
+### M68_T39_one_shot_Waiting
+
+Source row M68-T39; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Exact original deadline instance/domain/arming cause and protected expiry fence; no earlier terminal winner. Record original miss and one M14 intervention; no settlement or rearm. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+
+Pre: Qualified_M68_T39_one_shot_Waiting
+
+### M68_T40_one_shot_Assigned
+
+Source row M68-T40; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Exact original sole start/dispatch claim and duty/principal/profile/generation, G68-4 at original action cut. Record original start with no new invocation. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+
+Pre: Qualified_M68_T40_one_shot_Assigned
+
+### M68_T41_one_shot_InProgress
+
+Source row M68-T41; event M68-one-shot-input; actor Board schedule controller. Guard/effects: Exact original failed/cancelled attempt, G68-4 at original action cut and verified settled custody. Duty stays owed under same key/deadline; new attempt requires fresh ordinary admission. Emission: none. Original source authority is independent of current native handling. No fresh action can select historical permission.
+
+Pre: Qualified_M68_T41_one_shot_InProgress
+
 ## States
 
 | State | Description |
@@ -3790,7 +5062,7 @@ Pre: Qualified_M68_T29_M68_internal_actor_4_91
 | Assigned | Assigned | M68_T26_E273_actor_11_49 | Qualified_M68_T26_E273_actor_11_49 | |
 | InProgress | InProgress | M68_T26_E273_actor_11_50 | Qualified_M68_T26_E273_actor_11_50 | |
 | Waiting | Waiting | M68_T26_E273_actor_11_51 | Qualified_M68_T26_E273_actor_11_51 | |
-| Submitted | Accepted | M68_T26_E273_actor_11_52 | Qualified_M68_T26_E273_actor_11_52 | |
+| Submitted | Submitted | M68_T26_E273_actor_11_52 | Qualified_M68_T26_E273_actor_11_52 | |
 | Accepted | Accepted | M68_T26_E273_actor_11_53 | Qualified_M68_T26_E273_actor_11_53 | |
 | Closed | Closed | M68_T26_E273_actor_11_54 | Qualified_M68_T26_E273_actor_11_54 | |
 | Overdue | Overdue | M68_T26_E273_actor_11_55 | Qualified_M68_T26_E273_actor_11_55 | |
@@ -3830,6 +5102,41 @@ Pre: Qualified_M68_T29_M68_internal_actor_4_91
 | Assigned | Due | M68_T29_M68_internal_actor_4_89 | Qualified_M68_T29_M68_internal_actor_4_89 | |
 | InProgress | Due | M68_T29_M68_internal_actor_4_90 | Qualified_M68_T29_M68_internal_actor_4_90 | |
 | Waiting | Due | M68_T29_M68_internal_actor_4_91 | Qualified_M68_T29_M68_internal_actor_4_91 | |
+| Scheduled | Due | M68_T34_one_shot_Scheduled | Qualified_M68_T34_one_shot_Scheduled | |
+| Scheduled | Scheduled | M68_T35_one_shot_Scheduled | Qualified_M68_T35_one_shot_Scheduled | |
+| Due | Due | M68_T35_one_shot_Due | Qualified_M68_T35_one_shot_Due | |
+| Assigned | Assigned | M68_T35_one_shot_Assigned | Qualified_M68_T35_one_shot_Assigned | |
+| InProgress | InProgress | M68_T35_one_shot_InProgress | Qualified_M68_T35_one_shot_InProgress | |
+| Waiting | Waiting | M68_T35_one_shot_Waiting | Qualified_M68_T35_one_shot_Waiting | |
+| Submitted | Submitted | M68_T35_one_shot_Submitted | Qualified_M68_T35_one_shot_Submitted | |
+| Accepted | Accepted | M68_T35_one_shot_Accepted | Qualified_M68_T35_one_shot_Accepted | |
+| Closed | Closed | M68_T35_one_shot_Closed | Qualified_M68_T35_one_shot_Closed | |
+| Overdue | Overdue | M68_T35_one_shot_Overdue | Qualified_M68_T35_one_shot_Overdue | |
+| Waived | Waived | M68_T35_one_shot_Waived | Qualified_M68_T35_one_shot_Waived | |
+| Scheduled | Scheduled | M68_T36_one_shot_Scheduled | Qualified_M68_T36_one_shot_Scheduled | |
+| Due | Due | M68_T36_one_shot_Due | Qualified_M68_T36_one_shot_Due | |
+| Assigned | Assigned | M68_T36_one_shot_Assigned | Qualified_M68_T36_one_shot_Assigned | |
+| InProgress | InProgress | M68_T36_one_shot_InProgress | Qualified_M68_T36_one_shot_InProgress | |
+| Waiting | Waiting | M68_T36_one_shot_Waiting | Qualified_M68_T36_one_shot_Waiting | |
+| Submitted | Submitted | M68_T36_one_shot_Submitted | Qualified_M68_T36_one_shot_Submitted | |
+| Accepted | Accepted | M68_T36_one_shot_Accepted | Qualified_M68_T36_one_shot_Accepted | |
+| Closed | Closed | M68_T36_one_shot_Closed | Qualified_M68_T36_one_shot_Closed | |
+| Overdue | Overdue | M68_T36_one_shot_Overdue | Qualified_M68_T36_one_shot_Overdue | |
+| Waived | Waived | M68_T36_one_shot_Waived | Qualified_M68_T36_one_shot_Waived | |
+| Assigned | Submitted | M68_T37_one_shot_Assigned | Qualified_M68_T37_one_shot_Assigned | |
+| InProgress | Submitted | M68_T37_one_shot_InProgress | Qualified_M68_T37_one_shot_InProgress | |
+| Overdue | Submitted | M68_T37_one_shot_Overdue | Qualified_M68_T37_one_shot_Overdue | |
+| Due | Waived | M68_T38_one_shot_Due | Qualified_M68_T38_one_shot_Due | |
+| Assigned | Waived | M68_T38_one_shot_Assigned | Qualified_M68_T38_one_shot_Assigned | |
+| InProgress | Waived | M68_T38_one_shot_InProgress | Qualified_M68_T38_one_shot_InProgress | |
+| Waiting | Waived | M68_T38_one_shot_Waiting | Qualified_M68_T38_one_shot_Waiting | |
+| Overdue | Waived | M68_T38_one_shot_Overdue | Qualified_M68_T38_one_shot_Overdue | |
+| Due | Overdue | M68_T39_one_shot_Due | Qualified_M68_T39_one_shot_Due | |
+| Assigned | Overdue | M68_T39_one_shot_Assigned | Qualified_M68_T39_one_shot_Assigned | |
+| InProgress | Overdue | M68_T39_one_shot_InProgress | Qualified_M68_T39_one_shot_InProgress | |
+| Waiting | Overdue | M68_T39_one_shot_Waiting | Qualified_M68_T39_one_shot_Waiting | |
+| Assigned | InProgress | M68_T40_one_shot_Assigned | Qualified_M68_T40_one_shot_Assigned | |
+| InProgress | Assigned | M68_T41_one_shot_InProgress | Qualified_M68_T41_one_shot_InProgress | |
 
 ## Representation and assessment limits
 
@@ -3841,11 +5148,11 @@ The approved common pin and canonical event namespaces are resolved. Exact logic
 
 ## Did I fully develop this?
 
-Authored 33 source decision rows, 10 states and 92 exact event/actor operating rows. Existing-contract design is complete enough for review; unresolved authority/source points above, approved shared references and independent fix verification remain shortfalls. No approval or implementation is claimed.
+Authored 41 source decision rows, 10 states and 127 exact event/actor operating rows. Existing-contract design is complete enough for review; unresolved authority/source points above, approved shared references and independent fix verification remain shortfalls. No approval or implementation is claimed.
 
 ## Recurrence survives instance settlement
 
-Recurrence belongs to the enabled declaration, independently of the outcome of any one instance. Creation uses unique (program, duty, schedule revision, canonical period/deadline) keys. Every Accepted→Closed, lapse and waiver commit idempotently ensures the successor; startup/cadence also ensures due successors from the same declaration so a lost acknowledgement cannot stop or duplicate recurrence. Clock-time duties derive the next fixed-offset deadline; interval duties use the declared completion anchor and exact terminal settlement time (waiver is an instance settlement), unless an already materialized newer period exists, which is reused. Lapse never manufactures another successor of that newer period. Carry keeps older unresolved instances owed while newer periods remain independently keyed. Disabling/removing a declaration requires separate owner authority; a waiver is not disable. D110 provisional lapse now supplies the missed-policy binding for wake/triage; explicitly declared triage carry or a superseding owner decision is captured by revision. Missing/mismatched binding still blocks that declaration and no successor bypasses it.
+Recurrence belongs only to an immutable recurring declaration, independently of its instance outcome. A one-shot request has no recurrence or successor after any terminal result. Creation uses unique (program, duty, schedule revision, canonical period/deadline) keys. In recurring mode every Accepted→Closed, lapse and waiver commit idempotently ensures the successor; startup/cadence also ensures due successors from the same declaration so a lost acknowledgement cannot stop or duplicate recurrence. Clock-time duties derive the next fixed-offset deadline; interval duties use the declared completion anchor and exact terminal settlement time (waiver is an instance settlement), unless an already materialized newer period exists, which is reused. Lapse never manufactures another successor of that newer period. Carry keeps older unresolved instances owed while newer periods remain independently keyed. Disabling/removing a declaration requires separate owner authority; a waiver is not disable. D110 provisional lapse now supplies the missed-policy binding for wake/triage; explicitly declared triage carry or a superseding owner decision is captured by revision. Missing/mismatched binding still blocks that declaration and no successor bypasses it.
 
 ## Actor names and authority resolution
 
@@ -3883,3 +5190,11 @@ The instance retains bound_principal, principal_profile_ref/revision, principal_
 For a genuinely autonomous service profile, a real service principal/instance/generation with current scoped owner grant and positive no-assignment proof can take T04 from Due to Assigned without a Runtime session, native seat or fabricated Board epoch. Agent profiles retain every actual Runtime/M12/seat requirement selected by their owning profile. T29 reuses the same existing unbind effect: Runtime E066/E116 proofs apply only to Runtime profiles; three existing-state service bindings consume M68-internal completion_row M68-T29 with authenticated original owner lifecycle readback. Only exact ended/replaced identity/generation and applicable custody/wait disposition can retire a binding. Native handling records the original fact under the established phase rule, never erases it after workflow revocation, and grants no new workflow effect. Service termination does not settle or release an independent M12 assignment/resource.
 
 G68-5/T07/T08 remain Runtime-specific: runtime_wait_binding_current requires both the owner-declared compatible profile and the actual Runtime peer's registered wait identity/duty/principal/generation. A non-compatible service continues without a Runtime Waiting transition; it does not invent a wait or session. Cancellation T33 checks the same actual profile-qualified principal/generation and original attempt. Submission/acceptance, waiver, recurrence, native issuer and clock/custody ownership are unchanged.
+
+## One-shot protocol and phase bindings
+
+[M68-one-shot-duty](ix://agent-ix/ix-board/M68-one-shot-duty) and [M68-one-shot-input](ix://agent-ix/ix-board/M68-one-shot-input) bind T34–T41. duty_mode is derived from the immutable original request/declaration, never selected by a caller. Complete original-key request/admission/source/clock/settlement joins precede eligibility. T34 admission and T38 cancellation are fresh actions. Original-key reads, original owner outcome/start/end/expiry and refusal use original issuer/cut plus current native handling authority, never renew the original workflow grant. A fresh request cannot masquerade as recorded_fact. Exact repeats select T35 first; conflict/stale/unknown or ineligible commands select only inert T36. New admission enters Due directly. No one-shot consumes E243/E244, recurring replacement/lapse, successor or rearm. Its exact original captured absolute deadline expires only through T39.
+
+T04/T21 one-shot dispatch also compares/persists the sole original-key duty dispatch claim before routing declared work under the exact current principal/task/case grant. Duplicate claims read the original; uncertainty retains custody pending original readback. Binding a role is not invocation proof. T40 reads the original start and spent claim; T41 records a settled failed/cancelled attempt. Fresh retry requires verified prior settlement and current ordinary grant/principal admission on the same request/deadline. T37 turns an exact owner terminal outcome into submission only. M67 E273 and M76 E319 are candidate source evidence: independent G68-8/T15 still governs acceptance. For the M74 profile, admission AND durable settlement acknowledgement join the original E508/request_key, exact admitted instance and original Confirmed/Withdrawn disposition. Withdrawal alone grants no waiver, and E248/E275/E276 alone proves no settlement. Every one-shot terminal commit stores one stable original-key M68 acknowledgement and source outcome, independent acceptance/cancellation/waiver authority and settled custody, without successor.
+
+All new From/To pairs already exist in the collapsed graph; states and original graph witnesses remain unchanged. New focused formal cases check this changed guard/authority/idempotence/winner protocol only. Runtime/wait retirement still requires actual compatible owner evidence; one-shot terminal receipt cannot invent session/wait/custody release.

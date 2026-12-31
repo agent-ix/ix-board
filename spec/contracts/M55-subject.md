@@ -33,7 +33,15 @@ Immutable issuer-qualified subject and captured context for M55. This record ref
 | projection_checkpoint | String | 0..1 |  |
 | committed_cursor | String | 0..1 |  |
 | accepted_move_receipts | String | 0..1 |  |
+| original_owner_disposition | JsonObject | 0..1 | |
+| original_owner_decision_current | Boolean | 1..1 | |
+| original_owner_refusal_current | Boolean | 1..1 | |
+| original_divergence_record | JsonObject | 0..1 | |
 | pinned_model_revision | String | 0..1 |  |
 | known_at | Timestamp | 0..1 |  |
 | coverage | JsonObject | 0..1 |  |
 | resolved_target | String | 1..1 | |
+
+## Original owner record binding
+
+original_owner_disposition resolves M55-owner-disposition. The two current projections mean a verified original owner acceptance or verified original refusal/block/unknown at that original cut, respectively. They are disjoint and never refreshed from a later grant or current evidence. Missing original accepted-decision/outbox readback remains unresolved recovery, not a completed unknown disposition. original_divergence_record, when used, retains the actual original M32 record and issuer; no refusal or unknown fabricates E211.
