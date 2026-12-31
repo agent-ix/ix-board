@@ -2307,18 +2307,6 @@ Source row M66-T23; event E228; actor Assessment recovery. Full guard: worker in
 
 Pre: Qualified_M66_T23_E228_actor_10_56
 
-## States
-
-| State | Description |
-|---|---|
-| Proposed | Initial. Meaning and obligations defined by Transition decisions. |
-| Applied | Meaning and obligations defined by Transition decisions. |
-| Withdrawn | Terminal for this subject. Meaning and obligations defined by Transition decisions. |
-| Measuring | Meaning and obligations defined by Transition decisions. |
-| Helped | Terminal for this subject. Meaning and obligations defined by Transition decisions. |
-| DidNotHelp | Terminal for this subject. Meaning and obligations defined by Transition decisions. |
-| Inconclusive | Terminal for this subject. Meaning and obligations defined by Transition decisions. |
-
 
 ### M66_T17_issue_judgement_applied
 
@@ -2331,6 +2319,19 @@ Pre: Qualified_M66_T17_issue_judgement_applied
 Same-state T17 continuation for exact M66-internal M66-T17-issue-judgement-request. Freeze complete terms and one original request/outbox under permanent core-key uniqueness, current authority/revision and M55 journal compare, then project only that request into M68-one-shot-duty. The measurement clock/owner label is no grant; M68 independently admits/assigns/accepts/settles and alone may issue E274. Original issued/pending requests are recovered by key, never resent.
 
 Pre: Qualified_M66_T17_issue_judgement_measuring
+
+## States
+
+| State | Description |
+|---|---|
+| Proposed | Initial. Meaning and obligations defined by Transition decisions. |
+| Applied | Meaning and obligations defined by Transition decisions. |
+| Withdrawn | Terminal for this subject. Meaning and obligations defined by Transition decisions. |
+| Measuring | Meaning and obligations defined by Transition decisions. |
+| Helped | Terminal for this subject. Meaning and obligations defined by Transition decisions. |
+| DidNotHelp | Terminal for this subject. Meaning and obligations defined by Transition decisions. |
+| Inconclusive | Terminal for this subject. Meaning and obligations defined by Transition decisions. |
+
 ## Transitions
 
 | From | To | Trigger | Guard | Emits |
