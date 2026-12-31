@@ -51,10 +51,10 @@ function readWithAdmission using v(scoped:Boolean,index:AdmissionIndex,fence:Sou
 }
 
 // Both carriers supply the same final verdict only from a qualified joint comparison.
-function finalReadback using v(carrier:ReadCarrier,precreation:ReadResult,scope:ScopeVerdict,
+function finalReadback using v(carrier:ReadCarrier,precreation:ReadResult,scopeResult:ScopeVerdict,
   sameFrozenCut:Boolean,completeDualIndex:Boolean,noLaterApplication:Boolean):ReadResult pure {
   if sameFrozenCut and completeDualIndex and noLaterApplication
-    and (if carrier = ReadCarrier::Precreation then precreation = ReadResult::FinalNonadmission else scope = ScopeVerdict::FinalNonadmission)
+    and (if carrier = ReadCarrier::Precreation then precreation = ReadResult::FinalNonadmission else scopeResult = ScopeVerdict::FinalNonadmission)
   then ReadResult::FinalNonadmission else ReadResult::Unresolved
 }
 
@@ -74,10 +74,10 @@ function checkCombinedReadback using v():Boolean pure {
 }
 
 function negativeSeparateFencePromotesAbsence using v():Boolean pure {
-  let absent:ReadResult = ReadResult::AbsentAtCut in
+  let absentResult:ReadResult = ReadResult::AbsentAtCut in
   let separateLaterFence:Boolean = true in
-  (if separateLaterFence then ReadResult::FinalNonadmission else absent)
-    = finalReadback(ReadCarrier::Precreation,absent,ScopeVerdict::Pending,true,true,separateLaterFence)
+  (if separateLaterFence then ReadResult::FinalNonadmission else absentResult)
+    = finalReadback(ReadCarrier::Precreation,absentResult,ScopeVerdict::Pending,true,true,separateLaterFence)
 }
 
 function negativeSuppliedAdmissionAsAuthority using v():Boolean pure {

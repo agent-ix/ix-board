@@ -171,24 +171,24 @@ function negativeNativeImpersonation using v():Boolean pure {
 // The old outbox remains attributable after the successor owns the current Due projection.
 function checkCombinedDelivery using v():Boolean pure {
  let original:State = createDue(empty(false,false),evaluation(1),0) in
- let first:State = publish(original,Truth::Verified,0) in
- let next:State = successor(first,evaluation(2),original.due,0) in
- let oldRedelivery:State = publish(first,Truth::Verified,0) in
- let recovered:State = restoreDue(project(first,false,false,false),original.due,Truth::Verified,Truth::Verified,false,0) in
+ let published:State = publish(original,Truth::Verified,0) in
+ let next:State = successor(published,evaluation(2),original.due,0) in
+ let oldRedelivery:State = publish(published,Truth::Verified,0) in
+ let recovered:State = restoreDue(project(published,false,false,false),original.due,Truth::Verified,Truth::Verified,false,0) in
  next.records = 2 and next.events = 2 and next.outboxes = 2 and next.arms = 2 and next.missed = 1
  and oldRedelivery.deliveries = 2 and originalStable(original,oldRedelivery)
  and originalStable(next,restoreDue(next,oldRedelivery.due,Truth::Verified,Truth::Verified,false,0))
  and originalStable(next,retryDue(next,evaluation(1),oldRedelivery.due,0))
  and originalStable(next,successor(next,evaluation(2),oldRedelivery.due,0))
- and originalStable(first,recovered) and publish(recovered,Truth::Verified,0).deliveries = 2
+ and originalStable(published,recovered) and publish(recovered,Truth::Verified,0).deliveries = 2
  and publish(acknowledge(oldRedelivery),Truth::Verified,0).deliveries = 2
 }
 
 function negativeDuplicateDueAfterSuccessor using v():Boolean pure {
  let original:State = createDue(empty(false,false),evaluation(1),0) in
- let first:State = publish(original,Truth::Verified,0) in
- let next:State = successor(first,evaluation(2),original.due,0) in
- let redelivered:State = publish(first,Truth::Verified,0) in
+ let published:State = publish(original,Truth::Verified,0) in
+ let next:State = successor(published,evaluation(2),original.due,0) in
+ let redelivered:State = publish(published,Truth::Verified,0) in
  let bypassed:State = createDue(next,evaluation(redelivered.due.period),1) in
  originalStable(next,bypassed)
 }
