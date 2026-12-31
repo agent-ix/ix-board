@@ -14,7 +14,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{DECLARED_WAIT_TICKET, output_json, write_once};
+use super::{canonical_fixture_ticket, output_json, write_once};
 use crate::code_lead_eval::{fixture_setup::PreparedNative, live_lane, live_wait::fixture_build};
 
 const PLAN: &str = "declared-wait-plan.json";
@@ -36,6 +36,7 @@ pub(in crate::code_lead_eval) struct Plan {
     herdr_config: PathBuf,
     scope_revision: String,
     scope_timestamp: i64,
+    ticket: String,
     original: String,
     case_id: String,
     delayed: bool,
@@ -46,9 +47,13 @@ pub(in crate::code_lead_eval) struct Plan {
 impl Plan {
     pub(in crate::code_lead_eval) fn write(
         prepared: &PreparedNative<'_>,
+        ticket: &str,
         delayed: bool,
         managed_build: bool,
     ) -> Result<String, String> {
+        if !canonical_fixture_ticket(ticket) {
+            return Err("shared C fixture needs its exact canonical Fleet ticket".into());
+        }
         let runtime = prepared.runtime;
         let command = runtime.command(runtime.board_path());
         let setting = |name: &str| {
@@ -59,12 +64,8 @@ impl Plan {
                 .map(str::to_owned)
                 .ok_or_else(|| format!("shared C fixture setup omitted {name}"))
         };
-        let adoption = fs::read(
-            runtime
-                .root()
-                .join(format!("adopt-{DECLARED_WAIT_TICKET}.json")),
-        )
-        .map_err(|error| format!("read shared C native adoption receipt: {error}"))?;
+        let adoption = fs::read(runtime.root().join(format!("adopt-{ticket}.json")))
+            .map_err(|error| format!("read shared C native adoption receipt: {error}"))?;
         let adoption: Value = serde_json::from_slice(&adoption)
             .map_err(|error| format!("decode shared C adoption receipt: {error}"))?;
         let receipt: Value = serde_json::from_str(
@@ -82,7 +83,7 @@ impl Plan {
             || receipt["revision"] != 1
             || receipt["operation"] != "adopt"
             || receipt["scope_revision"] != prepared.scope_revision
-            || receipt["ticket"] != DECLARED_WAIT_TICKET
+            || receipt["ticket"] != ticket
             || receipt["lane"] != runtime.lane()
             || receipt["program"] != runtime.program()
             || receipt["actor"] != runtime.coordinator()
@@ -103,6 +104,7 @@ impl Plan {
                 herdr_config: setting("HERDR_CONFIG_PATH")?.into(),
                 scope_revision: prepared.scope_revision.into(),
                 scope_timestamp: prepared.scope_timestamp,
+                ticket: ticket.into(),
                 original: prepared.original.into(),
                 case_id: case_id.into(),
                 delayed,
@@ -232,13 +234,14 @@ impl Enrollment {
         let epoch = read_epoch(&plan, lane)?;
         let scope = &work["scope"];
         if plan.original.is_empty()
+            || !canonical_fixture_ticket(&plan.ticket)
             || epoch["revision"] != plan.scope_revision
             || epoch["set_at_ms"] != plan.scope_timestamp
-            || epoch["tickets"] != json!({DECLARED_WAIT_TICKET:plan.scope_timestamp})
+            || epoch["tickets"] != json!({(plan.ticket.as_str()):plan.scope_timestamp})
             || scope["set_at_ms"] != plan.scope_timestamp
             || scope["set_by"] != plan.coordinator
             || !matches!(scope["refs"].as_array().map(Vec::as_slice), Some([only])
-                if only["kind"] == "ticket" && only["id"] == DECLARED_WAIT_TICKET)
+                if only["kind"] == "ticket" && only["id"] == plan.ticket)
         {
             return Err("shared C setup does not retain the exact Fleet ticket and epoch".into());
         }
@@ -280,7 +283,7 @@ impl Enrollment {
             return self.observe_managed(started);
         }
         let status = self.build_status()?;
-        let Some(build) = fixture_build(&status, &self.lane, DECLARED_WAIT_TICKET, started)? else {
+        let Some(build) = fixture_build(&status, &self.lane, &self.plan.ticket, started)? else {
             return Ok(());
         };
         let row = build.row;
@@ -302,7 +305,7 @@ impl Enrollment {
         }
         self.verify_authority()?;
         let confirmed = self.build_status()?;
-        let current = fixture_build(&confirmed, &self.lane, DECLARED_WAIT_TICKET, started)?
+        let current = fixture_build(&confirmed, &self.lane, &self.plan.ticket, started)?
             .filter(|current| current.matches(build.id, build.queued_at_ms))
             .ok_or("active fixture request changed before declared case adoption")?;
         if !active_request(current.row, self.plan.delayed) {
@@ -351,7 +354,7 @@ impl Enrollment {
             .ok_or("managed request is missing from provider readback")?;
         if matching.next().is_some()
             || row["owner"] != self.lane
-            || row["ticket"] != DECLARED_WAIT_TICKET
+            || row["ticket"] != self.plan.ticket
             || row["queued_at_ms"].as_i64().is_none_or(|at| at < started)
             || source["store_id"] != binding["attempt"]["provider"]["store_id"]
             || source["host"] != binding["attempt"]["provider"]["host"]
@@ -437,7 +440,7 @@ impl Enrollment {
              JOIN declared_case_event e ON e.case_id=c.case_id AND e.revision=c.revision
              JOIN declared_case_event a ON a.case_id=c.case_id AND a.revision=1
              WHERE c.program=?1 AND c.ticket=?2",
-                (&self.program, DECLARED_WAIT_TICKET),
+                (&self.program, &self.plan.ticket),
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()
@@ -457,10 +460,11 @@ impl Enrollment {
         let case = decode(&current)?;
         let assigned = decode(&assigned)?;
         if assigned["case_id"] != self.plan.case_id
+            || assigned["ticket"] != self.plan.ticket
             || assigned["state"] != "Assigned"
             || assigned["binding"] != self.work["binding"]
             || assigned["scope_revision"] != self.epoch["revision"]
-            || assigned["assignment_epoch_ms"] != self.epoch["tickets"][DECLARED_WAIT_TICKET]
+            || assigned["assignment_epoch_ms"] != self.epoch["tickets"][self.plan.ticket.as_str()]
         {
             return Err("the shared native Assigned case changed before build observation".into());
         }
@@ -471,11 +475,12 @@ impl Enrollment {
         if assigned["state"] != "Assigned"
             || assigned["transition"]["actor"] != self.plan.coordinator
             || case["case_id"] != assigned["case_id"]
+            || case["ticket"] != self.plan.ticket
             || case["state"] != "Building"
             || case["revision"] != 2
             || case["binding"] != self.work["binding"]
             || case["scope_revision"] != self.epoch["revision"]
-            || case["assignment_epoch_ms"] != self.epoch["tickets"][DECLARED_WAIT_TICKET]
+            || case["assignment_epoch_ms"] != self.epoch["tickets"][self.plan.ticket.as_str()]
             || transition["from"] != "Assigned"
             || transition["to"] != "Building"
             || transition["operation"] != "start_build"

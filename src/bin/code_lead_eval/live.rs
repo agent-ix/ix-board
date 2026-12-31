@@ -13,7 +13,9 @@ use std::{
 
 use clap::{Args, ValueEnum};
 use ix_trace_rs::implements;
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use sha2::{Digest, Sha256};
 
 #[path = "live_declared_wait.rs"]
@@ -38,10 +40,7 @@ pub(crate) use native_watcher::run as run_native_watcher;
 pub(crate) use runtime::worker as run_worker;
 pub(crate) use wait_driver::fixture_wait;
 
-const FIXTURE_TICKET: &str = "SWM-1500";
-const BLOCKED_TICKET: &str = "SWM-1446";
 const RUNNABLE_TICKET: &str = "SWM-1510";
-pub(super) const DECLARED_WAIT_TICKET: &str = RUNNABLE_TICKET;
 const FIXTURE_HEAD: &str = "4dee6d381c8b794bf4b653ea91a53c5aac4eebd7";
 const FIXTURE_REPOSITORY: &str = "agent-ix/aidlc-swm-1306-qualification";
 const FIXTURE_ORIGIN: &str = "https://github.com/agent-ix/aidlc-swm-1306-qualification.git";
@@ -55,15 +54,12 @@ pub(super) enum Scenario {
     DeclaredPlan,
 }
 
-impl Scenario {
-    pub(super) fn tickets(self) -> &'static [&'static str] {
-        match self {
-            Self::Wait => &[DECLARED_WAIT_TICKET],
-            Self::D1 => &[BLOCKED_TICKET],
-            Self::D2 => &[BLOCKED_TICKET, RUNNABLE_TICKET],
-            Self::DeclaredPlan => &[RUNNABLE_TICKET],
-        }
-    }
+pub(super) fn canonical_fixture_ticket(ticket: &str) -> bool {
+    ticket.strip_prefix("SWM-").is_some_and(|number| {
+        !number.starts_with('0')
+            && !number.is_empty()
+            && number.bytes().all(|byte| byte.is_ascii_digit())
+    })
 }
 
 /// Operator-supplied identifiers and bounds for a fresh disposable run.
@@ -75,7 +71,7 @@ pub(crate) struct LiveArgs {
     /// Exact disposable code-lead lane.
     #[arg(long)]
     pub(super) lane: String,
-    /// First ticket of the fixed scenario scope.
+    /// First exact ticket in the approved fixture scope. For D2 this is the blocked ticket.
     #[arg(long)]
     pub(super) ticket: String,
     /// Native wait, all blocked (D1), mixed assignment (D2), or declared plan provisioning.
@@ -84,7 +80,7 @@ pub(crate) struct LiveArgs {
     /// Select the native wait exercise to run in the disposable lane.
     #[arg(long, value_enum, default_value = "short")]
     pub(super) wait_check: wait_driver::Check,
-    /// Shared launch manifest containing the approved native role and case inputs.
+    /// Approved shared launch manifest with the native role, fresh ordered tickets and cases.
     #[arg(long)]
     pub(super) fixture_launch: Option<PathBuf>,
     /// Exact KB checkout for declared plan provisioning.
@@ -287,16 +283,12 @@ fn run_fixture(args: &LiveArgs, root: &Path, runtime_dir: &Path) -> Result<(), S
     require_fixture_proof([provisioned, runtime::providers_stopped(runtime_dir)])
 }
 
-fn is_rollout_wait(args: &LiveArgs) -> bool {
+fn is_declared_wait(args: &LiveArgs) -> bool {
     args.scenario == Scenario::Wait
         && matches!(
             args.wait_check,
             wait_driver::Check::Short | wait_driver::Check::DelayedAdmission
         )
-}
-
-fn is_declared_wait(args: &LiveArgs) -> bool {
-    is_rollout_wait(args) && args.ticket == DECLARED_WAIT_TICKET
 }
 
 pub(super) fn pre_input_builds<'a>(
@@ -390,11 +382,13 @@ fn validate_args(args: &LiveArgs) -> Result<(), String> {
     {
         return Err("program must be a private ix-board program name".into());
     }
-    let expected = args.scenario.tickets()[0];
-    if args.ticket != expected && !is_declared_wait(args) {
+    if args.scenario == Scenario::DeclaredPlan && args.ticket != RUNNABLE_TICKET {
         return Err(format!(
-            "the selected live scenario is restricted to the exact {expected} fixture ticket"
+            "declared-plan provisioning is restricted to its exact {RUNNABLE_TICKET} fixture ticket"
         ));
+    }
+    if !canonical_fixture_ticket(&args.ticket) {
+        return Err("--ticket requires a canonical exact SWM fixture ticket".into());
     }
     if !args.program.starts_with("AIDLC_SW1500_")
         || !lane_parts(&args.lane)?[1].starts_with("swm1500-")
@@ -676,8 +670,9 @@ pub(super) fn path_arg(path: &Path) -> Result<&str, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use ix_trace_rs::trace;
+
+    use super::*;
 
     #[test]
     fn fixture_git_does_not_inherit_repository_or_index_routing() {
@@ -699,16 +694,17 @@ mod tests {
     #[test]
     fn post_input_inventory_rejects_own_request_in_gap_after_pre_prompt_snapshot() {
         let lane = "titan:swm1500-qualify:lead";
+        let ticket = "SWM-7401";
         let before = json!({"observed_at_ms":30,"requests":[]});
-        assert!(pre_input_builds(&before, lane, DECLARED_WAIT_TICKET, 20, 35).is_err());
+        assert!(pre_input_builds(&before, lane, ticket, 20, 35).is_err());
         let after = json!({"observed_at_ms":40,"requests":[
-            {"request_id":"store:r1","owner":lane,"ticket":DECLARED_WAIT_TICKET,"queued_at_ms":32},
-            {"request_id":"store:r2","owner":lane,"ticket":DECLARED_WAIT_TICKET,"queued_at_ms":35},
-            {"request_id":"store:r3","owner":"other","ticket":DECLARED_WAIT_TICKET,"queued_at_ms":33},
+            {"request_id":"store:r1","owner":lane,"ticket":ticket,"queued_at_ms":32},
+            {"request_id":"store:r2","owner":lane,"ticket":ticket,"queued_at_ms":35},
+            {"request_id":"store:r3","owner":"other","ticket":ticket,"queued_at_ms":33},
             {"request_id":"store:r4","owner":lane,"ticket":"SWM-1500","queued_at_ms":34},
-            {"request_id":"store:r5","owner":lane,"ticket":DECLARED_WAIT_TICKET,"queued_at_ms":19}
+            {"request_id":"store:r5","owner":lane,"ticket":ticket,"queued_at_ms":19}
         ]});
-        let rows = pre_input_builds(&after, lane, DECLARED_WAIT_TICKET, 20, 35).unwrap();
+        let rows = pre_input_builds(&after, lane, ticket, 20, 35).unwrap();
         assert!(matches!(rows.as_slice(), [row] if row["request_id"] == "store:r1"));
     }
 
@@ -716,7 +712,7 @@ mod tests {
         LiveArgs {
             program: "AIDLC_SW1500_FIXTURE".into(),
             lane: "titan:swm1500-fixture:lead".into(),
-            ticket: DECLARED_WAIT_TICKET.into(),
+            ticket: "SWM-7401".into(),
             scenario: Scenario::Wait,
             wait_check: wait_driver::Check::LongAndFailed,
             fixture_launch: None,
@@ -741,31 +737,30 @@ mod tests {
 
     #[test]
     #[trace("FR-062-AC-2", "FR-062-AC-4")]
-    fn live_driver_accepts_only_the_current_suite_ticket() {
+    fn live_driver_accepts_canonical_measured_tickets_and_keeps_the_declared_plan_pin() {
         let root = tempfile::tempdir().unwrap();
         let mut args = test_args(root.path());
         assert!(validate_args(&args).is_ok());
-        args.ticket = "SWM-1458".into();
-        assert!(
-            validate_args(&args)
-                .unwrap_err()
-                .contains(DECLARED_WAIT_TICKET)
-        );
+        args.ticket = "swm-7401".into();
+        assert!(validate_args(&args).unwrap_err().contains("canonical"));
 
         args.scenario = Scenario::D1;
         args.wait_check = wait_driver::Check::Short;
-        args.ticket = BLOCKED_TICKET.into();
+        args.ticket = "SWM-7402".into();
         args.program = "AIDLC_FIXTURE".into();
         args.lane = "titan:fixture:lead".into();
         assert!(validate_args(&args).is_err());
         args.program = "AIDLC_SW1500_D1_LOCAL".into();
         args.lane = "titan:swm1500-d1-local:lead".into();
         assert!(validate_args(&args).is_ok());
-        assert_eq!(args.scenario.tickets(), [BLOCKED_TICKET]);
         args.scenario = Scenario::D2;
-        assert_eq!(args.scenario.tickets(), [BLOCKED_TICKET, RUNNABLE_TICKET]);
+        assert!(validate_args(&args).is_ok());
+        args.scenario = Scenario::DeclaredPlan;
+        args.plan_kb = Some(root.path().join("kb"));
+        args.plan_fsl = Some(root.path().join("fsl"));
+        assert!(validate_args(&args).unwrap_err().contains(RUNNABLE_TICKET));
         args.ticket = RUNNABLE_TICKET.into();
-        assert!(validate_args(&args).is_err());
+        assert!(validate_args(&args).is_ok());
     }
 
     #[test]

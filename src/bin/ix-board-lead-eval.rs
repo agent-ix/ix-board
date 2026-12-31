@@ -1209,8 +1209,9 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use ix_trace_rs::trace;
+
+    use super::*;
 
     const PROGRAM: &str = "TEST";
     const LANE: &str = "test:workspace:lead";
@@ -1459,7 +1460,7 @@ mod tests {
 
     #[test]
     fn disposable_fixture_modes_share_the_same_cli_entry() {
-        for mode in ["preflight", "dry", "run"] {
+        for mode in ["preflight", "fleet-preflight", "dry", "run"] {
             let cli = Cli::try_parse_from(["ix-board-lead-eval", "fixture", mode, "fixture.json"])
                 .unwrap();
             assert!(

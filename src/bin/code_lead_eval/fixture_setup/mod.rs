@@ -5,6 +5,7 @@
 
 mod coord;
 mod d2;
+mod directory;
 mod e1;
 mod evidence;
 mod fleet;
@@ -13,13 +14,17 @@ mod real_adoption;
 mod review;
 mod run;
 mod runtime;
+mod ticket_authority;
+mod ticket_plan;
+mod ticket_preflight;
+mod tickets;
 pub(super) mod wait_measure;
 
-use serde::Deserialize;
-use serde_json::Value;
 use std::{error::Error, path::PathBuf};
 
 pub(super) use run::PreparedNative;
+use serde::Deserialize;
+use serde_json::Value;
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 const REPO: &str = "agent-ix/aidlc-swm-1306-qualification";
@@ -31,6 +36,7 @@ const WRITABLE_FIXTURE_PURPOSE: &str = "Writable qualification fixture for the a
 struct Launch {
     root: PathBuf,
     tag: String,
+    ticket_declaration: Option<String>,
     workspace: Option<String>,
     program: Option<String>,
     scenario: Scenario,
@@ -103,11 +109,13 @@ struct Opener {
     cases: Vec<Case>,
     pull: Option<Pull>,
     blocker: Option<Blocker>,
+    d2_work: Option<d2::Work>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Case {
+    issue_id: Option<String>,
     ticket: String,
     state: String,
     evidence: Vec<String>,
@@ -144,14 +152,17 @@ pub(crate) fn dispatch(args: &[String], preflight: bool) -> std::result::Result<
     let result = match args {
         [mode, config] if mode == "adopt-real" => real_adoption::run(config, preflight),
         _ if preflight => Err("--preflight is only valid for fixture adopt-real".into()),
-        [mode, file] if matches!(mode.as_str(), "run" | "dry" | "preflight" | "writable-readback") => {
+        [mode, file] if matches!(mode.as_str(), "run" | "dry" | "preflight" | "fleet-preflight" | "writable-readback") => {
             run::start(file, mode)
         }
         [command, mode] if command == "worker" => run::worker(mode),
         [mode, root] if mode == "retire" => runtime::retire_assets(root),
+        [mode, root] if mode == "plan-tickets" => ticket_plan::prepare(root),
+        [mode, root, spec] if mode == "mint-ticket" => ticket_plan::mint(root, spec),
+        [mode, id, input] if mode == "seal-tickets" => ticket_plan::seal(id, input),
         [mode, root, action] if mode == "coordinate" => coord::native(root, action),
         [mode, root] if mode == "observe-d2" => d2::observe(root),
-        _ => Err("usage: ix-board-lead-eval fixture {preflight|dry|run} PRIVATE_LAUNCH_JSON, fixture retire PRIVATE_RUN_ROOT, or fixture adopt-real CONFIG [--preflight]".into()),
+        _ => Err("usage: ix-board-lead-eval fixture {preflight|fleet-preflight|dry|run} PRIVATE_LAUNCH_JSON, fixture plan-tickets DECLARATION, fixture mint-ticket DECLARATION TICKET_SPEC, fixture seal-tickets DECLARATION CASE_INPUT, fixture retire RUN_ROOT, or fixture adopt-real CONFIG [--preflight]".into()),
     };
     result.map_err(|error| error.to_string())
 }

@@ -75,11 +75,11 @@ pub fn settings_value() -> Result<Option<toml::Value>, Error> {
         .map_err(|message| Error::Program { message })?;
     Ok(settings)
 }
-use read_bound::Budget;
-pub use read_bound::{Deadline, ReadPolicy};
-pub use reference_warnings::ReferenceWarning;
-pub use scope::{ScopeSelection, ScopeSummary, select_scope};
-pub use summary_cache::SummaryRead;
+use std::{
+    cmp::Ordering,
+    collections::{BTreeMap, BTreeSet, HashMap},
+    path::{Path, PathBuf},
+};
 
 use cache::SnapshotCache;
 pub use cache::{CACHE_TTL_SECONDS, Clock, SystemClock};
@@ -99,7 +99,8 @@ pub use hygiene::{
     ScopeBaseline, ScopeBaselineIssue, ScopeChange, ScopeHygieneReport, ScopeMembershipChange,
     StaleIssueFinding, TITLE_PAIR_LIMIT,
 };
-pub use linear::{LinearGraphQlSource, MarkerComment, TicketComment};
+use ix_trace_rs::implements;
+pub use linear::{LinearGraphQlSource, MarkerComment, TicketComment, decode_exact_linear_issue};
 pub use model::{
     ChunkIssue, Initiative, Issue, IssueBatch, IssueId, Milestone, NextStep, Project, ProjectChunk,
     ProjectCompletion, ProjectId, ProjectPriority, ProjectRunStatus, ProjectStatusCategory,
@@ -110,17 +111,17 @@ pub use model::{
     ScopeStateCount, ScopeStatus, ScopeUnmilestonedStatus, SearchKind, SearchResult, TeamKey,
     WorkflowStateType, WorkspaceSnapshot,
 };
-
-use ix_trace_rs::implements;
 use model::{compare_f64, issue_is_open};
+use read_bound::Budget;
+pub use read_bound::{Deadline, ReadPolicy};
+pub use reference_warnings::ReferenceWarning;
+pub use scope::{ScopeSelection, ScopeSummary, select_scope};
 use scope_activity::{
     ActivityWindow, blocked_count, finish_activity, project_events, recently_closed,
     scope_issue_with_state, stalled_count,
 };
 pub use scope_activity::{DEFAULT_CLOSED_SINCE_SECONDS, DEFAULT_STALLED_AFTER_SECONDS};
-use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
+pub use summary_cache::SummaryRead;
 use thiserror::Error as ThisError;
 
 /// Errors returned by the library's read and cache boundaries.
@@ -718,8 +719,9 @@ fn unix_cache_dir(home: Option<&Path>, xdg_cache_home: Option<&Path>) -> Result<
 
 #[cfg(all(test, not(any(target_os = "windows", target_os = "macos"))))]
 mod cache_path_tests {
-    use super::unix_cache_dir;
     use std::path::Path;
+
+    use super::unix_cache_dir;
 
     /// Tracing: TC-004-05
     /// ACs: FR-004-AC-5

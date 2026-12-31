@@ -20,17 +20,16 @@ use super::{
     run::PreparedNative,
     run_legacy_config,
 };
+pub(crate) use crate::code_lead_eval::live::wait_driver::Check as WaitCheck;
 use crate::code_lead_eval::{
     live::{
-        self, DECLARED_WAIT_TICKET, declared_wait,
+        self, declared_wait,
         delayed_admission::{self, PrivateQueue},
         native_watcher::NativeWatcher,
         path_arg, require_fixture_proof, restart_driver, shell_word, wait_driver, write_once,
     },
     live_wait::fixture_build,
 };
-
-pub(crate) use crate::code_lead_eval::live::wait_driver::Check as WaitCheck;
 const INCOMPATIBLE_WRITER_BOARD: &str =
     "53b49ad504d2d868a6a15d03bf3a775a6a42cee4ee07e9aef9f5a78d808ea584";
 
@@ -223,9 +222,9 @@ pub(super) fn run_legacy_live(args: live::LiveArgs) -> Result<(), String> {
         .ok_or("measured live output lacks its private run root")?;
     let workspace = live::lane_parts(&args.lane)?[1];
     let expected_checkout = live::git_output(&args.fixture_source, ["rev-parse", "HEAD"])?;
+    verify_alias_scope(&config, args.scenario, &args.ticket)?;
     if config["root"].as_str().map(Path::new) != Some(root)
         || config["board"].as_str().map(Path::new) != Some(args.board.as_path())
-        || config["tickets"] != json!(args.scenario.tickets())
         || config["checkout_revision"] != expected_checkout.trim()
         || config["lead_role"]["model"].as_str() != args.model.as_deref()
         || config["workspace"] != workspace
@@ -257,19 +256,18 @@ pub(super) fn run_legacy_live(args: live::LiveArgs) -> Result<(), String> {
                 WaitCheck::Restart => "restart",
                 WaitCheck::DelayedAdmission => "delayed_admission",
             };
-            if args.ticket != DECLARED_WAIT_TICKET
-                || config["scenario"] != "due"
-                || config["wait"]["wait_check"] != check
+            if config["wait"]["wait_check"] != check
                 || config["wait"]["dry"].as_bool() == Some(true)
             {
-                return Err("the approved shared manifest must select the requested wait and the real disposable SWM-1510 Fleet ticket".into());
+                return Err(
+                    "the approved shared manifest must select the requested measured wait check"
+                        .into(),
+                );
             }
             config["wait"]["samples"] = json!(args.samples);
             config["wait"]["interval_ms"] = json!(args.interval_ms);
         }
-        live::Scenario::D1 | live::Scenario::D2
-            if config["scenario"] == "blocked" && config["wait"].is_null() =>
-        {
+        live::Scenario::D1 | live::Scenario::D2 => {
             config["legacy_blocked_tables"] = json!(true);
             config["legacy_blocked_observation"] = json!({
                 "samples":args.samples,"interval_ms":args.interval_ms,
@@ -297,6 +295,33 @@ pub(super) fn run_legacy_live(args: live::LiveArgs) -> Result<(), String> {
         Ok(())
     });
     require_fixture_proof([result, retained])
+}
+
+fn verify_alias_scope(
+    config: &Value,
+    scenario: live::Scenario,
+    ticket: &str,
+) -> Result<(), String> {
+    let scope = config["tickets"].as_array().map(Vec::as_slice);
+    let matched = match (scenario, scope) {
+        (live::Scenario::Wait, Some([first])) => config["scenario"] == "due" && first == ticket,
+        (live::Scenario::D1, Some([first])) => {
+            config["scenario"] == "blocked" && config["wait"].is_null() && first == ticket
+        }
+        (live::Scenario::D2, Some([first, second])) => {
+            config["scenario"] == "blocked"
+                && config["wait"].is_null()
+                && first == ticket
+                && second
+                    .as_str()
+                    .is_some_and(|next| next != ticket && live::canonical_fixture_ticket(next))
+        }
+        _ => false,
+    };
+    if !matched || !live::canonical_fixture_ticket(ticket) {
+        return Err("--ticket and scenario must match the approved shared fixture's exact ordered ticket scope".into());
+    }
+    Ok(())
 }
 
 fn verify_relay_alias(config: &Value, pins: live::RelayPins<'_>) -> Result<(), String> {
@@ -436,7 +461,7 @@ impl WaitResources {
         lane: &str,
         ticket: &str,
     ) -> Result<Self, String> {
-        if ticket != DECLARED_WAIT_TICKET
+        if !live::canonical_fixture_ticket(ticket)
             || !live::lane_parts(lane)?[1].starts_with("swm1500-")
             || !(1..=60).contains(&options.samples)
             || !(100..=10_000).contains(&options.interval_ms)
@@ -590,6 +615,7 @@ fn measure_inner(
         let case_id = if declared {
             Some(declared_wait::Plan::write(
                 prepared,
+                run.ticket,
                 resources.queue.is_some(),
                 options.managed_build,
             )?)
@@ -894,8 +920,31 @@ fn retain(root: &Path, name: &str, value: &Value) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::os::unix::fs::DirBuilderExt;
+
+    use ix_trace_rs::trace;
+
+    use super::*;
+
+    const FRESH_TICKET: &str = "SWM-7401";
+
+    #[test]
+    #[trace("FR-057-AC-28")]
+    fn legacy_alias_binds_the_scenario_and_ticket_to_the_approved_order() {
+        let due = json!({"scenario":"due","tickets":[FRESH_TICKET],"wait":{"wait_check":"short"}});
+        assert!(verify_alias_scope(&due, live::Scenario::Wait, FRESH_TICKET).is_ok());
+        assert!(verify_alias_scope(&due, live::Scenario::Wait, "SWM-1510").is_err());
+        assert!(verify_alias_scope(&due, live::Scenario::D1, FRESH_TICKET).is_err());
+        let single = json!({"scenario":"blocked","tickets":[FRESH_TICKET]});
+        assert!(verify_alias_scope(&single, live::Scenario::D1, FRESH_TICKET).is_ok());
+        assert!(verify_alias_scope(&single, live::Scenario::D2, FRESH_TICKET).is_err());
+        let mut mixed = json!({"scenario":"blocked","tickets":[FRESH_TICKET,"SWM-7402"]});
+        assert!(verify_alias_scope(&mixed, live::Scenario::D2, FRESH_TICKET).is_ok());
+        assert!(verify_alias_scope(&mixed, live::Scenario::D2, "SWM-7402").is_err());
+        assert!(verify_alias_scope(&mixed, live::Scenario::D1, FRESH_TICKET).is_err());
+        mixed["tickets"][1] = json!(FRESH_TICKET);
+        assert!(verify_alias_scope(&mixed, live::Scenario::D2, FRESH_TICKET).is_err());
+    }
 
     #[test]
     fn each_wait_stages_its_test_only_in_an_independent_pinned_clone() {
@@ -942,13 +991,14 @@ mod tests {
         };
         let lane = "titan:swm1500-test:lead";
 
-        assert!(
-            WaitResources::prepare(&options, &root, &source, lane, DECLARED_WAIT_TICKET).is_err()
-        );
+        assert!(WaitResources::prepare(&options, &root, &source, lane, FRESH_TICKET).is_err());
         assert!(private_wait_checkout(&root, &source, &"0".repeat(40)).is_err());
         let checkout = private_wait_checkout(&root, &source, revision).unwrap();
         assert!(private_wait_checkout(&root, &source, revision).is_err());
-        WaitResources::prepare(&options, &root, &checkout, lane, DECLARED_WAIT_TICKET).unwrap();
+        assert!(WaitResources::prepare(&options, &root, &checkout, lane, "swm-7401").is_err());
+        let resources =
+            WaitResources::prepare(&options, &root, &checkout, lane, FRESH_TICKET).unwrap();
+        assert_eq!(resources.ticket, FRESH_TICKET);
 
         assert!(checkout.join("tests/c1_live_registered_wait.rs").is_file());
         assert!(!source.join("tests").exists());
@@ -982,7 +1032,7 @@ mod tests {
         let lane = "titan:swm1500-native-writer-proof:lead";
         let request = "proof-store:r42";
         let assigned = json!({
-            "case_id":"case-1","program":"AIDLC_SW1500_NATIVE_WRITER_PROOF","lane":lane,"ticket":DECLARED_WAIT_TICKET,
+            "case_id":"case-1","program":"AIDLC_SW1500_NATIVE_WRITER_PROOF","lane":lane,"ticket":FRESH_TICKET,
             "binding":{"address":lane,"machine":"titan","session":"native-session","pane":"w1:p1","process_id":42},
             "scope_revision":"1","scope_set_at_ms":20,"assignment_epoch_ms":20,"state":"Assigned",
             "revision":1,"transition":{"at_ms":21},
@@ -994,7 +1044,7 @@ mod tests {
             "at_ms":31,"evidence":[format!("ix-build:{request}")]});
         let proof = json!({"schema":1,"board_sha256":pin,"assigned":assigned,"building":building,"request_id":request,
             "build_status":{"observed_at_ms":33,"host":"titan","store_id":"proof-store","requests":[{"request_id":request,
-                "owner":lane,"ticket":DECLARED_WAIT_TICKET,"queued_at_ms":30,"lifecycle_state":"queued","suspect":false}]}});
+                "owner":lane,"ticket":FRESH_TICKET,"queued_at_ms":30,"lifecycle_state":"queued","suspect":false}]}});
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("retained-qualification.json");
         let native = serde_json::to_vec(&proof).unwrap();

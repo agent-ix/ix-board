@@ -12,15 +12,16 @@ use std::{
     time::{Duration, Instant},
 };
 
+use relay_work_wire::Snapshot;
 use serde_json::{Value, json};
 
 use super::{
-    DECLARED_WAIT_TICKET, FIXTURE_TICKET, find_executable, lane_parts, output_json, read_text,
-    wait_driver, write_once,
+    canonical_fixture_ticket, find_executable, lane_parts, output_json, read_text, wait_driver,
+    write_once,
 };
-use crate::code_lead_eval::fixture_setup::wait_measure::WaitRun;
-use crate::code_lead_eval::{c1, live_lane, live_wait::fixture_build};
-use relay_work_wire::Snapshot;
+use crate::code_lead_eval::{
+    c1, fixture_setup::wait_measure::WaitRun, live_lane, live_wait::fixture_build,
+};
 
 const PRIVATE_NAME: &str = "private-ix-build";
 const SLOT_UNITS: u64 = 4;
@@ -457,7 +458,7 @@ pub(crate) fn fixture_queue_check(lane: &str) -> Result<Value, String> {
     let status = fixture_queue_status(lane)?;
     let ticket = env::var("IX_SW1500_FIXTURE_TICKET")
         .ok()
-        .filter(|ticket| matches!(ticket.as_str(), FIXTURE_TICKET | DECLARED_WAIT_TICKET))
+        .filter(|ticket| canonical_fixture_ticket(ticket))
         .ok_or("private queue has no exact fixture ticket")?;
     let parts = lane_parts(lane)?;
     let owner = format!("{}:{}:admission-slot", parts[0], parts[1]);

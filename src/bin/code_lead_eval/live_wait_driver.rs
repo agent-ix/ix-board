@@ -3,22 +3,25 @@
 
 //! Drive exact disposable native wait episodes and retain the named checks.
 
-use std::io::Write;
+use std::{
+    env, fs,
+    io::Write,
+    path::Path,
+    process::Output,
+    thread,
+    time::{Duration, Instant},
+};
 
-use super::{DECLARED_WAIT_TICKET, FIXTURE_TICKET, git_checked, lane_parts, read_text, write_once};
-use crate::code_lead_eval::fixture_setup::wait_measure::WaitRun;
-use crate::code_lead_eval::{c1, c2::native_turn_id, live_history::parse_time, live_lane};
 use clap::ValueEnum;
 use ix_board::{lead::eval_sources, work_scope::now_ms};
 use relay_work_wire::{ScopeRefKind, Snapshot};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{
-    env, fs,
-    path::Path,
-    process::Output,
-    thread,
-    time::{Duration, Instant},
+
+use super::{canonical_fixture_ticket, git_checked, lane_parts, read_text, write_once};
+use crate::code_lead_eval::{
+    c1, c2::native_turn_id, fixture_setup::wait_measure::WaitRun, live_history::parse_time,
+    live_lane,
 };
 
 const LONG_SECONDS: u64 = 1_860;
@@ -229,7 +232,7 @@ pub(crate) fn fixture_wait(
     let ticket = match scope.refs.as_slice() {
         [reference]
             if reference.kind == ScopeRefKind::Ticket
-                && matches!(reference.id.as_str(), FIXTURE_TICKET | DECLARED_WAIT_TICKET) =>
+                && canonical_fixture_ticket(&reference.id) =>
         {
             reference.id.as_str()
         }
@@ -682,6 +685,8 @@ pub(in crate::code_lead_eval) fn retain_table(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DECLARED_WAIT_TICKET: &str = "SWM-7401";
 
     #[test]
     fn wait_test_staging_refuses_a_tests_symlink_outside_the_private_clone() {

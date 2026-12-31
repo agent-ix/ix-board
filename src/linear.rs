@@ -3,23 +3,25 @@
 
 //! Linear GraphQL transport for selected reads and project status/priority writes.
 
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    ffi::OsString,
+    process::Command as ProcessCommand,
+};
+
 use ix_cli_kit::secrets::{AppScope, CredentialBackend, SecretKey, SecretStore, SecretValue};
 use ix_trace_rs::implements;
-
-use crate::request_runs::{BudgetScope, ObservationBudget, RequestLabel};
+use reqwest::blocking::Client;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use sha2::{Digest, Sha256};
 
 use crate::{
     Clock, Deadline, DriftConfig, DriftEvidence, DriftTicket, Error, HistoricalProject, Initiative,
     Issue, IssueId, IssueTransition, Milestone, Project, ProjectId, ProjectMutationSource,
     ProjectPriority, ProjectRunStatus, ProjectStatusCategory, PullRequestFact, PullRequestStatus,
     SystemClock, TeamKey, WorkflowStateType, WorkspaceSnapshot, WorkspaceSource, issue_is_open,
+    request_runs::{BudgetScope, ObservationBudget, RequestLabel},
 };
-use reqwest::blocking::Client;
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::ffi::OsString;
-use std::process::Command as ProcessCommand;
 
 // Keep the project query below Linear's complexity limit while retaining nested page coverage.
 const PROJECT_PAGE_SIZE: i32 = 20;
@@ -492,6 +494,14 @@ impl LinearGraphQlSource {
     }
 
     fn with_secret(api_key: SecretValue, endpoint: String) -> Result<Self, Error> {
+        Self::with_secret_and_cache(api_key, endpoint, None)
+    }
+
+    fn with_secret_and_cache(
+        api_key: SecretValue,
+        endpoint: String,
+        cache: Option<&std::path::Path>,
+    ) -> Result<Self, Error> {
         if api_key.expose_secret().trim().is_empty() {
             return Err(Error::MissingApiKey);
         }
@@ -499,7 +509,9 @@ impl LinearGraphQlSource {
             "linear:{CACHE_MODEL_VERSION}:detail:sha256:{:x}",
             Sha256::digest(format!("{endpoint}:{}", api_key.expose_secret()).as_bytes())
         );
-        let quota_path = if endpoint == ENDPOINT {
+        let quota_path = if let Some(cache) = cache {
+            cache.to_owned()
+        } else if endpoint == ENDPOINT {
             crate::default_cache_path()?
         } else {
             std::env::temp_dir().join(format!(
@@ -555,6 +567,17 @@ impl LinearGraphQlSource {
             linear_cli_token,
             ENDPOINT,
         )
+    }
+
+    /// Resolve the usual credential while using only the caller's explicit cache path.
+    pub fn from_env_in_cache(cache: &std::path::Path) -> Result<Self, Error> {
+        let (value, _) = resolve_credentials(
+            &SecretStore::system(),
+            std::env::var_os("LINEAR_API_KEY"),
+            linear_cli_token,
+        )?
+        .ok_or(Error::MissingApiKey)?;
+        Self::with_secret_and_cache(value, ENDPOINT.to_owned(), Some(cache))
     }
 
     /// Sends a minimal authenticated request and returns only the HTTP status.
@@ -2100,61 +2123,14 @@ impl LinearGraphQlSource {
         let issues: Vec<Issue> = raw_issues
             .into_iter()
             .map(|raw| {
-                let state_type = raw.state.status_type;
-                let state_name = raw.state.name;
-                let state = canonical_issue_state(state_name.clone(), state_type);
-                Issue {
-                    id: IssueId(raw.id.clone()),
-                    identifier: raw.identifier,
-                    title: raw.title,
-                    description: raw.description,
-                    state,
-                    state_name,
-                    state_type,
-                    parent_id: raw.parent.map(|p| IssueId(p.id)),
-                    team_key: TeamKey(raw.team.key),
-                    assignee_id: raw.assignee.as_ref().map(|assignee| assignee.id.clone()),
-                    assignee_name: raw.assignee.and_then(|assignee| assignee.name),
-                    project_id: raw.project.map(|project| ProjectId(project.id)),
-                    project_milestone_id: raw.project_milestone.map(|milestone| {
-                        let id = milestone.id.clone();
-                        referenced_milestones.push(milestone);
-                        id
-                    }),
-                    priority: raw.priority,
-                    sort_order: raw.sort_order,
-                    blocked_by: blocked_by
-                        .get(&raw.id)
-                        .into_iter()
-                        .flat_map(|ids| ids.iter().cloned())
-                        .map(IssueId)
-                        .collect(),
-                    created_at: raw.created_at,
-                    updated_at: raw.updated_at,
-                    started_at: raw.started_at,
-                    completed_at: raw.completed_at,
-                    pull_requests: pull_request_facts(raw.attachments.as_ref()),
-                    labels_complete: raw
-                        .labels
-                        .as_ref()
-                        .is_some_and(|labels| !labels.page_info.has_next_page),
-                    labels: raw
-                        .labels
-                        .into_iter()
-                        .flat_map(|labels| labels.nodes)
-                        .map(|label| label.name)
-                        .collect(),
-                    attachments_complete: raw
-                        .attachments
-                        .as_ref()
-                        .is_some_and(|attachments| !attachments.page_info.has_next_page),
-                    attachment_urls: raw
-                        .attachments
-                        .into_iter()
-                        .flat_map(|attachments| attachments.nodes)
-                        .map(|item| item.url)
-                        .collect(),
+                let mut raw = raw;
+                let milestone = raw.project_milestone.take();
+                let mut issue = map_issue(raw, &blocked_by);
+                if let Some(milestone) = milestone {
+                    issue.project_milestone_id = Some(milestone.id.clone());
+                    referenced_milestones.push(milestone);
                 }
+                issue
             })
             .collect();
         if let Some(baseline) = baseline {
@@ -3302,6 +3278,17 @@ struct RawRelationIssue {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        io::{Read, Write},
+        net::{TcpListener, TcpStream},
+        sync::Arc,
+        thread::JoinHandle,
+    };
+
+    use ix_trace_rs::trace;
+    use serde_json::Value;
+    use sha2::{Digest, Sha256};
+
     use super::{
         ATTACHMENT_PAGE_LIMIT, CACHE_MODEL_VERSION, INITIATIVE_PAGE_SIZE, ISSUE_PAGE_SIZE,
         IssueData, LinearGraphQlSource, LinearRequestBudget, PROJECT_PAGE_SIZE,
@@ -3309,20 +3296,11 @@ mod tests {
         canonical_project_status, collect_blocked_by, resolve_project_status_id,
         should_fetch_issue_history,
     };
-    use crate::Error;
-    use crate::PullRequestStatus;
     use crate::{
-        Clock, Issue, IssueId, Project, ProjectCompletion, ProjectId, ProjectMutationSource,
-        ProjectPriority, ProjectRunStatus, ProjectStatusCategory, ReadService, TeamKey,
-        WorkspaceSnapshot, WorkspaceSource,
+        Clock, Error, Issue, IssueId, Project, ProjectCompletion, ProjectId, ProjectMutationSource,
+        ProjectPriority, ProjectRunStatus, ProjectStatusCategory, PullRequestStatus, ReadService,
+        TeamKey, WorkspaceSnapshot, WorkspaceSource,
     };
-    use ix_trace_rs::trace;
-    use serde_json::Value;
-    use sha2::{Digest, Sha256};
-    use std::io::{Read, Write};
-    use std::net::{TcpListener, TcpStream};
-    use std::sync::Arc;
-    use std::thread::JoinHandle;
 
     #[derive(Clone)]
     struct TestClock(Arc<std::sync::atomic::AtomicI64>);
@@ -3914,8 +3892,10 @@ mod tests {
     #[test]
     #[trace("FR-076-AC-29", "FR-076-AC-30", "FR-071-AC-15")]
     fn a_controller_run_costs_one_request_after_unrelated_work_in_the_program() {
-        use crate::flow::pack::{FactValue, time_text};
-        use crate::request_runs::CONTROLLER_OBSERVATION_LIMIT;
+        use crate::{
+            flow::pack::{FactValue, time_text},
+            request_runs::CONTROLLER_OBSERVATION_LIMIT,
+        };
         let old = crate::drift::timestamp_epoch("2026-01-01T00:00:00Z").unwrap() as i64;
         let comments = Arc::new(std::sync::Mutex::new(
             (1..=680)
@@ -4045,8 +4025,10 @@ mod tests {
     #[test]
     #[trace("FR-076-AC-30")]
     fn every_client_of_a_run_spends_one_observation_limit_and_actions_are_not_held_back() {
-        use crate::request_runs::{BudgetScope, ObservationBudget};
-        use crate::tracker::GraphQl;
+        use crate::{
+            request_runs::{BudgetScope, ObservationBudget},
+            tracker::GraphQl,
+        };
         let query = "query Projects { projects(first: 1) { nodes { id } } }";
         let ask = |source: &LinearGraphQlSource| source.call(query, serde_json::json!({}));
         let first = comment_tracker(Arc::default());
@@ -4070,9 +4052,11 @@ mod tests {
     #[test]
     #[trace("FR-076-AC-30")]
     fn a_run_that_used_its_limit_still_closes_a_ticket_and_reads_that_it_is_closed() {
-        use crate::plan::observe::Observations;
-        use crate::request_runs::{BudgetScope, ObservationBudget};
-        use crate::tracker::{Completion, GraphQl};
+        use crate::{
+            plan::observe::Observations,
+            request_runs::{BudgetScope, ObservationBudget},
+            tracker::{Completion, GraphQl},
+        };
         let source = comment_tracker(Arc::default());
         let live = crate::plan::observe::Live::new(
             "FPC".to_owned(),
@@ -6008,5 +5992,93 @@ mod tests {
                 Err(Error::MissingApiKey)
             ));
         }
+    }
+}
+
+/// Decode a single complete native issue node captured by an exact provider query.
+pub fn decode_exact_linear_issue(value: serde_json::Value) -> Result<Issue, String> {
+    for field in [
+        "archivedAt",
+        "trashed",
+        "createdAt",
+        "startedAt",
+        "completedAt",
+        "assignee",
+        "parent",
+        "project",
+        "description",
+    ] {
+        if value.get(field).is_none() {
+            return Err(format!("exact Linear issue lacks {field}"));
+        }
+    }
+    if !value["archivedAt"].is_null() || value["trashed"] != false {
+        return Err("exact Linear issue is archived or trashed".into());
+    }
+    let raw: RawIssue = serde_json::from_value(value).map_err(|error| error.to_string())?;
+    if raw.relations.page_info.has_next_page
+        || raw.inverse_relations.page_info.has_next_page
+        || raw
+            .attachments
+            .as_ref()
+            .is_none_or(|items| items.page_info.has_next_page)
+    {
+        return Err("exact Linear issue has incomplete relation or attachment coverage".into());
+    }
+    let blocked_by = collect_blocked_by(std::slice::from_ref(&raw));
+    Ok(map_issue(raw, &blocked_by))
+}
+
+fn map_issue(raw: RawIssue, blocked_by: &BTreeMap<String, BTreeSet<String>>) -> Issue {
+    let state_type = raw.state.status_type;
+    let state_name = raw.state.name;
+    let state = canonical_issue_state(state_name.clone(), state_type);
+    Issue {
+        id: IssueId(raw.id.clone()),
+        identifier: raw.identifier,
+        title: raw.title,
+        description: raw.description,
+        state,
+        state_name,
+        state_type,
+        parent_id: raw.parent.map(|p| IssueId(p.id)),
+        team_key: TeamKey(raw.team.key),
+        assignee_id: raw.assignee.as_ref().map(|assignee| assignee.id.clone()),
+        assignee_name: raw.assignee.and_then(|assignee| assignee.name),
+        project_id: raw.project.map(|project| ProjectId(project.id)),
+        project_milestone_id: raw.project_milestone.map(|milestone| milestone.id),
+        priority: raw.priority,
+        sort_order: raw.sort_order,
+        blocked_by: blocked_by
+            .get(&raw.id)
+            .into_iter()
+            .flat_map(|ids| ids.iter().cloned())
+            .map(IssueId)
+            .collect(),
+        created_at: raw.created_at,
+        updated_at: raw.updated_at,
+        started_at: raw.started_at,
+        completed_at: raw.completed_at,
+        pull_requests: pull_request_facts(raw.attachments.as_ref()),
+        labels_complete: raw
+            .labels
+            .as_ref()
+            .is_some_and(|labels| !labels.page_info.has_next_page),
+        labels: raw
+            .labels
+            .into_iter()
+            .flat_map(|labels| labels.nodes)
+            .map(|label| label.name)
+            .collect(),
+        attachments_complete: raw
+            .attachments
+            .as_ref()
+            .is_some_and(|attachments| !attachments.page_info.has_next_page),
+        attachment_urls: raw
+            .attachments
+            .into_iter()
+            .flat_map(|attachments| attachments.nodes)
+            .map(|item| item.url)
+            .collect(),
     }
 }
