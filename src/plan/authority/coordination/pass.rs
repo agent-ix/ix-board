@@ -34,7 +34,7 @@ struct Wait {
 enum Phase {
     Opened,
     Working,
-    Waiting(Wait),
+    Waiting(Box<Wait>),
     Settled,
 }
 
@@ -88,7 +88,7 @@ enum Action {
         current_cut: Option<Original>,
     },
     Rebind {
-        original: Wait,
+        original: Box<Wait>,
         next: Wait,
         receipt: Original,
         now: i64,
@@ -195,7 +195,7 @@ fn advance(p: &mut Pass, request: &Request) -> Result<Option<&'static str>, Hold
             && registration.clock == *clock
             && valid_coverage(registration, p, *now) =>
         {
-            p.phase = Phase::Waiting(registration.clone());
+            p.phase = Phase::Waiting(Box::new(registration.clone()));
             Some("E053")
         }
         (
@@ -232,13 +232,13 @@ fn advance(p: &mut Pass, request: &Request) -> Result<Option<&'static str>, Hold
             && receipt.issuer == "E377"
             && valid_coverage(next, p, *now) =>
         {
-            let mut expected = wait.clone();
+            let mut expected = wait.as_ref().clone();
             expected.generation = request.holder.generation;
             if *next != expected {
                 return Err(Hold::Conflict);
             }
             p.holder.clone_from(&request.holder);
-            p.phase = Phase::Waiting(next.clone());
+            p.phase = Phase::Waiting(Box::new(next.clone()));
             None
         }
         (
@@ -341,7 +341,7 @@ fn recover(j: &Journal<'_>) -> Result<Option<Pass>, Hold> {
         if movement.request.action == Action::Create && !seen.insert(&movement.request.pass) {
             return Err(Hold::Conflict);
         }
-        if reduce(current, &movement.request, coordinator)? != *movement {
+        if reduce(current, &movement.request, coordinator)? != **movement {
             return Err(Hold::Conflict);
         }
         current = Some(movement.next.clone());
@@ -469,7 +469,7 @@ fn apply(j: &mut Journal<'_>, op: &Original, request: &Request) -> Result<Pass, 
     }
     let movement = reduce(prior, request, coordinator)?;
     let next = movement.next.clone();
-    commit(j, op, Movement::Pass(movement))?;
+    commit(j, op, Movement::Pass(Box::new(movement)))?;
     Ok(next)
 }
 
@@ -696,7 +696,7 @@ mod tests {
             apply(&mut j, &key("register"), &register(wait.clone()))
                 .unwrap()
                 .phase,
-            Phase::Waiting(wait.clone())
+            Phase::Waiting(Box::new(wait.clone()))
         );
         let resume = |custody| Request {
             expected: 3,

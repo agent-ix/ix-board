@@ -105,7 +105,7 @@ pub(crate) struct Record {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 enum Movement {
-    Pass(pass::Move),
+    Pass(Box<pass::Move>),
     Protection(protection::Protection),
     Control(control::Move),
     Campaign(capacity::Campaign),

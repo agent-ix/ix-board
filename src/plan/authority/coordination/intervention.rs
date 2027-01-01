@@ -388,7 +388,7 @@ pub(super) enum Request {
     Advance {
         obligation: Original,
         revision: u64,
-        input: Input,
+        input: Box<Input>,
     },
 }
 
@@ -465,7 +465,7 @@ pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Re
             if *revision != ledger.revision {
                 return Err(Hold::Stale);
             }
-            let owner = match input {
+            let owner = match input.as_ref() {
                 Input::Claim { .. } => return Err(Hold::Refused("executor claim required")),
                 Input::Received(_) | Input::Sent(_) | Input::Refused(_) => "Relay",
                 Input::Terminal(_, Some(_)) | Input::Reconciled(..) => "Reconciliation",
@@ -473,7 +473,7 @@ pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Re
                 _ => "Case",
             };
             ingress::require(j, owner, &subject)?;
-            ledger.apply(j, op, input.clone(), now).map(drop)
+            ledger.apply(j, op, *input.clone(), now).map(drop)
         }
     }
 }
