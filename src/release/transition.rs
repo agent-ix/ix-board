@@ -74,11 +74,22 @@ fn assessment(r: &Record, a: &Assessment) -> Result<(), Refusal> {
     a.evidence
         .validate()
         .map_err(|_| Refusal::UnknownEvidence)?;
-    if a.delivered.len() < r.candidate.entries.len() {
+    if a.delivered.len() != r.candidate.entries.len() {
         return Err(Refusal::IncompleteCoverage);
     }
-    if a.delivered.iter().any(|proof| proof.validate().is_err()) {
+    if a.delivered
+        .iter()
+        .any(|receipt| receipt.original.validate().is_err())
+    {
         return Err(Refusal::UnknownEvidence);
+    }
+    if a.delivered.iter().enumerate().any(|(i, receipt)| {
+        !r.candidate.entries.contains(&receipt.entry)
+            || a.delivered[..i]
+                .iter()
+                .any(|prior| prior.entry == receipt.entry || prior.original == receipt.original)
+    }) {
+        return Err(Refusal::IncompleteCoverage);
     }
     Ok(())
 }

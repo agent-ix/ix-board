@@ -60,6 +60,16 @@ pub struct Candidate {
     pub entries: Vec<Entry>,
 }
 
+/// One independently accepted delivery original bound to an exact candidate entry.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeliveredEntry {
+    /// Exact repository, commit, tag, dependencies, channels and pins assessed.
+    pub entry: Entry,
+    /// Original merge, independent review and delivery/closure source binding.
+    pub original: OriginalEvidence,
+}
+
 /// Exact original independent assessment and actual assessment acceptance.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -74,8 +84,8 @@ pub struct Assessment {
     pub evidence: OriginalEvidence,
     /// Actual assessment authority acceptance, separate from the evidence.
     pub acceptance: OriginalEvidence,
-    /// Exact delivered merge/review/closure source bindings.
-    pub delivered: Vec<OriginalEvidence>,
+    /// Independently accepted originals, one distinct binding per candidate entry.
+    pub delivered: Vec<DeliveredEntry>,
 }
 
 /// Current authenticated release authority, never a KB rule or message observation.

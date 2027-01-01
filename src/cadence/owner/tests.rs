@@ -224,7 +224,10 @@ fn assessment() -> r::Assessment {
         method: rev("required-assessment-method"),
         evidence: original("Quoin-result"),
         acceptance: original("independent-assessment-acceptance"),
-        delivered: vec![original("exact-merge-review-closure-cut")],
+        delivered: vec![r::DeliveredEntry {
+            entry: candidate().entries[0].clone(),
+            original: original("exact-merge-review-closure-cut"),
+        }],
     }
 }
 fn authorization() -> r::Authorization {
@@ -682,9 +685,20 @@ fn operating_m57_source_rows_select_exact_state_events_and_refusals() {
                 a.capabilities.remove(&Capability::ControlJob);
             }
         }
+        let expected_evidence = q
+            .cut
+            .observations
+            .iter()
+            .map(|observation| observation.original.clone())
+            .collect::<Vec<_>>();
         let d = transition::select(&c, if n == 1 || n == 2 { None } else { Some(&r) }, &q)
             .unwrap_or_else(|e| panic!("{}: {e:?}", binding.id));
         assert_eq!(d.row, format!("M57-T{n:02}"), "{} row", binding.id);
+        assert_eq!(
+            d.evidence, expected_evidence,
+            "{} original evidence",
+            binding.id
+        );
         let state = match &d.next {
             Some(Record::Cadence(v)) => format!("{:?}", v.state),
             None => "Scheduled".into(),
@@ -758,7 +772,18 @@ fn operating_m64_source_rows_select_exact_state_events_and_refusals() {
                 "period",
             );
             let q = qualified(&c, vec![]);
+            let expected_evidence = q
+                .cut
+                .observations
+                .iter()
+                .map(|observation| observation.original.clone())
+                .collect::<Vec<_>>();
             let original = crate::measurement::select(&c, Some(&r), &q).unwrap();
+            assert_eq!(
+                original.evidence, expected_evidence,
+                "{} original evidence",
+                binding.id
+            );
             let mut s =
                 store::Store::from_connection(Connection::open_in_memory().unwrap()).unwrap();
             s.connection
@@ -917,9 +942,20 @@ fn operating_m64_source_rows_select_exact_state_events_and_refusals() {
         };
         let c = command(Action::Measurement(action.into()), "period");
         let q = qualified(&c, facts);
+        let expected_evidence = q
+            .cut
+            .observations
+            .iter()
+            .map(|observation| observation.original.clone())
+            .collect::<Vec<_>>();
         let d = crate::measurement::select(&c, if n == 1 { None } else { Some(&r) }, &q)
             .unwrap_or_else(|e| panic!("{}: {e:?}", binding.id));
         assert_eq!(d.row, format!("M64-T{n:02}"), "{} row", binding.id);
+        assert_eq!(
+            d.evidence, expected_evidence,
+            "{} original evidence",
+            binding.id
+        );
         let state = match &d.next {
             Some(Record::Measurement(v)) => format!("{:?}", v.state),
             _ => panic!("wrong machine"),
@@ -2531,6 +2567,74 @@ fn operating_release_public_route_requires_assessment_original_claim_provider_an
         s.outbox().unwrap().is_empty(),
         "original foreign/canonical inputs retain their issuer rather than becoming replacement facts"
     );
+}
+
+#[test]
+#[trace("FR-1628-AC-2")]
+fn operating_release_assessment_requires_one_distinct_original_for_each_exact_entry() {
+    let mut candidate = candidate();
+    let mut second = candidate.entries[0].clone();
+    second.repository = id("second-repository");
+    second.commit = "b".repeat(40);
+    second.tag = "v2.0.0".into();
+    candidate.entries.push(second);
+
+    let mut accepted = assessment();
+    accepted.candidate = candidate.clone();
+    accepted.delivered.push(r::DeliveredEntry {
+        entry: candidate.entries[1].clone(),
+        original: original("second-merge-review-closure-cut"),
+    });
+
+    let mut record = release(r::State::GatheringEvidence);
+    record.candidate = candidate;
+    record.assessment = None;
+    record.authorization = None;
+    let mut command = command(Action::Release(r::Action::Assess.into()), "release");
+    command.actor = id("assessor");
+
+    let qualified_accepted = qualified(&command, vec![Fact::Assessment(accepted.clone().into())]);
+    let decision = crate::release::select(&command, Some(&record), &qualified_accepted).unwrap();
+    assert_eq!(decision.row, "M74-T07");
+    assert_eq!(decision.refusal, None);
+    assert!(
+        matches!(decision.next, Some(Record::Release(next)) if next.state == r::State::Accepted)
+    );
+
+    let mut duplicate_entry = accepted.clone();
+    duplicate_entry.delivered[1].entry = duplicate_entry.delivered[0].entry.clone();
+    let mut unrelated_entry = accepted.clone();
+    unrelated_entry.delivered[1].entry.repository = id("unrelated-repository");
+    let mut reused_original = accepted.clone();
+    reused_original.delivered[1].original = reused_original.delivered[0].original.clone();
+    let mut overcomplete = accepted.clone();
+    overcomplete.delivered.push(r::DeliveredEntry {
+        entry: overcomplete.delivered[0].entry.clone(),
+        original: original("surplus-receipt"),
+    });
+
+    for (case, delivered) in [
+        ("missing", accepted.delivered[..1].to_vec()),
+        ("duplicate entry", duplicate_entry.delivered),
+        ("unrelated entry", unrelated_entry.delivered),
+        ("reused original", reused_original.delivered),
+        ("surplus receipt", overcomplete.delivered),
+    ] {
+        let mut invalid = accepted.clone();
+        invalid.delivered = delivered;
+        let qualified_invalid = qualified(&command, vec![Fact::Assessment(invalid.into())]);
+        let decision = crate::release::select(&command, Some(&record), &qualified_invalid).unwrap();
+        assert_eq!(decision.row, "M74-T08", "{case} must refuse acceptance");
+        assert_eq!(
+            decision.refusal,
+            Some(Refusal::IncompleteCoverage),
+            "{case}"
+        );
+        assert!(
+            matches!(decision.next, Some(Record::Release(next)) if next.state == r::State::GatheringEvidence),
+            "{case} must remain unaccepted"
+        );
+    }
 }
 
 #[test]
