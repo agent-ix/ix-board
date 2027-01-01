@@ -8,13 +8,7 @@ use super::*;
 use crate::factory::event::{RepoGap, SourceResumed};
 use crate::factory::model::{Repository, Source, Subject};
 
-#[derive(Clone, Eq, PartialEq)]
-struct Stream {
-    issuer: String,
-    account: String,
-    repository_id: String,
-    generation: u64,
-}
+use crate::program_store::{RepoFence, RepoStream as Stream};
 
 #[derive(Clone, Eq, PartialEq, Ord, PartialOrd)]
 enum Facet {
@@ -35,6 +29,7 @@ struct ScopedReceipt {
 
 /// Immutable readback of a completed stage B at the original cut, in stream order.
 struct Disposition {
+    sequence: u64,
     line: String,
     checkpoint: String,
 }
@@ -43,6 +38,8 @@ struct Disposition {
 /// construct it from a successful GitHub request, a role name or a log marker.
 pub(super) struct QualifiedRecovery {
     program: ProgramId,
+    batch: String,
+    cut: String,
     revision: u64,
     current: BTreeMap<Repository, Stream>,
     repairs: BTreeMap<(EventId, Repository), ScopedReceipt>,
@@ -69,14 +66,21 @@ impl QualifiedRecovery {
         {
             return None;
         }
-        if self.admitted.is_empty()
+        if self.cut.trim().is_empty()
+            || self.batch.trim().is_empty()
+            || self.admitted.is_empty()
             || self.admitted.len() != self.dispositions.len()
             || self.admitted.windows(2).any(|pair| pair[0] >= pair[1])
         {
             return None;
         }
+        let mut previous: Option<u64> = None;
         for position in &self.admitted {
             let record = self.dispositions.get(position)?;
+            if previous.is_some_and(|n| n.checked_add(1) != Some(record.sequence)) {
+                return None;
+            }
+            previous = Some(record.sequence);
             if record.checkpoint.trim().is_empty() || self.prefix.get(*position)? != &record.line {
                 return None;
             }
@@ -102,6 +106,7 @@ impl QualifiedRecovery {
                         let stream = self.current.get(repository)?;
                         if &receipt.request != original
                             || &receipt.stream != stream
+                            || stream.namespace.trim().is_empty()
                             || stream.account.trim().is_empty()
                             || stream.issuer.trim().is_empty()
                             || stream.repository_id.trim().is_empty()
@@ -163,6 +168,26 @@ impl FactoryLog<'_> {
         let Some(receipts) = proof.receipts(&self.program, request, now) else {
             return Ok(false);
         };
+        // The immutable admission manifest and current checkpoint records live
+        // on the store side. A projected subset cannot shrink that manifest.
+        let fence = RepoFence {
+            program: self.program.as_str().into(),
+            revision: proof.revision,
+            batch: proof.batch,
+            cut: proof.cut,
+            streams: proof.current,
+            admissions: proof
+                .dispositions
+                .iter()
+                .map(|(&position, d)| (d.sequence, position, d.line.clone()))
+                .collect(),
+            checkpoints: proof
+                .dispositions
+                .into_values()
+                .map(|d| d.checkpoint)
+                .collect(),
+            receipts: receipts.clone(),
+        };
         let marker = super::super::ingest::log_event(
             &self.program,
             now,
@@ -178,7 +203,7 @@ impl FactoryLog<'_> {
         let program = self.program.as_str();
         match self
             .store
-            .append_repo_recovery(program, proof.revision, &prefix, &candidate)
+            .append_repo_recovery(program, &fence, &prefix, &candidate)
         {
             Ok(()) => self
                 .store
@@ -219,11 +244,8 @@ mod tests {
         fn source(&self) -> Source {
             Source::Repo
         }
-        fn repo_request(&self, _: Option<Timestamp>, through: Timestamp) -> Option<RepoGap> {
-            Some(RepoGap {
-                through,
-                ..self.0.clone()
-            })
+        fn repo_request(&self, _: Option<Timestamp>, _: Timestamp) -> Option<RepoGap> {
+            Some(self.0.clone())
         }
         fn read(&self, _: Option<Timestamp>) -> Result<Facts, Unreadable> {
             Ok(Facts::default())
@@ -249,24 +271,47 @@ mod tests {
             since: Some(time(1)),
             through: time(2),
         };
-        let gaps =
+        let mut gaps =
             source_changes(&[], &program, time(2), &[Source::Repo], &[], Some(&request)).unwrap();
         let id = gaps[0].id.clone();
+        gaps.push(
+            NewEvent::exact(
+                "o/a#7:pull_closed",
+                time(1),
+                Subject::PullRequest(crate::factory::model::PullRequestRef {
+                    repository: Repository::new("o/a").unwrap(),
+                    number: 7,
+                }),
+                Payload::RepoPullClosed(crate::factory::event::Empty {}),
+            )
+            .unwrap(),
+        );
         FactoryLog::new(&mut store, &program)
             .append(gaps, time(2))
             .unwrap();
         let mut proof = QualifiedRecovery {
             program,
+            batch: "batch-1".into(),
+            cut: "cut-1".into(),
             revision: 1,
             prefix: store.event_lines("p").unwrap(),
-            admitted: vec![0],
-            dispositions: BTreeMap::from([(
-                0,
-                Disposition {
-                    line: store.event_lines("p").unwrap()[0].clone(),
-                    checkpoint: "owner-1".into(),
-                },
-            )]),
+            admitted: vec![0, 1],
+            dispositions: store
+                .event_lines("p")
+                .unwrap()
+                .into_iter()
+                .enumerate()
+                .map(|(position, line)| {
+                    (
+                        position,
+                        Disposition {
+                            sequence: u64::try_from(position).unwrap() + 10,
+                            line,
+                            checkpoint: format!("owner-{position}"),
+                        },
+                    )
+                })
+                .collect(),
             current: BTreeMap::new(),
             repairs: BTreeMap::new(),
         };
@@ -274,6 +319,7 @@ mod tests {
             let stream = Stream {
                 issuer: "controller".into(),
                 account: "tenant-a".into(),
+                namespace: "github.com/account".into(),
                 repository_id: format!("node-{i}"),
                 generation: 1,
             };
@@ -299,6 +345,17 @@ mod tests {
                 },
             );
         }
+        let original = store.event_lines("p").unwrap();
+        store.repo_fence = Some(RepoFence {
+            program: "p".into(),
+            revision: 1,
+            batch: "batch-1".into(),
+            cut: "cut-1".into(),
+            streams: proof.current.clone(),
+            admissions: vec![(10, 0, original[0].clone()), (11, 1, original[1].clone())],
+            checkpoints: vec!["owner-0".into(), "owner-1".into()],
+            receipts: vec!["receipt-0".into(), "receipt-1".into()],
+        });
         (store, Read(request), proof)
     }
 
@@ -315,8 +372,8 @@ mod tests {
             assert!(result.unread.is_empty());
         }
         let events = log.read().unwrap();
-        assert_eq!(events.len(), 2);
-        let Payload::LogSourceResumed(marker) = &events[1].payload else {
+        assert_eq!(events.len(), 3);
+        let Payload::LogSourceResumed(marker) = &events[2].payload else {
             panic!("expected resume")
         };
         assert_eq!(marker.receipts, ["receipt-0", "receipt-1"]);
@@ -349,8 +406,9 @@ mod tests {
                 })
             }
         }
-        for interrupted in [false, true] {
-            let (mut store, read, proof) = fixture();
+        for (interrupted, bound) in [(false, 2), (true, 2), (false, 7)] {
+            let (mut store, mut read, proof) = fixture();
+            read.0.through = time(bound);
             let program = proof.program.clone();
             let mut log = FactoryLog::new(&mut store, &program);
             log.repo_recovery = Some(proof);
@@ -359,14 +417,22 @@ mod tests {
                 &program,
                 &[&Snapshot(read, interrupted)],
                 None,
-                time(3),
+                time(8),
             )
             .unwrap();
-            assert_eq!(report.unread.contains(&Source::Repo), interrupted);
-            assert_eq!(
-                matches!(log.read().unwrap()[1].payload, Payload::LogSourceResumed(_)),
-                !interrupted
-            );
+            let events = log.read().unwrap();
+            let blocked = interrupted || bound > 3;
+            assert_eq!(report.unread.contains(&Source::Repo), blocked);
+            if interrupted {
+                assert_eq!(events.len(), 2);
+            } else if bound > 3 {
+                let Payload::LogSourceGap(gap) = &events[2].payload else {
+                    panic!("newer interval missing")
+                };
+                assert_eq!(gap.repo.as_ref().unwrap().through, time(7));
+            } else {
+                assert!(matches!(events[2].payload, Payload::LogSourceResumed(_)));
+            }
         }
     }
 
@@ -423,6 +489,10 @@ mod tests {
             |p| p.dispositions.get_mut(&0).unwrap().checkpoint.clear(),
             |p| p.dispositions.clear(),
             |p| p.admitted.push(1),
+            |p| {
+                p.admitted.pop();
+                p.dispositions.remove(&1);
+            },
             |p| p.prefix.clear(),
             |p| p.current.values_mut().next().unwrap().account.push('x'),
             |p| {
@@ -457,7 +527,30 @@ mod tests {
             log.repo_recovery = Some(proof);
             let report = ingest(&mut log, &program, &[&read], None, time(4)).unwrap();
             assert_eq!(report.unread, [Source::Repo]);
-            assert_eq!(log.read().unwrap().len(), 1);
+            assert_eq!(log.read().unwrap().len(), 2);
+        }
+    }
+
+    #[trace("FR-088-AC-31")]
+    #[test]
+    fn recovery_checks_current_authority_and_manifest_inside_commit() {
+        let changes: &[fn(&mut RepoFence)] = &[
+            |f| f.streams.values_mut().next().unwrap().generation += 1,
+            |f| f.streams.values_mut().next().unwrap().issuer.push('x'),
+            |f| f.streams.values_mut().next().unwrap().namespace.push('x'),
+            |f| f.cut.push('x'),
+            |f| f.batch.push('x'),
+            |f| f.checkpoints[1].push('x'),
+            |f| f.admissions[1].0 += 1,
+        ];
+        for change in changes {
+            let (mut store, read, proof) = fixture();
+            let program = proof.program.clone();
+            change(store.repo_fence.as_mut().unwrap());
+            let mut log = FactoryLog::new(&mut store, &program);
+            log.repo_recovery = Some(proof);
+            assert!(!log.settle_repo(&read.0, time(8)).unwrap());
+            assert_eq!(log.read().unwrap().len(), 2);
         }
     }
 
@@ -486,7 +579,7 @@ mod tests {
                 log.read()
                     .unwrap()
                     .iter()
-                    .all(|e| matches!(e.payload, Payload::LogSourceGap(_)))
+                    .all(|e| !matches!(e.payload, Payload::LogSourceResumed(_)))
             );
         }
     }

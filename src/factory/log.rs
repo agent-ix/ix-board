@@ -311,10 +311,7 @@ impl<'a> FactoryLog<'a> {
             let expected = ExpectedAppend::derive(held, &batch)
                 .map_err(|error| StoreError::Relay(error.to_string()))?;
             let program = self.program.as_str();
-            match self
-                .store
-                .append_events(program, &batch, Some(prefix.len()))
-            {
+            match self.store.append_at_prefix(program, &batch, prefix) {
                 Ok(reply) if reply != expected.answers => {
                     return Err(StoreError::Relay("factory append receipt mismatch".into()));
                 }
@@ -467,6 +464,24 @@ mod receipt_tests {
         assert_eq!(retry.conflicts, result.conflicts);
         assert!(retry.appended.is_empty());
         assert_eq!(held, log.read().unwrap());
+    }
+
+    #[trace("FR-088-AC-30")]
+    #[test]
+    fn equal_length_recreated_program_cannot_accept_a_stale_derived_append() {
+        let mut store = MemoryStore::default();
+        let now = Timestamp::from_millis(2000).unwrap();
+        let original = candidate(&push("p", "before"), now).unwrap();
+        let replacement = candidate(&push("p", "after"), now).unwrap();
+        store
+            .append_events("p", &[replacement.clone()], None)
+            .unwrap();
+        let next = candidate(&push("n", "next"), now).unwrap();
+        assert_eq!(
+            store.append_at_prefix("p", &[next], &[original.line]),
+            Err(StoreError::StreamChanged)
+        );
+        assert_eq!(store.event_lines("p").unwrap(), [replacement.line]);
     }
 
     #[trace("FR-088-AC-30")]

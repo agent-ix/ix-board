@@ -519,7 +519,7 @@ pub(super) fn source_changes(
                 "source_gap",
                 Payload::LogSourceGap(SourceGap {
                     source,
-                    since: now,
+                    since: repo.map_or(now, |request| request.through),
                     code: FactoryErrorCode::SourceUnreadable,
                     repo: repo.cloned(),
                 }),

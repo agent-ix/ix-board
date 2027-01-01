@@ -106,6 +106,29 @@ pub enum StoreError {
     Relay(String),
 }
 
+/// Exact current authority and independent stage-A and stage-B records required for publication.
+/// A backend unable to compare them in its append transaction must refuse.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RepoFence {
+    pub(crate) program: String,
+    pub(crate) revision: u64,
+    pub(crate) batch: String,
+    pub(crate) cut: String,
+    pub(crate) streams: std::collections::BTreeMap<crate::factory::model::Repository, RepoStream>,
+    pub(crate) admissions: Vec<(u64, usize, String)>,
+    pub(crate) checkpoints: Vec<String>,
+    pub(crate) receipts: Vec<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct RepoStream {
+    pub(crate) issuer: String,
+    pub(crate) account: String,
+    pub(crate) namespace: String,
+    pub(crate) repository_id: String,
+    pub(crate) generation: u64,
+}
+
 /// Program-document storage: the relay in production, an in-memory store in tests.
 pub trait ProgramStore {
     /// One program's document, if it exists; the name is compared exactly.
@@ -183,6 +206,19 @@ pub trait ProgramStore {
         }
     }
 
+    /// Append a derived batch only if the entire original log still matches.
+    ///
+    /// # Errors
+    /// A competing writer changed the prefix or the store cannot fence it.
+    fn append_at_prefix(
+        &mut self,
+        _program: &str,
+        _events: &[Candidate],
+        _prefix: &[String],
+    ) -> Result<Vec<Answer>, StoreError> {
+        Err(StoreError::Changed)
+    }
+
     /// Append a Repo recovery only under its exact program revision and stream cut.
     ///
     /// # Errors
@@ -190,7 +226,7 @@ pub trait ProgramStore {
     fn append_repo_recovery(
         &mut self,
         _program: &str,
-        _revision: u64,
+        _fence: &RepoFence,
         _prefix: &[String],
         _marker: &Candidate,
     ) -> Result<(), StoreError> {
@@ -425,16 +461,17 @@ impl ProgramStore for RelayStore {
         self.stream.verify_positions(program, start, lines)
     }
 
-    #[implements("FR-088-AC-31")]
-    fn append_repo_recovery(
+    // The relay has no shared atomic fence over the external authority and
+    // checkpoint stores. Keep the default refusal for aggregate recovery.
+    #[implements("FR-088-AC-30")]
+    fn append_at_prefix(
         &mut self,
         program: &str,
-        revision: u64,
+        events: &[Candidate],
         prefix: &[String],
-        marker: &Candidate,
-    ) -> Result<(), StoreError> {
+    ) -> Result<Vec<Answer>, StoreError> {
         self.stream
-            .append_recovery(program, revision, prefix, marker)
+            .append_at(program, events, Some(prefix.len()), Some(prefix))
     }
 
     fn put_flow_round(
@@ -480,6 +517,7 @@ impl ProgramStore for RelayStore {
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Debug, Default)]
 pub struct MemoryStore {
+    pub(crate) repo_fence: Option<RepoFence>,
     records: std::collections::BTreeMap<String, ProgramRecord>,
     broken: std::collections::BTreeMap<String, String>,
     flow_rounds: std::collections::BTreeMap<(String, u64), (String, String)>,
@@ -603,15 +641,30 @@ impl ProgramStore for MemoryStore {
         Ok(self.stream.lines(program))
     }
 
+    #[implements("FR-088-AC-30")]
+    fn append_at_prefix(
+        &mut self,
+        program: &str,
+        events: &[Candidate],
+        prefix: &[String],
+    ) -> Result<Vec<Answer>, StoreError> {
+        if self.stream.lines(program) != prefix {
+            return Err(StoreError::StreamChanged);
+        }
+        self.append_events(program, events, Some(prefix.len()))
+    }
+
     #[implements("FR-088-AC-31")]
     fn append_repo_recovery(
         &mut self,
         program: &str,
-        revision: u64,
+        fence: &RepoFence,
         prefix: &[String],
         marker: &Candidate,
     ) -> Result<(), StoreError> {
-        if self.records.get(program).map(|r| r.revision) != Some(revision)
+        if self.repo_fence.as_ref() != Some(fence)
+            || fence.program != program
+            || self.records.get(program).map(|r| r.revision) != Some(fence.revision)
             || self.stream.lines(program) != prefix
             || self.stream.has(program, &marker.id)
         {
@@ -777,15 +830,25 @@ impl ProgramStore for SharedMemoryStore {
         self.with(|store| store.event_lines(program))
     }
 
+    #[implements("FR-088-AC-30")]
+    fn append_at_prefix(
+        &mut self,
+        program: &str,
+        events: &[Candidate],
+        prefix: &[String],
+    ) -> Result<Vec<Answer>, StoreError> {
+        self.with(|store| store.append_at_prefix(program, events, prefix))
+    }
+
     #[implements("FR-088-AC-31")]
     fn append_repo_recovery(
         &mut self,
         program: &str,
-        revision: u64,
+        fence: &RepoFence,
         prefix: &[String],
         marker: &Candidate,
     ) -> Result<(), StoreError> {
-        self.with(|store| store.append_repo_recovery(program, revision, prefix, marker))
+        self.with(|store| store.append_repo_recovery(program, fence, prefix, marker))
     }
 
     fn put_flow_round(

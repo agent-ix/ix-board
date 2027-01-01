@@ -18,12 +18,32 @@ use super::super::model::{
 use super::{Adapter, Facts, ReadGap, Unreadable};
 use crate::fleet::github::{PullRequestReads, Push};
 
+/// An immutable controller assignment for one wake. The owner retains the
+/// original cut, selects pending repositories in fair order and qualifies
+/// completed detail work at this cut after journal readback.
+struct RepoWork {
+    request: RepoGap,
+    pending: Vec<Repository>,
+    completed: std::collections::BTreeSet<DetailKey>,
+}
+
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+struct DetailKey {
+    repository_id: String,
+    pull_id: String,
+    head: String,
+    base: String,
+}
+
 /// Reads pull request facts from the configured GitHub repositories.
 pub struct RepoEvents {
     repositories: Vec<Repository>,
     issues: Vec<crate::Issue>,
     unavailable: Option<String>,
     revision: Option<u64>,
+    work: Option<RepoWork>,
+    #[cfg(test)]
+    command: Option<Box<GitHubCommand<'static>>>,
 }
 
 impl RepoEvents {
@@ -35,6 +55,9 @@ impl RepoEvents {
             issues,
             unavailable: None,
             revision: None,
+            work: None,
+            #[cfg(test)]
+            command: None,
         }
     }
 
@@ -74,8 +97,11 @@ impl Adapter for RepoEvents {
         Source::Repo
     }
 
-    #[implements("FR-088-AC-31")]
+    #[implements("FR-088-AC-29", "FR-088-AC-31")]
     fn repo_request(&self, since: Option<Timestamp>, through: Timestamp) -> Option<RepoGap> {
+        if let Some(work) = &self.work {
+            return Some(work.request.clone());
+        }
         Some(RepoGap {
             revision: self.revision?,
             repositories: self.repositories.clone(),
@@ -84,13 +110,35 @@ impl Adapter for RepoEvents {
         })
     }
 
-    #[implements("FR-088-AC-11", "FR-088-AC-28")]
+    #[implements("FR-088-AC-11", "FR-088-AC-28", "FR-088-AC-29")]
     fn read(&self, since: Option<Timestamp>) -> Result<Facts, Unreadable> {
         if let Some(reason) = &self.unavailable {
             return Err(Unreadable(reason.clone()));
         }
         if self.repositories.is_empty() {
             return Ok(Facts::default());
+        }
+        if let Some(work) = &self.work
+            && (Some(work.request.revision) != self.revision
+                || self.repositories != work.request.repositories
+                || work
+                    .pending
+                    .iter()
+                    .any(|repo| !self.repositories.contains(repo)))
+        {
+            return Err(Unreadable("stale GitHub controller assignment".into()));
+        }
+        let since = self.work.as_ref().map_or(since, |work| work.request.since);
+        #[cfg(test)]
+        if let Some(command) = &self.command {
+            return Ok(self.observe(
+                since,
+                &Scan {
+                    command: command.as_ref(),
+                    deadline: Instant::now() + Duration::from_secs(10),
+                    pushes: &|_, _| panic!("fixture has no head repository"),
+                },
+            ));
         }
         let github = PullRequestReads::live(Duration::from_secs(10));
         Ok(self.observe(
@@ -108,12 +156,22 @@ impl RepoEvents {
     #[implements("FR-088-AC-28", "FR-088-AC-29")]
     fn observe(&self, since: Option<Timestamp>, scan: &Scan<'_>) -> Facts {
         let mut facts = Facts::default();
-        for repository in &self.repositories {
+        let pending = self
+            .work
+            .as_ref()
+            .map_or(&self.repositories, |work| &work.pending);
+        for repository in pending {
             let result = visit_recent_pulls(
                 repository,
                 since,
                 |repo, endpoint| read_pull_page(scan, repo, endpoint),
                 |pull, scope| {
+                    if let Some(work) = &self.work
+                        && let Some(key) = pull.detail_key()
+                        && work.completed.contains(&key)
+                    {
+                        return Ok(());
+                    }
                     let pushes = if let Some(repo) = &pull.head.repo {
                         (scan.pushes)(&repo.full_name, &pull.head.r#ref).map_err(|error| {
                             Unreadable(format!(
@@ -173,6 +231,9 @@ impl RepoEvents {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GitHubPull {
+    repository_id: Option<String>,
+    pull_id: Option<String>,
+    base_sha: Option<String>,
     number: u64,
     state: String,
     draft: bool,
@@ -195,6 +256,7 @@ fn read_pull_page(
 ) -> Result<Vec<GitHubPull>, Unreadable> {
     const FIELDS: &str = ".[] | {
         number,state,draft,created_at,updated_at,title,closed_at,merged_at,merge_commit_sha,
+        repository_id:.base.repo.node_id,pull_id:.node_id,base_sha:.base.sha,
         head:{sha:.head.sha,ref:.head.ref,repo:(
             if .head.repo == null then null else {full_name:.head.repo.full_name} end
         )}
@@ -465,6 +527,18 @@ fn read_checks(
 }
 
 impl GitHubPull {
+    #[implements("FR-088-AC-29")]
+    fn detail_key(&self) -> Option<DetailKey> {
+        let nonempty = |value: &String| !value.trim().is_empty();
+        let key = DetailKey {
+            repository_id: self.repository_id.clone().filter(nonempty)?,
+            pull_id: self.pull_id.clone().filter(nonempty)?,
+            head: self.head.sha.clone(),
+            base: self.base_sha.clone().filter(nonempty)?,
+        };
+        nonempty(&key.head).then_some(key)
+    }
+
     fn updated(&self) -> Result<Timestamp, Unreadable> {
         Timestamp::parse(&self.updated_at)
             .map_err(|error| Unreadable(format!("invalid pull updated_at: {error}")))
@@ -890,8 +964,119 @@ mod tests {
         }
     }
 
+    #[trace("FR-088-AC-28", "FR-088-AC-29", "FR-088-AC-31")]
+    #[test]
+    fn owner_reorders_unfinished_repos_across_real_adapter_wakes_at_a_fixed_cut() {
+        use crate::factory::ingest::{FactoryLog, ProgramId, ingest};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let program = ProgramId::new("p").unwrap();
+        let mut store = crate::program_store::MemoryStore::default();
+        let at = Timestamp::parse("2026-01-02T00:00:00Z").unwrap();
+        let later = Timestamp::parse("2026-01-03T00:00:00Z").unwrap();
+        let repos = vec![
+            Repository::new("o/a").unwrap(),
+            Repository::new("o/b").unwrap(),
+        ];
+        let request = RepoGap {
+            revision: 1,
+            repositories: repos.clone(),
+            since: None,
+            through: at,
+        };
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let wake = |store: &mut crate::program_store::MemoryStore, work: RepoWork, now| {
+            let mut adapter = RepoEvents::new(repos.clone(), vec![]).at_revision(1);
+            adapter.work = Some(work);
+            let calls = Rc::clone(&commands);
+            adapter.command = Some(Box::new(move |args, _| {
+                let path = args.last().unwrap();
+                calls.borrow_mut().push(path.clone());
+                if path.contains("pulls?") {
+                    let row = |n| {
+                        serde_json::json!({
+                            "repository_id": if path.contains("o/a/") { "A" } else { "B" },
+                            "pull_id": format!("P{n}"), "number": n, "base_sha": "base",
+                            "head": {"sha":"head","ref":"branch","repo":null},
+                            "state":"closed","draft":false,"title":"closed unmerged",
+                            "created_at":"2025-12-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z",
+                            "closed_at":"2026-01-01T00:00:00Z"
+                        })
+                        .to_string()
+                    };
+                    return Ok(if path.contains("o/a/") {
+                        [row(1), row(2)].join("\n")
+                    } else {
+                        row(3)
+                    }
+                    .into_bytes());
+                }
+                if path.contains("/issues/2/") {
+                    return Err("source deadline exceeded".into());
+                }
+                if path.contains("/issues/") {
+                    return Ok(vec![]);
+                }
+                if path.ends_with("/status") {
+                    return Ok(br#"{"state":"pending","statuses":[]}"#.to_vec());
+                }
+                Ok(br#"{"mergeable":null}"#.to_vec())
+            }));
+            let mut log = FactoryLog::new(store, &program);
+            let report = ingest(&mut log, &program, &[&adapter], None, now).unwrap();
+            assert_eq!(report.unread, [Source::Repo]);
+            log.read().unwrap()
+        };
+        let first = wake(
+            &mut store,
+            RepoWork {
+                request: request.clone(),
+                pending: repos.clone(),
+                completed: Default::default(),
+            },
+            at,
+        );
+        assert_eq!(first.len(), 2);
+        assert!(matches!(first[0].payload, Payload::RepoPullClosed(_)));
+        let Payload::LogSourceGap(gap) = &first[1].payload else {
+            panic!("missing original cut")
+        };
+        // The fixture owner supplies a new work assignment only after readback.
+        // No page number, updated time or adapter-local state survives this wake.
+        let second = wake(
+            &mut store,
+            RepoWork {
+                request: gap.repo.clone().unwrap(),
+                pending: vec![repos[1].clone(), repos[0].clone()],
+                completed: [DetailKey {
+                    repository_id: "A".into(),
+                    pull_id: "P1".into(),
+                    head: "head".into(),
+                    base: "base".into(),
+                }]
+                .into(),
+            },
+            later,
+        );
+        assert_eq!(second.len(), 3);
+        assert_eq!(second[..2], first);
+        assert!(second[2].id.as_str().starts_with("repo:o/b#3:pull_closed:"));
+        assert_eq!(
+            commands
+                .borrow()
+                .iter()
+                .filter(|path| path.contains("/issues/1/"))
+                .count(),
+            1
+        );
+    }
+
     fn pull(number: u64, updated_at: &str) -> GitHubPull {
         GitHubPull {
+            repository_id: None,
+            pull_id: None,
+            base_sha: None,
             number,
             state: "open".to_owned(),
             draft: false,
@@ -1191,6 +1376,9 @@ mod tests {
     fn pull_request_facts_have_stable_ids_and_source_times() {
         let repo = Repository::new("agent-ix/ix-board").unwrap();
         let pull = GitHubPull {
+            repository_id: None,
+            pull_id: None,
+            base_sha: None,
             number: 7,
             state: "closed".to_owned(),
             draft: false,
@@ -1296,6 +1484,9 @@ mod tests {
                 && event.event_time == Some(Timestamp::parse("2026-01-01T00:05:00Z").unwrap())
         }));
         let again = GitHubPull {
+            repository_id: None,
+            pull_id: None,
+            base_sha: None,
             number: 7,
             state: "closed".to_owned(),
             draft: false,
