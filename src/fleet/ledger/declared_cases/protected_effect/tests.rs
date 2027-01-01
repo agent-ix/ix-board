@@ -362,20 +362,23 @@ fn contention_wrong_original_unknown_and_both_cancellation_branches_preserve_cus
     let q = ingress(&mut s, &second, &first(&second), None)
         .unwrap()
         .record;
-    let q = step(&mut s, &m, &q, "m31_t02_proposed_1_1", facts(&second));
+    let mut authorize_second = input(&m, &second, "m31_t02_proposed_1_1", facts(&second));
+    authorize_second.original = evidence("second-intent-authorization-event");
+    let q = apply(&mut s, &m, &second, q.revision, &authorize_second, None)
+        .unwrap()
+        .record;
     let mut f = facts(&second);
     f.reservation = Some(revision("E391-2"));
-    assert!(
-        apply(
-            &mut s,
-            &m,
-            &second,
-            q.revision,
-            &input(&m, &second, "m31_t04_authorized_1_1", f),
-            None
-        )
-        .is_err()
+    let mut reserve_second = input(&m, &second, "m31_t04_authorized_1_1", f);
+    reserve_second.original = evidence("second-intent-reservation-event");
+    assert_eq!(
+        apply(&mut s, &m, &second, q.revision, &reserve_second, None)
+            .unwrap_err()
+            .code,
+        ErrorCode::Unauthorized,
+        "distinct original event reaches the actual contention guard"
     );
+    assert_eq!(replay_count(&s, "m31_slot"), 1);
     let control = ControlRead {
         original: evidence("cancel"),
         binding: binding(&i),
