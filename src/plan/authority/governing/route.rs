@@ -22,6 +22,7 @@ struct Order {
 pub(crate) struct Record {
     order: Order,
     plan_digest: String,
+    edges_digest: String,
     validation: Original,
     committed: Option<Original>,
 }
@@ -140,6 +141,7 @@ fn govern(j: &mut Journal<'_>, source: &mut impl Sources) -> Result<Original, Ho
     let validated = Record {
         order: order.clone(),
         plan_digest: journal::digest(&plan)?,
+        edges_digest: journal::digest(&plan.delivery.dependency_edges)?,
         validation: validation.clone(),
         committed: None,
     };
@@ -172,6 +174,14 @@ fn govern(j: &mut Journal<'_>, source: &mut impl Sources) -> Result<Original, Ho
     }
 }
 
+pub(in crate::plan::authority) fn covers_edges(
+    rows: &[journal::Record],
+    commit: &Original,
+    plan: &Plan,
+) -> Result<bool, Hold> {
+    let digest = journal::digest(&plan.delivery.dependency_edges)?;
+    Ok(rows.iter().any(|row|matches!(&row.fact,Fact::Plan(record) if row.stage=="E029"&&record.committed.as_ref()==Some(commit)&&record.edges_digest==digest)))
+}
 pub(in crate::plan::authority) fn includes(
     rows: &[journal::Record],
     commit: &Original,
@@ -218,13 +228,14 @@ fn advance(
         return Err(Hold::Unverified("member terminal cut"));
     }
     let mut new = vec![];
-    for read in reads {
+    for read in reads.iter().cloned() {
         if read.commit != commit
             || read.plan_revision != record.order.revision
             || record.order.members.get(&read.case.ticket).map(|m| &m.case) != Some(&read.case)
         {
             return Err(Hold::Stale);
         }
+        change::verify_lineage(&j.rows, &commit, &read.case, read.lineage.as_ref())?;
         if read.disposition == Terminal::Cancelled {
             change::allow_cancellation(&j.rows, &read.case)?;
         }
@@ -235,6 +246,9 @@ fn advance(
         }
     }
     if !new.is_empty() {
+        if sources.outcomes(&commit)? != reads {
+            return Err(Hold::Stale);
+        }
         let op = journal::key("M04", &new.iter().map(|r| &r.receipt).collect::<Vec<_>>())?;
         j.commit(
             &op,
@@ -281,6 +295,29 @@ mod tests {
         let (mut db, p) = journal::active();
         let p = crate::program_registry::edit(&mut db, p.name(), "host:work:planner", |s| {
             s.plan = crate::factory::tests::plan();
+            use crate::factory::model::dependency::{EdgeReason, EdgeSource, Subject, TaskRef};
+            s.plan
+                .delivery
+                .dependency_edges
+                .push(delivery::DependencyEdge {
+                    id: "approve".into(),
+                    waiting_task: TaskRef {
+                        kind: "change".into(),
+                        id: "T-1".into(),
+                        revision: 5,
+                    },
+                    producing_task: None,
+                    source: EdgeSource::Plan,
+                    why: EdgeReason {
+                        kind: "decision".into(),
+                        kind_revision: 1,
+                        subject: Subject::Decision {
+                            decision: "release".into(),
+                            disposition: "approved".into(),
+                        },
+                        note: None,
+                    },
+                });
             for c in &s.plan.changes {
                 s.plan
                     .delivery
@@ -343,6 +380,85 @@ mod tests {
         let p = advance(&mut db, &p, &mut source).unwrap();
         (db, p)
     }
+    pub(in crate::plan::authority) fn finish(
+        db: &mut MemoryStore,
+        p: &ProgramDefinition,
+        link: satisfaction::Lineage,
+    ) {
+        let j = Journal::open(db, p).unwrap();
+        let record = j
+            .rows
+            .iter()
+            .find_map(|row| match &row.fact {
+                Fact::Plan(r) if row.stage == "E029" => Some(r.clone()),
+                _ => None,
+            })
+            .unwrap();
+        let mut source = Later {
+            order: record.order,
+            terminal: vec![],
+        };
+        for member in source.order.members.values() {
+            let mut status = p
+                .scope()
+                .plan
+                .change(&member.case.ticket)
+                .unwrap()
+                .status
+                .clone();
+            status.ended = true;
+            status.state = "Done".into();
+            source.terminal.push(TerminalRead {
+                lineage: (member.case.ticket == link.terminal.ticket).then(|| link.clone()),
+                case: member.case.clone(),
+                commit: record.committed.clone().unwrap(),
+                plan_revision: source.order.revision,
+                status,
+                receipt: Original {
+                    issuer: "M06".into(),
+                    id: format!("plan:M06:{}", member.case.ticket),
+                },
+                disposition: Terminal::Closed,
+            });
+        }
+        let mut stale = link.clone();
+        stale.terminal.revision -= 1;
+        let mut foreign = link.clone();
+        foreign.terminal.epoch += 1;
+        let mut other = link.clone();
+        other.start.id = "other".into();
+        for bad in [None, Some(stale), Some(foreign), Some(other)] {
+            source.terminal[0].lineage = bad;
+            assert!(advance(db, p, &mut source).is_err());
+        }
+        source.terminal[0].lineage = Some(link);
+        let terminal = advance(db, p, &mut source).unwrap();
+        let original = satisfaction::controller(db, &terminal, Some(terminal.revision()))
+            .unwrap()
+            .unwrap();
+        let read = crate::program_registry::fetch(db, p.name()).unwrap();
+        assert_eq!(
+            satisfaction::controller(db, &read, None).unwrap().unwrap(),
+            original
+        );
+    }
+    #[test]
+    #[trace("FR-097-AC-8")]
+    fn legacy_activation_does_not_confirm_new_readers() {
+        let (mut db, p, mut source) = candidate();
+        let prior = db.event_lines(p.name()).unwrap();
+        for capabilities in [
+            vec!["program.lifecycle"],
+            vec!["program.owner-tip"],
+            vec!["plan.owner-recorded.board"],
+        ] {
+            db.readers = capabilities;
+            assert!(advance(&mut db, &p, &mut source).is_err());
+            assert_eq!(db.event_lines(p.name()).unwrap(), prior);
+            let current = crate::program_registry::fetch(&mut db, p.name()).unwrap();
+            assert!(program::same(&current, &p));
+        }
+    }
     #[test]
     #[trace("FR-097-AC-8", "FR-097-AC-11")]
     fn board_validates_and_commits_then_joins_the_terminal_originals() {
@@ -382,6 +498,7 @@ mod tests {
             status.ended = true;
             status.state = "Done".into();
             source.terminal.push(TerminalRead {
+                lineage: None,
                 case: member.case.clone(),
                 commit: id.clone(),
                 plan_revision: source.order.revision,
@@ -417,5 +534,7 @@ mod tests {
         assert_eq!(result.0, terminal.revision() + 1);
     }
 }
+#[cfg(test)]
+pub(in crate::plan::authority) use tests::finish;
 #[cfg(test)]
 pub(crate) use tests::installed;

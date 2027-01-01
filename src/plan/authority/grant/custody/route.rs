@@ -107,37 +107,50 @@ fn spend(
         claim: None,
         spent: BTreeMap::new(),
     };
-    let mut prior_approval = false;
+    let mut pending = BTreeMap::new();
     for row in &j.rows {
         let Fact::Grant(Record(action)) = &row.fact else {
             continue;
         };
         match action {
-            Action::Claimed(prior)
-                if prior.grant.approval == grant.approval
-                    || prior.ticket == ticket
-                    || prior.lane == lane =>
-            {
-                state.claim = Some(prior.clone());
+            Action::Claimed(prior) => {
+                if row.operation != prior.reservation
+                    || pending.insert(&prior.reservation, prior).is_some()
+                {
+                    return Err(Hold::Conflict);
+                }
             }
             Action::Spent(old) => {
-                if state.claim.as_ref() == Some(&old.claim) {
-                    state.claim = None
+                if row.operation != old.claim.reservation
+                    || pending.remove(&old.claim.reservation) != Some(&old.claim)
+                {
+                    return Err(Hold::Conflict);
                 }
                 if old.claim.grant.approval == grant.approval {
-                    prior_approval = true;
-                    if old.claim.grant != *grant {
+                    let mut pinned = old.claim.grant.clone();
+                    pinned.revision = grant.revision;
+                    if pinned != *grant {
                         return Err(Hold::Conflict);
                     }
                     state.spent.insert(old.claim.ticket.clone(), old.clone());
                 }
             }
-            _ => {}
+        }
+    }
+    for prior in pending.into_values() {
+        if prior == &claim {
+            state.claim = Some(prior.clone());
+        } else if prior.reservation == claim.reservation
+            || prior.grant.approval == grant.approval
+            || prior.ticket == ticket
+            || prior.lane == lane
+        {
+            return Err(Hold::Conflict);
         }
     }
     match state.reserve(&claim)? {
         Decision::Commit(_) => {
-            if !prior_approval && grant.revision != p.revision() {
+            if grant.revision != p.revision() {
                 return Err(Hold::Stale);
             }
             j.append(
@@ -204,6 +217,7 @@ pub(crate) fn spent(
     receipt: &Original,
     plan: &Original,
     eligible: &Original,
+    lane: &str,
 ) -> bool {
     rows.iter().any(|row| match &row.fact {
         Fact::Grant(Record(Action::Spent(s))) => {
@@ -213,6 +227,7 @@ pub(crate) fn spent(
                 && s.e036 == *receipt
                 && s.claim.grant.plan == *plan
                 && s.claim.grant.predecessor == *eligible
+                && s.claim.lane == lane
         }
         _ => false,
     })
@@ -225,6 +240,7 @@ mod tests {
     use ix_trace_rs::trace;
     const LANE: &str = "host:work:lane";
     const ACTOR: &str = "host:work:coord";
+    #[derive(Clone)]
     struct Later {
         claim: Claim,
         ready: bool,
@@ -284,6 +300,59 @@ mod tests {
     }
     #[test]
     #[trace("FR-061-AC-2")]
+    fn two_grants_keep_each_pending_reservation_in_either_order() {
+        const SECOND: &str = "host:work:second";
+        for reverse in [false, true] {
+            let (mut db, mut p, mut a) = setup();
+            a.ready = false;
+            let mut b = a.clone();
+            b.claim.grant.approval.id = "B".into();
+            b.claim.grant.members = ["T-2".into(), "T-3".into()].into();
+            b.claim.grant.lanes.insert(SECOND.into());
+            b.claim.ticket = "T-2".into();
+            b.claim.lane = SECOND.into();
+            b.claim.reservation.id = "B1".into();
+            let ordered = if reverse {
+                [&mut b, &mut a]
+            } else {
+                [&mut a, &mut b]
+            };
+            for s in ordered {
+                s.claim.grant.revision = p.revision();
+                assert_eq!(
+                    spend(&mut db, &p, ACTOR, &s.claim.ticket, &s.claim.lane, s),
+                    Err(Hold::Unverified("M12 pending"))
+                );
+                p = fetch(&mut db, p.name()).unwrap();
+            }
+            b.ready = true;
+            let original = spend(&mut db, &p, ACTOR, "T-2", SECOND, &b).unwrap();
+            p = fetch(&mut db, p.name()).unwrap();
+            assert_eq!(
+                spend(&mut db, &p, ACTOR, "T-2", SECOND, &b).unwrap(),
+                original
+            );
+            b.claim.ticket = "T-3".into();
+            b.claim.reservation.id = "B2".into();
+            assert_eq!(
+                spend(&mut db, &p, ACTOR, "T-3", SECOND, &b),
+                Err(Hold::Stale)
+            );
+            b.claim.grant.revision = p.revision();
+            b.claim.lane = LANE.into();
+            assert_eq!(
+                spend(&mut db, &p, ACTOR, "T-3", LANE, &b),
+                Err(Hold::Conflict)
+            );
+            assert_eq!(
+                spend(&mut db, &p, ACTOR, "T-1", LANE, &a),
+                Err(Hold::Unverified("M12 pending"))
+            );
+            assert_eq!(fetch(&mut db, p.name()).unwrap().revision(), p.revision());
+        }
+    }
+    #[test]
+    #[trace("FR-061-AC-2")]
     fn interrupted_claim_excludes_competitors_and_spends_one_epoch() {
         let (mut db, p, mut source) = setup();
         source.ready = false;
@@ -319,7 +388,8 @@ mod tests {
             &original.assignment,
             &original.e036,
             &original.claim.grant.plan,
-            &original.claim.grant.predecessor
+            &original.claim.grant.predecessor,
+            LANE
         ));
         assert!(!spent(
             &j.rows,
@@ -328,7 +398,8 @@ mod tests {
             &original.assignment,
             &original.e036,
             &original.claim.grant.plan,
-            &original.claim.grant.predecessor
+            &original.claim.grant.predecessor,
+            LANE
         ));
     }
 }

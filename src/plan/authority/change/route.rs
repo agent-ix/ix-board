@@ -2,6 +2,10 @@
 // Copyright (C) 2026 Agent-IX
 
 use super::*;
+use crate::{
+    factory::model::dependency::{DependencyEdge, Subject},
+    plan::delivery,
+};
 use crate::{program_registry::ProgramDefinition, program_store::ProgramStore};
 use journal::{Fact, Journal};
 
@@ -9,7 +13,7 @@ use journal::{Fact, Journal};
 pub(crate) struct Record(Action);
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 enum Action {
-    Started(StartCut, Started, Approval),
+    Started(StartCut, Started, StartProof),
     Frozen(ReviewCut, Freeze),
     Execution(Merged, Review),
     Merge(Review, Route),
@@ -46,7 +50,84 @@ struct Approval {
     case: Case,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Managed {
+    pub(crate) case_id: String,
+    pub(crate) lane: String,
+    pub(crate) class: String,
+    pub(crate) command: Vec<String>,
+    pub(crate) assignment: String,
+    pub(crate) epoch: u64,
+}
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+struct StartProof {
+    approval: Approval,
+    managed: Managed,
+    request: Original,
+    dependencies: Dependencies,
+}
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Observation {
+    edge: DependencyEdge,
+    original: Original,
+    observed: Option<Subject>,
+}
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Dependencies {
+    case: Case,
+    plan: Original,
+    fence: Original,
+    stream_len: usize,
+    observations: BTreeMap<String, Observation>,
+}
+impl Dependencies {
+    fn evaluate(&self, j: &Journal<'_>, wanted: &StartCut) -> Result<(), Hold> {
+        let plan = &j.program.scope().plan;
+        if self.case != wanted.case
+            || self.plan != wanted.plan
+            || self.fence.issuer != "M04"
+            || !self.fence.valid()
+            || self.stream_len != j.length
+            || !delivery::edges::complete(plan)
+            || !governing::covers_edges(&j.rows, &wanted.plan, plan)?
+        {
+            return Err(Hold::Stale);
+        }
+        let mut count = 0;
+        for edge in plan
+            .delivery
+            .dependency_edges
+            .iter()
+            .filter(|edge| edge.waiting_task.id == self.case.ticket)
+        {
+            count += 1;
+            let read = self
+                .observations
+                .get(&edge.id)
+                .ok_or(Hold::Unverified("missing dependency observation"))?;
+            if edge.waiting_task.revision != self.case.revision
+                || read.edge != *edge
+                || !read.original.valid()
+                || read.observed.as_ref() != Some(&edge.why.subject)
+            {
+                return Err(Hold::Unverified("open or unknown dependency"));
+            }
+            if let Subject::Delivery(subject) = &edge.why.subject
+                && !delivery::State::new(plan, None).satisfies(subject, &self.case.ticket)
+            {
+                return Err(Hold::Refused("delivery not met"));
+            }
+        }
+        if self.observations.len() != count {
+            return Err(Hold::Conflict);
+        }
+        Ok(())
+    }
+}
+
 trait Sources {
+    fn request_id(&self, program: &str, ticket: &str, managed: &Managed) -> Result<Original, Hold>;
+    fn dependencies(&self, case: &Case) -> Result<Dependencies, Hold>;
     fn pending_review(&self, p: &ProgramDefinition) -> Result<Option<Original>, Hold>;
     fn approval(&self, decision: &Original) -> Result<Approval, Hold>;
     fn governing(&self, case: &Case) -> Result<Original, Hold>;
@@ -60,6 +141,12 @@ trait Sources {
     fn delivery(&self, key: &Original) -> Result<Option<Delivery>, Hold>;
 }
 impl Sources for journal::Unavailable {
+    fn request_id(&self, _: &str, _: &str, _: &Managed) -> Result<Original, Hold> {
+        Err(Hold::Unverified("M36 original managed request"))
+    }
+    fn dependencies(&self, _: &Case) -> Result<Dependencies, Hold> {
+        Err(Hold::Unverified("current M04 dependency evidence"))
+    }
     fn pending_review(&self, _: &ProgramDefinition) -> Result<Option<Original>, Hold> {
         Ok(None)
     }
@@ -92,6 +179,35 @@ impl Sources for journal::Unavailable {
     }
     fn delivery(&self, _: &Original) -> Result<Option<Delivery>, Hold> {
         Err(Hold::Unverified("M48 receipt"))
+    }
+}
+pub(in crate::plan::authority) fn verify_lineage(
+    rows: &[journal::Record],
+    plan: &Original,
+    member: &Case,
+    lineage: Option<&satisfaction::Lineage>,
+) -> Result<(), Hold> {
+    let mut starts = rows.iter().filter_map(|row| match &row.fact {
+        Fact::Change(Record(Action::Started(cut, receipt, _)))
+            if row.stage == "E040" && cut.plan == *plan && cut.case == *member =>
+        {
+            Some(receipt)
+        }
+        _ => None,
+    });
+    match (starts.next(), starts.next(), lineage) {
+        (None, None, None) => Ok(()),
+        (Some(start), None, Some(link))
+            if link.start == start.e040
+                && link.terminal.program == member.program
+                && link.terminal.ticket == member.ticket
+                && link.terminal.epoch == member.epoch
+                && link.terminal.revision >= start.revision
+                && start.revision > member.revision =>
+        {
+            Ok(())
+        }
+        _ => Err(Hold::Stale),
     }
 }
 pub(in crate::plan::authority) fn allow_cancellation(
@@ -132,23 +248,36 @@ fn check(j: &Journal<'_>, case: &Case) -> Result<(), Hold> {
 #[implements("FR-057-AC-29")]
 fn begin(
     j: &mut Journal<'_>,
-    operation: &Original,
+    managed: &Managed,
     ticket: &str,
     source: &impl Sources,
 ) -> Result<Started, Hold> {
-    if let Some(Fact::Change(Record(Action::Started(cut, receipt, _)))) = j.get(operation, "E040") {
-        return if cut.case.ticket == ticket {
+    let request = source.request_id(j.program.name(), ticket, managed)?;
+    if request.issuer != "M36"
+        || !request.valid()
+        || managed.assignment.trim().is_empty()
+        || managed.epoch == 0
+    {
+        return Err(Hold::Stale);
+    }
+    let operation = &journal::key("M06", &(j.program.name(), ticket, managed, &request))?;
+    if let Some(Fact::Change(Record(Action::Started(cut, receipt, proof)))) =
+        j.get(operation, "E040")
+    {
+        return if cut.case.ticket == ticket && proof.managed == *managed && proof.request == request
+        {
             Ok(receipt.clone())
         } else {
             Err(Hold::Conflict)
         };
     }
-    let wanted = source.acceptance(operation)?;
+    let wanted = source.acceptance(&request)?;
     let case = &wanted.case;
     check(j, case)?;
     if case.ticket != ticket
         || !governing::includes(&j.rows, &wanted.plan, case)
-        || matches!(&wanted.provider, Binding::Accepted{request,e163,..} if request!=operation || e163.issuer!="M36")
+        || case.epoch!=managed.epoch || wanted.assignment.id!=managed.assignment
+        || matches!(&wanted.provider, Binding::Accepted{request:actual,e163,..} if actual!=&request || e163.issuer!="M36")
         || wanted.approved_design.issuer != "M02"
         || wanted.adoption.issuer != "M21"
         || wanted.eligible.issuer != "M04"
@@ -167,9 +296,10 @@ fn begin(
             &wanted.spent_grant,
             &wanted.plan,
             &wanted.eligible,
+            &managed.lane,
         )
         || j.rows.iter().any(
-            |r| matches!(&r.fact,Fact::Change(Record(Action::Started(old,_,_))) if old.case==*case),
+            |r| matches!(&r.fact,Fact::Change(Record(Action::Started(old,_,proof))) if old.case==*case || proof.request==request),
         )
     {
         return Err(Hold::Unverified("exact M03/M04/M05/M12 binding"));
@@ -185,15 +315,35 @@ fn begin(
     {
         return Err(Hold::Stale);
     }
+    let dependencies = source.dependencies(case)?;
+    dependencies.evaluate(j, &wanted)?;
     let current = source.current(case)?;
     let Decision::Commit(receipt) = start(operation, &wanted, Some(&current), &BTreeMap::new())?
     else {
         return Err(Hold::Conflict);
     };
-    j.append(
+    let proof = StartProof {
+        approval,
+        managed: managed.clone(),
+        request,
+        dependencies,
+    };
+    j.commit(
         operation,
         "E040",
-        Fact::Change(Record(Action::Started(wanted, receipt.clone(), approval))),
+        Fact::Change(Record(Action::Started(
+            wanted.clone(),
+            receipt.clone(),
+            proof.clone(),
+        ))),
+        |_, _| {
+            if source.dependencies(case)? != proof.dependencies
+                || source.request_id(&case.program, ticket, managed)? != proof.request
+            {
+                return Err(Hold::Stale);
+            }
+            Ok(vec![])
+        },
     )?;
     Ok(receipt)
 }
@@ -232,6 +382,19 @@ fn freeze_review(
         Fact::Change(Record(Action::Frozen(old, _))) if old.policy.case == *case => Some(old),
         _ => None,
     });
+    if let Some(previous) = prior
+        && (previous.required.len() != cut.required.len()
+            || previous.required.iter().any(|(repo, old)| {
+                cut.required.get(repo).is_none_or(|new| {
+                    old.repository != new.repository
+                        || old.pull != new.pull
+                        || old.target != new.target
+                        || (repo != &cut.policy.candidate.repository && old.head != new.head)
+                })
+            }))
+    {
+        return Err(Hold::Stale);
+    }
     let stage=match prior{
  None if j.rows.iter().any(|r|matches!(&r.fact,Fact::Change(Record(Action::Started(started,receipt,_))) if started.case.ticket==case.ticket&&started.case.epoch==case.epoch&&receipt.revision==case.revision))=>Freeze::Initial,
  None=>return Err(Hold::Unverified("original E040")),
@@ -371,12 +534,11 @@ pub(crate) fn build(
     store: &mut dyn ProgramStore,
     p: &ProgramDefinition,
     ticket: &str,
-    subject: &impl serde::Serialize,
+    subject: &Managed,
 ) -> Result<serde_json::Value, Hold> {
-    let op = journal::key("M36", &(p.name(), ticket, subject))?;
     let started = begin(
         &mut Journal::open(store, p)?,
-        &op,
+        subject,
         ticket,
         &journal::Unavailable,
     )?;

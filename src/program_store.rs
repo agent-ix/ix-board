@@ -161,6 +161,11 @@ pub(crate) struct RepoStream {
 
 /// Program-document storage: the relay in production, an in-memory store in tests.
 pub trait ProgramStore {
+    /// Capabilities confirmed across the installed readers for this program.
+    /// An older store or unknown deployment cannot authorize a first emission.
+    fn confirmed_readers(&self, _program: &str) -> &[&str] {
+        &[]
+    }
     /// Atomically compare current operator grant, incarnation and original log.
     /// A backend without the protected operation must refuse.
     /// # Errors
@@ -577,6 +582,8 @@ impl ProgramStore for RelayStore {
 #[derive(Clone, Debug, Default)]
 pub struct MemoryStore {
     #[cfg(test)]
+    pub(crate) readers: Vec<&'static str>,
+    #[cfg(test)]
     pub(crate) fail_next_get: bool,
     #[cfg(test)]
     pub(crate) lose_owner_reply: bool,
@@ -616,6 +623,10 @@ impl MemoryStore {
 
 #[cfg(any(test, feature = "test-support"))]
 impl ProgramStore for MemoryStore {
+    #[cfg(test)]
+    fn confirmed_readers(&self, _: &str) -> &[&str] {
+        &self.readers
+    }
     #[implements("FR-088-AC-32")]
     fn append_repo_disposition(
         &mut self,

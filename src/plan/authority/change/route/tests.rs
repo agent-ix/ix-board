@@ -11,6 +11,9 @@ fn id(issuer: &str, id: &str) -> Original {
     }
 }
 struct Later {
+    request_id: Original,
+    evidence: Dependencies,
+    flip: Cell<Option<u8>>,
     cut: StartCut,
     governing: Original,
     accepted: Cell<usize>,
@@ -22,6 +25,18 @@ struct Later {
     readable: bool,
 }
 impl Sources for Later {
+    fn request_id(&self, _: &str, _: &str, _: &Managed) -> Result<Original, Hold> {
+        Ok(self.request_id.clone())
+    }
+    fn dependencies(&self, _: &Case) -> Result<Dependencies, Hold> {
+        let mut evidence = self.evidence.clone();
+        match self.flip.get() {
+            Some(0) => evidence.fence.id = "changed".into(),
+            Some(n) => self.flip.set(Some(n - 1)),
+            None => {}
+        }
+        Ok(evidence)
+    }
     fn pending_review(&self, _: &ProgramDefinition) -> Result<Option<Original>, Hold> {
         Ok(Some(self.operation.clone()))
     }
@@ -160,7 +175,31 @@ fn original_start_refreezes_and_delivers_once_across_lost_replies() {
         },
         target: Resume::Building,
     };
+    let managed = Managed {
+        case_id: "case-1".into(),
+        lane: "host:work:lane".into(),
+        class: "block".into(),
+        command: vec!["cargo".into(), "test".into()],
+        assignment: cut.assignment.id.clone(),
+        epoch: case.epoch,
+    };
+    let edge = p.scope().plan.delivery.dependency_edges[0].clone();
+    let observation = Observation {
+        original: id("M02", "original"),
+        observed: Some(edge.why.subject.clone()),
+        edge,
+    };
+    let evidence = Dependencies {
+        case: case.clone(),
+        plan: cut.plan.clone(),
+        fence: id("M04", "cut"),
+        stream_len: db.event_lines(p.name()).unwrap().len(),
+        observations: [("approve".into(), observation.clone())].into(),
+    };
     let mut source = Later {
+        request_id: op.clone(),
+        evidence,
+        flip: Cell::new(None),
         cut,
         governing: id("M02", "retired"),
         accepted: Cell::new(0),
@@ -174,7 +213,7 @@ fn original_start_refreezes_and_delivers_once_across_lost_replies() {
     assert_eq!(
         begin(
             &mut Journal::open(&mut db, &p).unwrap(),
-            &op,
+            &managed,
             "T-1",
             &source
         ),
@@ -185,34 +224,99 @@ fn original_start_refreezes_and_delivers_once_across_lost_replies() {
     assert!(
         begin(
             &mut Journal::open(&mut db, &p).unwrap(),
-            &op,
+            &managed,
             "T-1",
             &source
         )
         .is_err()
     );
     source.cut.eligible.id = "eligible".into();
+    for observed in [
+        None,
+        Some(Subject::Decision {
+            decision: "release".into(),
+            disposition: "open".into(),
+        }),
+    ] {
+        source
+            .evidence
+            .observations
+            .get_mut("approve")
+            .unwrap()
+            .observed = observed;
+        assert!(
+            begin(
+                &mut Journal::open(&mut db, &p).unwrap(),
+                &managed,
+                "T-1",
+                &source
+            )
+            .is_err()
+        );
+    }
+    source
+        .evidence
+        .observations
+        .insert("approve".into(), observation);
+    source.flip.set(Some(1));
+    assert_eq!(
+        begin(
+            &mut Journal::open(&mut db, &p).unwrap(),
+            &managed,
+            "T-1",
+            &source
+        ),
+        Err(Hold::Stale)
+    );
+    assert_eq!(fetch(&mut db, p.name()).unwrap().revision(), p.revision());
+    source.flip.set(None);
     db.lose_owner_reply = true;
     let receipt = begin(
         &mut Journal::open(&mut db, &p).unwrap(),
-        &op,
+        &managed,
         "T-1",
         &source,
     )
     .unwrap();
     let p = fetch(&mut db, p.name()).unwrap();
     source.governing = id("M02", "retired");
+    let before = source.accepted.get();
     assert_eq!(
         begin(
             &mut Journal::open(&mut db, &p).unwrap(),
-            &op,
+            &managed,
             "T-1",
             &source
         )
         .unwrap(),
         receipt
     );
-    assert_eq!(source.accepted.get(), 3);
+    assert_eq!(source.accepted.get(), before);
+    let next = Managed {
+        assignment: "new-assignment".into(),
+        epoch: managed.epoch + 1,
+        ..managed.clone()
+    };
+    assert!(
+        begin(
+            &mut Journal::open(&mut db, &p).unwrap(),
+            &next,
+            "T-1",
+            &source
+        )
+        .is_err()
+    );
+    source.request_id = id("M36", "new-original");
+    assert!(
+        begin(
+            &mut Journal::open(&mut db, &p).unwrap(),
+            &managed,
+            "T-1",
+            &source
+        )
+        .is_err()
+    );
+    assert_eq!(fetch(&mut db, p.name()).unwrap().revision(), p.revision());
     let case = Case {
         revision: receipt.revision,
         ..case
@@ -224,6 +328,16 @@ fn original_start_refreezes_and_delivers_once_across_lost_replies() {
     let p = scheduled(&mut db, &p, &source).unwrap().unwrap();
     source.review = review(&case, "h2");
     source.operation = id("M06", "T23");
+    let full = source.review.clone();
+    source.review.required.remove("b");
+    assert!(scheduled(&mut db, &p, &source).is_err());
+    source.review = full.clone();
+    source.review.required.get_mut("b").unwrap().target = "other".into();
+    assert!(scheduled(&mut db, &p, &source).is_err());
+    source.review = full.clone();
+    source.review.required.get_mut("b").unwrap().pull += 1;
+    assert!(scheduled(&mut db, &p, &source).is_err());
+    source.review = full;
     let p = scheduled(&mut db, &p, &source).unwrap().unwrap();
     source.operation = id("M06", "T24");
     assert!(scheduled(&mut db, &p, &source).is_err());
@@ -267,4 +381,13 @@ fn original_start_refreezes_and_delivers_once_across_lost_replies() {
     assert_eq!(j.rows.iter().filter(|r| r.stage == "E201").count(), 2);
     assert_eq!(j.rows.iter().filter(|r| r.stage == "delivered").count(), 1);
     assert_eq!(source.sent, 1);
+    let p = fetch(&mut db, p.name()).unwrap();
+    governing::finish(
+        &mut db,
+        &p,
+        satisfaction::Lineage {
+            start: receipt.e040,
+            terminal: case,
+        },
+    );
 }

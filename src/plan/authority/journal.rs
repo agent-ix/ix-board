@@ -63,7 +63,7 @@ pub(super) struct Journal<'a> {
     store: &'a mut dyn ProgramStore,
     pub(super) program: ProgramDefinition,
     pub(super) rows: Vec<Record>,
-    length: usize,
+    pub(super) length: usize,
 }
 
 pub(super) fn owner_event(
@@ -180,6 +180,17 @@ impl<'a> Journal<'a> {
             };
         }
         let p = &self.program;
+        if p.scope().owner_tip.is_none() {
+            let readers = self.store.confirmed_readers(p.name());
+            if !["program.owner-tip", "plan.owner-recorded.board"]
+                .iter()
+                .all(|name| readers.contains(name))
+            {
+                return Err(Hold::Unverified(
+                    "program.owner-tip and plan.owner-recorded.board readers",
+                ));
+            }
+        }
         let next = p.revision().checked_add(1).ok_or(Hold::Stale)?;
         let mut scope = p.scope().clone();
         let record = Record {
@@ -237,5 +248,7 @@ pub(crate) struct Unavailable;
 
 #[cfg(test)]
 pub(super) fn active() -> (crate::program_store::MemoryStore, ProgramDefinition) {
-    crate::program_registry::lifecycle::test_active()
+    let (mut db, p) = crate::program_registry::lifecycle::test_active();
+    db.readers = vec!["program.owner-tip", "plan.owner-recorded.board"];
+    (db, p)
 }

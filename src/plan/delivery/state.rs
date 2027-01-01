@@ -399,6 +399,18 @@ impl<'a> State<'a> {
             .into_iter()
             .find(|level| self.reached(piece, *level))
     }
+    pub(crate) fn satisfies(
+        &self,
+        subject: &crate::factory::model::dependency::DeliverySubject,
+        ticket: &str,
+    ) -> bool {
+        self.unmet(
+            Piece::new(&subject.deliverable, subject.part.as_ref()),
+            subject.level,
+            Some(ticket),
+        )
+        .is_none()
+    }
 
     /// What still has to bring the piece to the level; `None` once it is there. `asker` is the
     /// ticket that waits for it, which cannot bring it by finishing its own work.

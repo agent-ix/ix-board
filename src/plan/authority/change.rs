@@ -397,5 +397,5 @@ fn start(
 }
 
 mod route;
-pub(super) use route::allow_cancellation;
-pub(crate) use route::{Record, build, merge, review};
+pub(crate) use route::{Managed, Record, build, merge, review};
+pub(super) use route::{allow_cancellation, verify_lineage};

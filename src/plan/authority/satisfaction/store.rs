@@ -215,6 +215,23 @@ pub(crate) fn controller(
     }
     let journal = Journal::read(store, p)?;
     let cut = journal.cut(p, index)?;
+    if p.scope().owner_tip.is_some()
+        || cut
+            .outcomes
+            .values()
+            .any(|outcome| outcome.lineage.is_some())
+    {
+        let owner = super::super::journal::Journal::open(store, p).map_err(refusal)?;
+        for outcome in cut.outcomes.values() {
+            change::verify_lineage(
+                &owner.rows,
+                &cut.governing.committed,
+                &outcome.case,
+                outcome.lineage.as_ref(),
+            )
+            .map_err(refusal)?;
+        }
+    }
     let id = format!("M04:E326:{}:{}", p.name(), cut.governing.revision);
     let event = Original {
         issuer: "M04".into(),
@@ -413,6 +430,7 @@ mod tests {
                     status: c.status.clone(),
                     outcome: Outcome {
                         case: governing.members[&c.ticket].clone(),
+                        lineage: None,
                         terminal: if cancelled {
                             Terminal::Cancelled
                         } else {
@@ -523,6 +541,7 @@ pub(crate) fn install(
 /// just a tracker status. Bind its identity to the exact governing commit.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct TerminalRead {
+    pub(in crate::plan::authority) lineage: Option<Lineage>,
     pub(crate) commit: Original,
     pub(crate) case: Case,
     pub(crate) plan_revision: u64,
@@ -552,6 +571,7 @@ impl TerminalRead {
             status: self.status.clone(),
             outcome: Outcome {
                 case: self.case.clone(),
+                lineage: self.lineage.clone(),
                 terminal: self.disposition,
                 receipt: self.receipt.clone(),
             },

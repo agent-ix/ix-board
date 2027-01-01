@@ -26,6 +26,7 @@ pub const PROGRAM_READER_CAPABILITIES: &[&str] = &[
     "program.lifecycle",
     "plan.owner-recorded",
     "program.owner-tip",
+    "plan.owner-recorded.board",
 ];
 
 /// How a program's lanes get work (FR-019-AC-10).

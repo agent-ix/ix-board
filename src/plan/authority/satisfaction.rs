@@ -29,8 +29,19 @@ pub(crate) fn pending(plan: &Plan) -> Option<&'static str> {
 #[serde(deny_unknown_fields)]
 struct Outcome {
     case: Case,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lineage: Option<Lineage>,
     terminal: Terminal,
     receipt: Original,
+}
+
+/// A terminal case can advance beyond the member adopted by E029. The
+/// owner's original E040 ties that later revision to this assignment.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Lineage {
+    pub(super) start: Original,
+    pub(super) terminal: Case,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -161,6 +172,7 @@ mod tests {
                 ticket.into(),
                 Outcome {
                     case: plan.members[ticket].clone(),
+                    lineage: None,
                     terminal,
                     receipt: id(ticket),
                 },

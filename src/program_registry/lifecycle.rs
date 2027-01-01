@@ -457,9 +457,15 @@ mod tests {
             slots: None,
             binding: None,
         });
-        let mut db = store(&s);
         let mut r = roster();
         r.push("host:work:lane".into());
+        s.lanes.push(crate::program_review::LaneRef {
+            address: "host:work:second".into(),
+            slots: None,
+            binding: None,
+        });
+        r.push("host:work:second".into());
+        let mut db = store(&s);
         apply_as(
             &mut db,
             "swm",
