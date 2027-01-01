@@ -955,6 +955,7 @@ mod tests {
                 target: &target,
                 authority: None,
                 assignment_file: None,
+                hosted_openshell_authority: None,
                 assignment_harness: None,
                 role: Some(Role::CodeLead),
             };

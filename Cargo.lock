@@ -1130,6 +1130,7 @@ dependencies = [
  "relay-core",
  "relay-work-wire",
  "reqwest",
+ "ring",
  "rpassword",
  "rusqlite",
  "rustix",
