@@ -336,10 +336,12 @@ pub(super) fn repair(
     now_ms: i64,
 ) -> Result<DeclaredBinding, &'static str> {
     let (parent, scope_tickets) = verified_parent(program, work, epochs, true)?;
-    native::direct_live_child(sample, work, child_id, now_ms)?;
+    if !sample.matches(work, now_ms) {
+        return Err("native child repair parent is unavailable");
+    }
     let (dispatch, envelope_sha256) = parse_envelope(message, &scope_tickets)?;
     let binding = DeclaredBinding {
-        schema: 1,
+        schema: 2,
         parent,
         child_id: child_id.to_owned(),
         kind: dispatch.kind,
@@ -350,8 +352,39 @@ pub(super) fn repair(
         committed_at_ms: now_ms,
     };
     let (prefix, mut conn) = connect()?;
-    commit_repair(&mut conn, &prefix, &binding)?;
-    Ok(binding)
+    let role = coverage::role(program, &work.binding)
+        .map_err(|_| "protected repair role is unavailable")?;
+    let cut = store::load(&mut conn, &prefix, program, &work.binding, &role.digest)
+        .map_err(|_| "protected repair journal is unavailable")?;
+    let occupancy = cut
+        .journal
+        .occupancy()
+        .map_err(|_| "protected repair inventory is unavailable")?;
+    let origin = occupancy
+        .get(child_id)
+        .ok_or("protected repair requires a live child")?;
+    let original = native_spawn_binding(child_id, origin)?;
+    let records = read_parent_records(&role.rollout)?;
+    if !confirmed_original(&original, &records)? {
+        return Err("protected repair requires exact native spawn output");
+    }
+    let mut next = cut.journal.clone();
+    let repaired = next
+        .repair(binding)
+        .map_err(|_| "protected child repair conflicts")?;
+    cut.replace(&mut conn, &prefix, &repaired.parent, &next, || {
+        let fresh =
+            coverage::role(program, &work.binding).map_err(|_| "protected repair role changed")?;
+        if fresh.digest != role.digest
+            || fresh.rollout != role.rollout
+            || !confirmed_original(&original, &read_parent_records(&fresh.rollout)?)?
+        {
+            return Err("protected repair authority changed");
+        }
+        Ok(())
+    })
+    .map_err(|_| "protected child repair commit refused")?;
+    Ok(repaired)
 }
 
 /// Read all declarations for the exact current parent assignment and reconcile
@@ -368,7 +401,7 @@ pub(crate) fn project(
         return Err("native child inventory parent identity is unavailable");
     }
     let epochs = sample.epochs_for_declared_child(work)?;
-    let (parent, assigned) = verified_parent(program, work, &epochs, false)?;
+    let (parent, _) = verified_parent(program, work, &epochs, false)?;
     let role = coverage::role(program, &work.binding)
         .map_err(|_| "native child role coverage is unavailable")?;
     let (prefix, mut conn) = connect()?;
@@ -391,39 +424,64 @@ pub(crate) fn project(
     }
     let records = read_parent_records(&role.rollout)?;
     for (id, receipt) in live {
+        let binding = native_spawn_binding(id, receipt)?;
+        if !confirmed_original(&binding, &records)? {
+            projection.provisional = true;
+            continue;
+        }
+        if let Some(repaired) = cut.journal.repair_for(&parent, id) {
+            projection.bindings.push(repaired.clone());
+            continue;
+        }
         if receipt.parent.assignment != parent.assignment {
             projection.unbound_child_ids.push(id.to_owned());
             continue;
         }
-        let journal::Operation::Spawn {
-            dispatch,
-            envelope_digest,
-        } = &receipt.operation
-        else {
-            return Err("protected child journal has conflicting spawn evidence");
-        };
-        let binding = DeclaredBinding {
-            schema: 2,
-            parent: receipt.parent.clone(),
-            child_id: id.to_owned(),
-            kind: dispatch.kind,
-            tickets: dispatch.tickets.clone(),
-            source: Source::NativeSpawn,
-            call: Some(receipt.call.clone()),
-            envelope_sha256: envelope_digest.clone(),
-            committed_at_ms: receipt
-                .result
-                .as_ref()
-                .ok_or("protected native spawn is unresolved")?
-                .observed_at_ms,
-        };
-        if binding_confirmed(&binding, &records, &assigned)? {
-            projection.bindings.push(binding);
-        } else {
-            projection.provisional = true;
-        }
+        projection.bindings.push(binding);
     }
     Ok(projection)
+}
+
+fn native_spawn_binding(
+    id: &str,
+    receipt: &journal::Receipt,
+) -> Result<DeclaredBinding, &'static str> {
+    let journal::Operation::Spawn {
+        dispatch,
+        envelope_digest,
+    } = &receipt.operation
+    else {
+        return Err("protected child journal has conflicting spawn evidence");
+    };
+    Ok(DeclaredBinding {
+        schema: 2,
+        parent: receipt.parent.clone(),
+        child_id: id.to_owned(),
+        kind: dispatch.kind,
+        tickets: dispatch.tickets.clone(),
+        source: Source::NativeSpawn,
+        call: Some(receipt.call.clone()),
+        envelope_sha256: envelope_digest.clone(),
+        committed_at_ms: receipt
+            .result
+            .as_ref()
+            .ok_or("protected native spawn is unresolved")?
+            .observed_at_ms,
+    })
+}
+
+fn confirmed_original(binding: &DeclaredBinding, records: &[Value]) -> Result<bool, &'static str> {
+    let mut allowed = binding.tickets.clone();
+    allowed.extend(
+        binding
+            .parent
+            .assignment
+            .tickets
+            .keys()
+            .filter(|id| !binding.tickets.contains(id))
+            .cloned(),
+    );
+    binding_confirmed(binding, records, &allowed)
 }
 
 #[cfg(test)]

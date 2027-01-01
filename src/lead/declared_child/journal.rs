@@ -9,7 +9,7 @@ use ix_trace_rs::implements;
 use relay_work_wire::Binding;
 use serde::{Deserialize, Serialize};
 
-use super::{Call, Dispatch, MAX_BINDINGS, Parent, valid_child_id};
+use super::{Call, DeclaredBinding, Dispatch, MAX_BINDINGS, Parent, valid_child_id};
 
 const VERSION: u64 = 2;
 const MAX_BYTES: usize = 2 * 1024 * 1024;
@@ -85,6 +85,10 @@ pub(super) struct Journal {
     revision: u64,
     pub(super) coverage: Coverage,
     calls: Vec<Receipt>,
+    #[serde(default)]
+    repairs: Vec<DeclaredBinding>,
+    #[serde(default)]
+    conflicting: bool,
 }
 
 impl Journal {
@@ -94,6 +98,8 @@ impl Journal {
             revision: 1,
             coverage,
             calls: Vec::new(),
+            repairs: Vec::new(),
+            conflicting: false,
         }
     }
 
@@ -162,7 +168,9 @@ impl Journal {
                 revision += 1;
             }
         }
-        if self.revision != revision {
+        if self.repairs.len() > MAX_CALLS
+            || self.revision != revision + self.repairs.len() as u64 + u64::from(self.conflicting)
+        {
             return Err(Error::Conflict);
         }
         self.fold_occupancy().map(|_| ())
@@ -217,10 +225,48 @@ impl Journal {
     /// Read one complete occupancy cut. A pending operation cannot establish emptiness.
     #[implements("FR-057-AC-30")]
     pub(super) fn occupancy(&self) -> Result<BTreeMap<&str, &Receipt>, Error> {
+        if self.conflicting {
+            return Err(Error::Conflict);
+        }
         if self.calls.iter().any(|receipt| receipt.result.is_none()) {
             return Err(Error::Pending);
         }
         self.fold_occupancy()
+    }
+
+    pub(super) fn invalidate(&mut self) {
+        if !self.conflicting {
+            self.conflicting = true;
+            self.revision += 1;
+        }
+    }
+
+    pub(super) fn repair_for(&self, parent: &Parent, child: &str) -> Option<&DeclaredBinding> {
+        self.repairs
+            .iter()
+            .find(|binding| &binding.parent == parent && binding.child_id == child)
+    }
+
+    #[implements("FR-057-AC-30", "FR-057-AC-31")]
+    pub(super) fn repair(&mut self, binding: DeclaredBinding) -> Result<DeclaredBinding, Error> {
+        let live = self.occupancy()?;
+        let original = live.get(binding.child_id.as_str()).ok_or(Error::Conflict)?;
+        if original.parent.assignment == binding.parent.assignment {
+            return Err(Error::Conflict);
+        }
+        if let Some(previous) = self.repair_for(&binding.parent, &binding.child_id) {
+            let mut retry = binding;
+            retry.committed_at_ms = previous.committed_at_ms;
+            return (retry == *previous)
+                .then(|| previous.clone())
+                .ok_or(Error::Conflict);
+        }
+        if self.repairs.len() == MAX_CALLS {
+            return Err(Error::Capacity);
+        }
+        self.repairs.push(binding.clone());
+        self.revision += 1;
+        Ok(binding)
     }
 
     #[implements("FR-057-AC-30")]
@@ -372,6 +418,51 @@ mod tests {
             envelope_digest: "b".repeat(64),
         };
         (journal, parent, call, operation)
+    }
+
+    #[test]
+    #[trace("FR-057-AC-30", "FR-057-AC-31")]
+    fn repair_preserves_original_spawn_and_conflict_blocks_the_cut() {
+        let (mut journal, parent, call, operation) = fixture();
+        journal
+            .reserve(parent.clone(), call.clone(), operation.clone(), 2)
+            .unwrap();
+        journal
+            .complete(
+                &parent,
+                &call,
+                &operation,
+                Observation {
+                    outcome: Outcome::Spawned {
+                        child: CHILD.into(),
+                    },
+                    observed_at_ms: 3,
+                },
+            )
+            .unwrap();
+        let mut replacement = parent.clone();
+        replacement.assignment.revision = "new".into();
+        let binding = DeclaredBinding {
+            schema: 2,
+            parent: replacement.clone(),
+            child_id: CHILD.into(),
+            kind: Kind::Delivery,
+            tickets: vec!["SWM-1389".into()],
+            source: super::super::Source::DeclaredRepair,
+            call: None,
+            envelope_sha256: "a".repeat(64),
+            committed_at_ms: 4,
+        };
+        assert_eq!(journal.repair(binding.clone()), Ok(binding.clone()));
+        let mut retry = binding.clone();
+        retry.committed_at_ms = 5;
+        assert_eq!(journal.repair(retry), Ok(binding.clone()));
+        let mut journal = Journal::decode(&journal.encode().unwrap()).unwrap();
+        assert_eq!(journal.repair_for(&replacement, CHILD), Some(&binding));
+        assert_eq!(journal.occupancy().unwrap()[CHILD].call, call);
+        journal.invalidate();
+        let journal = Journal::decode(&journal.encode().unwrap()).unwrap();
+        assert_eq!(journal.occupancy(), Err(Error::Conflict));
     }
 
     #[test]

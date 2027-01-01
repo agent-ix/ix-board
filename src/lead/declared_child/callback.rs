@@ -87,6 +87,7 @@ fn verify_call(records: &[Value], event: &Event, call: &Call) -> Result<(), &'st
     let expected = match event.tool_name.as_str() {
         "spawn_agent" => "spawn_agent",
         "multi_agent_v1close_agent" => "close_agent",
+        "multi_agent_v1resume_agent" => "resume_agent",
         _ => return Err("native child operation is not authorized"),
     };
     let mut turn = None;
@@ -175,6 +176,27 @@ pub(in crate::lead) fn handle(
     let mut next = observed.journal.clone();
     let now = crate::work_scope::now_ms();
     let prior = observed.journal.find(&call);
+    let verify = || {
+        callback.check_current()?;
+        let fresh = coverage::role(program, &work.binding)
+            .map_err(|_| "native child role changed before commit")?;
+        if fresh.digest != role.digest || fresh.rollout != role.rollout {
+            return Err("native child role changed before commit");
+        }
+        verify_call(&read_parent_records(&fresh.rollout)?, &event, &call)
+    };
+    if event.phase() == Phase::PostToolUse
+        && event.tool_name == "multi_agent_v1resume_agent"
+        && event
+            .tool_response
+            .as_deref()
+            .and_then(|body| serde_json::from_str::<Value>(body).ok())
+            .is_some_and(|body| body["status"] == "pending_init")
+    {
+        next.invalidate();
+        observed.replace(&mut conn, &prefix, &parent, &next, verify)?;
+        return Err("unexpected successful native child resume invalidated the inventory".into());
+    }
     let operation = match event.tool_name.as_str() {
         "spawn_agent" => {
             let input: SpawnInput = serde_json::from_value(event.tool_input.clone())
@@ -267,7 +289,7 @@ pub(in crate::lead) fn handle(
                     Outcome::Closed
                 }
             };
-            next.complete(
+            if let Err(error) = next.complete(
                 &original.parent,
                 &call,
                 &operation,
@@ -275,17 +297,12 @@ pub(in crate::lead) fn handle(
                     outcome,
                     observed_at_ms: now,
                 },
-            )
-            .map_err(|error| error.to_string())?;
+            ) {
+                next.invalidate();
+                observed.replace(&mut conn, &prefix, &parent, &next, verify)?;
+                return Err(error.to_string());
+            }
         }
     }
-    observed.replace(&mut conn, &prefix, &parent, &next, || {
-        callback.check_current()?;
-        let fresh = coverage::role(program, &work.binding)
-            .map_err(|_| "native child role changed before commit")?;
-        if fresh.digest != role.digest || fresh.rollout != role.rollout {
-            return Err("native child role changed before commit");
-        }
-        verify_call(&read_parent_records(&fresh.rollout)?, &event, &call)
-    })
+    observed.replace(&mut conn, &prefix, &parent, &next, verify)
 }
