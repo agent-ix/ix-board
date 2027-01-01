@@ -543,6 +543,10 @@ fn ingest_into(
     if let Some(reason) = repo_unavailable {
         repo_events = repo_events.with_unavailable(reason);
     }
+    let mut log = FactoryLog::new(store, program);
+    if wanted.contains(&Source::Repo) {
+        log.prepare_repo(&mut repo_events)?;
+    }
     let mut adapters: Vec<&dyn Adapter> = Vec::new();
     for source in &wanted {
         if *source == Source::Build {
@@ -594,13 +598,7 @@ fn ingest_into(
                 .and_then(|ms| Timestamp::from_millis(ms).map_err(Failure::from))
         })
         .transpose()?;
-    let report = ingest(
-        &mut FactoryLog::new(store, program),
-        program,
-        &adapters,
-        since,
-        now,
-    )?;
+    let report = ingest(&mut log, program, &adapters, since, now)?;
     print_report(&report, json);
     Ok(if !report.refused.is_empty() {
         4

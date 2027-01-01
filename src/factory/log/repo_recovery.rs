@@ -10,14 +10,12 @@ use crate::factory::model::{Repository, Source, Subject};
 
 use crate::program_store::{RepoFence, RepoStream as Stream};
 
-#[derive(Clone, Eq, PartialEq, Ord, PartialOrd)]
-enum Facet {
-    Membership,
-    Timeline,
-    Push,
-    Status,
-    Mergeability,
-}
+use crate::factory::ingest::repo::RepoEvents;
+use crate::factory::journal_readback::{
+    JournalReadback, OriginalSources, PrefixRequest, StoredValue, StreamCut,
+};
+use crate::factory::source_cursor::{Facet, ResumeReceipt, WorkCut, WorkRotation, WorkStore};
+use crate::program_store::RepoEnrollment;
 
 struct ScopedReceipt {
     stream: Stream,
@@ -25,6 +23,40 @@ struct ScopedReceipt {
     watermark: Timestamp,
     evidence: BTreeMap<Facet, String>,
     receipt: String,
+}
+
+impl ScopedReceipt {
+    fn from_owner(receipt: &ResumeReceipt, cut: &WorkCut) -> Option<Self> {
+        let repair = receipt.repair();
+        let issuer = receipt.issuer();
+        if repair.program_instance != cut.program_instance
+            || repair.request.program != cut.request.program
+            || issuer.account() != cut.account
+            || issuer.credential_namespace() != cut.credential_namespace
+            || repair.model_revision != cut.model_revision
+            || !cut.request.repositories.contains(&repair.repository)
+        {
+            return None;
+        }
+        Some(Self {
+            stream: Stream {
+                issuer: issuer.principal().into(),
+                namespace: issuer.credential_namespace().into(),
+                account: issuer.account().into(),
+                repository_id: issuer.repository_id().into(),
+                generation: repair.generation,
+            },
+            request: RepoGap {
+                revision: repair.request.scope_revision,
+                repositories: repair.request.repositories.clone(),
+                since: repair.request.since,
+                through: repair.request.through,
+            },
+            watermark: receipt.watermark(),
+            evidence: receipt.facets().clone(),
+            receipt: receipt.event_ref().into(),
+        })
+    }
 }
 
 /// Immutable readback of a completed stage B at the original cut, in stream order.
@@ -37,6 +69,9 @@ struct Disposition {
 /// Only qualified M54 and M55 producer output may populate this join. Never
 /// construct it from a successful GitHub request, a role name or a log marker.
 pub(super) struct QualifiedRecovery {
+    relay_domain: String,
+    instance: String,
+    owner_values: Vec<StoredValue>,
     program: ProgramId,
     batch: String,
     cut: String,
@@ -52,13 +87,107 @@ pub(super) struct QualifiedRecovery {
 
 impl QualifiedRecovery {
     #[implements("FR-088-AC-31")]
+    fn load<S: OriginalSources>(
+        journal: &JournalReadback<S>,
+        cut: &WorkCut,
+        domain: &str,
+        prefix: Vec<String>,
+    ) -> Option<Self> {
+        let stream = StreamCut {
+            program: cut.request.program.clone(),
+            program_instance: cut.program_instance.clone(),
+            scope_revision: cut.request.scope_revision,
+            stream: cut.stream.clone(),
+            generation: cut.generation,
+        };
+        let request = PrefixRequest {
+            stream: &stream,
+            original_cut: &cut.original_cut,
+            batch_hint: None,
+        };
+        let fence = journal.publication_fence(&request, domain).ok()?;
+        let tail = fence.admitted_tail();
+        // The sealed API exposes projected positions separately. Require the
+        // same authoritative tail and immutable owner bytes on both sides.
+        let durable = journal.durable_prefix(&request).ok()?;
+        let after = journal.publication_fence(&request, domain).ok()?;
+        if after.admitted_tail() != tail || after.owner_values().ne(fence.owner_values()) {
+            return None;
+        }
+        let mut proof = Self {
+            program: stream.program.clone(),
+            relay_domain: fence.relay_domain().into(),
+            instance: stream.program_instance.clone(),
+            owner_values: fence.owner_values().cloned().collect(),
+            batch: tail.end.batch.clone()?,
+            cut: tail.original_cut.clone(),
+            revision: stream.scope_revision,
+            current: BTreeMap::new(),
+            repairs: BTreeMap::new(),
+            prefix,
+            admitted: Vec::new(),
+            dispositions: BTreeMap::new(),
+        };
+        let identities: BTreeSet<_> = fence
+            .owner_values()
+            .map(|value| value.identity.as_str())
+            .collect();
+        let mut sequence = tail.prior.sequence;
+        for checkpoint in durable.checkpoints() {
+            let fact = checkpoint.disposition().original();
+            let position = usize::try_from(fact.position).ok()?;
+            sequence = sequence.checked_add(1)?;
+            if fact.stream != stream
+                || fact.sequence != sequence
+                || proof.prefix.get(position)?.as_bytes() != fact.line
+                || !identities.contains(checkpoint.reference())
+            {
+                return None;
+            }
+            proof.admitted.push(position);
+            proof.dispositions.insert(
+                position,
+                Disposition {
+                    sequence,
+                    line: proof.prefix[position].clone(),
+                    checkpoint: checkpoint.reference().into(),
+                },
+            );
+        }
+        if sequence != tail.end.sequence
+            || *proof.admitted.last()? != usize::try_from(tail.end.position?).ok()?
+        {
+            return None;
+        }
+        for scoped in fence.receipts() {
+            let key = scoped.receipt.repair();
+            let receipt = ScopedReceipt::from_owner(&scoped.receipt, cut)?;
+            if proof
+                .current
+                .insert(key.repository.clone(), receipt.stream.clone())
+                .is_some_and(|old| old != receipt.stream)
+                || proof
+                    .repairs
+                    .insert((key.gap.clone(), key.repository.clone()), receipt)
+                    .is_some()
+            {
+                return None;
+            }
+        }
+        Some(proof)
+    }
+
+    #[implements("FR-088-AC-31")]
     fn receipts(
         &self,
         program: &ProgramId,
         request: &RepoGap,
         now: Timestamp,
     ) -> Option<Vec<String>> {
-        if &self.program != program
+        if self.relay_domain.trim().is_empty()
+            || self.instance.trim().is_empty()
+            || self.owner_values.is_empty()
+            || &self.program != program
             || self.revision != request.revision
             || self.revision == 0
             || self.current.keys().ne(request.repositories.iter())
@@ -140,6 +269,49 @@ impl QualifiedRecovery {
 }
 
 impl FactoryLog<'_> {
+    #[implements("FR-088-AC-29", "FR-088-AC-31")]
+    pub(in crate::factory) fn prepare_repo(
+        &mut self,
+        repo: &mut RepoEvents,
+    ) -> Result<(), FactoryError> {
+        let Some(binding) = self.store.repo_enrollment(self.program.as_str()) else {
+            return Ok(());
+        };
+        self.bind_repo(
+            repo,
+            binding,
+            &mut WorkRotation::default(),
+            &JournalReadback::<crate::factory::journal_readback::Unenrolled>::default(),
+        )
+    }
+
+    fn bind_repo<W: WorkStore, J: OriginalSources>(
+        &mut self,
+        repo: &mut RepoEvents,
+        mut binding: RepoEnrollment,
+        rotation: &mut WorkRotation<W>,
+        journal: &JournalReadback<J>,
+    ) -> Result<(), FactoryError> {
+        if binding.cut.request.program != self.program || binding.relay_domain.trim().is_empty() {
+            return Err(FactoryError::store("invalid Repo enrollment"));
+        }
+        self.repo_recovery = None;
+        if repo.assign(
+            rotation,
+            binding.cut.clone(),
+            &binding.operation,
+            &mut binding.permits,
+        ) {
+            let prefix = self
+                .store
+                .event_lines(self.program.as_str())
+                .map_err(|e| store_failure(&e))?;
+            self.repo_recovery =
+                QualifiedRecovery::load(journal, &binding.cut, &binding.relay_domain, prefix);
+        }
+        Ok(())
+    }
+
     #[implements("FR-088-AC-31")]
     pub(in crate::factory) fn covers_snapshot(&self, request: &RepoGap, now: Timestamp) -> bool {
         self.repo_recovery.as_ref().is_some_and(|proof| {
@@ -171,6 +343,9 @@ impl FactoryLog<'_> {
         // The immutable admission manifest and current checkpoint records live
         // on the store side. A projected subset cannot shrink that manifest.
         let fence = RepoFence {
+            instance: proof.instance,
+            relay_domain: proof.relay_domain,
+            owner_values: proof.owner_values,
             program: self.program.as_str().into(),
             revision: proof.revision,
             batch: proof.batch,
@@ -256,6 +431,50 @@ mod tests {
         Timestamp::from_millis(n).unwrap()
     }
 
+    #[trace("FR-088-AC-31")]
+    #[test]
+    fn original_e239_is_scoped_and_never_substitutes_for_a_journal_fence() {
+        use crate::factory::source_cursor::{RepairKey, RepoRequest, tests::fixture_receipt};
+        let repository = Repository::new("owner/repo").unwrap();
+        let mut cut = WorkCut {
+            request: RepoRequest {
+                program: ProgramId::new("program").unwrap(),
+                scope_revision: 7,
+                repositories: vec![repository.clone()],
+                since: Some(time(100)),
+                through: time(200),
+            },
+            program_instance: "program-incarnation".into(),
+            stream: "original-stream".into(),
+            generation: 3,
+            account: "installation".into(),
+            credential_namespace: "provider-domain".into(),
+            model_revision: "model".into(),
+            original_cut: "before-reads".into(),
+        };
+        let receipt = fixture_receipt(RepairKey {
+            program_instance: cut.program_instance.clone(),
+            request: cut.request.clone(),
+            gap: EventId::new(Source::Log, "original-gap").unwrap(),
+            repository,
+            stream: cut.stream.clone(),
+            generation: cut.generation,
+            model_revision: cut.model_revision.clone(),
+            cut: cut.original_cut.clone(),
+        });
+        let scoped = ScopedReceipt::from_owner(&receipt, &cut).unwrap();
+        assert_eq!(scoped.receipt, receipt.event_ref());
+        assert_eq!(scoped.evidence.len(), 5);
+        assert_eq!(scoped.watermark, cut.request.through);
+        let journal: JournalReadback = JournalReadback::default();
+        assert!(QualifiedRecovery::load(&journal, &cut, "relay", vec![]).is_none());
+        cut.account.push('x');
+        assert!(ScopedReceipt::from_owner(&receipt, &cut).is_none());
+        cut.account.pop();
+        cut.program_instance.push('x');
+        assert!(ScopedReceipt::from_owner(&receipt, &cut).is_none());
+    }
+
     fn fixture() -> (MemoryStore, Read, QualifiedRecovery) {
         let program = ProgramId::new("p").unwrap();
         let mut store = MemoryStore::default();
@@ -290,6 +509,12 @@ mod tests {
             .append(gaps, time(2))
             .unwrap();
         let mut proof = QualifiedRecovery {
+            instance: "incarnation".into(),
+            relay_domain: "relay".into(),
+            owner_values: vec![StoredValue {
+                identity: "authority".into(),
+                bytes: vec![1, 2],
+            }],
             program,
             batch: "batch-1".into(),
             cut: "cut-1".into(),
@@ -347,6 +572,9 @@ mod tests {
         }
         let original = store.event_lines("p").unwrap();
         store.repo_fence = Some(RepoFence {
+            instance: proof.instance.clone(),
+            relay_domain: proof.relay_domain.clone(),
+            owner_values: proof.owner_values.clone(),
             program: "p".into(),
             revision: 1,
             batch: "batch-1".into(),
@@ -539,6 +767,10 @@ mod tests {
             |f| f.streams.values_mut().next().unwrap().issuer.push('x'),
             |f| f.streams.values_mut().next().unwrap().namespace.push('x'),
             |f| f.cut.push('x'),
+            |f| f.instance.push('x'),
+            |f| f.relay_domain.push('x'),
+            |f| f.owner_values[0].identity.push('x'),
+            |f| f.owner_values[0].bytes[0] += 1,
             |f| f.batch.push('x'),
             |f| f.checkpoints[1].push('x'),
             |f| f.admissions[1].0 += 1,

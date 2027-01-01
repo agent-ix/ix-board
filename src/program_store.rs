@@ -106,10 +106,21 @@ pub enum StoreError {
     Relay(String),
 }
 
+/// Protected controller input. No CLI or document decoder can supply these coordinates.
+pub struct RepoEnrollment {
+    pub(crate) cut: crate::factory::source_cursor::WorkCut,
+    pub(crate) operation: String,
+    pub(crate) permits: usize,
+    pub(crate) relay_domain: String,
+}
+
 /// Exact current authority and independent stage-A and stage-B records required for publication.
 /// A backend unable to compare them in its append transaction must refuse.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RepoFence {
+    pub(crate) relay_domain: String,
+    pub(crate) instance: String,
+    pub(crate) owner_values: Vec<crate::factory::journal_readback::StoredValue>,
     pub(crate) program: String,
     pub(crate) revision: u64,
     pub(crate) batch: String,
@@ -131,6 +142,12 @@ pub(crate) struct RepoStream {
 
 /// Program-document storage: the relay in production, an in-memory store in tests.
 pub trait ProgramStore {
+    /// Resolve the authenticated owner cut and actual sink domain, when enrolled.
+    /// A missing binding permits bounded observations only.
+    fn repo_enrollment(&mut self, _program: &str) -> Option<RepoEnrollment> {
+        None
+    }
+
     /// One program's document, if it exists; the name is compared exactly.
     ///
     /// # Errors
