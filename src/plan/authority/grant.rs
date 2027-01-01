@@ -261,8 +261,8 @@ mod custody {
     }
 }
 #[cfg(test)]
-pub(crate) use custody::assigned;
-#[cfg(test)]
 pub(super) use custody::Grant;
+#[cfg(test)]
+pub(crate) use custody::assigned;
 pub(super) use custody::{Claim, Spend};
 pub(crate) use custody::{Record, assign, spent};

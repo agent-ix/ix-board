@@ -240,7 +240,9 @@ fn production_boundary_never_promotes_decoded_assignment_or_declaration_fixtures
             ErrorCode::UnsupportedBoundary
         );
         assert_eq!(
-            boundary::commit_move(&record, &proposed, &next_case(&case)).unwrap_err().code,
+            boundary::commit_move(&record, &proposed, &next_case(&case))
+                .unwrap_err()
+                .code,
             ErrorCode::UnsupportedBoundary
         );
         assert_eq!(

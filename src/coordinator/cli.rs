@@ -26,9 +26,9 @@ pub enum Command {
     /// Install an operator-published reader revision by its original identity.
     EnrollReaders {
         #[arg(long)]
-        program:String,
+        program: String,
         #[arg(long)]
-        original:String,
+        original: String,
     },
     /// Apply an independently retained owner operation to the current program.
     Advance {
@@ -92,7 +92,8 @@ pub(crate) fn published(program: &str) -> Option<Report> {
     let store = Store::open(&config.state_path).ok()?;
     let report = store.read_current(&entry.coordinator, &name).ok()??;
     (report.scope_revision == entry.scope.report_revision()
-        && (0..=super::CACHE_MAX_AGE_MS).contains(&super::now_ms().saturating_sub(report.observed_ms))
+        && (0..=super::CACHE_MAX_AGE_MS)
+            .contains(&super::now_ms().saturating_sub(report.observed_ms))
         && store.is_published(&report).ok()?)
     .then_some(report)
 }
@@ -144,10 +145,15 @@ fn program_or_exit(explicit: Option<String>, json: bool) -> Result<String, ExitC
 #[implements("FR-054-AC-1", "FR-054-AC-7", "FR-054-AC-8")]
 pub fn run(command: Command, json: bool) -> ExitCode {
     match command {
-        Command::EnrollReaders {program,original} => match crate::plan::authority::coordination::install_readers(&program,&original){
-            Ok(())=>ExitCode::SUCCESS,
-            Err(hold)=>{eprintln!("enrollment held: {hold:?}");ExitCode::FAILURE}
-        },
+        Command::EnrollReaders { program, original } => {
+            match crate::plan::authority::coordination::install_readers(&program, &original) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(hold) => {
+                    eprintln!("enrollment held: {hold:?}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Command::Advance { program, original } => {
             match crate::plan::authority::coordination::ingress::advance(&program, &original) {
                 Ok(()) => ExitCode::SUCCESS,

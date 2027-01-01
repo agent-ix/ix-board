@@ -81,7 +81,9 @@ fn apply(j: &mut Journal<'_>, id: &str) -> Result<(), Hold> {
         return Err(Hold::Conflict);
     }
     match envelope.command {
-        Command::Case(request)=>request.execute(j.program.name()).map_err(|_|Hold::Unverified("M29/M31 protected original")),
+        Command::Case(request) => request
+            .execute(j.program.name())
+            .map_err(|_| Hold::Unverified("M29/M31 protected original")),
         Command::Pass(request) => pass::accept(j, op, &request),
         Command::Control(request) => control::accept(j, op, request),
         Command::Assignment(request) => assignment::accept(j, op, *request),
@@ -90,14 +92,23 @@ fn apply(j: &mut Journal<'_>, id: &str) -> Result<(), Hold> {
 }
 
 #[cfg(test)]
-pub(crate) fn witness(db:&mut crate::program_store::MemoryStore,name:&str,owners:&[&str],subject:&impl Serialize){
-    let p=crate::program_registry::fetch(db,name).unwrap();
-    for owner in owners{
-        let seal=Reservation{
-            activation:activation(&p).unwrap(),revision:p.revision(),
-            operation:journal::key(owner,subject).unwrap(),
-            valid_from:1,valid_until:i64::MAX,subject:digest(subject).unwrap(),
+pub(crate) fn witness(
+    db: &mut crate::program_store::MemoryStore,
+    name: &str,
+    owners: &[&str],
+    subject: &impl Serialize,
+) {
+    let p = crate::program_registry::fetch(db, name).unwrap();
+    for owner in owners {
+        let seal = Reservation {
+            activation: activation(&p).unwrap(),
+            revision: p.revision(),
+            operation: journal::key(owner, subject).unwrap(),
+            valid_from: 1,
+            valid_until: i64::MAX,
+            subject: digest(subject).unwrap(),
         };
-        db.owner_sources.insert(owner.to_string(),serde_json::to_string(&seal).unwrap());
+        db.owner_sources
+            .insert(owner.to_string(), serde_json::to_string(&seal).unwrap());
     }
 }

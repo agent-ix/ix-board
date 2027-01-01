@@ -15,9 +15,7 @@ use crate::program_review::AssignmentMode;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
-use super::{
-    Binding, ConditionKind, Finding, GuardError, Observation, Program, Report,
-};
+use super::{Binding, ConditionKind, Finding, GuardError, Observation, Program, Report};
 use super::{
     CACHE_MAX_AGE_MS, COOLDOWN_MS, IDLE_AFTER_MS, MAX_GAP_MS, REMINDER_LIMIT, SCHEMA_VERSION,
 };

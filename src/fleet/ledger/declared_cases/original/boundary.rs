@@ -3,146 +3,217 @@
 
 //! Entry points join the protected Board stream before touching a case.
 //! A historical read never mints current role or dispatch authority.
-use super::*;
 use super::super::protected_effect;
+use super::*;
 use crate::plan::authority::coordination::protection::Owner;
-use ix_factory_contracts::{scope::CaseAuthorityCut, protected_effect::{EffectIdentity,EffectInput,EffectLookup,EffectReadback,EffectRecord}};
-use serde::{Serialize,Deserialize};
+use ix_factory_contracts::{
+    protected_effect::{EffectIdentity, EffectInput, EffectLookup, EffectReadback, EffectRecord},
+    scope::CaseAuthorityCut,
+};
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone,Debug,Eq,PartialEq,Serialize,Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) enum Operation{
+pub(crate) enum Operation {
     Decision(Box<OriginalDecisionRecord>),
-    Commit(Box<OriginalDecisionRecord>,Box<OriginalMoveCommit>,Box<CaseRecord>),
+    Commit(
+        Box<OriginalDecisionRecord>,
+        Box<OriginalMoveCommit>,
+        Box<CaseRecord>,
+    ),
     Read(Box<M29ReadRequest>),
-    Effect(Box<EffectIdentity>,Box<EffectInput>),
+    Effect(Box<EffectIdentity>, Box<EffectInput>),
     Lookup(Box<EffectLookup>),
     Reconcile(Box<EffectLookup>),
 }
 
 impl Operation {
-    pub(crate) fn execute(&self,program:&str)->Result<(),ContractError>{
-        let scope=match self{
-            Self::Decision(r)|Self::Commit(r,..)=>&r.scope,
-            Self::Read(r)=>&r.expected_scope,
-            Self::Effect(i,_)=>&i.decision.scope,
-            Self::Lookup(q)|Self::Reconcile(q)=>&q.identity.decision.scope,
+    pub(crate) fn execute(&self, program: &str) -> Result<(), ContractError> {
+        let scope = match self {
+            Self::Decision(r) | Self::Commit(r, ..) => &r.scope,
+            Self::Read(r) => &r.expected_scope,
+            Self::Effect(i, _) => &i.decision.scope,
+            Self::Lookup(q) | Self::Reconcile(q) => &q.identity.decision.scope,
         };
-        if scope.program.subject.issued_id!=program{return Err(mismatch());}
-        match self{
-            Self::Decision(r)=>record_decision(r).map(drop),
-            Self::Commit(d,c,next)=>commit_move(d,c,next).map(drop),
-            Self::Read(r)=>read_original(r).map(drop),
-            Self::Effect(i,input)=>protected_transition(i,input).map(drop),
-            Self::Lookup(q)=>protected_lookup(q).map(drop),
-            Self::Reconcile(q)=>lookup(q,true).map(drop),
+        if scope.program.subject.issued_id != program {
+            return Err(mismatch());
+        }
+        match self {
+            Self::Decision(r) => record_decision(r).map(drop),
+            Self::Commit(d, c, next) => commit_move(d, c, next).map(drop),
+            Self::Read(r) => read_original(r).map(drop),
+            Self::Effect(i, input) => protected_transition(i, input).map(drop),
+            Self::Lookup(q) => protected_lookup(q).map(drop),
+            Self::Reconcile(q) => lookup(q, true).map(drop),
         }
     }
 }
 
-fn denied<T>(_:T)->ContractError{
-    ContractError::new(ErrorCode::Unauthorized,"original assignment or current source permission unavailable")
+fn denied<T>(_: T) -> ContractError {
+    ContractError::new(
+        ErrorCode::Unauthorized,
+        "original assignment or current source permission unavailable",
+    )
 }
 
-fn with_owner<T>(key:&OriginalDecisionKey,scope:&CaseAuthorityCut,
-    operation:impl FnOnce(&mut Owner<'_>)->Result<T,ContractError>)->Result<T,ContractError>{
+fn with_owner<T>(
+    key: &OriginalDecisionKey,
+    scope: &CaseAuthorityCut,
+    operation: impl FnOnce(&mut Owner<'_>) -> Result<T, ContractError>,
+) -> Result<T, ContractError> {
     key.validate()?;
     scope.validate()?;
-    if key.case!=scope.case || key.pre_revision!=scope.pre_revision || key.case_kind!=scope.declarations.case_kind.subject{
+    if key.case != scope.case
+        || key.pre_revision != scope.pre_revision
+        || key.case_kind != scope.declarations.case_kind.subject
+    {
         return Err(mismatch());
     }
-    if scope.assignment.subject.issuer!="Board" || scope.assignment.subject.kind!="assignment"{
-        return Err(ContractError::new(ErrorCode::UnsupportedBoundary,"assignment issuer has no installed owner"));
+    if scope.assignment.subject.issuer != "Board" || scope.assignment.subject.kind != "assignment" {
+        return Err(ContractError::new(
+            ErrorCode::UnsupportedBoundary,
+            "assignment issuer has no installed owner",
+        ));
     }
-    let mut db=crate::program_registry::connect().map_err(|_|unavailable())?;
-    let mut owner=Owner::open(&mut db,scope).map_err(denied)?;
+    let mut db = crate::program_registry::connect().map_err(|_| unavailable())?;
+    let mut owner = Owner::open(&mut db, scope).map_err(denied)?;
     operation(&mut owner)
 }
 
-fn cases(write:bool)->Result<CaseStore,ContractError>{
-    let settings=crate::settings_value().map_err(|_|unavailable())?;
-    let config=crate::fleet::FleetConfig::from_toml(settings.as_ref(),None).map_err(|_|unavailable())?;
-    if write {CaseStore::existing_writer_for_fleet(&config).map_err(|_|unavailable())}
-    else {CaseStore::reader_for_fleet(&config).map_err(|_|unavailable())?.ok_or_else(unavailable)}
+fn cases(write: bool) -> Result<CaseStore, ContractError> {
+    let settings = crate::settings_value().map_err(|_| unavailable())?;
+    let config =
+        crate::fleet::FleetConfig::from_toml(settings.as_ref(), None).map_err(|_| unavailable())?;
+    if write {
+        CaseStore::existing_writer_for_fleet(&config).map_err(|_| unavailable())
+    } else {
+        CaseStore::reader_for_fleet(&config)
+            .map_err(|_| unavailable())?
+            .ok_or_else(unavailable)
+    }
 }
 
-fn prior(store:&CaseStore,scope:&CaseAuthorityCut)->Result<CaseRecord,ContractError>{
-    let mut query=store.connection.prepare("SELECT payload FROM declared_case_current WHERE program=?1 AND case_id=?2 LIMIT 2").map_err(|_|unavailable())?;
-    let mut rows=query.query_map(params![scope.program.subject.issued_id,scope.case.issued_id],|row|row.get::<_,String>(0)).map_err(|_|unavailable())?;
-    let raw=rows.next().ok_or_else(mismatch)?.map_err(|_|unreadable())?;
-    if rows.next().is_some() || raw.len()>super::super::MAX_CASE_BYTES{return Err(mismatch());}
-    let case:CaseRecord=serde_json::from_str(&raw).map_err(|_|unreadable())?;
-    if case.program!=scope.program.subject.issued_id || case.case_id!=scope.case.issued_id || case.state!=scope.state
-        || case.revision.to_string()!=scope.pre_revision || case.scope_revision!=scope.assignment.revision
-        || case.lane!=scope.holder.issued_id || case.assignment_epoch_ms.to_string()!=scope.assignment_epoch
-        || case.binding.session!=scope.native_session.issued_id{return Err(mismatch());}
+fn prior(store: &CaseStore, scope: &CaseAuthorityCut) -> Result<CaseRecord, ContractError> {
+    let mut query = store
+        .connection
+        .prepare(
+            "SELECT payload FROM declared_case_current WHERE program=?1 AND case_id=?2 LIMIT 2",
+        )
+        .map_err(|_| unavailable())?;
+    let mut rows = query
+        .query_map(
+            params![scope.program.subject.issued_id, scope.case.issued_id],
+            |row| row.get::<_, String>(0),
+        )
+        .map_err(|_| unavailable())?;
+    let raw = rows
+        .next()
+        .ok_or_else(mismatch)?
+        .map_err(|_| unreadable())?;
+    if rows.next().is_some() || raw.len() > super::super::MAX_CASE_BYTES {
+        return Err(mismatch());
+    }
+    let case: CaseRecord = serde_json::from_str(&raw).map_err(|_| unreadable())?;
+    if case.program != scope.program.subject.issued_id
+        || case.case_id != scope.case.issued_id
+        || case.state != scope.state
+        || case.revision.to_string() != scope.pre_revision
+        || case.scope_revision != scope.assignment.revision
+        || case.lane != scope.holder.issued_id
+        || case.assignment_epoch_ms.to_string() != scope.assignment_epoch
+        || case.binding.session != scope.native_session.issued_id
+    {
+        return Err(mismatch());
+    }
     Ok(case)
 }
 
 #[implements("FR-1592-AC-8")]
-pub(crate) fn record_decision(record:&OriginalDecisionRecord)->Result<Vec<u8>,ContractError>{
+pub(crate) fn record_decision(record: &OriginalDecisionRecord) -> Result<Vec<u8>, ContractError> {
     record.validate()?;
-    with_owner(&record.key,&record.scope,|owner|{
-        owner.current(&record.scope,record).map_err(denied)?;
-        let mut store=cases(true)?;
-        let case=prior(&store,&record.scope)?;
-        super::record_decision(&mut store,&case,record)
+    with_owner(&record.key, &record.scope, |owner| {
+        owner.current(&record.scope, record).map_err(denied)?;
+        let mut store = cases(true)?;
+        let case = prior(&store, &record.scope)?;
+        super::record_decision(&mut store, &case, record)
     })
 }
 
 #[implements("FR-1592-AC-8")]
-pub(crate) fn commit_move(decision:&OriginalDecisionRecord,commit:&OriginalMoveCommit,next:&CaseRecord)->Result<Vec<u8>,ContractError>{
+pub(crate) fn commit_move(
+    decision: &OriginalDecisionRecord,
+    commit: &OriginalMoveCommit,
+    next: &CaseRecord,
+) -> Result<Vec<u8>, ContractError> {
     decision.validate()?;
     commit.validate()?;
-    with_owner(&decision.key,&decision.scope,|owner|{
-        owner.current(&decision.scope,&(decision,commit,next)).map_err(denied)?;
-        let mut store=cases(true)?;
-        let case=prior(&store,&decision.scope)?;
-        let bytes=stored_decision(&store.connection,&key_bytes(&decision.key)?)?.ok_or_else(mismatch)?;
-        if codec::encode(decision)?!=bytes{return Err(mismatch());}
-        super::commit_original_move(&mut store,&case,next.clone(),commit)
+    with_owner(&decision.key, &decision.scope, |owner| {
+        owner
+            .current(&decision.scope, &(decision, commit, next))
+            .map_err(denied)?;
+        let mut store = cases(true)?;
+        let case = prior(&store, &decision.scope)?;
+        let bytes =
+            stored_decision(&store.connection, &key_bytes(&decision.key)?)?.ok_or_else(mismatch)?;
+        if codec::encode(decision)? != bytes {
+            return Err(mismatch());
+        }
+        super::commit_original_move(&mut store, &case, next.clone(), commit)
     })
 }
 
 #[implements("FR-1592-AC-8")]
-pub(crate) fn read_original(request:&M29ReadRequest)->Result<M29ReadResponse,ContractError>{
+pub(crate) fn read_original(request: &M29ReadRequest) -> Result<M29ReadResponse, ContractError> {
     request.validate()?;
-    with_owner(&request.key,&request.expected_scope,|owner|{
-        owner.current(&request.expected_scope,request).map_err(denied)?;
-        let store=cases(false)?;
-        prior(&store,&request.expected_scope)?;
-        super::read_original(&store,request)
+    with_owner(&request.key, &request.expected_scope, |owner| {
+        owner
+            .current(&request.expected_scope, request)
+            .map_err(denied)?;
+        let store = cases(false)?;
+        prior(&store, &request.expected_scope)?;
+        super::read_original(&store, request)
     })
 }
 
 #[implements("FR-1592-AC-8")]
-pub(crate) fn protected_transition(identity:&EffectIdentity,input:&EffectInput)->Result<EffectRecord,ContractError>{
+pub(crate) fn protected_transition(
+    identity: &EffectIdentity,
+    input: &EffectInput,
+) -> Result<EffectRecord, ContractError> {
     identity.validate()?;
     input.validate()?;
-    let decision=&identity.decision;
-    with_owner(&decision.key,&decision.scope,|owner|{
-        let mut store=cases(true)?;
-        let bytes=stored_decision(&store.connection,&key_bytes(&decision.key)?)?.ok_or_else(mismatch)?;
-        if bytes!=codec::encode(decision)?{return Err(mismatch());}
-        if !crate::plan::authority::coordination::protection::reconciliation(input){
-            prior(&store,&decision.scope)?;
+    let decision = &identity.decision;
+    with_owner(&decision.key, &decision.scope, |owner| {
+        let mut store = cases(true)?;
+        let bytes =
+            stored_decision(&store.connection, &key_bytes(&decision.key)?)?.ok_or_else(mismatch)?;
+        if bytes != codec::encode(decision)? {
+            return Err(mismatch());
         }
-        protected_effect::accept(&mut store,owner,identity,input)
+        if !crate::plan::authority::coordination::protection::reconciliation(input) {
+            prior(&store, &decision.scope)?;
+        }
+        protected_effect::accept(&mut store, owner, identity, input)
     })
 }
 
 #[implements("FR-1592-AC-8")]
-pub(crate) fn protected_lookup(request:&EffectLookup)->Result<EffectReadback,ContractError>{
-    lookup(request,false)
+pub(crate) fn protected_lookup(request: &EffectLookup) -> Result<EffectReadback, ContractError> {
+    lookup(request, false)
 }
-fn lookup(request:&EffectLookup,historical:bool)->Result<EffectReadback,ContractError>{
+fn lookup(request: &EffectLookup, historical: bool) -> Result<EffectReadback, ContractError> {
     request.validate()?;
-    let decision=&request.identity.decision;
-    with_owner(&decision.key,&decision.scope,|owner|{
-        if historical{owner.original(&request.identity,request).map_err(denied)?;}
-        else{owner.current(&decision.scope,request).map_err(denied)?;}
-        let store=cases(false)?;
-        if !historical{prior(&store,&decision.scope)?;}
-        protected_effect::lookup(&store,request)
+    let decision = &request.identity.decision;
+    with_owner(&decision.key, &decision.scope, |owner| {
+        if historical {
+            owner.original(&request.identity, request).map_err(denied)?;
+        } else {
+            owner.current(&decision.scope, request).map_err(denied)?;
+        }
+        let store = cases(false)?;
+        if !historical {
+            prior(&store, &decision.scope)?;
+        }
+        protected_effect::lookup(&store, request)
     })
 }

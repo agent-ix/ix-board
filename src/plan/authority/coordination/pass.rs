@@ -744,64 +744,93 @@ mod tests {
 
     #[test]
     #[ignore = "run only in the disposable private Redis network"]
-    #[trace("FR-054-AC-28","FR-055-AC-28","FR-055-AC-29")]
-    fn redis_original_contention_and_revocation(){
-        use crate::{factory::{event::Event,log::candidate},program_store::RelayStore};
+    #[trace("FR-054-AC-28", "FR-055-AC-28", "FR-055-AC-29")]
+    fn redis_original_contention_and_revocation() {
+        use crate::{
+            factory::{event::Event, log::candidate},
+            program_store::RelayStore,
+        };
         use redis::Commands;
         use std::time::Duration;
-        assert_eq!(std::env::var("SWM1644_DISPOSABLE").as_deref(),Ok("yes"));
-        const URL:&str="redis://swm1644-redis:6379/";
-        const PREFIX:&str="swm1644:";
-        let open=||RelayStore::open(URL,PREFIX,Duration::from_secs(3)).unwrap();
-        let (mut seed,p)=enrolled();
-        let mut primary=open();
-        let mut competitor=open();
-        let name=p.name();
-        let mut connection=redis::Client::open(URL).unwrap().get_connection().unwrap();
-        let readers=format!("{PREFIX}board:readers:{name}");
-        let enrollment=seed.enrollments.get(name).unwrap();
-        let _:()=connection.set(&readers,enrollment).unwrap();
-        let _:()=connection.set(format!("{PREFIX}board:custody:v1"),seed.custody_index.as_ref().unwrap()).unwrap();
-        let body=p.scope().to_body().unwrap();
-        for revision in 0..p.revision(){
-            primary.put(name,(revision!=0).then_some(revision),&body,"Board").unwrap();
+        assert_eq!(std::env::var("SWM1644_DISPOSABLE").as_deref(), Ok("yes"));
+        const URL: &str = "redis://swm1644-redis:6379/";
+        const PREFIX: &str = "swm1644:";
+        let open = || RelayStore::open(URL, PREFIX, Duration::from_secs(3)).unwrap();
+        let (mut seed, p) = enrolled();
+        let mut primary = open();
+        let mut competitor = open();
+        let name = p.name();
+        let mut connection = redis::Client::open(URL).unwrap().get_connection().unwrap();
+        let readers = format!("{PREFIX}board:readers:{name}");
+        let enrollment = seed.enrollments.get(name).unwrap();
+        let _: () = connection.set(&readers, enrollment).unwrap();
+        let _: () = connection
+            .set(
+                format!("{PREFIX}board:custody:v1"),
+                seed.custody_index.as_ref().unwrap(),
+            )
+            .unwrap();
+        let body = p.scope().to_body().unwrap();
+        for revision in 0..p.revision() {
+            primary
+                .put(name, (revision != 0).then_some(revision), &body, "Board")
+                .unwrap();
         }
-        let events=seed.event_lines(name).unwrap().iter().map(|line|{
-            let event=Event::parse(line).unwrap();
-            candidate(&event.fact,event.observed_time).unwrap()
-        }).collect::<Vec<_>>();
-        primary.append_events(name,&events,Some(0)).unwrap();
-        let request=create(&p);
-        primary.lose_coordination_reply=true;
-        let mut a=Journal::open(&mut primary,&p).unwrap();
-        let mut b=Journal::open(&mut competitor,&p).unwrap();
+        let events = seed
+            .event_lines(name)
+            .unwrap()
+            .iter()
+            .map(|line| {
+                let event = Event::parse(line).unwrap();
+                candidate(&event.fact, event.observed_time).unwrap()
+            })
+            .collect::<Vec<_>>();
+        primary.append_events(name, &events, Some(0)).unwrap();
+        let request = create(&p);
+        primary.lose_coordination_reply = true;
+        let mut a = Journal::open(&mut primary, &p).unwrap();
+        let mut b = Journal::open(&mut competitor, &p).unwrap();
         a.pin().unwrap();
         b.pin().unwrap();
-        let opened=apply(&mut a,&key("create"),&request).unwrap();
-        assert_eq!(opened.phase,Phase::Opened);
-        assert!(apply(&mut b,&key("race"),&Request{pass:journal::key("E050",&"other").unwrap(),..request.clone()}).is_err());
-        let p=a.program.clone();
+        let opened = apply(&mut a, &key("create"), &request).unwrap();
+        assert_eq!(opened.phase, Phase::Opened);
+        assert!(
+            apply(
+                &mut b,
+                &key("race"),
+                &Request {
+                    pass: journal::key("E050", &"other").unwrap(),
+                    ..request.clone()
+                }
+            )
+            .is_err()
+        );
+        let p = a.program.clone();
         drop(a);
         drop(b);
-        let mut j=Journal::open(&mut competitor,&p).unwrap();
-        assert_eq!(recover(&j),Ok(Some(opened)));
+        let mut j = Journal::open(&mut competitor, &p).unwrap();
+        assert_eq!(recover(&j), Ok(Some(opened)));
         j.pin().unwrap();
-        let mut changed:Deployment=serde_json::from_str(enrollment).unwrap();
-        changed.revoked=true;
-        changed.revision=2;
-        let _:()=connection.set(&readers,serde_json::to_string(&changed).unwrap()).unwrap();
-        assert!(apply(&mut j,&key("begin"),&begin(&request)).is_err());
-        assert_eq!(fetch(&mut primary,name).unwrap().revision(),p.revision());
-        changed.revoked=false;
-        changed.revision=3;
-        let _:()=connection.set(&readers,serde_json::to_string(&changed).unwrap()).unwrap();
-        primary.lose_coordination_reply=true;
-        let mut j=Journal::open(&mut primary,&p).unwrap();
-        let pass=apply(&mut j,&key("begin"),&begin(&request)).unwrap();
-        let p=j.program.clone();
-        let mut restarted=open();
-        let mut j=Journal::open(&mut restarted,&p).unwrap();
-        assert_eq!(apply(&mut j,&key("begin"),&begin(&request)),Ok(pass));
-        assert_eq!(records(&j.rows).count(),2);
+        let mut changed: Deployment = serde_json::from_str(enrollment).unwrap();
+        changed.revoked = true;
+        changed.revision = 2;
+        let _: () = connection
+            .set(&readers, serde_json::to_string(&changed).unwrap())
+            .unwrap();
+        assert!(apply(&mut j, &key("begin"), &begin(&request)).is_err());
+        assert_eq!(fetch(&mut primary, name).unwrap().revision(), p.revision());
+        changed.revoked = false;
+        changed.revision = 3;
+        let _: () = connection
+            .set(&readers, serde_json::to_string(&changed).unwrap())
+            .unwrap();
+        primary.lose_coordination_reply = true;
+        let mut j = Journal::open(&mut primary, &p).unwrap();
+        let pass = apply(&mut j, &key("begin"), &begin(&request)).unwrap();
+        let p = j.program.clone();
+        let mut restarted = open();
+        let mut j = Journal::open(&mut restarted, &p).unwrap();
+        assert_eq!(apply(&mut j, &key("begin"), &begin(&request)), Ok(pass));
+        assert_eq!(records(&j.rows).count(), 2);
     }
 }

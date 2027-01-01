@@ -966,32 +966,45 @@ fn owns_commit(
 /// Hold the prior SQLite revision through reduction and compare it again
 /// during apply. A Board claim lost between stores stays in custody.
 pub(super) fn accept(
-    store:&mut CaseStore,
-    owner:&mut crate::plan::authority::coordination::protection::Owner<'_>,
-    identity:&EffectIdentity,
-    input:&EffectInput,
-)->Result<EffectRecord,ContractError>{
-    let model=OperatingSource::installed_m31(&identity.model)?;
-    let denied=|_|error(ErrorCode::Unauthorized,"M12 current custody or independent original reconciliation required");
-    if input.row_id=="M31-T01"{
-        owner.transition(identity,input).map_err(denied)?;
-        return ingress(store,identity,input,None).map(|r|*r.record);
+    store: &mut CaseStore,
+    owner: &mut crate::plan::authority::coordination::protection::Owner<'_>,
+    identity: &EffectIdentity,
+    input: &EffectInput,
+) -> Result<EffectRecord, ContractError> {
+    let model = OperatingSource::installed_m31(&identity.model)?;
+    let denied = |_| {
+        error(
+            ErrorCode::Unauthorized,
+            "M12 current custody or independent original reconciliation required",
+        )
+    };
+    if input.row_id == "M31-T01" {
+        owner.transition(identity, input).map_err(denied)?;
+        return ingress(store, identity, input, None).map(|r| *r.record);
     }
-    let prior=current_on(&store.connection,&identity.intent)?;
-    if prior.identity!=*identity{return Err(mismatch());}
-    let competing=competing_on(&store.connection,identity)?;
-    reduce(&model,&prior,input,competing)?;
-    owner.transition(identity,input).map_err(denied)?;
-    let result=apply(store,&model,identity,prior.revision,input,None)?;
-    if matches!(input.row_id.as_str(),"m31_t22_reconciling_1_1"|"m31_t23_reconciling_1_1"){
-        owner.settle(identity,input).map_err(denied)?;
+    let prior = current_on(&store.connection, &identity.intent)?;
+    if prior.identity != *identity {
+        return Err(mismatch());
+    }
+    let competing = competing_on(&store.connection, identity)?;
+    reduce(&model, &prior, input, competing)?;
+    owner.transition(identity, input).map_err(denied)?;
+    let result = apply(store, &model, identity, prior.revision, input, None)?;
+    if matches!(
+        input.row_id.as_str(),
+        "m31_t22_reconciling_1_1" | "m31_t23_reconciling_1_1"
+    ) {
+        owner.settle(identity, input).map_err(denied)?;
     }
     Ok(*result.record)
 }
 
 /// Exact read-only graph lookup.
 #[implements("FR-1592-AC-2", "FR-1592-AC-3", "FR-1592-AC-4")]
-pub(super) fn lookup(store: &CaseStore, request: &EffectLookup) -> Result<EffectReadback, ContractError> {
+pub(super) fn lookup(
+    store: &CaseStore,
+    request: &EffectLookup,
+) -> Result<EffectReadback, ContractError> {
     request.validate()?;
     codec::encode(request)?;
     let schema: i64 = store
