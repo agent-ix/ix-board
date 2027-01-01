@@ -77,6 +77,31 @@ struct Receipt {
     assignment: Original,
     order: u64,
     epochs: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delivery_scope: Option<SuccessorDelivery>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SuccessorDelivery {
+    attempt: Original,
+    session: QualifiedRef,
+}
+
+#[derive(Serialize)]
+struct SuccessorLineage<'a> {
+    adoption: &'a Original,
+    issued: &'a handoff::Issued,
+    delivery: &'a Receipt,
+    consumption: &'a Receipt,
+    native: &'a Native,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SuccessorRelayProof {
+    relay: Original,
+    dispatch: Original,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -105,6 +130,8 @@ struct AdoptionCommit {
     operation: Original,
     case: SubjectRevision,
     owner: handoff::CaseOwnerProof,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    relay: Option<SuccessorRelayProof>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -112,6 +139,7 @@ struct AdoptionCommit {
 struct CaseAttempt {
     attempted: SubjectRevision,
     current: CaseRead,
+    recipient: DeclarationBinding,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -120,6 +148,7 @@ struct CaseRead {
     observed: SubjectRevision,
     owner: Original,
     issued: handoff::Issued,
+    declarations: DeclarationBinding,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -172,6 +201,8 @@ pub(super) struct Move {
     uncertain: Option<Original>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     transfer_request: Option<Box<handoff::Origin>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    offer_withdrawal: Option<Box<OfferWithdrawal>>,
 }
 
 fn moves(rows: &[journal::Record]) -> impl DoubleEndedIterator<Item = &Move> {
@@ -329,6 +360,7 @@ impl Proposal {
 impl Move {
     pub(super) fn uses_handoff_codec(&self) -> bool {
         self.transfer_request.is_some()
+            || self.offer_withdrawal.is_some()
             || self
                 .issue
                 .as_ref()
@@ -474,6 +506,7 @@ impl Move {
             event: None,
             uncertain: None,
             transfer_request: None,
+            offer_withdrawal: None,
         }
         .save(j, &op, event)
     }
@@ -608,7 +641,8 @@ impl Move {
         if matches.next().is_some() {
             return Err(Hold::Conflict);
         }
-        change::assignment::retained(j, req)
+        let (assigned, _) = change::assignment::historical(j, req)?;
+        change::assignment::current_case(j, &assigned).map(|(current, _)| current)
     }
     fn deliver_changes(&self, j: &mut Journal<'_>) -> Result<(), Hold> {
         let issue = self.issue.as_ref().ok_or(Hold::Stale)?;
@@ -637,6 +671,28 @@ impl Move {
             || receipt.generation.validate().is_err()
         {
             return Err(Hold::Stale);
+        }
+        if self
+            .issue
+            .as_ref()
+            .is_some_and(|issue| issue.offered.is_some())
+            && matches!(receipt.proof.issuer.as_str(), "E098" | "E101")
+        {
+            let paired = if receipt.proof.issuer == "E098" {
+                self.consumption.as_ref()
+            } else {
+                self.delivery.as_ref()
+            };
+            if receipt
+                .delivery_scope
+                .as_ref()
+                .is_none_or(|scope| !scope.attempt.valid() || scope.session.validate().is_err())
+                || paired.is_some_and(|other| other.delivery_scope != receipt.delivery_scope)
+            {
+                return Err(Hold::Unverified(
+                    "M12 exact successor Relay attempt and session",
+                ));
+            }
         }
         let op = receipt.proof.clone();
         match (self.phase, op.issuer.as_str()) {
@@ -1016,13 +1072,13 @@ pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Re
         }
         Input::Adopt(n) => {
             let m = prior.ok_or(Hold::Stale)?;
-            authorize_adoption(j, &m, n, &subject)?;
+            let _ = authorize_adoption(j, &m, op, n, &subject)?;
             m.adopt(j, n)?;
         }
         Input::AdoptOffered { native, case } => {
             let m = prior.ok_or(Hold::Stale)?;
-            authorize_adoption(j, &m, native, &subject)?;
-            m.adopt_offered(j, op, native, case)?;
+            let relay = authorize_adoption(j, &m, op, native, &subject)?;
+            m.adopt_offered(j, op, native, case, relay)?;
         }
         Input::MissedUptake(duty) => {
             let m = prior.ok_or(Hold::Stale)?;
@@ -1067,6 +1123,12 @@ pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Re
             };
             before.fence_offer(j, op, authority, offer)?;
         }
+        Input::Update(Disposition::WithdrawOffer(withdrawal)) => {
+            let before = prior.ok_or(Hold::Stale)?;
+            ingress::require(j, "Custody", &subject)?;
+            ingress::require(j, "Case", &subject)?;
+            before.withdraw_offer(j, op, withdrawal)?;
+        }
         Input::Update(Disposition::Transfer {
             settled,
             successor,
@@ -1106,7 +1168,9 @@ pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Re
                     ingress::require(j, "Resource", &subject)?;
                     "Custody"
                 }
-                Disposition::Offer(_) | Disposition::FenceOffer(_) => {
+                Disposition::Offer(_)
+                | Disposition::FenceOffer(_)
+                | Disposition::WithdrawOffer(_) => {
                     return Err(Hold::Refused(
                         "M12 offered handoff requires owner originals",
                     ));
@@ -1147,27 +1211,39 @@ pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Re
 fn authorize_adoption(
     j: &mut Journal<'_>,
     movement: &Move,
+    op: &Original,
     native: &Native,
     subject: &impl Serialize,
-) -> Result<(), Hold> {
+) -> Result<Option<SuccessorRelayProof>, Hold> {
     verify_opening(j, native)?;
-    ingress::require(j, "Dispatch", subject)?;
-    if movement
+    let offered = movement
         .issue
         .as_ref()
-        .is_some_and(|issue| issue.offered.is_some())
-    {
+        .and_then(|issue| issue.offered.as_ref());
+    if offered.is_some() {
         ingress::require(j, "Runtime", native)?;
     }
     ingress::require(j, "Seat", subject)?;
     ingress::require(j, "Declaration", subject)?;
-    if movement.proposal.route == Route::Relay {
-        ingress::require(j, "Relay", subject)?;
-    }
     if control::enabled(j, &movement.proposal.lane)? != movement.proposal.control {
         return Err(Hold::Stale);
     }
-    Ok(())
+    match (&movement.proposal.route, offered) {
+        (Route::Relay, Some(basis)) => {
+            let lineage = movement.successor_lineage(op, &basis.issued, native)?;
+            Ok(Some(SuccessorRelayProof {
+                relay: ingress::require(j, "Relay", &lineage)?,
+                dispatch: ingress::require(j, "Dispatch", &lineage)?,
+            }))
+        }
+        (route, _) => {
+            ingress::require(j, "Dispatch", subject)?;
+            if *route == Route::Relay {
+                ingress::require(j, "Relay", subject)?;
+            }
+            Ok(None)
+        }
+    }
 }
 
 #[implements("FR-1572-AC-1", "FR-1572-AC-2", "FR-1572-AC-5")]
@@ -1226,6 +1302,45 @@ pub(in crate::plan::authority) fn assign(
 }
 
 impl Move {
+    fn successor_lineage<'a>(
+        &'a self,
+        op: &'a Original,
+        issued: &'a handoff::Issued,
+        native: &'a Native,
+    ) -> Result<SuccessorLineage<'a>, Hold> {
+        let delivery = self
+            .delivery
+            .as_ref()
+            .ok_or(Hold::Unverified("M12 original successor E098"))?;
+        let consumption = self
+            .consumption
+            .as_ref()
+            .ok_or(Hold::Unverified("M12 original successor E101"))?;
+        if delivery.proof.issuer != "E098"
+            || consumption.proof.issuer != "E101"
+            || delivery.message != consumption.message
+            || delivery.delivery_scope.is_none()
+            || delivery.delivery_scope != consumption.delivery_scope
+            || delivery
+                .delivery_scope
+                .as_ref()
+                .is_none_or(|scope| scope.session != native.session)
+            || delivery.generation != native.generation
+            || consumption.generation != native.generation
+        {
+            return Err(Hold::Unverified(
+                "M12 exact successor Relay and Runtime lineage",
+            ));
+        }
+        Ok(SuccessorLineage {
+            adoption: op,
+            issued,
+            delivery,
+            consumption,
+            native,
+        })
+    }
+
     #[implements("FR-1584-AC-7")]
     fn fence_offer(
         mut self,
@@ -1315,6 +1430,7 @@ impl Move {
         op: &Original,
         native: &Native,
         case: &CaseAttempt,
+        relay: Option<SuccessorRelayProof>,
     ) -> Result<(), Hold> {
         self.adoption_guards(j, native)?;
         let issue = self.issue.as_ref().ok_or(Hold::Stale)?;
@@ -1335,40 +1451,34 @@ impl Move {
         {
             return Err(Hold::Conflict);
         }
-        let (expected, owner_issuer) = match issue.changes.as_slice() {
+        if member.declarations != basis.origin.request.recipient.declarations
+            || member.declarations != case.recipient
+            || member.declarations != case.current.declarations
+        {
+            return Err(Hold::Unverified(
+                "M12 exact offered role and task-kind declarations",
+            ));
+        }
+        let read = &case.current;
+        let expected = match issue.changes.as_slice() {
             [request] => {
                 let (expected, _) = change::assignment::historical(j, request)?;
-                let (local, _) = change::assignment::current_case(j, &expected)?;
-                if case
-                    .current
-                    .observed
-                    .revision
-                    .parse::<u64>()
-                    .ok()
-                    .is_none_or(|revision| revision < local.revision)
-                {
-                    return Err(Hold::Stale);
+                let (local, owner) = change::assignment::current_case(j, &expected)?;
+                if read.owner != owner || read.observed.revision != local.revision.to_string() {
+                    return Err(Hold::Unverified("exact M06 current case original"));
                 }
-                (
-                    SubjectRevision {
-                        subject: member.case.subject.clone(),
-                        revision: expected.revision.to_string(),
-                    },
-                    "M06",
-                )
+                SubjectRevision {
+                    subject: member.case.subject.clone(),
+                    revision: expected.revision.to_string(),
+                }
             }
-            [] => (
-                member.case.clone(),
-                basis.origin.request.case_owner.as_str(),
-            ),
+            [] if read.owner.issuer == basis.origin.request.case_owner => member.case.clone(),
             _ => return Err(Hold::Unverified("M12 exact case owner read")),
         };
-        let read = &case.current;
         if case.attempted != expected
             || read.issued != basis.issued
             || read.observed.subject != member.case.subject
             || read.observed.validate().is_err()
-            || read.owner.issuer != owner_issuer
             || !read.owner.valid()
         {
             return Err(Hold::Unverified("M12 exact attempted case revision"));
@@ -1402,9 +1512,68 @@ impl Move {
                 operation: op.clone(),
                 case: observed,
                 owner,
+                relay,
             }),
         )?;
         Ok(())
+    }
+
+    #[implements("FR-1584-AC-4")]
+    fn withdraw_offer(
+        self,
+        j: &mut Journal<'_>,
+        op: &Original,
+        withdrawal: &OfferWithdrawal,
+    ) -> Result<(), Hold> {
+        let (origin, issued) = handoff::withdrawable(&j.rows, &withdrawal.offer)?;
+        let member = self
+            .proposal
+            .members
+            .iter()
+            .find(|member| {
+                member.case.subject == withdrawal.case.subject && member.epoch == withdrawal.epoch
+            })
+            .ok_or(Hold::Unverified("M12 withdrawal case member"))?;
+        let case_revision = match &member.change {
+            Some((case, _)) => {
+                let request = self
+                    .issue
+                    .iter()
+                    .chain(&self.appends)
+                    .flat_map(|i| &i.changes)
+                    .find(|request| request.ticket() == case.ticket)
+                    .ok_or(Hold::Stale)?;
+                let (expected, _) = change::assignment::historical(j, request)?;
+                change::assignment::current_case(j, &expected)?
+                    .0
+                    .revision
+                    .to_string()
+            }
+            None => member.case.revision.clone(),
+        };
+        let matches_binding = if let Some(issued) = issued {
+            issued.assignment == withdrawal.assignment
+                && issued.order == withdrawal.order
+                && issued.epoch == withdrawal.epoch
+                && issued.member.subject == withdrawal.case.subject
+        } else {
+            is_offer_predecessor(&self, origin)
+                && origin.request.epoch == withdrawal.epoch
+                && origin.request.member == withdrawal.case
+        };
+        if origin.operation != withdrawal.transfer
+            || !matches_binding
+            || self.proposal.id != withdrawal.assignment
+            || self.order != withdrawal.order
+            || case_revision != withdrawal.case.revision
+        {
+            return Err(Hold::Unverified("M12 exact offered withdrawal"));
+        }
+        self.update(
+            j,
+            op,
+            Disposition::WithdrawOffer(Box::new(withdrawal.clone())),
+        )
     }
 
     #[implements("FR-1572-AC-1", "FR-1572-AC-3", "FR-1572-AC-5")]
@@ -1519,6 +1688,7 @@ impl Move {
             event: proposal.projection("E073")?,
             uncertain: None,
             transfer_request: None,
+            offer_withdrawal: None,
         };
         self.active.retain(|id| !self.fenced.contains(id));
         self.transferred.append(&mut self.fenced);
@@ -1580,7 +1750,10 @@ impl Move {
             {
                 return Err(Hold::Unverified("M31 transfer custody"));
             }
-            Disposition::Release | Disposition::Withdraw | Disposition::Elapsed(_)
+            Disposition::Release
+            | Disposition::Withdraw
+            | Disposition::WithdrawOffer(_)
+            | Disposition::Elapsed(_)
                 if protection::busy(&j.rows, &self.proposal.id, None) =>
             {
                 return Err(Hold::Unverified("M31 release custody"));
@@ -1718,12 +1891,18 @@ impl Move {
             {
                 self.phase = Phase::Released
             }
-            Disposition::Withdraw
+            action @ (Disposition::Withdraw | Disposition::WithdrawOffer(_))
                 if op.issuer == "M49"
                     && !matches!(self.phase, Phase::TransferPending | Phase::Proposed) =>
             {
                 self.phase = Phase::Cancelled;
-                emit = Some(journal::key("E078", op)?);
+                if let Disposition::WithdrawOffer(withdrawal) = action {
+                    self.offer_withdrawal = Some(withdrawal);
+                }
+                emit = Some(match self.offer_withdrawal.as_deref() {
+                    Some(binding) => journal::key("E078", &(op, binding))?,
+                    None => journal::key("E078", op)?,
+                });
             }
             _ => return Err(Hold::Unverified("M12 case, fence or custody settlement")),
         }
@@ -1751,6 +1930,18 @@ enum Disposition {
     },
     Release,
     Withdraw,
+    WithdrawOffer(Box<OfferWithdrawal>),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct OfferWithdrawal {
+    pub(super) offer: handoff::Binding,
+    pub(super) transfer: Original,
+    pub(super) case: SubjectRevision,
+    pub(super) epoch: u64,
+    pub(super) assignment: Original,
+    pub(super) order: u64,
 }
 
 /// Admission by exact original joins precedes the separate current claim.
@@ -2145,6 +2336,7 @@ pub(crate) mod tests {
                         assignment: proposal.id.clone(),
                         order: 1,
                         epochs: proposal.epochs(),
+                        delivery_scope: None,
                     };
                     order = order.relay(&mut j, receipt).unwrap();
                 }
@@ -2807,12 +2999,16 @@ pub(crate) mod tests {
                 &(op, &binding, &observation),
             );
             match &observation {
-                handoff::Observation::Consumed { delivery, managed } => {
+                handoff::Observation::Consumed {
+                    delivery,
+                    delivered,
+                    managed,
+                } => {
                     ingress::witness(
                         &mut self.db,
                         &self.name,
                         &["Runtime"],
-                        &(op, &binding, delivery, managed),
+                        &(op, &binding, delivery, delivered, managed),
                     );
                     ingress::witness(
                         &mut self.db,
@@ -2822,15 +3018,24 @@ pub(crate) mod tests {
                     );
                 }
                 handoff::Observation::Acted { registration, .. }
-                | handoff::Observation::Declined { registration, .. }
-                | handoff::Observation::Rebound {
-                    next: registration, ..
-                } => {
+                | handoff::Observation::Declined { registration, .. } => {
                     ingress::witness(
                         &mut self.db,
                         &self.name,
                         &["Seat"],
                         &(&binding, registration),
+                    );
+                }
+                handoff::Observation::Rebound {
+                    delivery,
+                    next,
+                    successor,
+                } => {
+                    ingress::witness(
+                        &mut self.db,
+                        &self.name,
+                        &["Seat"],
+                        &(&binding, &delivery.recipient, next, successor),
                     );
                 }
                 _ => {}
@@ -2855,31 +3060,57 @@ pub(crate) mod tests {
             }
         }
 
+        fn send_link(&mut self) -> handoff::SendLink {
+            let p = self.fetch();
+            let j = Journal::open(&mut self.db, &p).unwrap();
+            handoff::send_link(offer_origin(&j.rows, &self.original).unwrap()).unwrap()
+        }
+
         fn accept_offer(&mut self) -> Original {
+            self.reach_offer("Accepted").unwrap()
+        }
+
+        fn reach_offer(&mut self, phase: &str) -> Option<Original> {
+            if phase == "Offered" {
+                return None;
+            }
             let delivery = self.delivery();
             let occurrence = |kind| journal::key(kind, &delivery.send).unwrap();
+            let send = self.send_link();
             self.observe(
                 &occurrence("E094"),
                 handoff::Observation::Queued {
-                    send: delivery.send.clone(),
+                    send,
                     message: delivery.message.clone(),
+                    recipient: delivery.recipient.lane.clone(),
                 },
             )
             .unwrap();
+            if phase == "DeliveryPending" {
+                return None;
+            }
             self.observe(
                 &occurrence("E098"),
                 handoff::Observation::Delivered(delivery.clone()),
             )
             .unwrap();
+            if phase == "Delivered" {
+                return None;
+            }
             let read = occurrence("E101");
             self.observe(
                 &read,
                 handoff::Observation::Consumed {
                     delivery: delivery.clone(),
+                    delivered: occurrence("E098"),
                     managed: key("M20"),
                 },
             )
             .unwrap();
+            if phase == "Read" {
+                return None;
+            }
+            assert_eq!(phase, "Accepted");
             let acted = occurrence("E105");
             self.observe(
                 &acted,
@@ -2890,7 +3121,7 @@ pub(crate) mod tests {
                 },
             )
             .unwrap();
-            acted
+            Some(acted)
         }
 
         fn stage_issue(&mut self, acted: &Original) -> Original {
@@ -2919,6 +3150,7 @@ pub(crate) mod tests {
                 &["Seat"],
                 &(&origin, &self.request.recipient),
             );
+            handoff::witness_relay_issue(&mut self.db, &self.name, &op, &self.request.offer);
             op
         }
 
@@ -2937,6 +3169,10 @@ pub(crate) mod tests {
                 {
                     let mut native_receipt = receipt(&movement, event);
                     native_receipt.proof = journal::key(event, &movement.proposal.id).unwrap();
+                    native_receipt.delivery_scope = Some(SuccessorDelivery {
+                        attempt: key("successor-relay-attempt"),
+                        session: native(&movement).session,
+                    });
                     let request = Request {
                         assignment: movement.proposal.id.clone(),
                         revision: movement.revision,
@@ -2962,48 +3198,67 @@ pub(crate) mod tests {
         }
 
         fn stage_adopt(&mut self, movement: &Move, n: &Native, moved: bool) -> Original {
+            self.stage_attempt(movement, n, moved, |_| {})
+        }
+
+        fn stage_attempt(
+            &mut self,
+            movement: &Move,
+            n: &Native,
+            moved: bool,
+            edit: impl FnOnce(&mut CaseAttempt),
+        ) -> Original {
             let issue = movement.issue.as_ref().unwrap();
             let binding = &issue.offered.as_ref().unwrap().issued;
             let member = &movement.proposal.members[0];
-            let (attempted, owner) = if let Some(request) = issue.changes.first() {
+            let (attempted, mut observed, owner) = if let Some(request) = issue.changes.first() {
                 let p = self.fetch();
                 let j = Journal::open(&mut self.db, &p).unwrap();
                 let (assigned, _) = change::assignment::historical(&j, request).unwrap();
-                (
-                    SubjectRevision {
-                        subject: member.case.subject.clone(),
-                        revision: assigned.revision.to_string(),
-                    },
-                    key("M06"),
-                )
+                let (current, owner) = change::assignment::current_case(&j, &assigned).unwrap();
+                let at = |revision: u64| SubjectRevision {
+                    subject: member.case.subject.clone(),
+                    revision: revision.to_string(),
+                };
+                (at(assigned.revision), at(current.revision), owner)
             } else {
-                (member.case.clone(), key(&self.request.case_owner))
+                (
+                    member.case.clone(),
+                    member.case.clone(),
+                    key(&self.request.case_owner),
+                )
             };
             let op = journal::key("M12-AdoptionRequested", &(binding, n, &attempted)).unwrap();
-            let mut observed = attempted.clone();
             if moved {
                 observed.revision = observed
                     .revision
                     .parse::<u64>()
                     .map_or_else(|_| "new-revision".into(), |r| (r + 1).to_string());
             }
-            let read = CaseRead {
-                observed,
-                owner,
-                issued: binding.clone(),
+            let mut attempt = CaseAttempt {
+                attempted,
+                recipient: member.declarations.clone(),
+                current: CaseRead {
+                    observed,
+                    owner,
+                    issued: binding.clone(),
+                    declarations: member.declarations.clone(),
+                },
             };
+            edit(&mut attempt);
+            let read = attempt.current.clone();
             let request = Request {
                 assignment: movement.proposal.id.clone(),
                 revision: movement.revision,
                 input: Input::AdoptOffered {
                     native: Box::new(n.clone()),
-                    case: Box::new(CaseAttempt {
-                        attempted,
-                        current: read.clone(),
-                    }),
+                    case: Box::new(attempt),
                 },
             };
             self.stage_assignment(&op, request, &["Dispatch", "Seat", "Declaration", "Relay"]);
+            if let Ok(lineage) = movement.successor_lineage(&op, binding, n) {
+                ingress::witness(&mut self.db, &self.name, &["Relay", "Dispatch"], &lineage);
+            }
             ingress::witness(&mut self.db, &self.name, &["Runtime"], n);
             ingress::witness(
                 &mut self.db,
@@ -3019,6 +3274,92 @@ pub(crate) mod tests {
             let j = Journal::open(&mut self.db, &p).unwrap();
             handoff::witness_rows(&j.rows, &self.request.offer)
         }
+
+        fn projected(&mut self) -> handoff::ProjectedWitness {
+            let p = self.fetch();
+            let j = Journal::open(&mut self.db, &p).unwrap();
+            handoff::projected_witness(&j.rows, &self.request.offer)
+        }
+
+        fn clocked_offer(&mut self) -> Original {
+            self.stage_fence();
+            let original = self.original.clone();
+            self.run(&original).unwrap();
+            let p = self.fetch();
+            let mut j = Journal::open(&mut self.db, &p).unwrap();
+            handoff::open_with_test_deadline(&mut j, &original)
+        }
+
+        fn expire(&mut self, clock: &Original, instance: Original) -> Result<(), Hold> {
+            let request = handoff::Request::Expire {
+                offer: self.request.offer.clone(),
+                instance,
+            };
+            ingress::stage(
+                &mut self.db,
+                clock,
+                ingress::Command::Handoff(Box::new(request)),
+            );
+            self.run(clock)
+        }
+
+        fn withdraw_predecessor(&mut self) -> Original {
+            let p = self.fetch();
+            let j = Journal::open(&mut self.db, &p).unwrap();
+            let fenced = current(&j.rows, &self.source.proposal.id).unwrap().clone();
+            let roll_back = journal::key("M21", &"cancel-fence").unwrap();
+            let request = Request {
+                assignment: fenced.proposal.id.clone(),
+                revision: fenced.revision,
+                input: Input::Update(Disposition::Rollback(key("M49"))),
+            };
+            self.stage_assignment(&roll_back, request, &["Custody", "Relay"]);
+            self.run(&roll_back).unwrap();
+            let op = journal::key("M49", &"withdraw").unwrap();
+            let binding = OfferWithdrawal {
+                offer: self.request.offer.clone(),
+                transfer: self.original.clone(),
+                case: self.request.member.clone(),
+                epoch: self.request.epoch,
+                assignment: fenced.proposal.id.clone(),
+                order: fenced.order,
+            };
+            let request = Request {
+                assignment: fenced.proposal.id,
+                revision: fenced.revision + 1,
+                input: Input::Update(Disposition::WithdrawOffer(Box::new(binding.clone()))),
+            };
+            self.stage_assignment(&op, request, &["Custody", "Case"]);
+            self.run(&op).unwrap();
+            let event = journal::key("E078", &(&op, &binding)).unwrap();
+            self.run(&event).unwrap();
+            event
+        }
+
+        fn issue_competitor(&mut self) -> Original {
+            let before = self.request.clone();
+            let original = self.original.clone();
+            let p = self.fetch();
+            let j = Journal::open(&mut self.db, &p).unwrap();
+            self.source = current(&j.rows, &self.source.proposal.id).unwrap().clone();
+            self.request.offer.id = journal::key("M21", &"second-offer").unwrap();
+            self.request.send = journal::key("M17", &"second-send").unwrap();
+            self.target.id = journal::key("M12", &"second-successor").unwrap();
+            self.request.successor = self.target.id.clone();
+            self.original = journal::key(
+                "E076",
+                &(&self.source.proposal.id, self.source.order, &self.request),
+            )
+            .unwrap();
+            self.fence_and_open();
+            let acted = self.accept_offer();
+            let issue = self.stage_issue(&acted);
+            self.run(&issue).unwrap();
+            let event = self.issued().issue.unwrap().offered.unwrap().issued.event;
+            self.request = before;
+            self.original = original;
+            event
+        }
     }
 
     fn handoff_case_mismatch(standalone: bool, route: Route) {
@@ -3030,14 +3371,44 @@ pub(crate) mod tests {
         f.run(&issue).unwrap();
         let issued = f.issued();
         let (uptake, native) = f.take_up(issued, true);
-        let op = f.stage_adopt(&uptake, &native, true);
+        if !standalone {
+            let forged = f.stage_adopt(&uptake, &native, true);
+            assert_eq!(
+                f.run(&forged),
+                Err(Hold::Unverified("exact M06 current case original"))
+            );
+            let req = &uptake.issue.as_ref().unwrap().changes[0];
+            let p = f.fetch();
+            let j = Journal::open(&mut f.db, &p).unwrap();
+            let (current, prior) = change::assignment::historical(&j, req).unwrap();
+            let request = change::assignment::PrematureClosure {
+                current,
+                prior,
+                tracker_receipt: key("Linear"),
+            };
+            let e205 = key("E205");
+            ingress::witness(&mut f.db, &f.name, &["Case"], &(&e205, &request));
+            ingress::witness(
+                &mut f.db,
+                &f.name,
+                &["Reconciliation"],
+                &("M06-T31-03.incomplete_delivery", &e205, &request),
+            );
+            ingress::stage(
+                &mut f.db,
+                &e205,
+                ingress::Command::ChangeRevision(Box::new(request)),
+            );
+            f.run(&e205).unwrap();
+        }
+        let op = f.stage_adopt(&uptake, &native, standalone);
         let case = f.db.owner_sources.remove("Case").unwrap();
         assert_eq!(f.run(&op), Err(Hold::Unverified("Case")));
         f.db.owner_sources.insert("Case".into(), case);
         f.db.conflicts = 1;
         assert_eq!(f.run(&op), Err(Hold::Stale));
-        assert_eq!(f.run(&op), Err(Hold::Unverified("Dispatch")));
-        assert_eq!(f.stage_adopt(&uptake, &native, true), op);
+        assert_eq!(f.run(&op), Err(Hold::Unverified("Runtime")));
+        assert_eq!(f.stage_adopt(&uptake, &native, standalone), op);
         assert_eq!(
             f.run(&op),
             Err(Hold::Refused("M12 adoption case revision moved"))
@@ -3073,7 +3444,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[trace("FR-1584-AC-3", "FR-1584-AC-4", "FR-1584-AC-5")]
+    #[trace("FR-1584-AC-3", "FR-1584-AC-4")]
     fn m21_exact_case_mismatch_is_one_owner_refusal_for_ticket_and_standalone() {
         handoff_case_mismatch(false, Route::Relay);
         handoff_case_mismatch(true, Route::Native);
@@ -3104,6 +3475,11 @@ pub(crate) mod tests {
         assert_eq!(f.projection(), vec![("T01", original)]);
         let acted = f.accept_offer();
         let issue = f.stage_issue(&acted);
+        let relay = f.db.owner_sources.remove("Relay").unwrap();
+        assert_eq!(f.run(&issue), Err(Hold::Unverified("Relay")));
+        ingress::witness(&mut f.db, &f.name, &["Relay"], &"unrelated acceptance");
+        assert_eq!(f.run(&issue), Err(Hold::Unverified("Relay")));
+        f.db.owner_sources.insert("Relay".into(), relay);
         let seat = f.db.owner_sources.remove("Seat").unwrap();
         assert_eq!(f.run(&issue), Err(Hold::Unverified("Seat")));
         let p = f.fetch();
@@ -3311,6 +3687,176 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[trace("FR-1584-AC-4", "FR-1584-AC-7")]
+    fn m21_m17_reads_and_recovers_the_canonical_request_until_exact_settlement() {
+        let mut f = HandoffFixture::new(true, Route::Native);
+        f.upgrade();
+        f.fence_and_open();
+        let original = f.original.clone();
+        let caller = "host:work:m17";
+        let read = |f: &mut HandoffFixture, caller| {
+            let p = f.fetch();
+            let mut j = Journal::open(&mut f.db, &p).unwrap();
+            handoff::read_send_original(&mut j, &original, caller)
+                .map(|result| serde_json::from_str::<serde_json::Value>(&result).unwrap())
+        };
+        assert_eq!(read(&mut f, caller), Err(Hold::Unverified("Relay")));
+        ingress::witness(
+            &mut f.db,
+            &f.name,
+            &["Relay"],
+            &("M17.read_e093", &original, caller),
+        );
+        assert_eq!(
+            read(&mut f, "host:work:other"),
+            Err(Hold::Unverified("Relay"))
+        );
+        let first = read(&mut f, caller).unwrap();
+        f.db.owner_sources.remove("Controller");
+        assert_eq!(read(&mut f, caller), Ok(first.clone()));
+        assert_eq!(first["request"]["kind"], "ix://agent-ix/dev-team/E093");
+        assert_eq!(first["request"]["version"], 1);
+        let payload = &first["request"]["payload"];
+        assert_eq!(payload.as_object().unwrap().len(), 5);
+        assert!(payload["message"].is_object());
+        assert_eq!(payload["destination"]["tab"], "second");
+        assert_eq!(payload["intent"]["kind"], "assignment_offer");
+        assert!(payload["occurred_at"].is_string());
+        let send = f.send_link();
+        assert_eq!(payload["deduplication_key"], send.deduplication_key);
+        assert_eq!(first["pending"], true);
+        let response = key("E094");
+        let mut wrong = send.clone();
+        wrong.operation = key("E093");
+        let observe = |send| handoff::Observation::Queued {
+            send,
+            message: key("relay-message"),
+            recipient: "host:work:second".into(),
+        };
+        assert!(f.observe(&response, observe(wrong)).is_err());
+        f.db.lose_owner_reply = true;
+        f.observe(&response, observe(send.clone())).unwrap();
+        f.observe(&response, observe(send)).unwrap();
+        ingress::witness(
+            &mut f.db,
+            &f.name,
+            &["Relay"],
+            &("M17.read_e093", &original, caller),
+        );
+        let recovered = read(&mut f, caller).unwrap();
+        assert_eq!(recovered["request"], first["request"]);
+        assert_eq!(
+            recovered["settlement"],
+            serde_json::to_value(response).unwrap()
+        );
+        assert_eq!(recovered["pending"], false);
+        assert_eq!(
+            f.projection()
+                .iter()
+                .filter(|(row, _)| *row == "T02")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    #[trace("FR-1584-AC-5", "FR-1584-AC-6", "FR-1572-AC-2")]
+    fn m21_successor_compares_every_declared_role_task_and_relay_lineage() {
+        let mut f = HandoffFixture::new(false, Route::Relay);
+        f.upgrade();
+        f.fence_and_open();
+        let acted = f.accept_offer();
+        let declarations = f.target.members[0].declarations.clone();
+        f.target.members[0].declarations.role.revision = "foreign-role-revision".into();
+        let issue = f.stage_issue(&acted);
+        assert_eq!(
+            f.run(&issue),
+            Err(Hold::Unverified("M21 exact offered issuance cut"))
+        );
+        f.target.members[0].declarations = declarations.clone();
+        f.target.members[0].declarations.task_kind.subject.issuer = "foreign-task-owner".into();
+        f.stage_issue(&acted);
+        assert_eq!(
+            f.run(&issue),
+            Err(Hold::Unverified("M21 exact offered issuance cut"))
+        );
+        f.target.members[0].declarations = declarations;
+        f.stage_issue(&acted);
+        f.run(&issue).unwrap();
+        let issued = f.issued();
+        let (uptake, native) = f.take_up(issued, false);
+        let good_scope = uptake
+            .delivery
+            .as_ref()
+            .unwrap()
+            .delivery_scope
+            .clone()
+            .unwrap();
+        let mut e101 = receipt(&uptake, "E101");
+        e101.proof = journal::key("E101", &uptake.proposal.id).unwrap();
+        for scope in [
+            SuccessorDelivery {
+                attempt: key("wrong-attempt"),
+                ..good_scope.clone()
+            },
+            SuccessorDelivery {
+                session: reference("wrong-session"),
+                ..good_scope.clone()
+            },
+        ] {
+            e101.delivery_scope = Some(scope);
+            let request = Request {
+                assignment: uptake.proposal.id.clone(),
+                revision: uptake.revision,
+                input: Input::Relay(e101.clone()),
+            };
+            f.stage_assignment(&e101.proof, request, &["Relay"]);
+            assert_eq!(
+                f.run(&e101.proof),
+                Err(Hold::Unverified(
+                    "M12 exact successor Relay attempt and session"
+                ))
+            );
+        }
+        e101.delivery_scope = Some(good_scope);
+        let request = Request {
+            assignment: uptake.proposal.id.clone(),
+            revision: uptake.revision,
+            input: Input::Relay(e101.clone()),
+        };
+        f.stage_assignment(&e101.proof, request, &["Relay"]);
+        f.run(&e101.proof).unwrap();
+        let successor = f.issued();
+        let op = f.stage_attempt(&successor, &native, false, |attempt| {
+            attempt.recipient.role.subject.issuer = "different-role-owner".into();
+        });
+        assert_eq!(
+            f.run(&op),
+            Err(Hold::Unverified(
+                "M12 exact offered role and task-kind declarations"
+            ))
+        );
+        let op = f.stage_attempt(&successor, &native, false, |attempt| {
+            attempt.current.declarations.task_kind.revision = "different-case-task".into();
+        });
+        assert_eq!(
+            f.run(&op),
+            Err(Hold::Unverified(
+                "M12 exact offered role and task-kind declarations"
+            ))
+        );
+        let op = f.stage_adopt(&successor, &native, false);
+        let relay = f.db.owner_sources.remove("Relay").unwrap();
+        assert_eq!(f.run(&op), Err(Hold::Unverified("Relay")));
+        f.db.owner_sources.insert("Relay".into(), relay);
+        let dispatch = f.db.owner_sources.remove("Dispatch").unwrap();
+        assert_eq!(f.run(&op), Err(Hold::Unverified("Dispatch")));
+        f.db.owner_sources.insert("Dispatch".into(), dispatch);
+        f.run(&op).unwrap();
+        assert_eq!(f.issued().event.unwrap().issuer, "E075");
+    }
+
+    #[test]
     #[trace("FR-1584-AC-7")]
     fn m21_direct_orders_require_overdue_authoritative_uptake_absence() {
         for standalone in [false, true] {
@@ -3457,7 +4003,7 @@ pub(crate) mod tests {
             }
             if self.lose_change_reply && write.batch.events.iter().any(|candidate| {
                 Event::parse(&candidate.line).is_ok_and(|event| {
-                    matches!(event.payload, Payload::PlanOwnerRecorded(owner)
+                    matches!(&event.payload, Payload::PlanOwnerRecorded(owner)
                         if matches!(&owner.original, OwnerOriginal::Board(row) if row.stage == "E039"))
                 })
             }) {
@@ -3466,6 +4012,49 @@ pub(crate) mod tests {
                 self.store.lose_owner_reply = true;
             }
             self.store.put_coordination(write)
+        }
+
+        fn put_flow_round(
+            &mut self,
+            program: &str,
+            number: u64,
+            at: &str,
+            body: &str,
+        ) -> Result<(), crate::program_store::StoreError> {
+            self.store.put_flow_round(program, number, at, body)
+        }
+
+        fn get_flow_round(
+            &mut self,
+            program: &str,
+            number: u64,
+            at: &str,
+        ) -> Result<Option<String>, crate::program_store::StoreError> {
+            self.store.get_flow_round(program, number, at)
+        }
+
+        fn append_events(
+            &mut self,
+            program: &str,
+            events: &[crate::factory::stream::Candidate],
+            read_len: Option<usize>,
+        ) -> Result<Vec<crate::factory::stream::Answer>, crate::program_store::StoreError> {
+            self.store.append_events(program, events, read_len)
+        }
+
+        fn delete(
+            &mut self,
+            name: &str,
+            expected: u64,
+        ) -> Result<bool, crate::program_store::StoreError> {
+            self.store.delete(name, expected)
+        }
+
+        fn delete_undecodable(
+            &mut self,
+            name: &str,
+        ) -> Result<bool, crate::program_store::StoreError> {
+            self.store.delete_undecodable(name)
         }
     }
 
@@ -3607,15 +4196,17 @@ pub(crate) mod tests {
         let read = key("E101");
         let consumed = handoff::Observation::Consumed {
             delivery: delivery.clone(),
+            delivered: key("E098"),
             managed: key("M20"),
         };
         assert!(f.observe(&read, consumed.clone()).is_err());
+        let send = f.send_link();
+        let mut other_send = send.clone();
+        other_send.request = key("other-request");
         assert!(
             f.observe(
                 &key("E095"),
-                handoff::Observation::SendRefused {
-                    send: key("other-request")
-                }
+                handoff::Observation::SendRefused { send: other_send }
             )
             .is_err()
         );
@@ -3623,8 +4214,9 @@ pub(crate) mod tests {
             f.observe(
                 &key("E094"),
                 handoff::Observation::Queued {
-                    send: delivery.send.clone(),
+                    send,
                     message: delivery.message.clone(),
+                    recipient: delivery.recipient.lane.clone(),
                 }
             )
             .is_ok()
@@ -3698,14 +4290,167 @@ pub(crate) mod tests {
         f.upgrade();
         f.fence_and_open();
         let refused = key("E095");
-        f.observe(
-            &refused,
-            handoff::Observation::SendRefused {
-                send: f.request.send.clone(),
-            },
-        )
-        .unwrap();
+        let send = f.send_link();
+        f.observe(&refused, handoff::Observation::SendRefused { send })
+            .unwrap();
         assert_eq!(f.projection().last(), Some(&("T03", refused)));
+    }
+
+    #[test]
+    #[trace("FR-1584-AC-2", "FR-1584-AC-3", "FR-1584-AC-4")]
+    fn m21_state_specific_transport_clock_and_late_receipts_follow_the_typed_rows() {
+        const MODEL: &str = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/spec/machines/machine_m21.md"
+        ));
+        let mut covered = 0;
+        for line in MODEL
+            .lines()
+            .filter(|line| line.starts_with("| ") && line.contains("| m21_step_"))
+        {
+            let cells: Vec<_> = line.split('|').map(str::trim).collect();
+            let (from, to, operation) = (cells[1], cells[2], cells[3]);
+            let heading = format!("\n### {operation}\n");
+            let (_, details) = MODEL.split_once(&heading).unwrap();
+            let source = details
+                .lines()
+                .find_map(|line| line.strip_prefix("Source `M21-"))
+                .and_then(|line| line.split('`').next())
+                .unwrap();
+            if !matches!(source, "T05" | "T06" | "T13" | "T18") {
+                continue;
+            }
+            covered += 1;
+            let mut f = HandoffFixture::new(true, Route::Native);
+            f.upgrade();
+            let clock = f.clocked_offer();
+            let delivery = f.delivery();
+            if source == "T18" {
+                f.reach_offer(if from == "Declined" {
+                    "Read"
+                } else {
+                    "Accepted"
+                });
+                match from {
+                    "Declined" => {
+                        f.observe(
+                            &key("E372"),
+                            handoff::Observation::Declined {
+                                delivery: delivery.clone(),
+                                registration: delivery.recipient.clone(),
+                                reason: "unavailable".into(),
+                            },
+                        )
+                        .unwrap();
+                    }
+                    "Withdrawn" => {
+                        f.withdraw_predecessor();
+                    }
+                    "Expired" => {
+                        f.expire(&clock, clock.clone()).unwrap();
+                    }
+                    "Superseded" => {
+                        let competing = f.issue_competitor();
+                        f.run(&competing).unwrap();
+                    }
+                    _ => panic!("unknown terminal source in {operation}"),
+                }
+            } else {
+                f.reach_offer(from);
+            }
+            let before = f.projected();
+            assert_eq!(before.phase, from, "{operation}");
+            let mut foreign = delivery.clone();
+            foreign.message = key("foreign-message");
+            let read = journal::key("E101", &delivery.send).unwrap();
+            let delivered = journal::key("E098", &delivery.send).unwrap();
+            let receipt = match source {
+                "T05" => {
+                    let op = journal::key("E101", &operation).unwrap();
+                    let consumed = |delivery| handoff::Observation::Consumed {
+                        delivery,
+                        delivered: delivered.clone(),
+                        managed: key("M20"),
+                    };
+                    assert!(f.observe(&op, consumed(foreign)).is_err(), "{operation}");
+                    assert_eq!(f.projected(), before, "{operation}");
+                    f.observe(&op, consumed(delivery)).unwrap();
+                    op
+                }
+                "T06" => {
+                    let op = journal::key("E104", &operation).unwrap();
+                    assert!(
+                        f.observe(&op, handoff::Observation::DeadLetter(foreign))
+                            .is_err(),
+                        "{operation}"
+                    );
+                    assert_eq!(f.projected(), before, "{operation}");
+                    f.observe(&op, handoff::Observation::DeadLetter(delivery))
+                        .unwrap();
+                    op
+                }
+                "T13" => {
+                    assert!(
+                        f.expire(&clock, key("unrelated-instance")).is_err(),
+                        "{operation}"
+                    );
+                    assert_eq!(f.projected(), before, "{operation}");
+                    f.expire(&clock, clock.clone()).unwrap();
+                    let expired = f.projected();
+                    assert_eq!(expired.original.issuer, "E373", "{operation}");
+                    expired.original
+                }
+                "T18" => {
+                    let op = journal::key("E105", &operation).unwrap();
+                    let acted = |delivery: handoff::DeliveryScope| handoff::Observation::Acted {
+                        registration: delivery.recipient.clone(),
+                        delivery,
+                        read: read.clone(),
+                    };
+                    assert!(f.observe(&op, acted(foreign)).is_err(), "{operation}");
+                    assert_eq!(f.projected(), before, "{operation}");
+                    let reason = match from {
+                        "Declined" => "M21 offer declined",
+                        "Withdrawn" => "M21 offer withdrawn",
+                        "Expired" => "M21 offer expired",
+                        "Superseded" => "M21 offer superseded",
+                        _ => unreachable!(),
+                    };
+                    assert_eq!(
+                        f.observe(&op, acted(delivery)),
+                        Err(Hold::Refused(reason)),
+                        "{operation}"
+                    );
+                    op
+                }
+                _ => unreachable!(),
+            };
+            let after = f.projected();
+            assert_eq!(after.phase, to, "{operation}");
+            assert_eq!(after.original, receipt, "{operation}");
+            assert_eq!(
+                after.effect,
+                match source {
+                    "T06" | "T13" => Some("M14"),
+                    "T18" => Some("M17"),
+                    _ => None,
+                },
+                "{operation}"
+            );
+            assert_eq!(
+                after.clock,
+                if matches!(source, "T05" | "T06") {
+                    Some(clock)
+                } else {
+                    None
+                },
+                "{operation}"
+            );
+        }
+        assert_eq!(
+            covered, 13,
+            "pinned state variants for T05, T06, T13 and T18"
+        );
     }
 
     #[test]
@@ -3764,9 +4509,15 @@ pub(crate) mod tests {
             next.session = reference("successor-session");
             next.generation = reference("successor-generation");
             let op = key("E107");
+            let successor = handoff::RegistrationSuccessor {
+                prior: delivery.recipient.registration.clone(),
+                next: next.registration.clone(),
+                original: key("M16"),
+            };
             let inbound = handoff::Observation::Rebound {
-                delivery,
+                delivery: delivery.clone(),
                 next: next.clone(),
+                successor: successor.clone(),
             };
             let binding = f.request.offer.clone();
             let rebind = handoff::Request::Observe {
@@ -3774,7 +4525,12 @@ pub(crate) mod tests {
                 observation: Box::new(inbound.clone()),
             };
             ingress::witness(&mut f.db, &f.name, &["Relay"], &(&op, &binding, &inbound));
-            ingress::witness(&mut f.db, &f.name, &["Seat"], &(&binding, &next));
+            ingress::witness(
+                &mut f.db,
+                &f.name,
+                &["Seat"],
+                &(&binding, &delivery.recipient, &next, &successor),
+            );
             let p = f.fetch();
             let (mut winner, loser) = if issue_first {
                 (issue_store, f.db)
@@ -3811,7 +4567,12 @@ pub(crate) mod tests {
                 );
                 let p = f.fetch();
                 ingress::witness(&mut f.db, &f.name, &["Relay"], &(&op, &binding, &inbound));
-                ingress::witness(&mut f.db, &f.name, &["Seat"], &(&binding, &next));
+                ingress::witness(
+                    &mut f.db,
+                    &f.name,
+                    &["Seat"],
+                    &(&binding, &delivery.recipient, &next, &successor),
+                );
                 let mut j = Journal::open(&mut f.db, &p).unwrap();
                 assert_eq!(
                     handoff::accept(&mut j, &op, rebind),
@@ -3828,6 +4589,76 @@ pub(crate) mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    #[trace("FR-1584-AC-4", "FR-1584-AC-9")]
+    fn m21_rebind_requires_a_forward_registration_edge_and_rejects_a_historical_generation() {
+        let mut f = HandoffFixture::new(true, Route::Native);
+        f.upgrade();
+        let clock = f.clocked_offer();
+        f.reach_offer("Delivered");
+        let delivery = f.delivery();
+        let mut next = delivery.recipient.clone();
+        next.generation = reference("generation-two");
+        next.registration.revision = "2".into();
+        let edge = handoff::RegistrationSuccessor {
+            prior: delivery.recipient.registration.clone(),
+            next: next.registration.clone(),
+            original: key("M16"),
+        };
+        let forward = key("E107");
+        let mut foreign = edge.clone();
+        foreign.prior = version("unrelated prior");
+        assert!(
+            f.observe(
+                &forward,
+                handoff::Observation::Rebound {
+                    delivery: delivery.clone(),
+                    next: next.clone(),
+                    successor: foreign,
+                }
+            )
+            .is_err()
+        );
+        f.observe(
+            &forward,
+            handoff::Observation::Rebound {
+                delivery: delivery.clone(),
+                next: next.clone(),
+                successor: edge,
+            },
+        )
+        .unwrap();
+        let current = handoff::DeliveryScope {
+            recipient: next.clone(),
+            attempt: key("second-attempt"),
+            ..delivery.clone()
+        };
+        f.observe(
+            &journal::key("E098", &next.generation).unwrap(),
+            handoff::Observation::Delivered(current.clone()),
+        )
+        .unwrap();
+        let old = delivery.recipient;
+        let before = f.projected();
+        assert!(
+            f.observe(
+                &journal::key("E107", &"backward").unwrap(),
+                handoff::Observation::Rebound {
+                    delivery: current,
+                    next: old.clone(),
+                    successor: handoff::RegistrationSuccessor {
+                        prior: next.registration,
+                        next: old.registration,
+                        original: key("M16"),
+                    },
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(f.projected(), before);
+        assert_eq!(before.clock, Some(clock));
     }
 
     #[test]
@@ -3871,20 +4702,97 @@ pub(crate) mod tests {
         f.stage_assignment(&roll_back, request, &["Custody", "Relay"]);
         f.run(&roll_back).unwrap();
         let withdraw = journal::key("M49", &"withdraw").unwrap();
+        let binding = OfferWithdrawal {
+            offer: f.request.offer.clone(),
+            transfer: f.original.clone(),
+            case: f.request.member.clone(),
+            epoch: f.request.epoch,
+            assignment: fenced.proposal.id.clone(),
+            order: fenced.order,
+        };
         let request = Request {
             assignment: fenced.proposal.id.clone(),
             revision: fenced.revision + 1,
-            input: Input::Update(Disposition::Withdraw),
+            input: Input::Update(Disposition::WithdrawOffer(Box::new(binding.clone()))),
         };
-        f.stage_assignment(&withdraw, request, &["Custody"]);
+        f.stage_assignment(&withdraw, request, &["Custody", "Case"]);
         f.run(&withdraw).unwrap();
         assert_eq!(
             f.run(&key("E078")),
             Err(Hold::Unverified("M12 original issuance or withdrawal"))
         );
-        let event = journal::key("E078", &withdraw).unwrap();
+        let event = journal::key("E078", &(&withdraw, &binding)).unwrap();
         f.run(&event).unwrap();
         assert_eq!(f.projection().last(), Some(&("T12", event)));
+    }
+
+    #[test]
+    #[trace("FR-1584-AC-4", "FR-1584-AC-8")]
+    fn m21_withdrawal_selects_one_offer_and_recovers_its_queued_issuance() {
+        let mut f = HandoffFixture::new(true, Route::Native);
+        f.upgrade();
+        f.fence_and_open();
+        let acted = f.accept_offer();
+        let own_offer = f.request.clone();
+        let own_original = f.original.clone();
+        let p = f.fetch();
+        let j = Journal::open(&mut f.db, &p).unwrap();
+        f.source = current(&j.rows, &f.source.proposal.id).unwrap().clone();
+        f.request.offer.id = journal::key("M21", &"unrelated-offer").unwrap();
+        f.request.send = journal::key("M17", &"unrelated-send").unwrap();
+        f.original =
+            journal::key("E076", &(&f.source.proposal.id, f.source.order, &f.request)).unwrap();
+        f.fence_and_open();
+        let unrelated = f.request.offer.clone();
+        let unrelated_original = f.original.clone();
+        f.request = own_offer;
+        f.original = own_original;
+        let issue = f.stage_issue(&acted);
+        f.run(&issue).unwrap();
+        let owned = f.issued();
+        let issued = owned
+            .issue
+            .as_ref()
+            .unwrap()
+            .offered
+            .as_ref()
+            .unwrap()
+            .issued
+            .clone();
+        let withdrawal = OfferWithdrawal {
+            offer: f.request.offer.clone(),
+            transfer: f.original.clone(),
+            case: issued.member,
+            epoch: issued.epoch,
+            assignment: issued.assignment.clone(),
+            order: issued.order,
+        };
+        let op = key("M49");
+        let mut wrong = withdrawal.clone();
+        wrong.offer = unrelated.clone();
+        let request = |binding| Request {
+            assignment: issued.assignment.clone(),
+            revision: owned.revision,
+            input: Input::Update(Disposition::WithdrawOffer(Box::new(binding))),
+        };
+        f.stage_assignment(&op, request(wrong), &["Custody", "Case"]);
+        assert!(f.run(&op).is_err());
+        f.stage_assignment(&op, request(withdrawal.clone()), &["Custody", "Case"]);
+        f.run(&op).unwrap();
+        let event = journal::key("E078", &(&op, &withdrawal)).unwrap();
+        f.run(&event).unwrap();
+        assert_eq!(f.projection().last(), Some(&("T12", event)));
+        let p = f.fetch();
+        let j = Journal::open(&mut f.db, &p).unwrap();
+        assert_eq!(
+            handoff::witness_rows(&j.rows, &unrelated),
+            [("T01", unrelated_original)]
+        );
+        assert!(
+            !handoff::witness_rows(&j.rows, &f.request.offer)
+                .iter()
+                .any(|(row, _)| *row == "T11a")
+        );
     }
 
     fn receipt(m: &Move, event: &str) -> Receipt {
@@ -3895,6 +4803,7 @@ pub(crate) mod tests {
             assignment: m.proposal.id.clone(),
             order: m.order,
             epochs: m.proposal.epochs(),
+            delivery_scope: None,
         }
     }
 
@@ -4721,6 +5630,7 @@ pub(super) fn settlement(request: &Request) -> bool {
             Disposition::Return(..)
                 | Disposition::Release
                 | Disposition::Withdraw
+                | Disposition::WithdrawOffer(_)
                 | Disposition::Elapsed(_)
                 | Disposition::Rollback(_)
         )
@@ -4940,18 +5850,40 @@ pub(super) fn withdrew(
         movement.event.as_ref() == Some(original)
             && original.issuer == "E078"
             && movement.phase == Phase::Cancelled
-            && (is_offer_predecessor(movement, origin)
-                && movement.proposal.members.iter().any(|member| {
-                    member.case.subject == origin.request.member.subject
-                        && member.epoch == origin.request.epoch
+            && movement
+                .offer_withdrawal
+                .as_deref()
+                .is_some_and(|withdrawal| {
+                    withdrawal.offer == origin.request.offer
+                        && withdrawal.transfer == origin.operation
+                        && withdrawal.assignment == movement.proposal.id
+                        && withdrawal.order == movement.order
+                        && if let Some(issued) = issued {
+                            withdrawal.assignment == issued.assignment
+                                && withdrawal.order == issued.order
+                                && withdrawal.epoch == issued.epoch
+                                && withdrawal.case.subject == issued.member.subject
+                        } else {
+                            withdrawal.assignment == origin.predecessor
+                                && withdrawal.order == origin.order
+                                && withdrawal.epoch == origin.request.epoch
+                                && withdrawal.case == origin.request.member
+                        }
                 })
-                || issued.is_some_and(|issue| {
-                    movement.order == issue.order
-                        && movement.proposal.id == issue.assignment
-                        && movement.proposal.members.iter().any(|member| {
-                            member.case == issue.member && member.epoch == issue.epoch
-                        })
-                }))
+    })
+}
+
+/// E078 can arrive before the projection of the original E077.
+pub(super) fn issued_for_offer<'a>(
+    rows: &'a [journal::Record],
+    origin: &handoff::Origin,
+) -> Option<&'a handoff::Issued> {
+    records(rows).find_map(|(_, record)| match &record.movement {
+        Movement::Transfer { source, .. } => {
+            let basis = offered_issue(rows, source.event.as_ref()?)?;
+            (basis.origin == *origin).then_some(&basis.issued)
+        }
+        _ => None,
     })
 }
 

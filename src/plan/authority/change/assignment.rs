@@ -81,6 +81,72 @@ impl Outcome {
     }
 }
 
+/// Exact M06-T31-03 observation and its authenticated tracker source.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::plan::authority) struct PrematureClosure {
+    pub(in crate::plan::authority) current: Case,
+    pub(in crate::plan::authority) prior: Original,
+    pub(in crate::plan::authority) tracker_receipt: Original,
+}
+
+/// An Assigned-to-Assigned owner revision preserves the assignment epoch.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::plan::authority) struct Revision {
+    event: Original,
+    before: PrematureClosure,
+    successor: Case,
+    tracker: Original,
+    incomplete_delivery: Original,
+    divergence: Original,
+    reconciliation: Original,
+}
+
+/// Commit the exact M06 premature-closure disposition before it can supply
+/// current case evidence. The independently qualified delivery comparison
+/// authorizes reconciliation, while case state and epoch stay Assigned.
+#[implements("FR-1584-AC-5")]
+pub(in crate::plan::authority) fn retain_closure(
+    j: &mut Journal<'_>,
+    op: &Original,
+    request: PrematureClosure,
+) -> Result<(), Hold> {
+    let (current, prior) = current_case(j, &request.current)?;
+    if op.issuer != "E205"
+        || !op.valid()
+        || current != request.current
+        || prior != request.prior
+        || request.tracker_receipt.issuer != "Linear"
+        || !request.tracker_receipt.valid()
+    {
+        return Err(Hold::Unverified("M06 exact scoped premature closure"));
+    }
+    let tracker = coordination::ingress::require(j, "Case", &(op, &request))?;
+    let incomplete_delivery = coordination::ingress::require(
+        j,
+        "Reconciliation",
+        &("M06-T31-03.incomplete_delivery", op, &request),
+    )?;
+    let successor = Case {
+        revision: current.revision.checked_add(1).ok_or(Hold::Stale)?,
+        ..current
+    };
+    coordination::change_revision(
+        j,
+        op,
+        Revision {
+            event: op.clone(),
+            before: request,
+            successor,
+            tracker,
+            incomplete_delivery,
+            divergence: journal::key("M32", op)?,
+            reconciliation: journal::key("M14", op)?,
+        },
+    )
+}
+
 #[implements("FR-1572-AC-2", "FR-1572-AC-5")]
 fn original<'a>(j: &'a Journal<'_>, req: &Request) -> Result<Option<&'a Outcome>, Hold> {
     let mut matches = coordination::change_outcomes(&j.rows).filter(|o| o.request.key == req.key);
@@ -236,6 +302,17 @@ pub(in crate::plan::authority) fn current_case(
             .is_none_or(|change| change.status != outcome.status)
     {
         return Err(Hold::Unverified("exact M06 current case"));
+    }
+    if let Some(current) = coordination::change_revisions(&j.rows)
+        .rev()
+        .find(|revision| {
+            revision.successor.ticket == observed.ticket
+                && revision.successor.program == observed.program
+                && revision.successor.epoch == observed.epoch
+                && revision.successor.revision > observed.revision
+        })
+    {
+        return Ok((current.successor.clone(), current.event.clone()));
     }
     Ok((observed.clone(), outcome.request.key.clone()))
 }

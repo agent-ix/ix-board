@@ -163,6 +163,7 @@ enum Movement {
         settlement: Original,
     },
     Change(Box<super::change::assignment::Outcome>),
+    ChangeRevision(Box<super::change::assignment::Revision>),
     Handoff(Box<handoff::Transition>),
     AdoptionRefused(Box<handoff::AdoptionRefusal>),
 }
@@ -182,6 +183,7 @@ impl Movement {
                 source, successor, ..
             } => source.uses_handoff_codec() || successor.uses_handoff_codec(),
             Self::Change(outcome) => outcome.uses_handoff_codec(),
+            Self::ChangeRevision(_) => true,
             _ => false,
         }
     }
@@ -207,6 +209,23 @@ pub(super) fn change_outcomes(
         Movement::Change(m) => Some(m.as_ref()),
         _ => None,
     })
+}
+
+pub(super) fn change_revisions(
+    rows: &[journal::Record],
+) -> impl DoubleEndedIterator<Item = &super::change::assignment::Revision> {
+    records(rows).filter_map(|(_, record)| match &record.movement {
+        Movement::ChangeRevision(revision) => Some(revision.as_ref()),
+        _ => None,
+    })
+}
+
+pub(super) fn change_revision(
+    j: &mut Journal<'_>,
+    event: &Original,
+    revision: super::change::assignment::Revision,
+) -> Result<(), Hold> {
+    commit(j, event, Movement::ChangeRevision(Box::new(revision)))
 }
 
 pub(super) fn change_fact(

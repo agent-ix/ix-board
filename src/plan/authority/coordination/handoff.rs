@@ -131,15 +131,17 @@ pub(super) struct DeliveryScope {
 #[serde(deny_unknown_fields)]
 pub(super) enum Observation {
     Queued {
-        send: Original,
+        send: SendLink,
         message: Original,
+        recipient: String,
     },
     SendRefused {
-        send: Original,
+        send: SendLink,
     },
     Delivered(DeliveryScope),
     Consumed {
         delivery: DeliveryScope,
+        delivered: Original,
         managed: Original,
     },
     DeadLetter(DeliveryScope),
@@ -156,6 +158,7 @@ pub(super) enum Observation {
     Rebound {
         delivery: DeliveryScope,
         next: Recipient,
+        successor: RegistrationSuccessor,
     },
     Competing {
         issue: Original,
@@ -216,6 +219,9 @@ pub(super) struct Acceptance {
     pub(super) registration: Recipient,
     delivery: DeliveryScope,
     managed: Original,
+    delivered: Original,
+    consumption_owner: Original,
+    acted_owner: Original,
 }
 
 impl Acceptance {
@@ -243,6 +249,7 @@ pub(super) struct Basis {
     pub(super) origin: Origin,
     pub(super) acceptance: Acceptance,
     pub(super) registration: Original,
+    relay: Original,
     pub(super) issued: Issued,
     pub(super) approval: Option<TransferSettlement>,
 }
@@ -291,12 +298,7 @@ struct Deadline {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 enum Intent {
-    Send {
-        version: u8,
-        operation: Original,
-        issuer: String,
-        payload: Box<MessageRequested>,
-    },
+    Send(Box<SendEnvelope>),
     Reconcile {
         operation: Original,
         cause: Original,
@@ -314,16 +316,77 @@ enum Intent {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MessageRequested {
+    occurred_at: crate::factory::model::Timestamp,
     message: Origin,
-    destination: String,
+    destination: LaneAddress,
     intent: MessageIntent,
-    deduplication_key: Original,
+    deduplication_key: String,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case")]
 enum MessageIntent {
     AssignmentOffer,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LaneAddress {
+    server: String,
+    workspace: String,
+    tab: String,
+}
+
+/// The same M17 request identity must accompany either queued or refused
+/// settlement, even after M17 recovers a lost reply.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SendLink {
+    pub(super) request: Original,
+    pub(super) operation: Original,
+    pub(super) deduplication_key: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SendEnvelope {
+    kind: SendKind,
+    version: u8,
+    original: Original,
+    issuer: String,
+    payload: MessageRequested,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+enum SendKind {
+    #[serde(rename = "ix://agent-ix/dev-team/E093")]
+    MessageRequested,
+}
+
+#[derive(Serialize)]
+struct SendReadback<'a> {
+    request: &'a SendEnvelope,
+    settlement: Option<&'a Original>,
+    pending: bool,
+}
+
+/// M16 certifies a forward edge from the exact previous registration.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RegistrationSuccessor {
+    pub(super) prior: SubjectRevision,
+    pub(super) next: SubjectRevision,
+    pub(super) original: Original,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Consumption {
+    original: Original,
+    delivery: DeliveryScope,
+    delivered: Original,
+    managed: Original,
+    owner: Original,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -333,10 +396,12 @@ struct Offer {
     revision: u64,
     phase: Phase,
     recipient: Recipient,
+    generations: BTreeSet<QualifiedRef>,
+    send: SendLink,
     deadline: Option<Deadline>,
     message: Option<Original>,
     delivered: Option<(Original, DeliveryScope)>,
-    read: Option<(Original, DeliveryScope, Original)>,
+    read: Option<Consumption>,
     accepted: Option<Acceptance>,
     issued: Option<Issued>,
     adoption: Option<Original>,
@@ -496,27 +561,118 @@ fn current<'a>(rows: &'a [journal::Record], binding: &Binding) -> Result<&'a Off
         .ok_or(Hold::Unverified("original handoff offer"))
 }
 
+/// Resolve the exact open offer and applicable assignment under the same
+/// owner snapshot, including an issuance with E077 queued.
+pub(super) fn withdrawable<'a>(
+    rows: &'a [journal::Record],
+    binding: &Binding,
+) -> Result<(&'a Origin, Option<&'a Issued>), Hold> {
+    let offer = current(rows, binding)?;
+    if !offer.phase.open() {
+        return Err(Hold::Refused("M21 exact open offer for withdrawal"));
+    }
+    Ok((
+        &offer.origin,
+        assignment::issued_for_offer(rows, &offer.origin),
+    ))
+}
+
+pub(super) fn send_link(origin: &Origin) -> Result<SendLink, Hold> {
+    let request = &origin.request;
+    let stable = (
+        &origin.operation,
+        &request.offer,
+        &request.send,
+        &request.sender,
+    );
+    Ok(SendLink {
+        request: request.send.clone(),
+        operation: journal::key("E093", &stable)?,
+        deduplication_key: journal::key("M17", &stable)?.id,
+    })
+}
+
+/// Read the original E093 as a locally authenticated, Relay-delegated M17
+/// consumer. The selector alone cannot read another program's send intent.
+#[implements("FR-1584-AC-4", "FR-1584-AC-7")]
+pub(crate) fn read_send(name: &str, selector: &str) -> Result<String, Hold> {
+    let caller = crate::program_registry::caller_address()
+        .map_err(|_| Hold::Unverified("M17 authenticated reader"))?;
+    let id = selector
+        .strip_prefix("E076:")
+        .filter(|id| !id.trim().is_empty())
+        .ok_or(Hold::Conflict)?;
+    let original = Original {
+        issuer: "E076".into(),
+        id: id.into(),
+    };
+    let mut store =
+        crate::program_registry::connect().map_err(|_| Hold::Unverified("program store"))?;
+    let program = crate::program_registry::fetch(&mut store, name).map_err(|_| Hold::Stale)?;
+    read_send_original(
+        &mut Journal::recover(&mut store, &program)?,
+        &original,
+        &caller,
+    )
+}
+
+pub(super) fn read_send_original(
+    j: &mut Journal<'_>,
+    original: &Original,
+    caller: &str,
+) -> Result<String, Hold> {
+    ingress::require(j, "Relay", &("M17.read_e093", original, caller))?;
+    let step = transitions(&j.rows)
+        .find(|step| step.row == Row::T01 && &step.original == original)
+        .ok_or(Hold::Unverified("M21 original E093 send"))?;
+    let Some(Intent::Send(envelope)) = &step.intent else {
+        return Err(Hold::Conflict);
+    };
+    let head = current(&j.rows, &step.offer.origin.request.offer)?;
+    let settlement = transitions(&j.rows)
+        .find(|item| {
+            item.offer.origin == step.offer.origin && matches!(item.row, Row::T02 | Row::T03)
+        })
+        .map(|item| &item.original);
+    serde_json::to_string(&SendReadback {
+        request: envelope,
+        settlement,
+        pending: settlement.is_none() && head.phase == Phase::Offered,
+    })
+    .map_err(|_| Hold::Conflict)
+}
+
 impl Offer {
     #[implements("FR-1584-AC-2", "FR-1584-AC-7")]
     fn open(origin: Origin, now: i64, duration: Option<i64>) -> Result<Transition, Hold> {
         let request = &origin.request;
-        let stable = (
-            &origin.operation,
-            &request.offer,
-            &request.send,
-            &request.sender,
-        );
-        let intent = Intent::Send {
+        let send = send_link(&origin)?;
+        let destination = request
+            .recipient
+            .lane
+            .parse::<relay_core::Address>()
+            .map_err(|_| Hold::Unverified("M17 exact destination"))?;
+        let intent = Intent::Send(Box::new(SendEnvelope {
+            kind: SendKind::MessageRequested,
             version: 1,
-            operation: journal::key("E093", &stable)?,
+            original: send.operation.clone(),
             issuer: request.sender.clone(),
-            payload: Box::new(MessageRequested {
+            payload: MessageRequested {
+                occurred_at: crate::factory::model::Timestamp::from_millis(now)
+                    .map_err(|_| Hold::Stale)?,
                 message: origin.clone(),
-                destination: request.recipient.lane.clone(),
+                destination: LaneAddress {
+                    server: destination.server().into(),
+                    workspace: destination.workspace().into(),
+                    tab: destination
+                        .tab()
+                        .ok_or(Hold::Unverified("M17 exact destination tab"))?
+                        .into(),
+                },
                 intent: MessageIntent::AssignmentOffer,
-                deduplication_key: journal::key("M17", &stable)?,
-            }),
-        };
+                deduplication_key: send.deduplication_key.clone(),
+            },
+        }));
         let deadline = duration
             .map(|ms| {
                 Ok(Deadline {
@@ -534,6 +690,8 @@ impl Offer {
             row: Row::T01,
             offer: Self {
                 recipient: request.recipient.clone(),
+                generations: BTreeSet::from([request.recipient.generation.clone()]),
+                send,
                 origin,
                 revision: 1,
                 phase: Phase::Offered,
@@ -587,19 +745,43 @@ impl Offer {
     }
 
     #[implements("FR-1584-AC-1", "FR-1584-AC-3", "FR-1584-AC-4", "FR-1584-AC-8")]
-    fn observe(&self, original: &Original, observation: &Observation) -> Result<Transition, Hold> {
+    fn observe(
+        &self,
+        original: &Original,
+        observation: &Observation,
+        authority: &Original,
+    ) -> Result<Transition, Hold> {
         use Observation as Input;
         use Phase::*;
         let row = match (self.phase, observation) {
-            (Offered, Input::Queued { send, message })
-                if send == &self.origin.request.send && message.valid() =>
-            {
+            (
+                Offered,
+                Input::Queued {
+                    send,
+                    message,
+                    recipient,
+                },
+            ) if send == &self.send && message.valid() && recipient == &self.recipient.lane => {
                 Row::T02
             }
-            (Offered, Input::SendRefused { send }) if send == &self.origin.request.send => Row::T03,
+            (Offered, Input::SendRefused { send }) if send == &self.send => Row::T03,
             (DeliveryPending, Input::Delivered(scope)) if self.transport(scope) => Row::T04,
-            (DeliveryPending | Delivered, Input::Consumed { delivery, managed })
-                if self.transport(delivery) && managed.issuer == "M20" && managed.valid() =>
+            (
+                DeliveryPending | Delivered,
+                Input::Consumed {
+                    delivery,
+                    delivered,
+                    managed,
+                },
+            ) if self.transport(delivery)
+                && managed.issuer == "M20"
+                && managed.valid()
+                && delivered.issuer == "E098"
+                && delivered.valid()
+                && self
+                    .delivered
+                    .as_ref()
+                    .is_none_or(|(event, _)| event == delivered) =>
             {
                 Row::T05
             }
@@ -614,10 +796,9 @@ impl Offer {
                     registration,
                 },
             ) if self.registration(registration)
-                && self
-                    .read
-                    .as_ref()
-                    .is_some_and(|(id, scope, _)| id == read && scope == delivery) =>
+                && self.read.as_ref().is_some_and(|stored| {
+                    &stored.original == read && &stored.delivery == delivery
+                }) =>
             {
                 if registration != &delivery.recipient {
                     Row::T17
@@ -640,10 +821,20 @@ impl Offer {
             {
                 Row::T08
             }
-            (Delivered | Read | Accepted, Input::Rebound { delivery, next })
-                if self.transport(delivery)
-                    && self.registration(next)
-                    && next.generation != self.recipient.generation =>
+            (
+                Delivered | Read | Accepted,
+                Input::Rebound {
+                    delivery,
+                    next,
+                    successor,
+                },
+            ) if self.transport(delivery)
+                && self.registration(next)
+                && !self.generations.contains(&next.generation)
+                && successor.prior == self.recipient.registration
+                && successor.next == next.registration
+                && successor.original.issuer == "M16"
+                && successor.original.valid() =>
             {
                 Row::T14
             }
@@ -683,9 +874,19 @@ impl Offer {
                 step.offer.phase = Delivered;
                 step.offer.delivered = Some((original.clone(), scope.clone()));
             }
-            Input::Consumed { delivery, managed } => {
+            Input::Consumed {
+                delivery,
+                delivered,
+                managed,
+            } => {
                 step.offer.phase = Read;
-                step.offer.read = Some((original.clone(), delivery.clone(), managed.clone()));
+                step.offer.read = Some(Consumption {
+                    original: original.clone(),
+                    delivery: delivery.clone(),
+                    delivered: delivered.clone(),
+                    managed: managed.clone(),
+                    owner: authority.clone(),
+                });
             }
             Input::DeadLetter(_) => step.intent = Some(reconcile(original)?),
             Input::Acted {
@@ -694,14 +895,17 @@ impl Offer {
                 registration,
             } => match row {
                 Row::T07 => {
-                    let (_, _, managed) = self.read.as_ref().ok_or(Hold::Conflict)?;
+                    let consumption = self.read.as_ref().ok_or(Hold::Conflict)?;
                     step.offer.phase = Accepted;
                     step.offer.accepted = Some(Acceptance {
                         read: read.clone(),
                         acted: original.clone(),
                         registration: registration.clone(),
                         delivery: delivery.clone(),
-                        managed: managed.clone(),
+                        managed: consumption.managed.clone(),
+                        delivered: consumption.delivered.clone(),
+                        consumption_owner: consumption.owner.clone(),
+                        acted_owner: authority.clone(),
                     });
                 }
                 Row::T17 => step.intent = Some(divergence(original)?),
@@ -715,6 +919,7 @@ impl Offer {
             Input::Rebound { next, .. } => {
                 step.offer.phase = DeliveryPending;
                 step.offer.recipient = next.clone();
+                step.offer.generations.insert(next.generation.clone());
                 step.offer.delivered = None;
                 step.offer.read = None;
                 step.offer.accepted = None;
@@ -795,6 +1000,11 @@ pub(super) fn qualify_issue(
         return Err(Hold::Unverified("M21 exact offered issuance cut"));
     }
     let registration = ingress::require(j, "Seat", &(origin, &offer.recipient))?;
+    let relay = ingress::require(
+        j,
+        "Relay",
+        &issuance_receipts(op, &origin.request.offer, accepted),
+    )?;
     let issued = issued_binding(op, custody, origin, accepted, successor, member)?;
     let approval = match &origin.request.approval {
         ApprovalRule::NoSeparateApproval => None,
@@ -815,9 +1025,38 @@ pub(super) fn qualify_issue(
         origin: origin.clone(),
         acceptance: accepted.clone(),
         registration,
+        relay,
         issued,
         approval,
     })
+}
+
+fn issuance_receipts<'a>(
+    op: &'a Original,
+    binding: &'a Binding,
+    acceptance: &'a Acceptance,
+) -> (&'static str, &'a Original, &'a Binding, &'a Acceptance) {
+    ("M21.qualify_issue", op, binding, acceptance)
+}
+
+#[cfg(test)]
+pub(super) fn witness_relay_issue(
+    db: &mut crate::program_store::MemoryStore,
+    name: &str,
+    issue: &Original,
+    binding: &Binding,
+) {
+    let p = crate::program_registry::fetch(db, name).unwrap();
+    let j = Journal::open(db, &p).unwrap();
+    let offer = current(&j.rows, binding).unwrap();
+    if let Some(accepted) = offer.accepted.clone() {
+        ingress::witness(
+            db,
+            name,
+            &["Relay"],
+            &issuance_receipts(issue, binding, &accepted),
+        );
+    }
 }
 
 fn issued_binding(
@@ -909,6 +1148,39 @@ pub(super) fn witness_rows(
             (row, step.original.clone())
         })
         .collect()
+}
+
+#[cfg(test)]
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct ProjectedWitness {
+    pub(super) phase: String,
+    pub(super) original: Original,
+    pub(super) effect: Option<&'static str>,
+    pub(super) clock: Option<Original>,
+}
+
+#[cfg(test)]
+pub(super) fn projected_witness(rows: &[journal::Record], binding: &Binding) -> ProjectedWitness {
+    let step = transitions(rows)
+        .rev()
+        .find(|step| &step.offer.origin.request.offer == binding)
+        .unwrap();
+    ProjectedWitness {
+        phase: format!("{:?}", step.offer.phase),
+        original: step.original.clone(),
+        effect: match &step.intent {
+            Some(Intent::Send(_)) => Some("E093"),
+            Some(Intent::Reconcile { .. }) => Some("M14"),
+            Some(Intent::Notify { .. }) => Some("M17"),
+            Some(Intent::Divergence { .. }) => Some("M32"),
+            None => None,
+        },
+        clock: step
+            .offer
+            .deadline
+            .as_ref()
+            .map(|deadline| deadline.instance.clone()),
+    }
 }
 
 /// Resolve Board originals or prior handoff dispositions without using the
@@ -1028,9 +1300,14 @@ fn project_m12(j: &mut Journal<'_>, original: &Original) -> Result<(), Hold> {
             let mut step = offer.transition(original, Row::T11b)?;
             step.offer.terminal(Phase::Superseded);
             steps.push(step);
-        } else if assignment::withdrew(&j.rows, original, &offer.origin, offer.issued.as_ref()) {
+        } else if original.issuer == "E078" {
+            let issued = assignment::issued_for_offer(&j.rows, &offer.origin);
+            if !assignment::withdrew(&j.rows, original, &offer.origin, issued) {
+                continue;
+            }
             let mut step = offer.transition(original, Row::T12)?;
             step.offer.terminal(Phase::Withdrawn);
+            step.offer.issued = issued.cloned();
             step.intent = Some(notify(original)?);
             steps.push(step);
         }
@@ -1187,11 +1464,19 @@ fn observe(
     if original.issuer != issuer || !original.valid() {
         return Err(Hold::Conflict);
     }
-    ingress::require(j, owner, &(original, binding, observation))?;
+    let authority = ingress::require(j, owner, &(original, binding, observation))?;
     let offer = current(&j.rows, binding)?.clone();
     match observation {
-        Observation::Consumed { delivery, managed } => {
-            ingress::require(j, "Runtime", &(original, binding, delivery, managed))?;
+        Observation::Consumed {
+            delivery,
+            delivered,
+            managed,
+        } => {
+            ingress::require(
+                j,
+                "Runtime",
+                &(original, binding, delivery, delivered, managed),
+            )?;
             ingress::require(j, "Seat", &(binding, &delivery.recipient))?;
         }
         Observation::Acted { registration, .. } | Observation::Declined { registration, .. }
@@ -1200,9 +1485,13 @@ fn observe(
             require_unissued(j, &offer)?;
             ingress::require(j, "Seat", &(binding, registration))?;
         }
-        Observation::Rebound { next, .. } => {
+        Observation::Rebound {
+            delivery,
+            next,
+            successor,
+        } => {
             require_unissued(j, &offer)?;
-            ingress::require(j, "Seat", &(binding, next))?;
+            ingress::require(j, "Seat", &(binding, &delivery.recipient, next, successor))?;
         }
         Observation::WaitEnded {
             adoption,
@@ -1240,14 +1529,14 @@ fn observe(
                     .offer
                     .read
                     .as_ref()
-                    .is_some_and(|(id, scope, _)| id == read && scope == delivery)
+                    .is_some_and(|stored| &stored.original == read && &stored.delivery == delivery)
         })
     {
         let mut step = offer.transition(original, Row::T17)?;
         step.intent = Some(divergence(original)?);
         return Ok(step);
     }
-    offer.observe(original, observation)
+    offer.observe(original, observation, &authority)
 }
 
 /// Commit a new original or compare a repeated externally supplied body.

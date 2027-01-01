@@ -66,6 +66,9 @@ pub enum Command {
         /// Owner occurrence as ISSUER:ID, or a bare Controller original ID.
         #[arg(long)]
         original: String,
+        /// Read the retained send for E076:ID as an authenticated M17 reader.
+        #[arg(long)]
+        read_send: bool,
     },
     /// Refresh scoped evidence and cache the coordinator's current obligations.
     Check {
@@ -226,15 +229,31 @@ pub fn run(command: Command, json: bool) -> ExitCode {
                 }
             }
         }
-        Command::Advance { program, original } => {
-            match crate::plan::authority::coordination::ingress::advance(&program, &original) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(hold) => {
-                    eprintln!("coordination held: {hold:?}");
-                    ExitCode::FAILURE
-                }
+        Command::Advance {
+            program,
+            original,
+            read_send: false,
+        } => match crate::plan::authority::coordination::ingress::advance(&program, &original) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(hold) => {
+                eprintln!("coordination held: {hold:?}");
+                ExitCode::FAILURE
             }
-        }
+        },
+        Command::Advance {
+            program,
+            original,
+            read_send: true,
+        } => match crate::plan::authority::coordination::handoff::read_send(&program, &original) {
+            Ok(receipt) => {
+                println!("{receipt}");
+                ExitCode::SUCCESS
+            }
+            Err(hold) => {
+                eprintln!("handoff send read held: {hold:?}");
+                ExitCode::FAILURE
+            }
+        },
         Command::Hook {
             program,
             refresh,

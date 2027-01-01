@@ -31,6 +31,7 @@ pub(super) enum Command {
     Assignment(Box<assignment::Request>),
     Intervention(Box<intervention::Request>),
     Handoff(Box<handoff::Request>),
+    ChangeRevision(Box<super::super::change::assignment::PrematureClosure>),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -43,7 +44,7 @@ struct Envelope {
 /// A source can authorize only its own port. A decoded proposal, the
 /// controller's identity and an enrollment are never owner receipts.
 #[implements("FR-055-AC-29", "FR-1572-AC-5")]
-pub(super) fn require(
+pub(in crate::plan::authority) fn require(
     j: &mut Journal<'_>,
     owner: &'static str,
     subject: &impl Serialize,
@@ -199,6 +200,9 @@ fn apply_selected(
         Command::Assignment(request) => assignment::accept(j, op, *request),
         Command::Intervention(request) => intervention::accept(j, op, *request),
         Command::Handoff(request) => handoff::accept(j, op, *request),
+        Command::ChangeRevision(request) => {
+            super::super::change::assignment::retain_closure(j, op, *request)
+        }
     }
 }
 
