@@ -46,6 +46,7 @@ fn scoped_stop_refusals_name_the_actual_due_ticket() {
                 target: &target,
                 authority: None,
                 assignment_file: None,
+                hosted_openshell_authority: None,
                 assignment_harness: None,
                 role: Some(Role::CodeLead),
             };
