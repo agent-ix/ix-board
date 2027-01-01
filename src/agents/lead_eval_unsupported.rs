@@ -8,11 +8,14 @@ use relay_work_wire::Binding;
 
 const UNSUPPORTED: &str = "declared child dispatch requires the matching local Linux host";
 
-pub(crate) struct NativeChildHookCaller {
-    _private: (),
-}
+/// Native callback authority cannot be constructed on an unsupported host.
+pub(crate) enum NativeChildHookCaller {}
 
 impl NativeChildHookCaller {
+    pub(crate) fn generation(&self) -> u64 {
+        match *self {}
+    }
+
     #[implements("FR-057-AC-24")]
     pub(crate) fn check_current(&self) -> Result<(), &'static str> {
         Err(UNSUPPORTED)
@@ -73,10 +76,9 @@ mod tests {
             .to_owned();
         assert!(child_dispatch_enabled("EXAMPLE", &binding).is_err());
         assert!(child_dispatch_granted("EXAMPLE", &binding).is_err());
-        assert!(child_hook_caller("EXAMPLE", &binding).is_err());
         assert_eq!(
-            NativeChildHookCaller { _private: () }.check_current(),
-            Err(UNSUPPORTED)
+            child_hook_caller("EXAMPLE", &binding).err(),
+            Some(UNSUPPORTED)
         );
         binding.kind = "claude".into();
         assert_eq!(child_dispatch_enabled("EXAMPLE", &binding), Ok(false));
