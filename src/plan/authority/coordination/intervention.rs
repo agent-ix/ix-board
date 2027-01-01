@@ -99,7 +99,7 @@ impl Duty {
     }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-enum Phase {
+pub(super) enum Phase {
     Observed,
     Due,
     Claimed,
@@ -120,7 +120,7 @@ impl Phase {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Claim {
+pub(super) struct Claim {
     obligation: Original,
     attempt: Original,
     lookup: Original,
@@ -132,7 +132,7 @@ struct Claim {
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Custodian {
+pub(super) struct Custodian {
     claim: Claim,
     owner: Original,
     acceptance: Original,
@@ -164,7 +164,7 @@ pub(super) struct Ledger {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-enum Input {
+pub(super) enum Input {
     Due,
     Claim {
         executor: String,
@@ -385,6 +385,18 @@ pub(super) enum Request {
         revision: u64,
         input: Input,
     },
+}
+
+pub(super) fn missed_uptake(j:&mut Journal<'_>,condition:&Original,id:&Original,executor:&str,deadline:i64,request:&Ledger)->Result<(),Hold>{
+    let obligation=journal::key("M14",&(id,deadline))?;
+    if request.obligation!=obligation || request.condition!=*condition || request.next_at!=deadline
+        || request.subject!=id.id || request.executor!=executor || request.duty!=Duty::AdvanceQueuedAssignment{
+        return Err(Hold::Conflict);
+    }
+    if let Some(Fact::Coordination(record))=j.get(condition,"coordination.v1"){
+        return if matches!(&record.movement,Movement::Intervention(old) if old.as_ref()==request){Ok(())}else{Err(Hold::Conflict)};
+    }
+    accept(j,condition,Request::Observe(Box::new(request.clone())))
 }
 
 pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Result<(), Hold> {
@@ -631,5 +643,58 @@ mod tests {
                 .apply(&mut j, &key("retry"), attempt(), 46_002)
                 .is_err()
         );
+    }
+
+    #[test]
+    #[trace("FR-1574-AC-4")]
+    fn accepted_duties_and_legacy_dispositions_have_independent_uptake(){
+        const SOURCE:&str=include_str!(concat!(env!("CARGO_MANIFEST_DIR"),"/spec/machines/operational-intervention/FR-1574-operational-intervention.md"));
+        let events=["E073","M06","E333","E069","BlockerDisposition","M10","M10","E113","M08","E239","E122","M32","E009","E038","E031","E031","E187","E190","E193","E199","E205","E207","E081","E063","","E110","E202","E075"];
+        let mut duties=Vec::new();
+        for row in SOURCE.lines().filter(|line|line.starts_with("| ")){
+            let Some((ordinal,name))=row.split('|').nth(1).unwrap().trim().split_once(' ') else{continue;};
+            let Ok(n)=ordinal.parse::<usize>()else{continue;};
+            assert_eq!(n,duties.len()+1);
+            let duty:Duty=serde_json::from_value(serde_json::json!(name)).unwrap();
+            assert_eq!(duty.uptake(events[n-1]),duty!=Duty::IssueReminder);
+            assert!(!duty.uptake("E098"));
+            duties.push(duty);
+        }
+        assert_eq!(duties.len(),28);
+        use ActionKind::*;
+        let routes:[(ActionKind,&[usize]);13]=[
+            (PushNextTicket,&[2,3]),(AnswerDialog,&[4]),(EscalateBlock,&[5]),(EscalateStuck,&[6,7]),(AddLane,&[23]),
+            (EscalateStalePr,&[17,18,19,21]),(InvestigateLane,&[9]),(LadderRung,&[]),(EscalateDrain,&[24]),
+            (FixSource,&[10]),(RouteDeadLane,&[8]),(RouteIdleLane,&[1,14]),(NeedReadyTickets,&[14,15]),
+        ];
+        for (kind,targets) in routes{
+            assert!(SOURCE.contains(&format!("| {kind:?} |")));
+            for (at,duty) in duties.iter().enumerate(){
+                assert_eq!(duty.permits(kind),targets.contains(&(at+1)));
+            }
+        }
+    }
+
+    #[test]
+    #[trace("FR-1572-AC-6","FR-1574-AC-1")]
+    fn missed_deadline_creates_one_coordinator_obligation(){
+        let (mut db,p)=enrolled();
+        let id=key("M12");
+        let deadline=10;
+        let op=journal::key("E084",&(&id,1,deadline)).unwrap();
+        let mut item=observed();
+        item.duty=Duty::AdvanceQueuedAssignment;
+        item.obligation=journal::key("M14",&(&id,deadline)).unwrap();
+        item.subject=id.id.clone();
+        item.next_at=deadline;
+        item.valid_until=i64::MAX;
+        item.condition=op.clone();
+        item.evidence=vec![op.clone()];
+        ingress::witness(&mut db,p.name(),&["Case","Seat"],&(&op,Request::Observe(Box::new(item.clone()))));
+        let mut j=Journal::open(&mut db,&p).unwrap();
+        for _ in 0..2{missed_uptake(&mut j,&op,&id,"coord",deadline,&item).unwrap();}
+        assert_eq!(records(&j.rows).count(),1);
+        assert_eq!(current(&j,&item.obligation),Some(&item));
+        assert!(missed_uptake(&mut j,&op,&id,"coord",deadline+1,&item).is_err());
     }
 }

@@ -256,6 +256,15 @@ impl Proposal {
 }
 
 impl Move {
+    fn missed(&self,now:i64)->Result<i64,Hold>{
+        let deadline=self.proposal.deadline.ok_or(Hold::Unverified("M12 configured uptake deadline"))?;
+        if !matches!(self.phase,Phase::Committed|Phase::DispatchPending|Phase::Delivered)
+            || self.issue.is_none() || self.uptake.is_some() || self.adopted.is_some() || now<deadline{
+            return Err(Hold::Stale);
+        }
+        Ok(deadline)
+    }
+
     fn claims(&self) -> Result<BTreeSet<String>, Hold> {
         let mut claims = BTreeSet::new();
         if self.phase == Phase::Proposed || self.phase.terminal() {
@@ -584,6 +593,7 @@ enum Input {
     Uptake(Box<Native>, Original),
     Adopt(Box<Native>),
     Update(Disposition),
+    MissedUptake(Box<intervention::Ledger>),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -651,6 +661,14 @@ pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Re
             }
             m.adopt(j, n)?;
         }
+        Input::MissedUptake(duty)=>{
+            let m=prior.ok_or(Hold::Stale)?;
+            ingress::require(j,"Dispatch",&subject)?;
+            if m.proposal.route==Route::Relay {ingress::require(j,"Relay",&subject)?;}
+            let deadline=m.missed(crate::work_scope::now_ms())?;
+            if &journal::key("E084",&(&m.proposal.id,m.order,deadline))?!=op{return Err(Hold::Conflict);}
+            intervention::missed_uptake(j,op,&m.proposal.id,&m.proposal.actor,deadline,duty)?;
+        }
         Input::Update(d) => {
             let owner = match d {
                 Disposition::Activate(_) => "Case",
@@ -683,10 +701,12 @@ pub(in crate::plan::authority) fn assign(
         return Err(Hold::Conflict);
     }
     let mut orders = moves(&j.rows).filter(|m| {
-        m.phase == Phase::Proposed
+        current(&j.rows,&m.proposal.id)==Some(m)
+            && matches!(m.phase,Phase::Proposed|Phase::Reserved|Phase::Committed)
             && m.proposal.pass == pass
             && m.proposal.lane == lane
             && m.proposal.actor == actor
+            && m.proposal.members.len()==tickets.len()
             && m.proposal
                 .members
                 .iter()
@@ -744,7 +764,7 @@ impl Move {
             }
             Disposition::Activate(case)
                 if matches!(self.phase, Phase::Adopted | Phase::Active)
-                    && self.fenced.is_empty()
+                    && !self.fenced.contains(&case) && !self.transferred.contains(&case)
                     && self
                         .proposal
                         .members
@@ -769,6 +789,8 @@ impl Move {
                             | Phase::Adopted
                             | Phase::Active
                     )
+                    && self.fenced.is_empty()
+                    && cases.is_disjoint(&self.transferred)
                     && cases.iter().all(|id| {
                         self.proposal
                             .members
@@ -819,6 +841,7 @@ impl Move {
                         .any(|m| m.case.subject.issued_id == *id && *epoch > m.epoch)
                 }) =>
             {
+                self.active.retain(|id|!self.fenced.contains(id));
                 self.transferred.append(&mut self.fenced);
                 self.phase = if self.transferred.len() == self.proposal.members.len() {
                     Phase::Superseded
@@ -832,7 +855,7 @@ impl Move {
             {
                 self.phase = Phase::Released
             }
-            Disposition::Withdraw if op.issuer == "M49" && self.phase != Phase::TransferPending => {
+            Disposition::Withdraw if op.issuer == "M49" && !matches!(self.phase,Phase::TransferPending|Phase::Proposed) => {
                 self.phase = Phase::Cancelled;
                 emit = Some(journal::key("E078", op)?);
             }
@@ -1181,6 +1204,55 @@ pub(crate) mod tests {
         assert!(qualify(&j.rows,cut,false).is_ok());
         if !replace{
             assert!(fenced.update(&mut j,&key("M21"),Disposition::Rollback(key("M49"))).is_err());
+        }
+    }
+
+    #[test]
+    #[trace("FR-1572-AC-3","FR-1572-AC-4","FR-1572-AC-6")]
+    fn disposition_rows_and_missed_uptake_leave_exact_original_custody(){
+        for outcome in ["denied","unused","transfer","rollback","partial","release"]{
+            let (mut db,p)=governing::Record::ready_fixture();
+            enroll(&mut db,&p);
+            let mut j=Journal::open(&mut db,&p).unwrap();
+            let mut proposal=setup(&mut j,Route::Native);
+            proposal.deadline=Some(i64::MAX);
+            let proposed=Move::propose(&mut j,proposal).unwrap();
+            if outcome=="denied"{
+                assert_eq!(proposed.update(&mut j,&key("Board"),Disposition::Deny).unwrap().phase,Phase::Refused);
+                continue;
+            }
+            let reserved=proposed.reserve(&mut j).unwrap();
+            if outcome=="unused"{
+                assert_eq!(reserved.update(&mut j,&key("M49"),Disposition::Withdraw).unwrap().phase,Phase::Cancelled);
+                assert_eq!(spends(&j.rows).count(),0);
+                continue;
+            }
+            let issued=reserved.issue(&mut j).unwrap();
+            assert!(issued.missed(i64::MAX-1).is_err());
+            assert_eq!(issued.missed(i64::MAX),Ok(i64::MAX));
+            let first=issued.proposal.members[0].case.subject.issued_id.clone();
+            if outcome=="release"{
+                issued.deliver_changes(&mut j).unwrap();
+                let n=native(&issued);
+                let adopted=issued.acknowledge(&mut j,n.clone(),&n.dispatch).unwrap().adopt(&mut j,&n).unwrap();
+                assert!(adopted.missed(i64::MAX).is_err());
+                let active=adopted.update(&mut j,&key("E040"),Disposition::Activate(first)).unwrap();
+                assert_eq!(active.update(&mut j,&key("M49"),Disposition::Release).unwrap().phase,Phase::Released);
+                continue;
+            }
+            let successors:BTreeMap<_,_>=issued.proposal.members.iter()
+                .filter(|m|outcome!="partial"||m.case.subject.issued_id==first)
+                .map(|m|(m.case.subject.issued_id.clone(),m.epoch+1)).collect();
+            let prior=issued.clone();
+            let pending=issued.update(&mut j,&key("E076"),Disposition::Fence(successors.keys().cloned().collect())).unwrap();
+            assert_eq!(pending.phase,Phase::TransferPending);
+            let action=if outcome=="rollback"{Disposition::Rollback(key("M49"))}
+                else{Disposition::Transfer{settled:key("M49"),successors}};
+            let next=pending.update(&mut j,&key("M21"),action).unwrap();
+            assert_eq!(next.phase,if outcome=="transfer"{Phase::Superseded}else{Phase::Committed});
+            assert_eq!(next.issue,prior.issue);
+            assert_eq!(next.transferred.len(),match outcome{"rollback"=>0,"partial"=>1,_=>2});
+            assert_eq!(spends(&j.rows).count(),2);
         }
     }
 }
