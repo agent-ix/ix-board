@@ -26,6 +26,7 @@ pub(crate) enum Operation {
     Effect(Box<EffectIdentity>, Box<EffectInput>),
     Lookup(Box<EffectLookup>),
     Reconcile(Box<EffectLookup>),
+    Handoff(Box<EffectIdentity>,Box<ix_factory_contracts::protected_effect::ReconciliationRead>,u64,u64),
 }
 
 impl Operation {
@@ -33,7 +34,7 @@ impl Operation {
         let scope = match self {
             Self::Decision(r) | Self::Commit(r, ..) => &r.scope,
             Self::Read(r) => &r.expected_scope,
-            Self::Effect(i, _) => &i.decision.scope,
+            Self::Effect(i, _) | Self::Handoff(i,..) => &i.decision.scope,
             Self::Lookup(q) | Self::Reconcile(q) => &q.identity.decision.scope,
         };
         if scope.program.subject.issued_id != program {
@@ -46,6 +47,17 @@ impl Operation {
             Self::Effect(i, input) => protected_transition(i, input).map(drop),
             Self::Lookup(q) => protected_lookup(q).map(drop),
             Self::Reconcile(q) => lookup(q, true).map(drop),
+            Self::Handoff(identity,source,revision,now)=>{
+                identity.validate()?;
+                let d=&identity.decision;
+                with_owner(&d.key,&d.scope,|owner|{
+                    owner.original(identity,&(source,revision,now)).map_err(denied)?;
+                    owner.verify_claim(source).map_err(denied)?;
+                    let mut store=cases(true)?;
+                    let acceptance=protected_effect::accept_m14_custody(&mut store,identity,*revision,source,&identity.clock,*now)?;
+                    owner.handoff(source,&acceptance,None).map_err(denied)
+                })
+            },
         }
     }
 }

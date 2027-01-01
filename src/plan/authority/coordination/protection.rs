@@ -254,3 +254,14 @@ fn settle(j: &mut Journal<'_>, identity: &EffectIdentity, input: &EffectInput) -
 pub(crate) fn claim_fixture(claim: &ix_factory_contracts::scope::OriginalEvidence) -> Original {
     journal::key("M31-claim", claim).unwrap()
 }
+
+impl Owner<'_>{
+    #[implements("FR-1574-AC-3")]
+    pub(crate) fn verify_claim(&self,source:&ix_factory_contracts::protected_effect::ReconciliationRead)->Result<(),Hold>{
+        intervention::original_claim(&self.0,source).map(drop)
+    }
+    #[implements("FR-1574-AC-3")]
+    pub(crate) fn handoff(&mut self,source:&ix_factory_contracts::protected_effect::ReconciliationRead,acceptance:&ix_factory_contracts::identity::SubjectRevision,spent:Option<bool>)->Result<(),Hold>{
+        intervention::handoff(&mut self.0,source,acceptance,spent)
+    }
+}
