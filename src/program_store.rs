@@ -190,7 +190,10 @@ pub trait ProgramStore {
     /// Commit the whole owner operation against the original admission cut.
     /// # Errors
     /// Any changed input or unavailable protection refuses the commit.
-    fn put_coordination(&mut self, _write: &CoordinationWrite<'_>) -> Result<ProgramRecord, StoreError> {
+    fn put_coordination(
+        &mut self,
+        _write: &CoordinationWrite<'_>,
+    ) -> Result<ProgramRecord, StoreError> {
         Err(StoreError::Changed)
     }
 
@@ -493,8 +496,6 @@ impl RelayStore {
             }),
         }
     }
-
-
 }
 
 impl ProgramStore for RelayStore {
@@ -552,11 +553,23 @@ impl ProgramStore for RelayStore {
     }
 
     fn coordination_snapshot(&mut self, name: &str) -> Result<CoordinationSnapshot, StoreError> {
-        self.stream.coordination_snapshot(name).map_err(StoreError::Relay)
+        self.stream
+            .coordination_snapshot(name)
+            .map_err(StoreError::Relay)
     }
 
-    fn put_coordination(&mut self, write: &CoordinationWrite<'_>) -> Result<ProgramRecord, StoreError> {
-        self.write_batch(write.name, Some(write.revision), write.body, "Board", write.batch, Some(write))
+    fn put_coordination(
+        &mut self,
+        write: &CoordinationWrite<'_>,
+    ) -> Result<ProgramRecord, StoreError> {
+        self.write_batch(
+            write.name,
+            Some(write.revision),
+            write.body,
+            "Board",
+            write.batch,
+            Some(write),
+        )
     }
 
     fn event_lines(&mut self, program: &str) -> Result<Vec<String>, StoreError> {
@@ -685,18 +698,32 @@ impl MemoryStore {
 impl ProgramStore for MemoryStore {
     fn coordination_snapshot(&mut self, name: &str) -> Result<CoordinationSnapshot, StoreError> {
         Ok(CoordinationSnapshot {
-            enrollment: self.enrollments.get(name).ok_or(StoreError::Changed)?.clone(),
+            enrollment: self
+                .enrollments
+                .get(name)
+                .ok_or(StoreError::Changed)?
+                .clone(),
             index: self.custody_index.clone().ok_or(StoreError::Changed)?,
         })
     }
 
-    fn put_coordination(&mut self, write: &CoordinationWrite<'_>) -> Result<ProgramRecord, StoreError> {
+    fn put_coordination(
+        &mut self,
+        write: &CoordinationWrite<'_>,
+    ) -> Result<ProgramRecord, StoreError> {
         if &self.coordination_snapshot(write.name)? != write.snapshot
-            || self.stream.lines(write.name) != write.prefix {
+            || self.stream.lines(write.name) != write.prefix
+        {
             return Err(StoreError::Changed);
         }
         let mut candidate = self.clone();
-        let result = candidate.put_with_events(write.name, Some(write.revision), write.body, "Board", write.batch);
+        let result = candidate.put_with_events(
+            write.name,
+            Some(write.revision),
+            write.body,
+            "Board",
+            write.batch,
+        );
         if candidate.stream.len_of(write.name) > write.prefix.len() {
             candidate.custody_index = Some(write.next_index.to_owned());
         }

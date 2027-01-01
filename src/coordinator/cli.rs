@@ -684,16 +684,23 @@ fn require_completion_with_halt_evidence(
             let remaining = timeout.saturating_sub(started.elapsed());
             let mut owner = crate::program_store::RelayStore::connect(remaining)
                 .map_err(|e| GuardError::Source(e.to_string()))?;
-            let program = crate::program_registry::fetch(&mut owner,&entry.scope.program)
+            let program = crate::program_registry::fetch(&mut owner, &entry.scope.program)
                 .map_err(|e| GuardError::Source(e.to_string()))?;
-            if program.scope().report_revision() != caller.revision ||
-                !crate::plan::authority::coordination::pass::settled(&mut owner, &program, caller.session_id)
-                    .map_err(|_| GuardError::Source("M07 settlement readback unavailable".into()))?
-                || started.elapsed() >= timeout {
-                return Err(GuardError::Source("No current settled coordinator pass".into()));
+            if program.scope().report_revision() != caller.revision
+                || !crate::plan::authority::coordination::pass::settled(
+                    &mut owner,
+                    &program,
+                    caller.session_id,
+                )
+                .map_err(|_| GuardError::Source("M07 settlement readback unavailable".into()))?
+                || started.elapsed() >= timeout
+            {
+                return Err(GuardError::Source(
+                    "No current settled coordinator pass".into(),
+                ));
             }
             if caller.halt.is_none() {
-                return Ok(HookOutput::state(report.result,None));
+                return Ok(HookOutput::state(report.result, None));
             }
         }
         if let Some(input) = caller.halt {

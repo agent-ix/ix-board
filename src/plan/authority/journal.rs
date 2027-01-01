@@ -185,7 +185,9 @@ impl<'a> Journal<'a> {
         }
         let p = &self.program;
         let fence = if let Fact::Coordination(record) = &fact {
-            let snapshot = self.store.coordination_snapshot(p.name())
+            let snapshot = self
+                .store
+                .coordination_snapshot(p.name())
                 .map_err(|_| Hold::Unverified("operator deployment and custody"))?;
             let index = record.admit(p, &self.rows, &snapshot)?;
             Some((snapshot, index))
@@ -226,12 +228,19 @@ impl<'a> Journal<'a> {
         };
         let body = scope.to_body().map_err(|_| Hold::Conflict)?;
         let write = if let Some((snapshot, index)) = &fence {
-            self.store.put_coordination(&crate::program_store::CoordinationWrite {
-                name: p.name(), revision: p.revision(), body: &body, batch: &batch,
-                prefix: &self.prefix, snapshot, next_index: index,
-            })
+            self.store
+                .put_coordination(&crate::program_store::CoordinationWrite {
+                    name: p.name(),
+                    revision: p.revision(),
+                    body: &body,
+                    batch: &batch,
+                    prefix: &self.prefix,
+                    snapshot,
+                    next_index: index,
+                })
         } else {
-            self.store.put_with_events(p.name(), Some(p.revision()), &body, "Board", &batch)
+            self.store
+                .put_with_events(p.name(), Some(p.revision()), &body, "Board", &batch)
         };
         let read =
             fetch(self.store, p.name()).map_err(|_| Hold::Unverified("owner commit readback"))?;

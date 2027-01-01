@@ -30,7 +30,12 @@ struct Wait {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-enum Phase { Opened, Working, Waiting(Wait), Settled }
+enum Phase {
+    Opened,
+    Working,
+    Waiting(Wait),
+    Settled,
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -47,20 +52,52 @@ pub(super) struct Pass {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 enum End {
-    Resume { observation: Original, custody: Option<(Original,Original,Original)> },
-    Withdrawal, Lost, Expired, Failed,
+    Resume {
+        observation: Original,
+        custody: Option<(Original, Original, Original)>,
+    },
+    Withdrawal,
+    Lost,
+    Expired,
+    Failed,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 enum Action {
     Create,
-    Begin { observation: Original, obligations: BTreeSet<String>, plan: Original },
-    Progress { receipts: BTreeMap<String,Original> },
-    Wait { registration: Wait, clock: String, now: i64 },
-    End { wait: Original, generation: u64, receipt: Original, reason: End, current_cut: Option<Original> },
-    Rebind { original: Wait, next: Wait, receipt: Original, now: i64 },
-    Settle { dispositions: BTreeMap<String,Original>, staffing: Original, no_resume: Original, retirement: Option<Original> },
+    Begin {
+        observation: Original,
+        obligations: BTreeSet<String>,
+        plan: Original,
+    },
+    Progress {
+        receipts: BTreeMap<String, Original>,
+    },
+    Wait {
+        registration: Wait,
+        clock: String,
+        now: i64,
+    },
+    End {
+        wait: Original,
+        generation: u64,
+        receipt: Original,
+        reason: End,
+        current_cut: Option<Original>,
+    },
+    Rebind {
+        original: Wait,
+        next: Wait,
+        receipt: Original,
+        now: i64,
+    },
+    Settle {
+        dispositions: BTreeMap<String, Original>,
+        staffing: Original,
+        no_resume: Original,
+        retirement: Option<Original>,
+    },
     Pause(Original),
     Retire(Original),
 }
@@ -83,77 +120,154 @@ pub(super) struct Move {
 }
 
 fn valid_coverage(wait: &Wait, p: &Pass, now: i64) -> bool {
-    wait.case == p.id && wait.epoch > 0 && wait.registration.valid() &&
-    wait.registration.issuer == "E122" && wait.resume.valid() && !wait.clock.is_empty()
-    && wait.deadline > now && wait.coverage == p.obligations &&
-    wait.custody.as_ref().is_none_or(|(claim,key,accepted)| claim.valid() && key.valid() &&
-        accepted.valid() && accepted.issuer == "E376")
+    wait.case == p.id
+        && wait.epoch > 0
+        && wait.registration.valid()
+        && wait.registration.issuer == "E122"
+        && wait.resume.valid()
+        && !wait.clock.is_empty()
+        && wait.deadline > now
+        && wait.coverage == p.obligations
+        && wait.custody.as_ref().is_none_or(|(claim, key, accepted)| {
+            claim.valid() && key.valid() && accepted.valid() && accepted.issuer == "E376"
+        })
 }
 
 fn end(wait: &Wait, receipt: &Original, reason: &End) -> bool {
-    receipt.valid() && match reason {
-        End::Resume { observation, custody } => receipt.issuer == "E126" &&
-            observation == &wait.resume && custody == &wait.custody,
-        End::Withdrawal | End::Lost | End::Expired | End::Failed => receipt.issuer == "E127",
-    }
+    receipt.valid()
+        && match reason {
+            End::Resume {
+                observation,
+                custody,
+            } => {
+                receipt.issuer == "E126" && observation == &wait.resume && custody == &wait.custody
+            }
+            End::Withdrawal | End::Lost | End::Expired | End::Failed => receipt.issuer == "E127",
+        }
 }
 
 fn advance(p: &mut Pass, request: &Request) -> Result<Option<&'static str>, Hold> {
     if p.id != request.pass || p.revision != request.expected || p.phase == Phase::Settled {
         return Err(Hold::Stale);
     }
-    if !matches!(request.action,Action::Rebind{..}) && p.holder != request.holder {
+    if !matches!(request.action, Action::Rebind { .. }) && p.holder != request.holder {
         return Err(Hold::Unverified("M07 current coordinator generation"));
     }
     let event = match (&p.phase, &request.action) {
-        (Phase::Opened, Action::Begin{observation, obligations,plan})
-            if p.retired.is_none() && p.paused.is_none() && observation.valid()
-                && observation.issuer == "E059" && plan.valid() && plan.issuer == "M04"
-                && obligations.iter().all(|id| !id.trim().is_empty()) => {
+        (
+            Phase::Opened,
+            Action::Begin {
+                observation,
+                obligations,
+                plan,
+            },
+        ) if p.retired.is_none()
+            && p.paused.is_none()
+            && observation.valid()
+            && observation.issuer == "E059"
+            && plan.valid()
+            && plan.issuer == "M04"
+            && obligations.iter().all(|id| !id.trim().is_empty()) =>
+        {
             p.obligations.clone_from(obligations);
             p.phase = Phase::Working;
             Some("E051")
         }
-        (Phase::Working, Action::Progress{receipts}) if !receipts.is_empty() &&
-            receipts.iter().all(|(k,v)| p.obligations.contains(k) && v.valid()) => {
+        (Phase::Working, Action::Progress { receipts })
+            if !receipts.is_empty()
+                && receipts
+                    .iter()
+                    .all(|(k, v)| p.obligations.contains(k) && v.valid()) =>
+        {
             p.obligations.retain(|k| !receipts.contains_key(k));
             Some("E052")
         }
-        (Phase::Working, Action::Wait{registration,clock,now}) if registration.generation == p.holder.generation
-            && registration.clock == *clock && valid_coverage(registration,p,*now) => {
+        (
+            Phase::Working,
+            Action::Wait {
+                registration,
+                clock,
+                now,
+            },
+        ) if registration.generation == p.holder.generation
+            && registration.clock == *clock
+            && valid_coverage(registration, p, *now) =>
+        {
             p.phase = Phase::Waiting(registration.clone());
             Some("E053")
         }
-        (Phase::Waiting(wait), Action::End{wait:id,generation,receipt,reason,current_cut})
-            if wait.registration == *id && wait.generation == *generation && end(wait,receipt,reason) => {
+        (
+            Phase::Waiting(wait),
+            Action::End {
+                wait: id,
+                generation,
+                receipt,
+                reason,
+                current_cut,
+            },
+        ) if wait.registration == *id
+            && wait.generation == *generation
+            && end(wait, receipt, reason) =>
+        {
             p.phase = Phase::Working;
-            current_cut.as_ref().filter(|cut| cut.valid() && cut.issuer == "E059").map(|_| "E054")
+            current_cut
+                .as_ref()
+                .filter(|cut| cut.valid() && cut.issuer == "E059")
+                .map(|_| "E054")
         }
-        (Phase::Waiting(wait),Action::Rebind{original,next,receipt,now}) if original == wait &&
-            request.holder.coordinator == p.holder.coordinator && request.holder.generation > wait.generation &&
-            receipt.valid() && receipt.issuer == "E377" && valid_coverage(next,p,*now) => {
+        (
+            Phase::Waiting(wait),
+            Action::Rebind {
+                original,
+                next,
+                receipt,
+                now,
+            },
+        ) if original == wait
+            && request.holder.coordinator == p.holder.coordinator
+            && request.holder.generation > wait.generation
+            && receipt.valid()
+            && receipt.issuer == "E377"
+            && valid_coverage(next, p, *now) =>
+        {
             let mut expected = wait.clone();
             expected.generation = request.holder.generation;
-            if *next != expected { return Err(Hold::Conflict); }
+            if *next != expected {
+                return Err(Hold::Conflict);
+            }
             p.holder.clone_from(&request.holder);
             p.phase = Phase::Waiting(next.clone());
             None
         }
-        (Phase::Working,Action::Settle{dispositions,staffing,no_resume,retirement})
-            if dispositions.keys().eq(p.obligations.iter()) && dispositions.values().all(Original::valid)
-            && staffing.valid() && staffing.issuer == "M12" && no_resume.valid() && no_resume.issuer == "M24"
-            && p.retired == *retirement => {
+        (
+            Phase::Working,
+            Action::Settle {
+                dispositions,
+                staffing,
+                no_resume,
+                retirement,
+            },
+        ) if dispositions.keys().eq(p.obligations.iter())
+            && dispositions.values().all(Original::valid)
+            && staffing.valid()
+            && staffing.issuer == "M12"
+            && no_resume.valid()
+            && no_resume.issuer == "M24"
+            && p.retired == *retirement =>
+        {
             p.obligations.clear();
             p.phase = Phase::Settled;
             Some("E055")
         }
-        (_,Action::Pause(original)) if original.valid() && original.issuer == "E024" => {
+        (_, Action::Pause(original)) if original.valid() && original.issuer == "E024" => {
             p.paused = Some(original.clone());
             None
         }
-        (_,Action::Retire(original)) if original.valid() && original.issuer == "E025" => {
+        (_, Action::Retire(original)) if original.valid() && original.issuer == "E025" => {
             p.retired = Some(original.clone());
-            if p.phase == Phase::Opened { p.phase = Phase::Working; }
+            if p.phase == Phase::Opened {
+                p.phase = Phase::Working;
+            }
             None
         }
         _ => return Err(Hold::Unverified("M07 guard or evidence coverage")),
@@ -162,63 +276,117 @@ fn advance(p: &mut Pass, request: &Request) -> Result<Option<&'static str>, Hold
     Ok(event)
 }
 
-fn reduce(prior: Option<Pass>, request: &Request, coordinator: &str) -> Result<Move,Hold> {
+fn reduce(prior: Option<Pass>, request: &Request, coordinator: &str) -> Result<Move, Hold> {
     let holder = &request.holder;
-    if holder.coordinator != coordinator || holder.generation == 0 || holder.session.trim().is_empty()
-        || !holder.authority.valid() || !request.pass.valid() || request.pass.issuer != "E050" {
+    if holder.coordinator != coordinator
+        || holder.generation == 0
+        || holder.session.trim().is_empty()
+        || !holder.authority.valid()
+        || !request.pass.valid()
+        || request.pass.issuer != "E050"
+    {
         return Err(Hold::Unverified("coordinator binding"));
     }
-    let (next,event) = if request.action == Action::Create {
-        if request.expected != 0 || prior.is_some_and(|p| p.phase != Phase::Settled || p.id == request.pass) {
+    let (next, event) = if request.action == Action::Create {
+        if request.expected != 0
+            || prior.is_some_and(|p| p.phase != Phase::Settled || p.id == request.pass)
+        {
             return Err(Hold::Conflict);
         }
-        (Pass {id:request.pass.clone(),revision:1,holder:holder.clone(),phase:Phase::Opened,
-            obligations:BTreeSet::new(),retired:None,paused:None},None)
+        (
+            Pass {
+                id: request.pass.clone(),
+                revision: 1,
+                holder: holder.clone(),
+                phase: Phase::Opened,
+                obligations: BTreeSet::new(),
+                retired: None,
+                paused: None,
+            },
+            None,
+        )
     } else {
         let mut p = prior.ok_or(Hold::Stale)?;
-        let event = advance(&mut p,request)?;
-        (p,event.map(String::from))
+        let event = advance(&mut p, request)?;
+        (p, event.map(String::from))
     };
-    Ok(Move { request:request.clone(), next, event })
+    Ok(Move {
+        request: request.clone(),
+        next,
+        event,
+    })
 }
 
-fn recover(j: &Journal<'_>) -> Result<Option<Pass>,Hold> {
+fn recover(j: &Journal<'_>) -> Result<Option<Pass>, Hold> {
     let id = activation(&j.program)?;
-    let coordinator = j.program.scope().coordinator.as_deref().ok_or(Hold::Unverified("coordinator"))?;
+    let coordinator = j
+        .program
+        .scope()
+        .coordinator
+        .as_deref()
+        .ok_or(Hold::Unverified("coordinator"))?;
     let mut current = None;
     let mut seen = BTreeSet::new();
-    for (_,record) in records(&j.rows) {
-        if record.activation != id {return Err(Hold::Conflict);}
+    for (_, record) in records(&j.rows) {
+        if record.activation != id {
+            return Err(Hold::Conflict);
+        }
         let Movement::Pass(movement) = &record.movement;
         if movement.request.action == Action::Create && !seen.insert(&movement.request.pass) {
             return Err(Hold::Conflict);
         }
-        if reduce(current,&movement.request,coordinator)? != *movement {return Err(Hold::Conflict);}
+        if reduce(current, &movement.request, coordinator)? != *movement {
+            return Err(Hold::Conflict);
+        }
         current = Some(movement.next.clone());
     }
     Ok(current)
 }
 
-fn apply(j: &mut Journal<'_>, op: &Original, request: &Request) -> Result<Pass,Hold> {
-    if let Some((_,record)) = records(&j.rows).find(|(id,_)| *id == op) {
+fn apply(j: &mut Journal<'_>, op: &Original, request: &Request) -> Result<Pass, Hold> {
+    if let Some((_, record)) = records(&j.rows).find(|(id, _)| *id == op) {
         let Movement::Pass(movement) = &record.movement;
-        return if movement.request == *request { Ok(movement.next.clone()) } else {Err(Hold::Conflict)};
+        return if movement.request == *request {
+            Ok(movement.next.clone())
+        } else {
+            Err(Hold::Conflict)
+        };
     }
     let prior = recover(j)?;
-    let coordinator = j.program.scope().coordinator.as_deref().ok_or(Hold::Stale)?;
-    if let Some(current) = &prior && request.action == Action::Create && current.phase != Phase::Settled {
-        return if request.holder == current.holder && request.expected == 0 && request.pass.valid()
-            && request.pass.issuer == "E050" {Ok(current.clone())} else {Err(Hold::Conflict)};
+    let coordinator = j
+        .program
+        .scope()
+        .coordinator
+        .as_deref()
+        .ok_or(Hold::Stale)?;
+    if let Some(current) = &prior
+        && request.action == Action::Create
+        && current.phase != Phase::Settled
+    {
+        return if request.holder == current.holder
+            && request.expected == 0
+            && request.pass.valid()
+            && request.pass.issuer == "E050"
+        {
+            Ok(current.clone())
+        } else {
+            Err(Hold::Conflict)
+        };
     }
-    let movement = reduce(prior,request,coordinator)?;
+    let movement = reduce(prior, request, coordinator)?;
     let next = movement.next.clone();
-    commit(j,op,Movement::Pass(movement))?;
+    commit(j, op, Movement::Pass(movement))?;
     Ok(next)
 }
 
-pub(crate) fn settled(store: &mut dyn ProgramStore, p: &ProgramDefinition, session: &str) -> Result<bool,Hold> {
-    let j = Journal::open(store,p)?;
-    Ok(recover(&j)?.is_some_and(|pass| pass.phase == Phase::Settled && pass.holder.session == session))
+pub(crate) fn settled(
+    store: &mut dyn ProgramStore,
+    p: &ProgramDefinition,
+    session: &str,
+) -> Result<bool, Hold> {
+    let j = Journal::open(store, p)?;
+    Ok(recover(&j)?
+        .is_some_and(|pass| pass.phase == Phase::Settled && pass.holder.session == session))
 }
 
 #[cfg(test)]
@@ -227,93 +395,202 @@ mod tests {
     use crate::program_registry::fetch;
     use ix_trace_rs::trace;
 
-    fn key(issuer:&str) -> Original {journal::key(issuer,&issuer).unwrap()}
-
-    fn create(p:&ProgramDefinition) -> Request {
-        Request {pass:key("E050"),expected:0,holder:Holder{
-            coordinator:p.scope().coordinator.clone().unwrap(),session:"native".into(),
-            generation:1,authority:key("M27")
-        },action:Action::Create}
+    fn key(issuer: &str) -> Original {
+        journal::key(issuer, &issuer).unwrap()
     }
 
-    fn begin(request:&Request) -> Request {
-        Request {expected:1,action:Action::Begin{observation:key("E059"),plan:key("M04"),
-            obligations:["assignment".into()].into()},..request.clone()}
+    fn create(p: &ProgramDefinition) -> Request {
+        Request {
+            pass: key("E050"),
+            expected: 0,
+            holder: Holder {
+                coordinator: p.scope().coordinator.clone().unwrap(),
+                session: "native".into(),
+                generation: 1,
+                authority: key("M27"),
+            },
+            action: Action::Create,
+        }
+    }
+
+    fn begin(request: &Request) -> Request {
+        Request {
+            expected: 1,
+            action: Action::Begin {
+                observation: key("E059"),
+                plan: key("M04"),
+                obligations: ["assignment".into()].into(),
+            },
+            ..request.clone()
+        }
     }
 
     #[test]
-    #[trace("FR-054-AC-28","FR-055-AC-29")]
+    #[trace("FR-054-AC-28", "FR-055-AC-29")]
     fn original_pass_survives_reply_loss_and_cannot_be_created_twice() {
-        let (mut db,p)=enrolled();
-        let request=create(&p);
-        db.lose_owner_reply=true;
-        let opened=apply(&mut Journal::open(&mut db,&p).unwrap(),&key("open"),&request).unwrap();
-        assert_eq!(opened.phase,Phase::Opened);
-        let p=fetch(&mut db,p.name()).unwrap();
-        db.lose_owner_reply=true;
-        let mut j=Journal::open(&mut db,&p).unwrap();
-        assert_eq!(apply(&mut j,&key("open"),&request),Ok(opened.clone()));
-        let other=Request {pass:journal::key("E050",&"other").unwrap(),..request.clone()};
-        assert_eq!(apply(&mut j,&key("competing"),&other),Ok(opened));
-        assert_eq!(apply(&mut j,&key("open"),&other),Err(Hold::Conflict));
-        let working=apply(&mut j,&key("begin"),&begin(&request)).unwrap();
-        assert_eq!(working.phase,Phase::Working);
-        let p=fetch(&mut db,p.name()).unwrap();
-        let mut j=Journal::open(&mut db,&p).unwrap();
-        assert_eq!(recover(&j),Ok(Some(working.clone())));
-        assert_eq!(apply(&mut j,&key("begin"),&begin(&request)),Ok(working));
-        assert_eq!(records(&j.rows).count(),2);
-        assert!(!settled(&mut db,&p,"native").unwrap());
+        let (mut db, p) = enrolled();
+        let request = create(&p);
+        db.lose_owner_reply = true;
+        let opened = apply(
+            &mut Journal::open(&mut db, &p).unwrap(),
+            &key("open"),
+            &request,
+        )
+        .unwrap();
+        assert_eq!(opened.phase, Phase::Opened);
+        let p = fetch(&mut db, p.name()).unwrap();
+        db.lose_owner_reply = true;
+        let mut j = Journal::open(&mut db, &p).unwrap();
+        assert_eq!(apply(&mut j, &key("open"), &request), Ok(opened.clone()));
+        let other = Request {
+            pass: journal::key("E050", &"other").unwrap(),
+            ..request.clone()
+        };
+        assert_eq!(apply(&mut j, &key("competing"), &other), Ok(opened));
+        assert_eq!(apply(&mut j, &key("open"), &other), Err(Hold::Conflict));
+        let working = apply(&mut j, &key("begin"), &begin(&request)).unwrap();
+        assert_eq!(working.phase, Phase::Working);
+        let p = fetch(&mut db, p.name()).unwrap();
+        let mut j = Journal::open(&mut db, &p).unwrap();
+        assert_eq!(recover(&j), Ok(Some(working.clone())));
+        assert_eq!(apply(&mut j, &key("begin"), &begin(&request)), Ok(working));
+        assert_eq!(records(&j.rows).count(), 2);
+        assert!(!settled(&mut db, &p, "native").unwrap());
     }
 
     #[test]
     #[trace("FR-055-AC-28")]
     fn first_and_later_writes_require_the_complete_current_reader_set() {
-        let (mut db,p)=enrolled();
-        let request=create(&p);
-        let raw=db.enrollments.remove(p.name()).unwrap();
-        assert!(matches!(apply(&mut Journal::open(&mut db,&p).unwrap(),&key("open"),&request),Err(Hold::Unverified(_))));
-        db.enrollments.insert(p.name().into(),raw.clone());
-        apply(&mut Journal::open(&mut db,&p).unwrap(),&key("open"),&request).unwrap();
-        let p=fetch(&mut db,p.name()).unwrap();
+        let (mut db, p) = enrolled();
+        let request = create(&p);
+        let raw = db.enrollments.remove(p.name()).unwrap();
+        assert!(matches!(
+            apply(
+                &mut Journal::open(&mut db, &p).unwrap(),
+                &key("open"),
+                &request
+            ),
+            Err(Hold::Unverified(_))
+        ));
+        db.enrollments.insert(p.name().into(), raw.clone());
+        apply(
+            &mut Journal::open(&mut db, &p).unwrap(),
+            &key("open"),
+            &request,
+        )
+        .unwrap();
+        let p = fetch(&mut db, p.name()).unwrap();
         for i in 0..5 {
-            let mut config:Deployment=serde_json::from_str(&raw).unwrap();
+            let mut config: Deployment = serde_json::from_str(&raw).unwrap();
             match i {
-                0=>config.revoked=true,
-                1=>config.confirmed.clear(),
-                2=>config.confirmed.get_mut("board").unwrap().codecs.clear(),
-                3=>config.activation.clear(),
-                _=>config.confirmed.get_mut("board").unwrap().release="r0".into(),
+                0 => config.revoked = true,
+                1 => config.confirmed.clear(),
+                2 => config.confirmed.get_mut("board").unwrap().codecs.clear(),
+                3 => config.activation.clear(),
+                _ => config.confirmed.get_mut("board").unwrap().release = "r0".into(),
             }
-            db.enrollments.insert(p.name().into(),serde_json::to_string(&config).unwrap());
-            assert_eq!(apply(&mut Journal::open(&mut db,&p).unwrap(),&key("begin"),&begin(&request)),
-                Err(Hold::Unverified("installed coordination readers")));
-            assert_eq!(fetch(&mut db,p.name()).unwrap().revision(),p.revision());
+            db.enrollments
+                .insert(p.name().into(), serde_json::to_string(&config).unwrap());
+            assert_eq!(
+                apply(
+                    &mut Journal::open(&mut db, &p).unwrap(),
+                    &key("begin"),
+                    &begin(&request)
+                ),
+                Err(Hold::Unverified("installed coordination readers"))
+            );
+            assert_eq!(fetch(&mut db, p.name()).unwrap().revision(), p.revision());
         }
     }
 
     #[test]
     #[trace("FR-054-AC-28")]
     fn wait_requires_complete_coverage_and_relay_resume_joins_original_custody() {
-        let (mut db,p)=enrolled();
-        let req=create(&p);
-        let mut j=Journal::open(&mut db,&p).unwrap();
-        apply(&mut j,&key("open"),&req).unwrap();
-        apply(&mut j,&key("begin"),&begin(&req)).unwrap();
-        let mut wait=Wait{registration:key("E122"),case:req.pass.clone(),epoch:3,generation:1,
-            resume:key("wake"),coverage:BTreeSet::new(),clock:"runtime".into(),deadline:100,
-            custody:Some((key("claim"),key("delivery"),key("E376")))};
-        let register=|w:Wait| Request {expected:2,action:Action::Wait{registration:w,clock:"runtime".into(),now:90},..req.clone()};
-        assert!(matches!(apply(&mut j,&key("register"),&register(wait.clone())),Err(Hold::Unverified(_))));
+        let (mut db, p) = enrolled();
+        let req = create(&p);
+        let mut j = Journal::open(&mut db, &p).unwrap();
+        apply(&mut j, &key("open"), &req).unwrap();
+        apply(&mut j, &key("begin"), &begin(&req)).unwrap();
+        let mut wait = Wait {
+            registration: key("E122"),
+            case: req.pass.clone(),
+            epoch: 3,
+            generation: 1,
+            resume: key("wake"),
+            coverage: BTreeSet::new(),
+            clock: "runtime".into(),
+            deadline: 100,
+            custody: Some((key("claim"), key("delivery"), key("E376"))),
+        };
+        let register = |w: Wait| Request {
+            expected: 2,
+            action: Action::Wait {
+                registration: w,
+                clock: "runtime".into(),
+                now: 90,
+            },
+            ..req.clone()
+        };
+        assert!(matches!(
+            apply(&mut j, &key("register"), &register(wait.clone())),
+            Err(Hold::Unverified(_))
+        ));
         wait.coverage.insert("assignment".into());
-        assert_eq!(apply(&mut j,&key("register"),&register(wait.clone())).unwrap().phase,Phase::Waiting(wait.clone()));
-        let resume=|custody| Request {expected:3,action:Action::End{wait:wait.registration.clone(),generation:1,receipt:key("E126"),reason:End::Resume{observation:wait.resume.clone(),custody},current_cut:None},..req.clone()};
-        assert!(matches!(apply(&mut j,&key("resume"),&resume(None)),Err(Hold::Unverified(_))));
-        assert_eq!(apply(&mut j,&key("resume"),&resume(wait.custody.clone())).unwrap().phase,Phase::Working);
-        let settle=|dispositions| Request {expected:4,action:Action::Settle{dispositions,staffing:key("M12"),no_resume:key("M24"),retirement:None},..req.clone()};
-        assert!(matches!(apply(&mut j,&key("settle"),&settle(BTreeMap::new())),Err(Hold::Unverified(_))));
-        assert_eq!(apply(&mut j,&key("settle"),&settle([("assignment".into(),key("disposition"))].into())).unwrap().phase,Phase::Settled);
-        let p=fetch(&mut db,p.name()).unwrap();
-        assert_eq!(settled(&mut db,&p,"native"),Ok(true));
+        assert_eq!(
+            apply(&mut j, &key("register"), &register(wait.clone()))
+                .unwrap()
+                .phase,
+            Phase::Waiting(wait.clone())
+        );
+        let resume = |custody| Request {
+            expected: 3,
+            action: Action::End {
+                wait: wait.registration.clone(),
+                generation: 1,
+                receipt: key("E126"),
+                reason: End::Resume {
+                    observation: wait.resume.clone(),
+                    custody,
+                },
+                current_cut: None,
+            },
+            ..req.clone()
+        };
+        assert!(matches!(
+            apply(&mut j, &key("resume"), &resume(None)),
+            Err(Hold::Unverified(_))
+        ));
+        assert_eq!(
+            apply(&mut j, &key("resume"), &resume(wait.custody.clone()))
+                .unwrap()
+                .phase,
+            Phase::Working
+        );
+        let settle = |dispositions| Request {
+            expected: 4,
+            action: Action::Settle {
+                dispositions,
+                staffing: key("M12"),
+                no_resume: key("M24"),
+                retirement: None,
+            },
+            ..req.clone()
+        };
+        assert!(matches!(
+            apply(&mut j, &key("settle"), &settle(BTreeMap::new())),
+            Err(Hold::Unverified(_))
+        ));
+        assert_eq!(
+            apply(
+                &mut j,
+                &key("settle"),
+                &settle([("assignment".into(), key("disposition"))].into())
+            )
+            .unwrap()
+            .phase,
+            Phase::Settled
+        );
+        let p = fetch(&mut db, p.name()).unwrap();
+        assert_eq!(settled(&mut db, &p, "native"), Ok(true));
     }
 }

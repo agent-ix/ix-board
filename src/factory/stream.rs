@@ -353,13 +353,18 @@ impl RelayStream {
     // Deployment alone may write the readers key. Board reads it and
     // updates custody under the same WATCH as the program and its stream.
     fn coordination_keys(&self, program: &str) -> [String; 2] {
-        [format!("{}board:readers:{program}", self.prefix), format!("{}board:custody:v1", self.prefix)]
+        [
+            format!("{}board:readers:{program}", self.prefix),
+            format!("{}board:custody:v1", self.prefix),
+        ]
     }
 
     pub(crate) fn coordination_snapshot(&self, name: &str) -> Result<CoordinationSnapshot, String> {
         let keys = self.coordination_keys(name);
-        let (enrollment, index): (String, String) = self.connection()
-            .and_then(|mut conn| conn.get(&keys[..])).map_err(|error| error.to_string())?;
+        let (enrollment, index): (String, String) = self
+            .connection()
+            .and_then(|mut conn| conn.get(&keys[..]))
+            .map_err(|error| error.to_string())?;
         Ok(CoordinationSnapshot { enrollment, index })
     }
 
@@ -640,8 +645,14 @@ impl RelayStream {
     }
 
     pub(crate) fn put_fenced(
-        &self, program: &str, expected: Option<u64>, text: &str, updated_by: &str,
-        keep: &BTreeSet<String>, batch: &EventBatch, fence: Option<&CoordinationWrite<'_>>,
+        &self,
+        program: &str,
+        expected: Option<u64>,
+        text: &str,
+        updated_by: &str,
+        keep: &BTreeSet<String>,
+        batch: &EventBatch,
+        fence: Option<&CoordinationWrite<'_>>,
     ) -> Result<Put, String> {
         let keys = self.keys(program);
         let doc = format!("{}program:{program}", self.prefix);
@@ -659,7 +670,8 @@ impl RelayStream {
                 let custody: Option<String> = conn.get(&protected[1])?;
                 if enrollment.as_ref() != Some(&write.snapshot.enrollment)
                     || custody.as_ref() != Some(&write.snapshot.index)
-                    || conn.lrange::<_, Vec<String>>(&keys[0], 0, -1)? != write.prefix {
+                    || conn.lrange::<_, Vec<String>>(&keys[0], 0, -1)? != write.prefix
+                {
                     return Ok(Some(Put::StreamChanged));
                 }
                 pipe.set(&protected[1], write.next_index).ignore();

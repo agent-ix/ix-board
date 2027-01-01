@@ -7,7 +7,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::{Hold, Original, journal::{self, Fact, Journal, digest}};
+use super::{
+    Hold, Original,
+    journal::{self, Fact, Journal, digest},
+};
 use crate::{program_registry::ProgramDefinition, program_store::CoordinationSnapshot};
 
 pub(crate) mod pass;
@@ -27,16 +30,16 @@ struct Deployment {
     revision: u64,
     operator: Original,
     revoked: bool,
-    installed: BTreeMap<String,String>,
-    confirmed: BTreeMap<String,Reader>,
+    installed: BTreeMap<String, String>,
+    confirmed: BTreeMap<String, Reader>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Index {
     revision: u64,
-    heads: BTreeMap<String,String>,
-    claims: BTreeMap<String,Original>,
+    heads: BTreeMap<String, String>,
+    claims: BTreeMap<String, Original>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -53,33 +56,62 @@ enum Movement {
 }
 
 fn activation(p: &ProgramDefinition) -> Result<String, Hold> {
-    digest(&(p.name(), p.scope().lifecycle.as_ref().ok_or(Hold::Unverified("M03 activation"))?))
+    digest(&(
+        p.name(),
+        p.scope()
+            .lifecycle
+            .as_ref()
+            .ok_or(Hold::Unverified("M03 activation"))?,
+    ))
 }
 
-fn records(rows: &[journal::Record]) -> impl DoubleEndedIterator<Item=(&Original,&Record)> {
+fn records(rows: &[journal::Record]) -> impl DoubleEndedIterator<Item = (&Original, &Record)> {
     rows.iter().filter_map(|r| match &r.fact {
-        Fact::Coordination(record) => Some((&r.operation,record.as_ref())),
+        Fact::Coordination(record) => Some((&r.operation, record.as_ref())),
         _ => None,
     })
 }
 
 impl Record {
-    pub(super) fn admit(&self, p: &ProgramDefinition, rows: &[journal::Record], raw: &CoordinationSnapshot) -> Result<String,Hold> {
-        let deployment: Deployment = serde_json::from_str(&raw.enrollment).map_err(|_| Hold::Unverified("deployment enrollment"))?;
-        let mut index: Index = serde_json::from_str(&raw.index).map_err(|_| Hold::Unverified("shared custody index"))?;
-        let required = ["program.owner-tip", "plan.owner-recorded.board", "board.coordination.v1"];
-        if deployment.program != p.name() || deployment.activation != activation(p)?
-            || deployment.activation != self.activation || deployment.revision == 0
-            || deployment.revoked || !deployment.operator.valid() || deployment.operator.issuer != "Operator"
-            || deployment.installed.is_empty() || deployment.installed.len() != deployment.confirmed.len()
+    pub(super) fn admit(
+        &self,
+        p: &ProgramDefinition,
+        rows: &[journal::Record],
+        raw: &CoordinationSnapshot,
+    ) -> Result<String, Hold> {
+        let deployment: Deployment = serde_json::from_str(&raw.enrollment)
+            .map_err(|_| Hold::Unverified("deployment enrollment"))?;
+        let mut index: Index = serde_json::from_str(&raw.index)
+            .map_err(|_| Hold::Unverified("shared custody index"))?;
+        let required = [
+            "program.owner-tip",
+            "plan.owner-recorded.board",
+            "board.coordination.v1",
+        ];
+        if deployment.program != p.name()
+            || deployment.activation != activation(p)?
+            || deployment.activation != self.activation
+            || deployment.revision == 0
+            || deployment.revoked
+            || !deployment.operator.valid()
+            || deployment.operator.issuer != "Operator"
+            || deployment.installed.is_empty()
+            || deployment.installed.len() != deployment.confirmed.len()
             || deployment.installed.iter().any(|(id, release)| {
-                id.trim().is_empty() || release.trim().is_empty() ||
-                deployment.confirmed.get(id).is_none_or(|reader| reader.release != *release ||
-                    required.iter().any(|codec| !reader.codecs.contains(*codec)))
-            }) {
+                id.trim().is_empty()
+                    || release.trim().is_empty()
+                    || deployment.confirmed.get(id).is_none_or(|reader| {
+                        reader.release != *release
+                            || required.iter().any(|codec| !reader.codecs.contains(*codec))
+                    })
+            })
+        {
             return Err(Hold::Unverified("installed coordination readers"));
         }
-        let prior = records(rows).next_back().map(|(_,r)| digest(r)).transpose()?;
+        let prior = records(rows)
+            .next_back()
+            .map(|(_, r)| digest(r))
+            .transpose()?;
         if index.revision == 0 || index.heads.get(&self.activation) != prior.as_ref() {
             return Err(Hold::Conflict);
         }
@@ -89,22 +121,49 @@ impl Record {
     }
 }
 
-fn commit(j: &mut Journal<'_>, operation: &Original, movement: Movement) -> Result<(),Hold> {
-    let record = Record { activation: activation(&j.program)?, movement };
-    j.append(operation, "coordination.v1", Fact::Coordination(Box::new(record)))
+fn commit(j: &mut Journal<'_>, operation: &Original, movement: Movement) -> Result<(), Hold> {
+    let record = Record {
+        activation: activation(&j.program)?,
+        movement,
+    };
+    j.append(
+        operation,
+        "coordination.v1",
+        Fact::Coordination(Box::new(record)),
+    )
 }
 
 #[cfg(test)]
 fn enrolled() -> (crate::program_store::MemoryStore, ProgramDefinition) {
-    let (mut db,p) = journal::active();
-    let reader = Reader { release: "r1".into(), codecs: ["program.owner-tip","plan.owner-recorded.board","board.coordination.v1"].map(String::from).into() };
-    let deployment = Deployment {
-        program: p.name().into(), activation: activation(&p).unwrap(), revision: 1,
-        operator: journal::key("Operator", &"deployment").unwrap(), revoked: false,
-        installed: [("board".into(),reader.release.clone())].into(),
-        confirmed: [("board".into(),reader)].into(),
+    let (mut db, p) = journal::active();
+    let reader = Reader {
+        release: "r1".into(),
+        codecs: [
+            "program.owner-tip",
+            "plan.owner-recorded.board",
+            "board.coordination.v1",
+        ]
+        .map(String::from)
+        .into(),
     };
-    db.enrollments.insert(p.name().into(),serde_json::to_string(&deployment).unwrap());
-    db.custody_index = Some(serde_json::to_string(&Index {revision:1,heads:BTreeMap::new(),claims:BTreeMap::new()}).unwrap());
-    (db,p)
+    let deployment = Deployment {
+        program: p.name().into(),
+        activation: activation(&p).unwrap(),
+        revision: 1,
+        operator: journal::key("Operator", &"deployment").unwrap(),
+        revoked: false,
+        installed: [("board".into(), reader.release.clone())].into(),
+        confirmed: [("board".into(), reader)].into(),
+    };
+    db.enrollments
+        .insert(p.name().into(), serde_json::to_string(&deployment).unwrap());
+    db.custody_index = Some(
+        serde_json::to_string(&Index {
+            revision: 1,
+            heads: BTreeMap::new(),
+            claims: BTreeMap::new(),
+        })
+        .unwrap(),
+    );
+    (db, p)
 }
