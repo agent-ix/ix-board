@@ -307,7 +307,11 @@ impl<'a> Journal<'a> {
             .map_err(|_| Hold::Unverified("retained originals"))?;
         for (i, row) in batch.events.iter().enumerate() {
             if lines.get(self.length + i) != Some(&row.line) {
-                return Err(Hold::Conflict);
+                return Err(if write.is_err() {
+                    Hold::Stale
+                } else {
+                    Hold::Conflict
+                });
             }
         }
         if let Some((mut snapshot, index)) = fence {

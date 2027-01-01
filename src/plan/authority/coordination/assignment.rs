@@ -25,7 +25,7 @@ pub(in crate::plan::authority) struct Member {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-enum Route {
+pub(super) enum Route {
     Native,
     Relay,
 }
@@ -41,7 +41,7 @@ pub(super) struct Proposal {
     control: u64,
     plan: Original,
     role: SubjectRevision,
-    route: Route,
+    pub(super) route: Route,
     pub(super) members: Vec<Member>,
     slots: BTreeSet<String>,
     reservation: Original,
@@ -111,12 +111,12 @@ struct AdoptionCommit {
 #[serde(deny_unknown_fields)]
 struct CaseAttempt {
     attempted: SubjectRevision,
-    standalone: Option<StandaloneCaseRead>,
+    current: CaseRead,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct StandaloneCaseRead {
+struct CaseRead {
     observed: SubjectRevision,
     owner: Original,
     issued: handoff::Issued,
@@ -753,6 +753,15 @@ impl Move {
                         .is_some_and(|r| r.generation == native.generation) => {}
             _ => return Err(Hold::Unverified("original delivery and E101")),
         }
+        if let Some(basis) = self.issue.as_ref().and_then(|issue| issue.offered.as_ref())
+            && self.consumption.as_ref().is_some_and(|receipt| {
+                basis
+                    .acceptance
+                    .matches_offer_consumption(&receipt.message, &receipt.proof)
+            })
+        {
+            return Err(Hold::Unverified("independent successor E101"));
+        }
         Ok(())
     }
 
@@ -1040,6 +1049,7 @@ pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Re
             let caller = ingress::require(j, "Operator", &subject)?;
             ingress::require(j, "Declaration", &subject)?;
             ingress::require(j, "Case", &subject)?;
+            ingress::require(j, "Seat", &subject)?;
             before.fence_offer(j, op, caller, offer)?;
         }
         Input::Update(Disposition::Transfer {
@@ -1295,32 +1305,46 @@ impl Move {
         {
             return Err(Hold::Conflict);
         }
-        let (expected, observed, owner) = match (issue.changes.as_slice(), &case.standalone) {
-            ([request], None) => {
+        let (expected, owner_issuer) = match issue.changes.as_slice() {
+            [request] => {
                 let (expected, _) = change::assignment::historical(j, request)?;
-                let (observed, owner) = change::assignment::current_case(j, &expected)?;
-                let revision = |value: Case| SubjectRevision {
-                    subject: member.case.subject.clone(),
-                    revision: value.revision.to_string(),
-                };
-                (revision(expected), revision(observed), owner)
+                let (local, _) = change::assignment::current_case(j, &expected)?;
+                if case
+                    .current
+                    .observed
+                    .revision
+                    .parse::<u64>()
+                    .ok()
+                    .is_none_or(|revision| revision < local.revision)
+                {
+                    return Err(Hold::Stale);
+                }
+                (
+                    SubjectRevision {
+                        subject: member.case.subject.clone(),
+                        revision: expected.revision.to_string(),
+                    },
+                    "M06",
+                )
             }
-            ([], Some(read))
-                if read.issued == basis.issued
-                    && read.observed.subject == member.case.subject
-                    && read.observed.validate().is_ok()
-                    && read.owner.issuer == member.declarations.task_kind.subject.issuer
-                    && read.owner.valid() =>
-            {
-                let owner =
-                    ingress::require(j, "Case", &(op, read, &member.declarations.task_kind))?;
-                (member.case.clone(), read.observed.clone(), owner)
-            }
+            [] => (
+                member.case.clone(),
+                member.declarations.task_kind.subject.issuer.as_str(),
+            ),
             _ => return Err(Hold::Unverified("M12 exact case owner read")),
         };
-        if case.attempted != expected {
+        let read = &case.current;
+        if case.attempted != expected
+            || read.issued != basis.issued
+            || read.observed.subject != member.case.subject
+            || read.observed.validate().is_err()
+            || read.owner.issuer != owner_issuer
+            || !read.owner.valid()
+        {
             return Err(Hold::Unverified("M12 exact attempted case revision"));
         }
+        let owner = ingress::require(j, "Case", &(op, read, &member.declarations.task_kind))?;
+        let observed = read.observed.clone();
         if observed != expected {
             let refusal = handoff::AdoptionRefusal {
                 occurred_at: crate::work_scope::now_ms(),
@@ -2585,6 +2609,476 @@ pub(crate) mod tests {
         target
     }
 
+    struct HandoffFixture {
+        db: crate::program_store::MemoryStore,
+        name: String,
+        source: Move,
+        target: Proposal,
+        request: handoff::TransferRequest,
+        original: Original,
+    }
+
+    impl HandoffFixture {
+        fn new(standalone: bool, route: Route) -> Self {
+            let (mut db, p) = governing::Record::ready_fixture();
+            enroll(&mut db, &p);
+            let name = p.name().to_owned();
+            let mut j = Journal::open(&mut db, &p).unwrap();
+            let mut proposal = setup(&mut j, Route::Native);
+            proposal.members.truncate(1);
+            if standalone {
+                proposal.members[0].case = version("standalone");
+                proposal.members[0].change = None;
+            }
+            set_kind(&mut proposal);
+            let source = reach(&mut j, proposal, "Committed");
+            let mut target = transfer_target(&mut j, &source, true);
+            target.route = route;
+            if let Some((_, claim)) = &mut target.members[0].change {
+                *claim = source
+                    .assignment_spend(&claim.ticket)
+                    .unwrap()
+                    .claim
+                    .clone();
+            }
+            let assessment = capacity::Assessment {
+                revision: 1,
+                sample: target.capacity.clone(),
+            };
+            commit(
+                &mut j,
+                &key("E081"),
+                Movement::Assessment(Box::new(assessment)),
+            )
+            .unwrap();
+            let request = handoff::TransferRequest {
+                offer: handoff::Binding {
+                    id: key("M21"),
+                    revision: "1".into(),
+                },
+                sender: source.proposal.actor.clone(),
+                recipient: handoff::Recipient {
+                    lane: target.lane.clone(),
+                    session: reference("offer-session"),
+                    generation: reference("offer-generation"),
+                    declarations: target.members[0].declarations.clone(),
+                },
+                successor: target.id.clone(),
+                route: target.route.clone(),
+                member: target.members[0].case.clone(),
+                epoch: source.proposal.members[0].epoch,
+                send: key("M17"),
+                approval: handoff::ApprovalRule::NoSeparateApproval,
+            };
+            let original =
+                journal::key("E076", &(&source.proposal.id, source.order, &request)).unwrap();
+            Self {
+                db,
+                name,
+                source,
+                target,
+                request,
+                original,
+            }
+        }
+
+        fn fetch(&mut self) -> ProgramDefinition {
+            crate::program_registry::fetch(&mut self.db, &self.name).unwrap()
+        }
+
+        fn run(&mut self, original: &Original) -> Result<(), Hold> {
+            let p = self.fetch();
+            let mut j = Journal::recover(&mut self.db, &p).unwrap();
+            ingress::apply_selector(&mut j, &format!("{}:{}", original.issuer, original.id))
+        }
+
+        fn upgrade(&mut self) {
+            let raw = self.db.enrollments.get_mut(&self.name).unwrap();
+            let mut deployment: Deployment = serde_json::from_str(raw).unwrap();
+            deployment.revision += 1;
+            for reader in deployment.confirmed.values_mut() {
+                reader.codecs.insert(HANDOFF_CODEC.into());
+            }
+            *raw = serde_json::to_string(&deployment).unwrap();
+        }
+
+        fn stage_assignment(&mut self, op: &Original, request: Request, owners: &[&str]) {
+            ingress::stage(
+                &mut self.db,
+                op,
+                ingress::Command::Assignment(Box::new(request.clone())),
+            );
+            ingress::witness(&mut self.db, &self.name, owners, &(op, &request));
+        }
+
+        fn stage_fence(&mut self) {
+            let op = self.original.clone();
+            let request = Request {
+                assignment: self.source.proposal.id.clone(),
+                revision: self.source.revision,
+                input: Input::Update(Disposition::FenceOffer(Box::new(self.request.clone()))),
+            };
+            self.stage_assignment(&op, request, &["Operator", "Case", "Declaration", "Seat"]);
+        }
+
+        fn fence_and_open(&mut self) {
+            self.stage_fence();
+            let original = self.original.clone();
+            self.run(&original).unwrap();
+            self.run(&original).unwrap();
+        }
+
+        fn observe(
+            &mut self,
+            op: &Original,
+            observation: handoff::Observation,
+        ) -> Result<(), Hold> {
+            let binding = self.request.offer.clone();
+            let owners = match observation {
+                handoff::Observation::WaitRequested { .. }
+                | handoff::Observation::WaitEnded { .. } => "Runtime",
+                _ => "Relay",
+            };
+            ingress::witness(
+                &mut self.db,
+                &self.name,
+                &[owners],
+                &(op, &binding, &observation),
+            );
+            match &observation {
+                handoff::Observation::Consumed { delivery, managed } => {
+                    ingress::witness(
+                        &mut self.db,
+                        &self.name,
+                        &["Runtime"],
+                        &(op, &binding, delivery, managed),
+                    );
+                    ingress::witness(
+                        &mut self.db,
+                        &self.name,
+                        &["Seat"],
+                        &(&binding, &delivery.recipient),
+                    );
+                }
+                handoff::Observation::Acted { registration, .. }
+                | handoff::Observation::Declined { registration, .. }
+                | handoff::Observation::Rebound {
+                    next: registration, ..
+                } => {
+                    ingress::witness(
+                        &mut self.db,
+                        &self.name,
+                        &["Seat"],
+                        &(&binding, registration),
+                    );
+                }
+                _ => {}
+            }
+            ingress::stage(
+                &mut self.db,
+                op,
+                ingress::Command::Handoff(Box::new(handoff::Request::Observe {
+                    offer: binding,
+                    observation,
+                })),
+            );
+            self.run(op)
+        }
+
+        fn delivery(&self) -> handoff::DeliveryScope {
+            handoff::DeliveryScope {
+                send: self.request.send.clone(),
+                message: key("offer-message"),
+                attempt: key("offer-attempt"),
+                recipient: self.request.recipient.clone(),
+            }
+        }
+
+        fn accept_offer(&mut self) -> Original {
+            let delivery = self.delivery();
+            self.observe(
+                &key("E094"),
+                handoff::Observation::Queued {
+                    send: delivery.send.clone(),
+                    message: delivery.message.clone(),
+                },
+            )
+            .unwrap();
+            self.observe(
+                &key("E098"),
+                handoff::Observation::Delivered(delivery.clone()),
+            )
+            .unwrap();
+            let read = key("E101");
+            self.observe(
+                &read,
+                handoff::Observation::Consumed {
+                    delivery: delivery.clone(),
+                    managed: key("M20"),
+                },
+            )
+            .unwrap();
+            let acted = key("E105");
+            self.observe(
+                &acted,
+                handoff::Observation::Acted {
+                    registration: delivery.recipient.clone(),
+                    delivery,
+                    read,
+                },
+            )
+            .unwrap();
+            acted
+        }
+
+        fn stage_issue(&mut self, acted: &Original) -> Original {
+            let p = self.fetch();
+            let j = Journal::open(&mut self.db, &p).unwrap();
+            let source = current(&j.rows, &self.source.proposal.id).unwrap();
+            let origin = offer_origin(&j.rows, &self.original).unwrap().clone();
+            let op = key("M21");
+            let request = Request {
+                assignment: source.proposal.id.clone(),
+                revision: source.revision,
+                input: Input::Update(Disposition::Transfer {
+                    settled: key("M49"),
+                    successor: Box::new(self.target.clone()),
+                    offer: Some(acted.clone()),
+                }),
+            };
+            self.stage_assignment(
+                &op,
+                request,
+                &["Resource", "Declaration", "Case", "Custody"],
+            );
+            ingress::witness(
+                &mut self.db,
+                &self.name,
+                &["Seat"],
+                &(&origin, &self.request.recipient),
+            );
+            op
+        }
+
+        fn issued(&mut self) -> Move {
+            let p = self.fetch();
+            let j = Journal::open(&mut self.db, &p).unwrap();
+            current(&j.rows, &self.target.id).unwrap().clone()
+        }
+
+        fn take_up(&mut self, mut movement: Move, through_relay: bool) -> (Move, Native) {
+            if movement.proposal.route == Route::Relay {
+                for event in
+                    ["E094", "E098", "E101"]
+                        .into_iter()
+                        .take(if through_relay { 3 } else { 2 })
+                {
+                    let mut native_receipt = receipt(&movement, event);
+                    native_receipt.proof = journal::key(event, &movement.proposal.id).unwrap();
+                    let request = Request {
+                        assignment: movement.proposal.id.clone(),
+                        revision: movement.revision,
+                        input: Input::Relay(native_receipt.clone()),
+                    };
+                    self.stage_assignment(&native_receipt.proof, request, &["Relay"]);
+                    self.run(&native_receipt.proof).unwrap();
+                    movement = self.issued();
+                }
+            }
+            let n = native(&movement);
+            self.db
+                .owner_sources
+                .insert("Opening".into(), serde_json::to_string(&n).unwrap());
+            let request = Request {
+                assignment: movement.proposal.id.clone(),
+                revision: movement.revision,
+                input: Input::Uptake(Box::new(n.clone()), n.dispatch.clone()),
+            };
+            self.stage_assignment(&n.receipt, request, &["Dispatch", "Seat"]);
+            self.run(&n.receipt).unwrap();
+            (self.issued(), n)
+        }
+
+        fn stage_adopt(&mut self, movement: &Move, n: &Native, moved: bool) -> Original {
+            let issue = movement.issue.as_ref().unwrap();
+            let binding = &issue.offered.as_ref().unwrap().issued;
+            let member = &movement.proposal.members[0];
+            let (attempted, owner) = if let Some(request) = issue.changes.first() {
+                let p = self.fetch();
+                let j = Journal::open(&mut self.db, &p).unwrap();
+                let (assigned, _) = change::assignment::historical(&j, request).unwrap();
+                (
+                    SubjectRevision {
+                        subject: member.case.subject.clone(),
+                        revision: assigned.revision.to_string(),
+                    },
+                    key("M06"),
+                )
+            } else {
+                (
+                    member.case.clone(),
+                    key(&member.declarations.task_kind.subject.issuer),
+                )
+            };
+            let op = journal::key("M12-AdoptionRequested", &(binding, n, &attempted)).unwrap();
+            let mut observed = attempted.clone();
+            if moved {
+                observed.revision = observed
+                    .revision
+                    .parse::<u64>()
+                    .map_or_else(|_| "new-revision".into(), |r| (r + 1).to_string());
+            }
+            let read = CaseRead {
+                observed,
+                owner,
+                issued: binding.clone(),
+            };
+            let request = Request {
+                assignment: movement.proposal.id.clone(),
+                revision: movement.revision,
+                input: Input::AdoptOffered {
+                    native: Box::new(n.clone()),
+                    case: Box::new(CaseAttempt {
+                        attempted,
+                        current: read.clone(),
+                    }),
+                },
+            };
+            self.stage_assignment(&op, request, &["Dispatch", "Seat", "Declaration", "Relay"]);
+            ingress::witness(&mut self.db, &self.name, &["Runtime"], n);
+            ingress::witness(
+                &mut self.db,
+                &self.name,
+                &["Case"],
+                &(&op, &read, &member.declarations.task_kind),
+            );
+            op
+        }
+
+        fn projection(&mut self) -> Vec<(&'static str, Original)> {
+            let p = self.fetch();
+            let j = Journal::open(&mut self.db, &p).unwrap();
+            handoff::witness_rows(&j.rows, &self.request.offer)
+        }
+    }
+
+    fn handoff_case_mismatch(standalone: bool, route: Route) {
+        let mut f = HandoffFixture::new(standalone, route);
+        f.upgrade();
+        f.fence_and_open();
+        let acted = f.accept_offer();
+        let issue = f.stage_issue(&acted);
+        f.run(&issue).unwrap();
+        let issued = f.issued();
+        let (uptake, native) = f.take_up(issued, true);
+        let op = f.stage_adopt(&uptake, &native, true);
+        let case = f.db.owner_sources.remove("Case").unwrap();
+        assert_eq!(f.run(&op), Err(Hold::Unverified("Case")));
+        f.db.owner_sources.insert("Case".into(), case);
+        f.db.conflicts = 1;
+        assert_eq!(f.run(&op), Err(Hold::Stale));
+        assert_eq!(
+            f.run(&op),
+            Err(Hold::Refused("M12 adoption case revision moved"))
+        );
+        assert_eq!(
+            f.run(&op),
+            Err(Hold::Refused("M12 adoption case revision moved"))
+        );
+        let p = f.fetch();
+        let j = Journal::open(&mut f.db, &p).unwrap();
+        let refusals: Vec<_> = records(&j.rows)
+            .filter_map(|(id, row)| match &row.movement {
+                Movement::AdoptionRefused(refusal) => Some((id, refusal)),
+                _ => None,
+            })
+            .collect();
+        let [(refused, refusal)] = refusals.as_slice() else {
+            panic!("one exact durable compare refusal")
+        };
+        assert_eq!(refusal.adoption, op);
+        assert_ne!(refusal.observed.revision, refusal.attempted.revision);
+        assert_eq!(refusal.observed.subject, refusal.attempted.subject);
+        assert_eq!(current(&j.rows, &f.target.id), Some(&uptake));
+        let refused = (*refused).clone();
+        drop(j);
+        for _ in 0..2 {
+            assert_eq!(
+                f.run(&refused),
+                Err(Hold::Refused("M12 adoption case revision moved"))
+            );
+        }
+        assert_eq!(f.projection().last(), Some(&("T10", refused)));
+    }
+
+    #[test]
+    fn m21_exact_case_mismatch_is_one_owner_refusal_for_ticket_and_standalone() {
+        handoff_case_mismatch(false, Route::Relay);
+        handoff_case_mismatch(true, Route::Native);
+    }
+
+    #[test]
+    fn m21_ticket_offer_retains_grant_and_replays_adoption_with_no_controller_slot() {
+        let mut f = HandoffFixture::new(false, Route::Native);
+        f.stage_fence();
+        let original = f.original.clone();
+        assert_eq!(
+            f.run(&original),
+            Err(Hold::Unverified("installed coordination readers"))
+        );
+        f.upgrade();
+        f.fence_and_open();
+        assert_eq!(f.projection(), vec![("T01", original)]);
+        let acted = f.accept_offer();
+        let issue = f.stage_issue(&acted);
+        let seat = f.db.owner_sources.remove("Seat").unwrap();
+        assert_eq!(f.run(&issue), Err(Hold::Unverified("Seat")));
+        f.db.owner_sources.insert("Seat".into(), seat);
+        f.db.lose_owner_reply = true;
+        f.run(&issue).unwrap();
+        let issued = f.issued();
+        let issued_event = issued
+            .issue
+            .as_ref()
+            .unwrap()
+            .offered
+            .as_ref()
+            .unwrap()
+            .issued
+            .event
+            .clone();
+        assert!(f.projection().iter().all(|(row, _)| *row != "T11a"));
+        let (uptake, native) = f.take_up(issued, false);
+        let adoption = f.stage_adopt(&uptake, &native, false);
+        f.run(&adoption).unwrap();
+        let e075 = f.issued().event.unwrap();
+        f.db.owner_sources.clear();
+        f.run(&e075).unwrap();
+        let after = f.fetch().revision();
+        f.run(&e075).unwrap();
+        f.run(&issued_event).unwrap();
+        f.run(&acted).unwrap();
+        assert_eq!(f.fetch().revision(), after);
+        ingress::stage(
+            &mut f.db,
+            &key("replacement"),
+            ingress::Command::Approve(vec![]),
+        );
+        f.run(&e075).unwrap();
+        assert_eq!(
+            f.run(&Original {
+                issuer: "foreign".into(),
+                id: e075.id.clone()
+            }),
+            Err(Hold::Conflict)
+        );
+        let p = f.fetch();
+        let j = Journal::open(&mut f.db, &p).unwrap();
+        assert_eq!(spends(&j.rows).count(), 1);
+        assert_eq!(change_outcomes(&j.rows).count(), 2);
+        assert_eq!(f.projection().last(), Some(&("T09", e075)));
+    }
+
     fn receipt(m: &Move, event: &str) -> Receipt {
         Receipt {
             message: key("message"),
@@ -3063,14 +3557,18 @@ pub(crate) mod tests {
             assert!(states.contains(&row[1]) && states.contains(&row[2]));
             assert!(triggers.insert(row[3]));
             eprintln!("checking {}", row[3]);
-            witness_row(row[1], row[2], row[3]);
+            match row[3] {
+                "m12_t15r_refused" => handoff_case_mismatch(false, Route::Relay),
+                "m12_t15n_refused" => handoff_case_mismatch(true, Route::Native),
+                _ => witness_row(row[1], row[2], row[3]),
+            }
             assert!(!row[4].is_empty());
             if row[1] != row[2] {
                 exits.insert(row[1]);
             }
             edges.push((row[1], row[2]));
         }
-        assert_eq!(triggers.len(), 69);
+        assert_eq!(triggers.len(), 71);
         for _ in 0..phases.len() {
             for &(from, to) in &edges {
                 if reachable.contains(from) {
@@ -3591,6 +4089,22 @@ pub(super) fn adoption_content(
         })
         .map(|adoption| journal::key("E075-content", adoption))
         .transpose()
+}
+
+/// E127 belongs to the adopted successor's own recipient and Runtime turn.
+pub(super) fn adoption_recipient(
+    rows: &[journal::Record],
+    event: &Original,
+    recipient: &handoff::Recipient,
+) -> bool {
+    records(rows).any(|(id, record)| {
+        id == event && matches!(&record.movement, Movement::Assignment(movement)
+            if movement.proposal.lane == recipient.lane
+                && movement.proposal.members.iter().any(|m| m.declarations == recipient.declarations)
+                && movement.adopted.as_ref().is_some_and(|adoption| {
+                    adoption.native.session == recipient.session && adoption.native.generation == recipient.generation
+                }))
+    })
 }
 
 /// Only an actual M12 withdrawal of the exact predecessor or issued

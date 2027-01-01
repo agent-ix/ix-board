@@ -76,17 +76,29 @@ pub(super) fn require(
 pub(crate) fn advance(name: &str, id: &str) -> Result<(), Hold> {
     let mut db = program_registry::connect().map_err(|_| Hold::Unverified("program store"))?;
     let p = program_registry::fetch(&mut db, name).map_err(|_| Hold::Unverified("M03 program"))?;
-    let mut journal = Journal::recover(&mut db, &p)?;
+    let outcome = apply_selector(&mut Journal::recover(&mut db, &p)?, id);
+    if outcome != Err(Hold::Stale) {
+        return outcome;
+    }
+    let current =
+        program_registry::fetch(&mut db, name).map_err(|_| Hold::Unverified("M03 program"))?;
+    if p.revision() == current.revision() {
+        return outcome;
+    }
+    apply_selector(&mut Journal::recover(&mut db, &current)?, id)
+}
+
+pub(super) fn apply_selector(journal: &mut Journal<'_>, id: &str) -> Result<(), Hold> {
     if let Some((issuer, issued_id)) = id.split_once(':') {
         let original = Original {
             issuer: issuer.to_owned(),
             id: issued_id.to_owned(),
         };
         if original.valid() {
-            return apply_qualified(&mut journal, &original, id);
+            return apply_qualified(journal, &original, id);
         }
     }
-    apply(&mut journal, id)
+    apply(journal, id)
 }
 
 #[implements("FR-055-AC-29", "FR-1572-AC-5")]

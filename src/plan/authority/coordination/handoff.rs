@@ -56,6 +56,7 @@ pub(super) struct TransferRequest {
     pub(super) sender: String,
     pub(super) recipient: Recipient,
     pub(super) successor: Original,
+    pub(super) route: assignment::Route,
     pub(super) member: SubjectRevision,
     pub(super) epoch: u64,
     pub(super) send: Original,
@@ -101,10 +102,10 @@ pub(super) struct Origin {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct DeliveryScope {
-    send: Original,
-    message: Original,
-    attempt: Original,
-    recipient: Recipient,
+    pub(super) send: Original,
+    pub(super) message: Original,
+    pub(super) attempt: Original,
+    pub(super) recipient: Recipient,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -146,6 +147,7 @@ pub(super) enum Observation {
     WaitEnded {
         adoption: Original,
         binding: Issued,
+        recipient: Recipient,
     },
 }
 
@@ -195,6 +197,12 @@ pub(super) struct Acceptance {
     pub(super) registration: Recipient,
     delivery: DeliveryScope,
     managed: Original,
+}
+
+impl Acceptance {
+    pub(super) fn matches_offer_consumption(&self, message: &Original, proof: &Original) -> bool {
+        self.delivery.message == *message || self.read == *proof
+    }
 }
 
 /// Exact M12 successor reference retained by issuance and adoption.
@@ -267,8 +275,8 @@ enum Intent {
     Send {
         version: u8,
         operation: Original,
-        deduplication_key: Original,
-        origin: Box<Origin>,
+        issuer: String,
+        payload: Box<MessageRequested>,
     },
     Reconcile {
         operation: Original,
@@ -282,6 +290,21 @@ enum Intent {
         operation: Original,
         cause: Original,
     },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MessageRequested {
+    message: Origin,
+    destination: String,
+    intent: MessageIntent,
+    deduplication_key: Original,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum MessageIntent {
+    AssignmentOffer,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -388,8 +411,13 @@ impl Offer {
         let intent = Intent::Send {
             version: 1,
             operation: journal::key("E093", &stable)?,
-            deduplication_key: journal::key("M17", &stable)?,
-            origin: Box::new(origin.clone()),
+            issuer: request.sender.clone(),
+            payload: Box::new(MessageRequested {
+                message: origin.clone(),
+                destination: request.recipient.lane.clone(),
+                intent: MessageIntent::AssignmentOffer,
+                deduplication_key: journal::key("M17", &stable)?,
+            }),
         };
         let deadline = duration
             .map(|ms| {
@@ -521,9 +549,13 @@ impl Offer {
                 Row::T14
             }
             (Read, Input::WaitRequested { recipient }) if recipient == &self.recipient => Row::T15,
-            (Adopted, Input::WaitEnded { adoption, binding })
-                if self.adoption.as_ref() == Some(adoption)
-                    && self.issued.as_ref() == Some(binding) =>
+            (
+                Adopted,
+                Input::WaitEnded {
+                    adoption, binding, ..
+                },
+            ) if self.adoption.as_ref() == Some(adoption)
+                && self.issued.as_ref() == Some(binding) =>
             {
                 Row::T16
             }
@@ -652,6 +684,7 @@ pub(super) fn qualify_issue(
         || !assignment::fences_offer(&j.rows, origin)
         || !assignment::is_offer_predecessor(predecessor, origin)
         || successor.id != origin.request.successor
+        || successor.route != origin.request.route
         || successor.lane != origin.request.recipient.lane
         || member.case != origin.request.member
         || member.epoch <= origin.request.epoch
@@ -692,6 +725,40 @@ pub(super) fn qualify_issue(
     })
 }
 
+#[cfg(test)]
+pub(super) fn witness_rows(
+    rows: &[journal::Record],
+    binding: &Binding,
+) -> Vec<(&'static str, Original)> {
+    transitions(rows)
+        .filter(|step| &step.offer.origin.request.offer == binding)
+        .map(|step| {
+            let row = match step.row {
+                Row::T01 => "T01",
+                Row::T02 => "T02",
+                Row::T03 => "T03",
+                Row::T04 => "T04",
+                Row::T05 => "T05",
+                Row::T06 => "T06",
+                Row::T07 => "T07",
+                Row::T08 => "T08",
+                Row::T09 => "T09",
+                Row::T10 => "T10",
+                Row::T11a => "T11a",
+                Row::T11b => "T11b",
+                Row::T12 => "T12",
+                Row::T13 => "T13",
+                Row::T14 => "T14",
+                Row::T15 => "T15",
+                Row::T16 => "T16",
+                Row::T17 => "T17",
+                Row::T18 => "T18",
+            };
+            (row, step.original.clone())
+        })
+        .collect()
+}
+
 /// Resolve Board originals or prior handoff dispositions without using the
 /// mutable Controller slot. A fresh external input still needs its owner.
 pub(super) fn advance_retained(
@@ -710,7 +777,13 @@ pub(super) fn advance_retained(
         _ => {}
     }
     transitions(&j.rows)
-        .find(|step| &step.original == original)
+        .find(|step| {
+            &step.original == original
+                || step
+                    .expiry
+                    .as_ref()
+                    .is_some_and(|e| &e.deadline.instance == original)
+        })
         .map(|step| result(step.row))
 }
 
@@ -913,6 +986,13 @@ fn observe(
         Observation::Rebound { next, .. } => {
             require_unissued(j, &offer)?;
             ingress::require(j, "Seat", &(binding, next))?;
+        }
+        Observation::WaitEnded {
+            adoption,
+            recipient,
+            ..
+        } if !assignment::adoption_recipient(&j.rows, adoption, recipient) => {
+            return Err(Hold::Unverified("M12 adopted recipient"));
         }
         Observation::Competing { issue } => {
             if !offer.phase.open()
