@@ -23,6 +23,12 @@ use error::ContractError;
 pub trait Validate {
     /// Refuse an invalid representation before it reaches an owner adapter.
     fn validate(&self) -> Result<(), ContractError>;
+
+    /// Bound of this complete v1 record class. Readbacks compose admitted immutable requests;
+    /// increasing their response bound must never increase the accepted request bound.
+    fn encoded_limit(&self) -> usize {
+        codec::MAX_REQUEST_BYTES
+    }
 }
 
 pub(crate) fn text(value: &str) -> Result<(), ContractError> {

@@ -12,6 +12,11 @@ use crate::{
     scope::{CaseAuthorityCut, DeclarationBinding, EvidenceCut, OriginalEvidence},
 };
 
+use crate::permission::{
+    OriginalPermissionDisposition, PendSourcePermission, PermissionScope, PermissionStatus,
+    SourcePermissionKey,
+};
+
 fn reference(id: &str) -> QualifiedRef {
     QualifiedRef {
         kind: "fixture".into(),
@@ -206,4 +211,169 @@ fn all_error_codes_have_exact_round_trip_spellings() {
         assert_eq!(ErrorCode::from_code(code.as_str()), Some(*code));
     }
     assert_eq!(ErrorCode::from_code("unknown"), None);
+}
+
+fn largest_reference() -> QualifiedRef {
+    // Quotes/backslashes are the worst permitted JSON string expansion (2 encoded bytes per
+    // input byte). Controls, which could expand to six, are rejected by structural validation.
+    let component = "\\".repeat(4096);
+    QualifiedRef {
+        kind: component.clone(),
+        issuer: component.clone(),
+        issued_id: component,
+    }
+}
+
+fn largest_revision() -> SubjectRevision {
+    SubjectRevision {
+        subject: largest_reference(),
+        revision: "\\".repeat(4096),
+    }
+}
+
+fn largest_evidence() -> OriginalEvidence {
+    OriginalEvidence {
+        source: largest_revision(),
+        bytes: vec![255; 65_536],
+    }
+}
+
+fn largest_permission_key() -> SourcePermissionKey {
+    SourcePermissionKey {
+        participant: largest_reference(),
+        participant_epoch: "\\".repeat(4096),
+        source: largest_revision(),
+        guard: largest_revision(),
+        scope: PermissionScope {
+            native_authority: largest_reference(),
+            tenant: largest_reference(),
+            case: largest_revision(),
+            assignment: largest_revision(),
+            assignment_epoch: "\\".repeat(4096),
+            native_generation: largest_reference(),
+            first_e160: largest_reference(),
+            intent: largest_reference(),
+            admission: largest_reference(),
+            transition: largest_revision(),
+        },
+    }
+}
+
+/// Provenance: SWM-1669 Runtime-owner counterexample, exact admitted pend/readback composition.
+#[test]
+fn maximum_accepted_pend_and_maximum_receipt_metadata_compose_without_losing_original_bytes() {
+    let pend = PendSourcePermission {
+        operation: largest_reference(),
+        key: largest_permission_key(),
+        invalidation: largest_evidence(),
+        causal_input: largest_evidence(),
+        previous_owner_revision: "\\".repeat(4096),
+        reason: "\\".repeat(4096),
+    };
+    let mut request_bytes = codec::encode(&pend).unwrap();
+    assert!(
+        request_bytes.len() > 525_000,
+        "exercise the reported multi-evidence failure"
+    );
+    assert!(
+        request_bytes.len() <= codec::MAX_REQUEST_BYTES,
+        "all maximal structural pend fields must remain encodable"
+    );
+    // Legal trailing whitespace fills the complete admitted request bound. Readback preserves
+    // these original bytes instead of normalizing or silently truncating them.
+    request_bytes.resize(codec::MAX_REQUEST_BYTES, b' ');
+    assert_eq!(
+        codec::decode::<PendSourcePermission>(&request_bytes).unwrap(),
+        pend
+    );
+    let receipt = OriginalPermissionDisposition {
+        operation: pend.operation.clone(),
+        request_bytes: request_bytes.clone(),
+        native_commit: largest_revision(),
+        audit: largest_evidence(),
+        status: PermissionStatus::PendingInvalidation,
+        key: pend.key.clone(),
+    };
+    let bytes = codec::encode(&receipt).unwrap();
+    assert!(
+        bytes.len() > codec::MAX_REQUEST_BYTES,
+        "old global response cap must fail this case"
+    );
+    assert!(bytes.len() <= codec::MAX_PERMISSION_RESPONSE_BYTES);
+    let readback: OriginalPermissionDisposition = codec::decode(&bytes).unwrap();
+    assert_eq!(readback, receipt);
+    assert_eq!(readback.request_bytes, request_bytes);
+    assert_eq!(readback.audit.bytes, vec![255; 65_536]);
+    let mut oversized_response = bytes;
+    oversized_response.resize(codec::MAX_PERMISSION_RESPONSE_BYTES + 1, b' ');
+    assert_eq!(
+        codec::decode::<OriginalPermissionDisposition>(&oversized_response)
+            .unwrap_err()
+            .code,
+        ErrorCode::Unreadable
+    );
+
+    let mut oversized_request = request_bytes;
+    oversized_request.push(b' ');
+    assert_eq!(
+        codec::decode::<PendSourcePermission>(&oversized_request)
+            .unwrap_err()
+            .code,
+        ErrorCode::Unreadable
+    );
+    let mut oversized_receipt = receipt;
+    oversized_receipt.request_bytes = oversized_request;
+    assert_eq!(
+        codec::encode(&oversized_receipt).unwrap_err().code,
+        ErrorCode::InvalidInput
+    );
+}
+
+/// Provenance: M29 original decision and commit readback must compose both accepted components.
+#[test]
+fn m29_readback_composes_two_maximum_original_components_and_refuses_beyond_its_bound() {
+    use crate::role_turn::{M29ReadResponse, OriginalMoveCommit};
+    let mut decision = record();
+    let transition = revision("selected-transition");
+    decision.outcome = SelectionResult::Move {
+        transition: transition.clone(),
+        required_receipts: vec![],
+        protected: false,
+    };
+    let commit = OriginalMoveCommit {
+        key: decision.key.clone(),
+        decision: decision.decision.clone(),
+        transition,
+        owning_commit: revision("owning-commit"),
+        post_revision: "2".into(),
+        post_state: "new-state".into(),
+        receipts: vec![],
+        e161: revision("E161"),
+        outbox: reference("outbox"),
+        protected_effect: None,
+    };
+    let mut decision_bytes = codec::encode(&decision).unwrap();
+    decision_bytes.resize(codec::MAX_REQUEST_BYTES, b' ');
+    let mut commit_bytes = codec::encode(&commit).unwrap();
+    commit_bytes.resize(codec::MAX_REQUEST_BYTES, b' ');
+    let response = M29ReadResponse {
+        decision,
+        decision_bytes: decision_bytes.clone(),
+        commit: Some(commit),
+        commit_bytes: Some(commit_bytes.clone()),
+    };
+    let bytes = codec::encode(&response).unwrap();
+    assert!(bytes.len() > codec::MAX_PERMISSION_RESPONSE_BYTES);
+    let decoded: M29ReadResponse = codec::decode(&bytes).unwrap();
+    assert_eq!(decoded, response);
+    assert_eq!(decoded.decision_bytes, decision_bytes);
+    assert_eq!(decoded.commit_bytes, Some(commit_bytes));
+    let mut too_large = bytes;
+    too_large.resize(codec::MAX_M29_RESPONSE_BYTES + 1, b' ');
+    assert_eq!(
+        codec::decode::<M29ReadResponse>(&too_large)
+            .unwrap_err()
+            .code,
+        ErrorCode::Unreadable
+    );
 }

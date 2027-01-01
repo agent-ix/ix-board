@@ -247,7 +247,7 @@ impl Validate for OriginalPermissionDisposition {
     fn validate(&self) -> Result<(), ContractError> {
         self.operation.validate()?;
         if self.request_bytes.is_empty()
-            || self.request_bytes.len() > crate::codec::MAX_RECORD_BYTES
+            || self.request_bytes.len() > crate::codec::MAX_REQUEST_BYTES
         {
             return Err(ContractError::invalid(
                 "original permission request bytes exceed their bound",
@@ -255,7 +255,19 @@ impl Validate for OriginalPermissionDisposition {
         }
         self.native_commit.validate()?;
         self.audit.validate()?;
-        self.key.validate()
+        self.key.validate()?;
+        let mut metadata = self.clone();
+        metadata.request_bytes.clear();
+        if crate::codec::envelope_size(&metadata)? > crate::codec::MAX_PERMISSION_METADATA_BYTES {
+            return Err(ContractError::invalid(
+                "permission receipt metadata exceeds its bound",
+            ));
+        }
+        Ok(())
+    }
+
+    fn encoded_limit(&self) -> usize {
+        crate::codec::MAX_PERMISSION_RESPONSE_BYTES
     }
 }
 

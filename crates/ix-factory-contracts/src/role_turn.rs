@@ -319,7 +319,7 @@ impl Validate for M29ReadResponse {
     fn validate(&self) -> Result<(), ContractError> {
         self.decision.validate()?;
         if self.decision_bytes.is_empty()
-            || self.decision_bytes.len() > crate::codec::MAX_RECORD_BYTES
+            || self.decision_bytes.len() > crate::codec::MAX_REQUEST_BYTES
         {
             return Err(ContractError::invalid(
                 "original decision bytes exceed their bound",
@@ -330,10 +330,11 @@ impl Validate for M29ReadResponse {
                 "decision value differs from its original bytes",
             ));
         }
+        crate::codec::encode(&self.decision)?;
         match (&self.commit, &self.commit_bytes) {
             (None, None) => Ok(()),
             (Some(commit), Some(bytes))
-                if !bytes.is_empty() && bytes.len() <= crate::codec::MAX_RECORD_BYTES =>
+                if !bytes.is_empty() && bytes.len() <= crate::codec::MAX_REQUEST_BYTES =>
             {
                 commit.validate()?;
                 if commit.key != self.decision.key || commit.decision != self.decision.decision {
@@ -346,11 +347,16 @@ impl Validate for M29ReadResponse {
                         "commit value differs from its original bytes",
                     ));
                 }
+                crate::codec::encode(commit)?;
                 Ok(())
             }
             _ => Err(ContractError::invalid(
                 "commit value and original bytes must be present together",
             )),
         }
+    }
+
+    fn encoded_limit(&self) -> usize {
+        crate::codec::MAX_M29_RESPONSE_BYTES
     }
 }

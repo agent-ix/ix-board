@@ -12,8 +12,18 @@ use crate::{
 
 /// The only implemented owner-record protocol version.
 pub const VERSION: u16 = 1;
-/// Bound before allocation-heavy typed decoding at the protected transport boundary.
-pub const MAX_RECORD_BYTES: usize = 1024 * 1024;
+/// Maximum complete original request/decision/commit encoding, including its v1 envelope.
+pub const MAX_REQUEST_BYTES: usize = 1024 * 1024;
+/// Independent permission-receipt metadata bound, encoded with an empty request byte array.
+pub const MAX_PERMISSION_METADATA_BYTES: usize = 1024 * 1024;
+/// A JSON byte array needs at most four bytes per byte plus its brackets. Empty-array metadata
+/// includes every other field and the envelope; the additional two bytes are conservative.
+pub const MAX_PERMISSION_RESPONSE_BYTES: usize =
+    4 * MAX_REQUEST_BYTES + MAX_PERMISSION_METADATA_BYTES + 2;
+/// Two <=1MiB interpreted owner records plus their two <=4MiB original byte arrays and wrapper.
+pub const MAX_M29_RESPONSE_BYTES: usize = 10 * MAX_REQUEST_BYTES + 4096;
+/// Absolute pre-decode bound. Each decoded class also enforces its own narrower limit.
+pub const MAX_RECORD_BYTES: usize = MAX_M29_RESPONSE_BYTES;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -49,6 +59,12 @@ pub fn decode<T: DeserializeOwned + Validate>(bytes: &[u8]) -> Result<T, Contrac
     let value: T = serde_json::from_str(envelope.record.get())
         .map_err(|_| ContractError::new(ErrorCode::Unreadable, "invalid owner record fields"))?;
     value.validate()?;
+    if bytes.len() > value.encoded_limit() {
+        return Err(ContractError::new(
+            ErrorCode::Unreadable,
+            "record exceeds its class byte bound",
+        ));
+    }
     Ok(value)
 }
 
@@ -60,10 +76,19 @@ pub fn encode<T: Serialize + Validate>(record: &T) -> Result<Vec<u8>, ContractEr
         record,
     })
     .map_err(|_| ContractError::new(ErrorCode::Unreadable, "record encoding failed"))?;
-    if bytes.len() > MAX_RECORD_BYTES {
+    if bytes.len() > record.encoded_limit() || bytes.len() > MAX_RECORD_BYTES {
         return Err(ContractError::invalid(
             "encoded record exceeds its byte bound",
         ));
     }
     Ok(bytes)
+}
+
+pub(crate) fn envelope_size<T: Serialize>(record: &T) -> Result<usize, ContractError> {
+    serde_json::to_vec(&Encoded {
+        version: VERSION,
+        record,
+    })
+    .map(|bytes| bytes.len())
+    .map_err(|_| ContractError::new(ErrorCode::Unreadable, "metadata encoding failed"))
 }
