@@ -5732,7 +5732,7 @@ fn a_plan_command_records_the_move_without_voiding_open_forecasts() {
     assert!(!lines.iter().any(|line| line.contains(":voided:")));
     assert!(lines.iter().any(|line| {
         let event = crate::factory::event::Event::parse(line).unwrap();
-        matches!(event.payload, Payload::PlanMoved(move_event)
+        matches!(&event.payload, Payload::PlanMoved(move_event)
             if move_event.item.as_str() == "EX-1" && move_event.operation == "clear")
     }));
 }

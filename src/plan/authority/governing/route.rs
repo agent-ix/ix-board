@@ -20,6 +20,23 @@ struct Order {
     layers: BTreeMap<u64, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     admissions: BTreeMap<String, ItemAdmission>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    successor: Option<Box<Successor>>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Successor {
+    predecessor: Original,
+    predecessor_revision: u64,
+    candidate: Plan,
+    holds: Vec<(Original, Original)>,
+    consumed: Vec<(Original, Original)>,
+    outcomes: Vec<(Case, Original)>,
+}
+
+pub(in crate::plan::authority) fn is_admission_order(value: &serde_json::Value) -> bool {
+    serde_json::from_value::<Order>(value.clone()).is_ok_and(|order| !order.admissions.is_empty())
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -89,7 +106,11 @@ impl Owner for Board<'_, '_> {
                 Ok(Some(Receipt {
                     request: self.request.clone(),
                     e029: record.committed.clone().ok_or(Hold::Conflict)?,
-                    superseded: None,
+                    superseded: record
+                        .order
+                        .successor
+                        .as_ref()
+                        .map(|source| source.predecessor.clone()),
                 }))
             }
             _ => Err(Hold::Conflict),
@@ -105,8 +126,14 @@ impl Owner for Board<'_, '_> {
         Ok(self.request.candidate.clone())
     }
     fn compare_publish(&mut self, r: &Request) -> Result<Receipt, Hold> {
-        if self.journal.program.scope().originals.is_some()
-            || r.expected.is_some()
+        let current_governing = self
+            .journal
+            .program
+            .scope()
+            .originals
+            .as_ref()
+            .map(|index| index.governing_id());
+        if r.expected.as_ref().map(|prior| prior.e029.id.as_str()) != current_governing
             || r != &self.request
             || r.candidate.revision.checked_add(1) != Some(self.journal.program.revision())
         {
@@ -129,6 +156,9 @@ impl Owner for Board<'_, '_> {
             "E029",
             Fact::Plan(retained),
             |scope, revision| {
+                if r.expected.is_some() {
+                    scope.plan = r.candidate.plan.clone();
+                }
                 Ok(vec![store::install(
                     scope,
                     revision,
@@ -361,7 +391,118 @@ pub(crate) fn controller(
     store: &mut dyn ProgramStore,
     p: &ProgramDefinition,
 ) -> Result<ProgramDefinition, Hold> {
+    {
+        let mut j = Journal::open(store, p)?;
+        if let Ok(order) =
+            super::super::coordination::ingress::selected_delegated::<Order>(&mut j, "Planner")
+            && !order.admissions.is_empty()
+        {
+            publish_admission_order(&mut j, order)?;
+            return Ok(j.program);
+        }
+    }
     advance(store, p, &mut journal::Unavailable)
+}
+
+/// Preserve the original E026 admission and the predecessor cut in the M04 owner.
+#[implements("FR-1701-AC-1")]
+fn publish_admission_order(journal: &mut Journal<'_>, order: Order) -> Result<(), Hold> {
+    use super::super::coordination::ingress;
+    if order.program != journal.program.name()
+        || !order.operation.valid()
+        || order.controller.issuer != "Board"
+        || !order.controller.valid()
+    {
+        return Err(Hold::Unverified("scoped M04 planning authority"));
+    }
+    ingress::require_delivery(journal, "Case", &order)?;
+    if let Some(original) = journal.get(&order.operation, "E029") {
+        return match original {
+            Fact::Plan(record) if record.order == order && record.committed.is_some() => Ok(()),
+            _ => Err(Hold::Conflict),
+        };
+    }
+    let current = journal.program.scope().clone();
+    let (plan, expected) = match (&order.successor, &current.originals) {
+        (None, None) => (current.plan.clone(), None),
+        (Some(successor), Some(index)) if successor.predecessor.id == index.governing_id() => {
+            ingress::require_delivery(journal, "Custody", &order)?;
+            if successor.outcomes.len() != index.terminal_count()
+                || successor
+                    .outcomes
+                    .iter()
+                    .any(|(case, receipt)| index.has_outcome(&case.ticket, &receipt.id) != Ok(true))
+            {
+                return Err(Hold::Unverified("exact predecessor terminal outcomes"));
+            }
+            let prior = Predecessor {
+                program: order.program.clone(),
+                revision: successor.predecessor_revision,
+                e029: successor.predecessor.clone(),
+                holds: successor.holds.iter().cloned().collect(),
+                outcomes: successor.outcomes.iter().cloned().collect(),
+                consumed: successor.consumed.iter().cloned().collect(),
+            };
+            if prior.holds.len() != successor.holds.len()
+                || prior.outcomes.len() != successor.outcomes.len()
+                || prior.consumed.len() != successor.consumed.len()
+            {
+                return Err(Hold::Conflict);
+            }
+            (successor.candidate.clone(), Some(prior))
+        }
+        _ => return Err(Hold::Stale),
+    };
+    let candidate = Candidate {
+        program: order.program.clone(),
+        revision: order.revision,
+        plan: plan.clone(),
+        members: order.members.clone(),
+        layers: order.layers.clone(),
+    };
+    if !candidate.valid()
+        || !crate::plan::delivery::anchored(&plan)
+        || order.admissions.iter().any(|(id, entry)| {
+            order.members.get(id).is_none_or(|member| {
+                entry.original.subject.kind != "E026"
+                    || entry.original.subject.issuer != "M04"
+                    || entry.binding.ticket.issued_id != *id
+                    || entry.binding.case.subject.issued_id != member.case.ticket
+                    || entry.binding.case.revision != member.case.revision.to_string()
+            })
+        })
+    {
+        return Err(Hold::Unverified(
+            "exact E026 admission and complete validated plan candidate",
+        ));
+    }
+    let validation = journal::key("E325", &(&order, &plan))?;
+    let validated = Record {
+        order: order.clone(),
+        committed: None,
+        validation: validation.clone(),
+        plan_digest: journal::digest(&plan)?,
+        edges_digest: journal::digest(&plan.delivery.dependency_edges)?,
+    };
+    if journal.get(&order.operation, "E325").is_none() {
+        if journal.program.revision() != order.revision {
+            return Err(Hold::Stale);
+        }
+        return journal.append(&order.operation, "E325", Fact::Plan(validated));
+    }
+    let request = Request {
+        operation: order.operation,
+        controller: order.controller,
+        candidate,
+        e325: validation,
+        expected,
+    };
+    let mut owner = Board {
+        journal,
+        validated,
+        request,
+    };
+    publish(&plan, &mut owner).map(drop)
 }
 
 #[cfg(test)]
@@ -456,6 +597,7 @@ mod tests {
             members,
             layers: [(1, "team".into())].into(),
             admissions: BTreeMap::new(),
+            successor: None,
         };
         (
             db,

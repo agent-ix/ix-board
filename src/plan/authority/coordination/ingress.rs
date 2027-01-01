@@ -74,6 +74,15 @@ pub(super) fn selected<T: serde::de::DeserializeOwned + Serialize>(
     Ok(value)
 }
 
+pub(in crate::plan::authority) fn selected_delegated<T: serde::de::DeserializeOwned + Serialize>(
+    journal: &mut Journal<'_>,
+    owner: &'static str,
+) -> Result<T, Hold> {
+    let value: T = selected(journal, owner)?;
+    require_delivery(journal, owner, &value)?;
+    Ok(value)
+}
+
 #[implements("FR-055-AC-29", "FR-1572-AC-5")]
 pub(in crate::plan::authority) fn require(
     j: &mut Journal<'_>,
@@ -576,7 +585,9 @@ pub(crate) fn publish(name: &str, input: &str) -> Result<(), Hold> {
                 && serde_json::from_value::<super::super::outcomes::ReadScope>(
                     publication.subject.clone(),
                 )
-                .is_ok_and(|scope| scope.program == name));
+                .is_ok_and(|scope| scope.program == name)
+            || matches!(owner, "Planner" | "Case" | "Custody")
+                && super::super::governing::is_admission_order(&publication.subject));
     if publication.payload.is_some() && !scoped_delivery {
         return Err(Hold::Refused("delivery evidence subject"));
     }

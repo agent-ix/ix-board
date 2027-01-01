@@ -208,32 +208,48 @@ fn check_feature_source(rows: &[journal::Record], event: &feature::Event) -> Res
         return Err(Hold::Unverified("original Board M68 duty instance"));
     };
     if duty.assignment.as_ref() != Some(&binding.assignment)
-        || duty.principal.as_ref().is_none_or(|principal| principal.holder() != &binding.checker)
+        || duty
+            .principal
+            .as_ref()
+            .is_none_or(|principal| principal.holder() != &binding.checker)
     {
         return Err(Hold::Unverified("matching original M68 E274 and checker"));
     }
     match event {
         F::Arm(timer) | F::Due { timer, .. } => {
             let obligation::Mode::Recurring { period, .. } = &duty.mode else {
-                return Err(Hold::Unverified("owner-declared recurring M57 feature timer"));
+                return Err(Hold::Unverified(
+                    "owner-declared recurring M57 feature timer",
+                ));
             };
-            if period.clock != timer.clock || period.identity != timer.period
-                || period.deadline != timer.deadline {
+            if period.clock != timer.clock
+                || period.identity != timer.period
+                || period.deadline != timer.deadline
+            {
                 return Err(Hold::Conflict);
             }
             if let F::Due { overdue, .. } = event
                 && (duty.miss.as_ref() != Some(overdue) || duty.phase != obligation::Phase::Overdue)
             {
-                return Err(Hold::Unverified("exact original M68 T19 expiry disposition"));
+                return Err(Hold::Unverified(
+                    "exact original M68 T19 expiry disposition",
+                ));
             }
         }
-        F::Waive { settlement, .. } if duty.phase != obligation::Phase::Waived
-            || duty.waiver.as_ref().is_none_or(|waiver|
-                waiver.original != settlement.original_waiver || waiver.reason != settlement.reason) => {
-            return Err(Hold::Unverified("exact committed M68 Waived and original E276"));
+        F::Waive { settlement, .. }
+            if duty.phase != obligation::Phase::Waived
+                || duty.waiver.as_ref().is_none_or(|waiver| {
+                    waiver.original != settlement.original_waiver
+                        || waiver.reason != settlement.reason
+                }) =>
+        {
+            return Err(Hold::Unverified(
+                "exact committed M68 Waived and original E276",
+            ));
         }
-        F::SettleClock { settlement, .. } if !duty.phase.terminal()
-            || duty.terminal.as_ref() != Some(settlement) => {
+        F::SettleClock { settlement, .. }
+            if !duty.phase.terminal() || duty.terminal.as_ref() != Some(settlement) =>
+        {
             return Err(Hold::Unverified("exact M68 terminal timer disposition"));
         }
         _ => {}
@@ -446,18 +462,55 @@ struct Status {
 
 /// Advance one original command selected by its exact Board subject.
 pub(crate) fn advance(program: &str, machine: Machine, selector: &str) -> Result<String, Hold> {
-    advance_selected(program, machine, Some(selector))
+    advance_selected(program, machine, Some(selector), Mode::Reconcile)
 }
 
 /// Select the exact owner-retained original when the command has no manual override.
 pub(crate) fn advance_declared(program: &str, machine: Machine) -> Result<String, Hold> {
-    advance_selected(program, machine, None)
+    advance_selected(program, machine, None, Mode::Issue)
+}
+
+/// Submit the original artifact selected for this exact duty.
+pub(crate) fn submit(program: &str, instance: &str) -> Result<String, Hold> {
+    advance_selected(
+        program,
+        Machine::Obligation,
+        Some(instance),
+        Mode::Submission,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum Mode {
+    Reconcile,
+    Issue,
+    Submission,
+}
+impl Mode {
+    fn admits(self, data: &Data) -> bool {
+        match (self, data) {
+            (Self::Reconcile, _) => true,
+            (Self::Issue, Data::Forecast(event)) => {
+                matches!(event.as_ref(), forecast::Event::Issue(_))
+            }
+            (Self::Issue, Data::Improvement(event)) => matches!(
+                event.as_ref(),
+                improvement::Event::Propose(_) | improvement::Event::Apply(_)
+            ),
+            (Self::Submission, Data::Obligation(event)) => matches!(
+                event.as_ref(),
+                obligation::Event::Submit(_) | obligation::Event::SubmitAssessment(_)
+            ),
+            _ => false,
+        }
+    }
 }
 
 fn advance_selected(
     program: &str,
     machine: Machine,
     selector: Option<&str>,
+    mode: Mode,
 ) -> Result<String, Hold> {
     let mut store = program_registry::connect()
         .map_err(|_| Hold::Unverified("Board program store"))?
@@ -480,10 +533,16 @@ fn advance_selected(
         .find(|record| record.accepts(machine, selector))
         .cloned();
     if let Some(record) = pending.filter(|record| record.needs_resume()) {
+        if !mode.admits(&record.command.data) {
+            return Err(Hold::Refused("owner step outside the command mode"));
+        }
         return_or_resume(&mut journal, record)?;
     } else {
         let (operation, command) =
             coordination::ingress::outcome_command(&mut journal, machine, selector)?;
+        if !mode.admits(&command.data) {
+            return Err(Hold::Refused("owner step outside the command mode"));
+        }
         let before = journal.program.revision();
         apply(&mut journal, &operation, command)?;
         if before != journal.program.revision()
@@ -496,6 +555,46 @@ fn advance_selected(
         }
     }
     status(&journal.rows, machine, selector)
+}
+
+/// Read only the duty subjects permitted by the installed role view.
+pub(crate) fn list_duties(program: &str, role: Option<&str>) -> Result<(String, bool), Hold> {
+    let mut store = program_registry::connect()
+        .map_err(|_| Hold::Unverified("Board program store"))?
+        .for_board(program);
+    let selected = program_registry::fetch(&mut store, program)
+        .map_err(|_| Hold::Unverified("original program scope"))?;
+    let mut journal = journal::Journal::recover(&mut store, &selected)?;
+    let lookup = format!("obligations/{}", role.unwrap_or("*"));
+    evidence::native_read(
+        &mut journal,
+        &read_scope(program, Machine::Obligation, &lookup)?,
+    )?;
+    let subjects: std::collections::BTreeSet<_> = coordination::outcome_records(&journal.rows)
+        .filter(|record| record.command.data.machine() == Machine::Obligation)
+        .map(|record| &record.command.subject)
+        .collect();
+    if subjects.len() > 256 {
+        return Err(Hold::Refused("scoped duty view exceeded its bound"));
+    }
+    let mut display = Vec::new();
+    let mut all_done = true;
+    for subject in subjects {
+        let (revision, state) = current(&journal.rows, Machine::Obligation, subject)?;
+        if let Some(State::Obligation(duty)) = state
+            && role.is_none_or(|role| role == duty.definition().role.subject.issued_id)
+        {
+            let done = matches!(
+                duty.phase,
+                obligation::Phase::Accepted | obligation::Phase::Closed
+            ) && duty.acceptance.is_some();
+            all_done &= done;
+            display.push((subject, revision, duty.phase, done));
+        }
+    }
+    serde_json::to_string(&display)
+        .map(|report| (report, all_done && !display.is_empty()))
+        .map_err(|_| Hold::Conflict)
 }
 
 /// Read one retained outcome without changing its authority or custody.

@@ -252,6 +252,10 @@ impl<'a> Journal<'a> {
             let snapshot = self.pin()?.clone();
             let index = record.admit(&self.program, &self.rows, &snapshot)?;
             Some((snapshot, index))
+        } else if self.valid_until.is_some() {
+            let snapshot = self.pin()?.clone();
+            coordination::verify_head(&self.program, &self.rows, &snapshot)?;
+            Some((snapshot.clone(), snapshot.index))
         } else {
             None
         };

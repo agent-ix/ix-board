@@ -543,23 +543,39 @@ and 3 when the directory or the date cannot be read. `--json` prints the report.
 
 ## ix-board schedule obligations
 
-Say whether each declared obligation is done (FR-079).
+Read the Board disposition of a declared obligation instance (FR-1700).
+
+```bash
+ix-board schedule obligations --program FACTORY --instance INSTANCE
+```
+
+Use explicit files to replay archived obligations (FR-079).
 
 ```bash
 ix-board schedule obligations --declared "Coordinator obligations.md" --actions actions.jsonl --role coordinator
 ```
 
-`--declared` is the kb note `Coordinator obligations`; the tool reads its `## Obligations` table (`Id | Title | Role | Every | At | Zone | Window`) and holds no duty, interval or clock time. Each line of the actions file is `{"obligation": "<id>", "at": "<RFC 3339>"}`; a missing file holds none. An `Every` obligation is done when its newest action is no older than that interval at `--at` (default now). An `At` obligation has a deadline at each clock time, in the row's fixed offset; it is done when an action was recorded from `Window` before its latest deadline. Exit status is 0 when every obligation checked is done and every action names a declared obligation, 1 otherwise, and 3 when a file cannot be read or the table is invalid.
+`--declared` names the archived `## Obligations` table. Each action is one JSON line with `obligation` and an RFC 3339 `at`. The archived interval or clock-window rule is evaluated at `--at`, which defaults to now. Live mode reads the Board owner record rather than an action file.
 
 ## ix-board schedule record
 
-Append an action for a declared obligation.
+Submit the original artifact for an exact duty instance under its owning authority.
 
 ```bash
-ix-board schedule record wake --program FPC --declared "Coordinator obligations.md"
+ix-board schedule record --program FACTORY INSTANCE
+ix-board schedule reconcile --program FACTORY --instance INSTANCE
 ```
 
-It refuses an id the note does not declare. `--program` names the program whose actions file is used: `obligations/<program>.jsonl` in the user state directory beside the fleet ledger, created with its directory on the first record (`--actions FILE` names another). `--declared` may come from `IX_BOARD_OBLIGATIONS`. `schedule obligations --program` reads the same file. `--at` defaults to now.
+Each live invocation resolves an authorized owner command and its original evidence. Reconcile advances an applicable step or reads its original result. A submission retains the original artifact time. For historical recording, supply `--actions FILE` and `--declared FILE` (or `IX_BOARD_OBLIGATIONS`). Historical and live modes use separate inputs.
+
+## ix-board problem feature
+
+```bash
+ix-board problem feature status --program FACTORY --request REQUEST
+ix-board problem feature reconcile --program FACTORY --request REQUEST
+```
+
+Read the current feature verification record or reconcile one authorized original decision. The request is the stable M01 WorkRequest identity. Board checks the exact delivery and assessment or rework linkage, and holds the step if its original evidence is missing.
 
 ## ix-board flow report
 

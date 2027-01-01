@@ -12,7 +12,7 @@ use ix_trace_rs::trace;
 use super::*;
 use crate::{plan::authority::coordination, program_registry, program_store::ProgramStore};
 
-fn reference(kind: &str, issuer: &str, id: &str) -> SubjectRevision {
+pub(super) fn reference(kind: &str, issuer: &str, id: &str) -> SubjectRevision {
     SubjectRevision {
         subject: QualifiedRef {
             kind: kind.into(),

@@ -20,7 +20,7 @@ mod obligation;
 mod one_shot;
 
 pub(in crate::plan::authority) use driver::Record;
-pub(crate) use driver::{advance, advance_declared, inspect};
+pub(crate) use driver::{advance, advance_declared, inspect, list_duties, submit};
 pub(in crate::plan::authority) use evidence::{ReadScope, publication};
 pub(in crate::plan::authority) use feature::Planned;
 
@@ -237,5 +237,11 @@ struct Decision {
     emitted: Vec<Emission>,
 }
 
+#[cfg(test)]
+mod feature_cases;
+#[cfg(test)]
+mod improvement_cases;
+#[cfg(test)]
+mod one_shot_cases;
 #[cfg(test)]
 mod tests;

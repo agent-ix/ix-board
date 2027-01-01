@@ -101,11 +101,17 @@ fn reviews(args: &ReviewArgs, json: bool) -> Result<bool, String> {
 fn obligations(args: &ObligationArgs, json: bool) -> Result<bool, String> {
     if let Some(program) = &args.program {
         use crate::plan::authority::outcomes::{self, Machine};
-        let instance = args.instance.as_deref().ok_or("supply exact --instance")?;
-        let report = outcomes::inspect(program, Machine::Obligation, instance)
-            .map_err(|error| format!("Obligation held ({error:?})"))?;
-        println!("{report}");
-        return Ok(true);
+        return if let Some(instance) = args.instance.as_deref() {
+            let report = outcomes::inspect(program, Machine::Obligation, instance)
+                .map_err(|error| format!("Obligation held ({error:?})"))?;
+            println!("{report}");
+            Ok(true)
+        } else {
+            let (report, done) = outcomes::list_duties(program, args.role.as_deref())
+                .map_err(|error| format!("Obligations held ({error:?})"))?;
+            println!("{report}");
+            Ok(done)
+        };
     }
     let now = time_arg(args.at.as_deref())?;
     let declared = historical_declaration(args.declared.as_ref())?;
@@ -143,7 +149,10 @@ fn record(args: &RecordArgs) -> Result<(), String> {
         if args.at.is_some() {
             return Err("live submission uses the original artifact time".into());
         }
-        return reconcile(program, &args.obligation);
+        let report = crate::plan::authority::outcomes::submit(program, &args.obligation)
+            .map_err(|error| format!("Submission held ({error:?})"))?;
+        println!("{report}");
+        return Ok(());
     }
     let at = time_arg(args.at.as_deref())?;
     let actions = args

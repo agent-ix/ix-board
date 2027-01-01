@@ -205,6 +205,6 @@ mod route;
 pub(super) use route::finish;
 #[cfg(test)]
 pub(crate) use route::installed;
-pub(in crate::plan::authority) use route::planned_member;
 pub(crate) use route::{Record, controller};
 pub(super) use route::{covers_edges, includes};
+pub(in crate::plan::authority) use route::{is_admission_order, planned_member};
