@@ -253,7 +253,6 @@ pub struct LinearGraphQlSource {
     cache_namespace: String,
     quota_path: std::path::PathBuf,
     request_caller: Option<crate::quota::RequestCaller>,
-    source_scope: crate::source::attempt::Scope,
     metrics: std::sync::Arc<TransportMetrics>,
     retro_eval_budget: Option<std::sync::Arc<LinearRequestBudget>>,
     observation_budget: Option<std::sync::Arc<ObservationBudget>>,
@@ -542,7 +541,6 @@ impl LinearGraphQlSource {
             cache_namespace,
             quota_path,
             request_caller: None,
-            source_scope: crate::source::operation::scope(),
             metrics: std::sync::Arc::default(),
             retro_eval_budget: LinearRequestScope::current(),
             observation_budget: BudgetScope::current(),
@@ -1830,7 +1828,6 @@ impl LinearGraphQlSource {
         let attempt = crate::source::attempt::Proposal::linear(
             &self.cache_namespace,
             &body,
-            self.source_scope,
             crate::source::operation::admit(RequestLabel::of(query, self.acting).operation)?,
         )?;
         let budget = self.observation_budget();
@@ -4460,44 +4457,6 @@ mod tests {
             requests
         });
         (endpoint, server)
-    }
-
-    #[test]
-    #[trace("FR-066-AC-13")]
-    fn protected_request_never_retries_as_an_ordinary_read() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let directory = tempfile::tempdir().unwrap();
-        let mut source = LinearGraphQlSource::with_endpoint(
-            "fixture-only",
-            format!("http://{}", listener.local_addr().unwrap()),
-        )
-        .unwrap();
-        source.quota_path = directory.path().join("quota.sqlite");
-        source.source_scope = crate::source::attempt::Scope::Protected;
-        let client = source.with_request_caller(crate::quota::RequestCaller {
-            command: "plan.show".into(),
-            program: Some("test".into()),
-            lane: None,
-        });
-        assert!(matches!(
-            client.request::<Value, _>("query Test { ok }", ()),
-            Err(Error::InvalidQuotaReservation { .. })
-        ));
-        assert!(matches!(
-            client.auth_status(),
-            Err(Error::InvalidQuotaReservation { .. })
-        ));
-        assert_eq!(
-            listener.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
-        let gate = crate::quota::QuotaGate::open(
-            &client.quota_path,
-            &crate::quota::QuotaConfig::default(),
-        )
-        .unwrap();
-        assert_eq!(gate.status().unwrap().requests_used, 0);
     }
 
     #[test]

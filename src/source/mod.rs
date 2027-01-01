@@ -8,5 +8,3 @@ mod interval;
 pub(crate) use interval::{LINEAR_OVERLAP, continuation};
 pub(crate) mod operation;
 pub(crate) mod refresh;
-#[allow(dead_code)] // Production admission awaits the protected pool and owner binding.
-mod shared;

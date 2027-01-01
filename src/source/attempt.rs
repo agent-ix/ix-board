@@ -25,9 +25,6 @@ pub(crate) fn migrate(connection: &Connection) -> Result<(), Error> {
           CHECK (settled IS NULL OR dispatched IS NOT NULL)
         );
         CREATE INDEX IF NOT EXISTS source_attempt_run ON source_attempts(run_id);
-        CREATE TABLE IF NOT EXISTS source_shared_attempts(
-          attempt TEXT PRIMARY KEY REFERENCES source_attempts(attempt), original BLOB NOT NULL,
-          deadline INTEGER NOT NULL, confirmed INTEGER);
         CREATE TABLE IF NOT EXISTS source_attempt_events (
           attempt TEXT NOT NULL, kind TEXT NOT NULL, recorded INTEGER NOT NULL,
           PRIMARY KEY (attempt,kind)
@@ -36,20 +33,11 @@ pub(crate) fn migrate(connection: &Connection) -> Result<(), Error> {
         .map_err(Error::Cache)
 }
 
-/// Legacy local callers retain the configured quota gate. A protected request
-/// cannot derive its enrollment from the legacy credential fingerprint.
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub(crate) enum Scope {
-    Local,
-    Protected,
-}
-
 pub(crate) struct Proposal<'a> {
     pub(crate) class: RequestClass,
-    pub(super) key: String,
+    key: String,
     namespace: &'a str,
-    pub(super) request_hash: String,
-    pub(super) shared: Option<super::shared::Admission>,
+    request_hash: String,
 }
 
 fn refused(reason: &'static str) -> Error {
@@ -62,21 +50,10 @@ impl<'a> Proposal<'a> {
     pub(crate) fn linear(
         namespace: &'a str,
         body: &[u8],
-        scope: Scope,
         class: RequestClass,
     ) -> Result<Self, Error> {
         if namespace.is_empty() || body.is_empty() {
             return Err(refused("M53 missing request identity"));
-        }
-        if scope == Scope::Protected && class == RequestClass::Operator {
-            return Err(refused(
-                "E229: Linear operator has no protected quota identity or policy revision",
-            ));
-        }
-        if scope == Scope::Protected && class == RequestClass::Background {
-            return Err(refused(
-                "E229: shared Linear pool lacks an enrolled Relay reservation owner",
-            ));
         }
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let sequence = NEXT
@@ -87,7 +64,6 @@ impl<'a> Proposal<'a> {
             key: format!("{}:{sequence}", run_id()),
             namespace,
             request_hash: format!("{:x}", Sha256::digest(body)),
-            shared: None,
         })
     }
 
@@ -149,10 +125,6 @@ impl<'a> Proposal<'a> {
         if changed != 1 {
             return Err(refused("M53 local reservation is unavailable"));
         }
-        if let Some(shared) = &self.shared {
-            shared.propose(tx, &self.key, &self.request_hash, now)?;
-            return Ok(());
-        }
         self.event(tx, "E232", now)
     }
 
@@ -177,7 +149,6 @@ impl<'a> Proposal<'a> {
              WHERE attempt=?1 AND run_id=?2 AND namespace=?3 AND request_hash=?4 AND reservation=?5
              AND admitted<=?6 AND deadline>?6 AND dispatched IS NULL AND expired IS NULL
              AND EXISTS(SELECT 1 FROM source_attempt_events e WHERE e.attempt=?1 AND e.kind='E232')
-             AND NOT EXISTS(SELECT 1 FROM source_shared_attempts s WHERE s.attempt=?1 AND (s.confirmed IS NULL OR s.deadline<=?6))
              AND NOT EXISTS(SELECT 1 FROM linear_runs WHERE run_id=?2 AND finished_at IS NOT NULL)
              AND EXISTS(SELECT 1 FROM linear_quota_reservations q
              JOIN linear_shared_quota s ON s.singleton=1 AND s.local_generation=q.generation
@@ -304,9 +275,7 @@ mod tests {
         };
         request_runs::begin(&path, &caller, 2).unwrap();
         let gate = QuotaGate::open(&path, &QuotaConfig::default()).unwrap();
-        let proposal = || {
-            Proposal::linear("fixture", b"body", Scope::Local, RequestClass::Background).unwrap()
-        };
+        let proposal = || Proposal::linear("fixture", b"body", RequestClass::Background).unwrap();
         let reserve = |attempt: &Proposal<'_>| {
             gate.reserve_attempt(
                 50,
@@ -349,22 +318,5 @@ mod tests {
         assert_eq!(gate.status().unwrap().complexity_used, 4);
         assert_eq!(count("E234"), 1);
         assert_eq!(count("E442"), 1);
-    }
-
-    #[test]
-    #[trace("FR-032-AC-12")]
-    fn unowned_background_pool_is_not_a_permit() {
-        assert!(
-            Proposal::linear(
-                "shared",
-                b"body",
-                Scope::Protected,
-                RequestClass::Background
-            )
-            .is_err()
-        );
-        assert!(
-            Proposal::linear("shared", b"body", Scope::Protected, RequestClass::Operator).is_err()
-        );
     }
 }
