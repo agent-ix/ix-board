@@ -50,11 +50,11 @@ An empty start queue carries no claim that the lead has completed its duties.
 | FR-057-AC-27 | The pinned close-trigger declaration projects an actionable Merged case only from protected merge proof bound to the exact case, ticket, program, lane, native binding, assignment epoch, repository, pull request and landed merge commit. An existing Merged case may recover proof through authorized corroboration of its stored exact merge reference without re-adoption. Case evaluation reads the protected proof locally. Missing or conflicting proof holds the case. Verify and record the authorized tracker closure before advancing the protected case to Closed. Under the close-trigger declaration, a Closed case settles only with a matching protected closure receipt. For a declaration refusal, the unresolved protected closure is a due obligation in scope order. If an ordinary explicit lead check still sees that exact closed ticket as active, verify a bounded tracker refresh and the current assignment before selecting the remaining independent obligations in protected scope order. | Provider-bound adoption and closure tests, protected case and canonical policy conformance |
 | FR-057-AC-28 | Every disposable code-lead measurement uses the same native fixture setup. Before launching a lead, verify the pinned executable checksums, the private Codex home, folder trust, native review of the exact configured hooks, the private Herdr socket, writable repository registration and authenticated push permission, tracker admission, build-queue reachability, and protected Fleet route support. Reject an unavailable precondition with its name and preserve the diagnostic. Before the measured step, verify the native neutral turn, exact Fleet assignment epoch, adopted case, native Fleet consumption, and Board lead check. Standalone preflight verifies the exact ordered, unspent fixture declaration against current providers and does not claim tickets or launch a lead. Before launching a lead, verify the admitted issue and dependency facts are present in the fresh complete private tracker snapshot that its native Stop will read. Preflight and execution can use the same sealed declaration with distinct private output roots. Any execution that can deliver the assignment durably claims each exact issue at most once before launching the lead, including a dry delivery. A held Fleet preflight leaves the original assignment queued and does not claim tickets. Before stopping ordinary delivery, verify both native sessions in one current directory publication. Reverify both sessions and the remaining lease immediately before starting Fleet delivery. D2 requires the approved open blocker on the first ticket and a distinct Assigned case in the exact Specced workflow, with its declared work verified at the pinned checkout. A dry Fleet exercise verifies the same setup with scoring disabled and sends no scenario-specific measured prompt. | Preflight and disposable native fixture tests |
 | FR-057-AC-29 | The registered native delivery lane can submit a build for an exact Assigned case through the managed build adapter. The adapter verifies the declared coder operation, exact native worktree, and applicable protected handoff, durably reserves the case revision and native assignment, then reads the sole acceptance receipt from the pinned ix-build subprocess. Persist the attempt and exact provider/request binding before verifying the accepted request through provider status. Advance the same case to Building only for a queued, admitted or running request with matching scope, epoch, native binding and provider identity. Publish the qualifying provider observation with the protected transition fence so an interrupted local projection can recover the original result after the request ends. A changed or ambiguous source holds the case. An uncertain submission preserves its attempt without another send. Exact replay reads the original transition, including both revisions and raw request ID. Register a v2 wait for this transition only from fresh evidence of that same nonterminal request. | Native build adapter, protected commit, request wait and policy conformance tests |
-| FR-057-AC-32 | For each authenticated and identifiable code-lead Stop or native child dispatch attempt, read back the protected decision by its exact attempt ID after restart and audit-stream rotation. An allowed and a refused attempt each return the evaluated declaration revision, exact rule ID, result and resolution. Missing decision authority returns a typed `cannot_decide` record with the unavailable fact and whether a rule was selected. Monitoring projects the same record and ID. | Native hook and durable readback tests |
-| FR-057-AC-33 | Exact redelivery of a Stop occurrence returns its original attempt and resolution. Two distinct authenticated Stop occurrences in the same turn with identical payloads get different IDs. Native PreToolUse and the exact matching PostToolUse use one ID, including when admission was refused. Unauthenticated or uncorrelatable ingress produces diagnostics only and cannot create or attach to a protected attempt, change a decision or apply an effect. | Native correlation and ingress tests |
-| FR-057-AC-34 | When a blocked Stop relies on a tracker relation, verify the exact current unresolved relation, an authenticated original creation receipt from an independently authorized creator and the current join to the protected case, assignment and registered resume. Compare the current join in the protected decision commit. Accept an otherwise eligible independently created tracker blocker and refuse one created by or on behalf of the stopping lane. An independently permitted non-tracker blocker path continues to use its own authority checks. | Protected blocker and commit-fence tests |
-| FR-057-AC-35 | For tracker-relation evidence, missing, stale, conflicting or unbound creation authority yields `blocker_creation_authority_unavailable` and cannot authorize the blocked move. A recreated relation with the same endpoints, a stale case or resume reference, and a creator asserted only by tracker prose, actor name or a shared provider login all fail the exact join. A previously recorded result can be read back by its original attempt ID without supplying authority for a new blocked move. | Provider evidence, replay and refusal tests |
-| FR-057-AC-36 | The owner commits the accepted decision and durable attempt index or recoverable authoritative outbox receipt together with the protected effect authorization. Interrupt before and after that commit. Before commit there is no authorized effect. After commit, read back the exact original decision and resolution by attempt ID even if the index projection was interrupted. Recovery and redelivery do not repeat the effect. | Protected commit, interrupted projection and idempotent readback tests |
+| FR-057-AC-32 | An authorized exact read by program, lane and attempt ID returns the immutable decision phases after restart and recent audit-stream rotation. Each decision retains the actual rule and revision when selected, the typed result and the resolution. For an identifiable attempt with unavailable decision evidence, retain `cannot_decide` and the missing fact. Recent monitoring carries the same attempt ID and identifies candidate and delivered results. | Scoped readback and journal tests |
+| FR-057-AC-33 | Assign a separate ID to each verified Stop invocation, even when its turn and payload match a previous invocation. The supervisor and worker use the same ID for that invocation. For native child dispatch, match PreToolUse and PostToolUse by the verified parent, assignment and native call. Exact callback replay returns the original phase. A refused admission cannot gain a successful outcome. Unverified ingress and an unmatched callback cannot create or attach to an attempt. | Native correlation and ingress tests |
+| FR-057-AC-34 | When a blocked Stop relies on tracker evidence, admit only an otherwise eligible path of fresh unresolved relations with exact cached IDs, direction and endpoints and matching recorded creators. Refuse a path that relies on a relation created by the stopping lane. Independently permitted non-tracker blocker evidence uses its existing checks. | Cached blocker guard tests |
+| FR-057-AC-35 | Missing, stale, conflicting or unbound tracker relation or creator evidence cannot authorize a blocked Stop. A recreated relation cannot inherit attribution from an old relation with the same endpoints. Manual or external relations with no exact recorded creator remain unknown. Stop and readback make no tracker requests. | Cached relation and refusal tests |
+| FR-057-AC-36 | Append each decision phase once. Write the accepted child admission or outcome phase with its existing watched ledger transition. Exact readback and replay return the original record without repeating its ledger transition. Stop retains its existing native response and wait-index behavior when storage is unavailable. | Watched transaction and replay tests |
 
 For the declared Codex build-only wait, verify the exact protected case, current
 Relay scope and ticket epochs, native session, live attributed attempt, and
@@ -133,87 +133,38 @@ A provider-verified current-head reviewer disposition may close an older review 
 
 ## Declared lead attempt readback
 
-Board owns the protected attempt record. At the native admission boundary,
-authenticate the ingress and identify the exact occurrence before allocating
-an opaque attempt ID or looking up an existing attempt. Retain the original
-invocation reference separately from that ID. For Stop, the authenticated
-ingress producer must supply a reference unique to the occurrence and stable
-across redelivery. The current Stop envelope has no such authenticated
-reference. Session, incarnation, turn, recursion flag and payload equality
-cannot distinguish two identical same-turn occurrences from redelivery.
-Unauthenticated or uncorrelatable ingress produces diagnostics only, without
-creating an attempt, attaching to an existing one or applying an effect.
+Board assigns a Stop invocation ID and uses it in the worker and supervisor.
+Only verified intake can attach a decision. A worker candidate and the
+supervisor's delivered result have separate phases. The native Stop envelope
+has no stable delivery ID, so another invocation gets a fresh ID. Preserve
+the already fenced same-turn original for the awaiting-assignment rule and
+the existing accepted-Stop wake indexes.
 
-For a child operation, bind the original authenticated parent incarnation,
-thread, turn, native call ID and operation before deciding whether to admit it.
-A matching callback reads the original pre-operation record and retains its
-assignment generation and dispatch identity. Comparing the current assignment
-for settlement remains a separate guard. An unmatched callback cannot create
-a pre-operation attempt or supply authority for a different occurrence.
+For a child dispatch, use the existing verified parent, assignment, thread,
+turn and call identity. An exact PostToolUse depends on its original accepted
+PreToolUse. A refused PreToolUse keeps its refusal, and an unmatched callback
+reports a diagnostic. Keep each original phase immutable and store each
+accepted child phase with its existing watched ledger operation. Readback
+returns the stored phases or names an unknown attempt or unavailable store.
+Readback does not evaluate a rule or apply an effect.
 
-Store the original invocation reference, verified subject and applicable
-assignment or case reference, exact declared policy revision and rule ID when
-selected, result, and resolution reference or reason. If authority required to
-evaluate a rule is missing, record `cannot_decide` with the unavailable fact.
-If no rule could be selected, record that fact without substituting a rule ID.
-Preserve unknown identity coordinates as unknown. A known rule denied by its
-guard keeps its actual rule ID. An authenticated and identifiable attempt with
-missing decision authority can retain its typed refusal without publishing an
-accepted case transition.
+Retain the verified subject, actual rule and revision when selected, result
+and resolution. When required decision evidence is missing, record the fact
+with `cannot_decide`. Retain recent monitoring alongside the exact attempt
+log. A candidate establishes neither delivery nor a new authority to act.
 
-Keep the original decision immutable. Append a matched provider outcome or
-settlement under the same ID with its exact original receipt and disposition.
-A refused pre-operation attempt cannot acquire a successful child binding
-through a later callback. Commit the accepted decision and its durable attempt
-index entry or recoverable authoritative outbox receipt in the same owner
-transaction as the protected effect authorization. The outbox receipt binds the
-attempt ID to the original decision and resolution so a lost index projection
-can be rebuilt. Before the owner commit, an interruption authorizes no effect.
-After the commit, recovery reads the original decision and reconciles the
-original effect. Recovery never repeats a dispatch or grants another effect
-authorization. If protected persistence is unavailable, report it and follow
-the existing native failure disposition without claiming a committed effect
-or a durable readback. An authorized read by attempt ID returns those original
-records or an explicit unknown attempt or unavailable store.
-Readback and monitoring neither rerun the decision nor derive it from the
-current case, counters or a retained window of observations. Only the owning
-decision adapter publishes [E161](../events/E161.md) for an authorized case
-commit when the governing transition requires it.
+## Tracker blocker attribution
 
-## Independent blocker creation authority
+Use fresh cached relation evidence under FR-057-AC-16. For each tracker edge
+relied on, match its source, exact relation UUID, kind, directed endpoints and
+recorded creator. Reject a path with self-created, unresolved creator or stale
+relation evidence. Retain other independently eligible paths. A relation
+removed and then added with the same endpoints has a new identity.
 
-Apply this creation requirement when a blocked Stop relies on a tracker
-relation. Independently permitted non-tracker blocker evidence retains its own
-authority checks, including the protected assignment-file path in FR-057-AC-19
-and FR-057-AC-20.
-
-The protected tracker evidence reader qualifies the original creation under
-[the evidence authority contract](../contracts/EVIDENCE-AUTHORITY.md). It must
-read the immutable provider creation receipt or an authorized creation
-adapter's original operation and authenticated provider return. The source
-must bind the provider namespace, exact relation ID, relation kind and
-direction, endpoint issue IDs, creation occurrence and authenticated creator
-principal at that occurrence. Independently resolve that principal's owning
-authority and, for delegated actions, the original acting lane and principal
-on whose behalf the action ran. Current Linear relation records expose the
-active relation UUID and endpoints without its creator. Issue history exposes
-the actor and the counterpart and action without the active relation UUID.
-These fields do not authenticate the join between the recorded actor and the
-exact active relation. That producer evidence remains required. Do not construct
-creator authority from an actor label, exact timestamps alone or an account
-shared by several lanes without independent proof of the acting lane.
-
-The protected case owner joins the qualified creation to the same unresolved
-relation in current provider evidence, the exact case and revision, the current
-assignment epoch, the stopping lane and its registered resume. The Stop
-decision consumes that qualified join from the existing protected projection
-with the freshness rules of FR-057-AC-16. A verified original operation by or
-on behalf of the stopping lane gives a named self-created-blocker refusal.
-Missing or unbound original or current evidence, including a revoked or
-replaced current binding, gives `blocker_creation_authority_unavailable`.
-Neither result authorizes the blocked move. Record the exact accepted references
-or refusal reason in the original Stop attempt. A historical readback keeps the
-old result while a new move must qualify the current authority independently.
+Use only an exact recorded creator. An actor name, history timestamp, shared
+provider account or endpoint match alone leaves the creator unknown. This
+guard applies to tracker relations. The protected assignment-file path in
+FR-057-AC-19 and FR-057-AC-20 continues to use its own checks.
 
 ## Dependencies
 
