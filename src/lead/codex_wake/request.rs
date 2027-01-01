@@ -910,6 +910,15 @@ pub(super) fn observe(
             None,
         ));
     }
+    if report.declared_build_route {
+        return Ok(result(
+            &lease,
+            Some(accepted),
+            Some(completion),
+            "SKIPPED",
+            Some("governed build delivery requires a protected child journal fence in Relay"),
+        ));
+    }
     if !recovery::eligible_row(row, report) || report.executing.contains(&lease.request.ticket) {
         return Ok(result(
             &lease,

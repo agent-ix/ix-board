@@ -846,6 +846,9 @@ impl Watch {
                     ],
                     EffectResult::Wake,
                 )?;
+                return Err(
+                    "governed build delivery requires a protected child journal fence in Relay",
+                );
             }
             let result = recover(
                 recovery::eligible_row(row, &report),
@@ -854,6 +857,11 @@ impl Watch {
                 &completion,
                 accepted.as_ref(),
                 |request| {
+                    if declared {
+                        return Err(
+                            "governed build delivery requires a protected child journal fence in Relay",
+                        );
+                    }
                     relay
                         .recover_codex_wake(request, watcher, &recipient, true, &completion)
                         .map_err(|_| "protected Codex wake outcome unavailable")

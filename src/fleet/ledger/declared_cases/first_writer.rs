@@ -4,6 +4,8 @@
 //! Immutable governed case admission and atomic repair of its SQLite projection.
 
 #[cfg(test)]
+mod race_tests;
+#[cfg(test)]
 mod tests;
 
 use ix_trace_rs::implements;
@@ -77,9 +79,19 @@ pub(super) fn publish(
     fence: impl FnOnce(&str, &mut redis::Connection) -> Result<(), &'static str>,
 ) -> Result<Vec<CaseRecord>, &'static str> {
     let (prefix, mut conn) = crate::halt::connect().map_err(|_| UNAVAILABLE)?;
+    publish_on(tx, candidates, &prefix, &mut conn, fence)
+}
+
+fn publish_on(
+    tx: &Transaction<'_>,
+    candidates: &[CaseRecord],
+    prefix: &str,
+    conn: &mut redis::Connection,
+    fence: impl FnOnce(&str, &mut redis::Connection) -> Result<(), &'static str>,
+) -> Result<Vec<CaseRecord>, &'static str> {
     let keys: Vec<_> = candidates
         .iter()
-        .map(|case| key(&prefix, &case.program, &case.ticket))
+        .map(|case| key(prefix, &case.program, &case.ticket))
         .collect();
     if keys.is_empty() || keys.iter().collect::<std::collections::BTreeSet<_>>().len() != keys.len()
     {
@@ -87,14 +99,14 @@ pub(super) fn publish(
     }
     redis::cmd("WATCH")
         .arg(&keys)
-        .exec(&mut conn)
+        .exec(conn)
         .map_err(|_| UNAVAILABLE)?;
-    fence(&prefix, &mut conn)?;
+    fence(prefix, conn)?;
     let mut pipeline = redis::pipe();
     pipeline.atomic();
     let mut originals = Vec::with_capacity(candidates.len());
     for (candidate, key) in candidates.iter().zip(keys) {
-        if let Some(original) = read(&mut conn, &prefix, &candidate.program, &candidate.ticket)? {
+        if let Some(original) = read(conn, prefix, &candidate.program, &candidate.ticket)? {
             let mut comparable = candidate.clone();
             comparable.transition.at_ms = original.transition.at_ms;
             if comparable != original {
@@ -109,7 +121,7 @@ pub(super) fn publish(
     }
     pipeline.cmd("PING").ignore();
     pipeline
-        .query::<Option<()>>(&mut conn)
+        .query::<Option<()>>(conn)
         .map_err(|_| UNAVAILABLE)?
         .ok_or(CONFLICT)?;
     Ok(originals)

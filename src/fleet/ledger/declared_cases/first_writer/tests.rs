@@ -7,7 +7,7 @@ use relay_work_wire::Binding;
 use super::*;
 use crate::fleet::ledger::declared_cases::{CaseStore, CaseTransition};
 
-fn original() -> CaseRecord {
+pub(super) fn original() -> CaseRecord {
     CaseRecord {
         schema: 1,
         case_id: "first".into(),
