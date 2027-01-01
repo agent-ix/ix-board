@@ -15,7 +15,7 @@ pub use report::{
 pub(crate) use report::{about, report, text};
 pub use state::{Cause, Gap, OpenMilestone, OpenNeed};
 pub(crate) use state::{First, Held, State};
-pub(crate) use write::{Command, anchored, settle};
+pub(crate) use write::{Command, anchored, settle, valid_candidate};
 
 pub use crate::factory::model::delivery::{
     Content, Deliverable, Delivers, Delivery, Level, Mark, Milestone, Need, On, Opens, Release,

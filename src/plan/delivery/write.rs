@@ -516,6 +516,22 @@ fn check_cycle(earlier: &Plan, plan: &Plan) -> Result<(), PlanError> {
     }
 }
 
+pub(crate) fn valid_candidate(plan: &Plan) -> bool {
+    anchored(plan)
+        && check(plan).is_ok()
+        && plan
+            .delivery
+            .needs
+            .iter()
+            .all(|need| need.qualified(&plan.delivery))
+        && plan
+            .delivery
+            .deliverables
+            .iter()
+            .all(|row| row.owner.as_ref().is_some_and(|o| !o.trim().is_empty()))
+        && cycle(plan).is_none()
+}
+
 fn cycle(plan: &Plan) -> Option<String> {
     let state = State::new(plan, None);
     let mut before = Vec::new();
