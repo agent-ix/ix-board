@@ -166,7 +166,9 @@ fn verify_read_scope(state: &Occurrence, read: &Read) -> Result<(), Hold> {
     valid(&read.authorization)?;
     let a: ReadAuthorization = serde_json::from_slice(&read.authorization.bytes)
         .map_err(|_| Hold::Unverified("exact provider read authorization"))?;
-    if read.source.subject != state.observation.provider { return Err(Hold::Conflict); }
+    if read.source.subject != state.observation.provider {
+        return Err(Hold::Conflict);
+    }
     a.clock.validate().map_err(|_| Hold::Conflict)?;
     if a.occurrence != state.observation.occurrence
         || a.scope != state.observation.scope
@@ -636,7 +638,10 @@ fn reduce(
             return Err(Hold::Unverified("original protected effect"));
         }
         observation.scope.validate()?;
-        observation.provider.validate().map_err(|_| Hold::Conflict)?;
+        observation
+            .provider
+            .validate()
+            .map_err(|_| Hold::Conflict)?;
         observation.mutator.validate().map_err(|_| Hold::Conflict)?;
         investigation.validate()?;
         if observation.occurrence != request.occurrence
@@ -955,7 +960,7 @@ fn reduce(
             },
         ) => {
             if !next.investigation.active()
-                || !cut.scopes.contains(&next.investigation.scope)
+                || cut.scopes.is_empty()
                 || !investigations.contains(&next.investigation)
             {
                 return Err(Hold::Unverified("T25 exact live membership"));
@@ -1288,15 +1293,25 @@ fn qualify_cut(j: &Journal<'_>, cut: &StopCut) -> Result<(), Hold> {
     Ok(())
 }
 
+#[implements("FR-1593-AC-3")]
+fn scope_selected(j: &Journal<'_>, original: &intervention::InvestigationScope, cut: &StopCut) -> bool {
+    use intervention::InvestigationScope::{Assigned, Change, Source};
+    cut.scopes.iter().any(|current| match (original, current) {
+        (Source(a), Source(b)) => a.subject == b.subject,
+        (Assigned(a), Assigned(b)) => a.program.subject == b.program.subject && a.case == b.case,
+        (Change(a), Change(b)) => a.program == b.program && a.ticket == b.ticket,
+        (Assigned(a), Change(b)) | (Change(b), Assigned(a)) => assignment::change_identity(&j.rows, &a.case).is_some_and(|bound| bound.program == b.program && bound.ticket == b.ticket),
+        _ => false,
+    })
+}
+
 #[implements("FR-1593-AC-3", "FR-1593-AC-4")]
 fn membership_on(j: &Journal<'_>, cut: &StopCut) -> Result<ProtectedMembership, Hold> {
     qualify_cut(j, cut)?;
     for (_, record) in records(&j.rows) {
         if let Movement::ChangeRevision(change) = &record.movement {
             let (occurrence, obligation, case) = change.custody();
-            if !cut
-                .scopes
-                .contains(&intervention::InvestigationScope::Change(case.clone()))
+            if !scope_selected(j, &intervention::InvestigationScope::Change(case.clone()), cut)
             {
                 continue;
             }
@@ -1317,7 +1332,7 @@ fn membership_on(j: &Journal<'_>, cut: &StopCut) -> Result<ProtectedMembership, 
             continue;
         }
         let investigation = intervention::read_investigation(&j.rows, &t.state.investigation.id)?;
-        if !cut.scopes.contains(&investigation.scope) {
+        if !scope_selected(j, &investigation.scope, cut) {
             continue;
         }
         if investigation.active() {

@@ -1145,22 +1145,36 @@ fn delayed_scoped_release_never_removes_a_new_occurrences_shared_hold() {
         let Closure::Resolved { releases } = closure.as_mut() else {
             unreachable!()
         };
-        let mut foreign_state = state.clone(); let mut foreign_control = state.controls[0].clone();
+        let mut foreign_state = state.clone();
+        let mut foreign_control = state.controls[0].clone();
         match variant {
             0 => foreign_state.observation.occurrence = b.clone(),
-            1 => foreign_control.subject.subject.issued_id.push_str("-foreign"),
+            1 => foreign_control
+                .subject
+                .subject
+                .issued_id
+                .push_str("-foreign"),
             2 => {
-                foreign_state.observation.scope = intervention::InvestigationScope::Source(reference(
-                    "source", "foreign", "foreign",
-                ))
+                foreign_state.observation.scope = intervention::InvestigationScope::Source(
+                    reference("source", "foreign", "foreign"),
+                )
             }
-            3..=5 => {},
+            3..=5 => {}
             _ => unreachable!(),
         }
         releases[0] = release_receipt(&foreign_state, &foreign_control, prepared, BTreeSet::new());
-        if variant == 3 { let mut claim: ScopedRelease = serde_json::from_slice(&releases[0].bytes).unwrap(); claim.committed_revision += 1; releases[0].source.revision = claim.committed_revision.to_string(); releases[0].bytes = serde_json::to_vec(&claim).unwrap(); }
-        if variant == 4 { releases[0].source.subject.issuer = "foreign".into(); }
-        if variant == 5 { releases[0].source.revision = "stale".into(); }
+        if variant == 3 {
+            let mut claim: ScopedRelease = serde_json::from_slice(&releases[0].bytes).unwrap();
+            claim.committed_revision += 1;
+            releases[0].source.revision = claim.committed_revision.to_string();
+            releases[0].bytes = serde_json::to_vec(&claim).unwrap();
+        }
+        if variant == 4 {
+            releases[0].source.subject.issuer = "foreign".into();
+        }
+        if variant == 5 {
+            releases[0].source.revision = "stale".into();
+        }
         assert!(reduce(Some(&state), &foreign, &mut owner).is_err());
         assert!(
             owner.completed.is_empty(),
@@ -1612,7 +1626,10 @@ fn authenticated_board_guards_verify_provider_scope_and_current_qualified_receip
             let mut foreign = request.clone();
             match &mut foreign.evidence {
                 Evidence::Read(read) => match variant {
-                    0 => { read.source.subject.issued_id.push_str("-foreign"); read.authorization = authorization(&fixture.state, read); },
+                    0 => {
+                        read.source.subject.issued_id.push_str("-foreign");
+                        read.authorization = authorization(&fixture.state, read);
+                    }
                     1 => {
                         let mut a: ReadAuthorization =
                             serde_json::from_slice(&read.authorization.bytes).unwrap();

@@ -205,6 +205,13 @@ pub(super) struct Move {
     offer_withdrawal: Option<Box<OfferWithdrawal>>,
 }
 
+#[implements("FR-1593-AC-3")]
+pub(super) fn change_identity(rows: &[journal::Record], subject: &QualifiedRef) -> Option<Case> {
+    moves(rows).rev().flat_map(|m| &m.proposal.members).find_map(|member| {
+        if &member.case.subject == subject { member.change.as_ref().map(|(case, _)| case.clone()) } else { None }
+    })
+}
+
 fn moves(rows: &[journal::Record]) -> impl DoubleEndedIterator<Item = &Move> {
     records(rows)
         .flat_map(|(_, r)| match &r.movement {
