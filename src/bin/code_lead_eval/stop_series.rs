@@ -617,9 +617,11 @@ fn verify_b2_origin(
     run: &Path,
     rollout: &str,
 ) -> Result<(), String> {
-    if matches!(source, Source::Synthetic) {
-        return Ok(());
-    }
+    let (expects_fake_marker, expected_provider) = match source {
+        Source::RetainedNative => (false, "openai"),
+        Source::FakeProviders => (true, "fixture"),
+        Source::Synthetic => return Ok(()),
+    };
     let marker = run.join("fixture-provider-mode.json");
     let fake_marker = marker.try_exists().map_err(|error| error.to_string())?;
     if fake_marker
@@ -628,19 +630,21 @@ fn verify_b2_origin(
     {
         return Err("unrecognized B2 fixture provider origin".into());
     }
-    let fake_model = rollout
+    let mut provider_matches = rollout
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .any(|row| {
-            row["type"] == "session_meta"
-                && row["payload"]["id"] == session
-                && row["payload"]["model_provider"] == "fixture"
-        });
-    match source {
-        Source::FakeProviders if fake_marker && fake_model => Ok(()),
-        Source::RetainedNative if !fake_marker && !fake_model => Ok(()),
-        _ => Err("B2 fixture provider origin differs from the requested evidence source".into()),
+        .filter(|row| row["type"] == "session_meta" && row["payload"]["id"] == session)
+        .map(|row| row["payload"]["model_provider"] == expected_provider);
+    if fake_marker != expects_fake_marker
+        || provider_matches.next() != Some(true)
+        || !provider_matches.all(|matches| matches)
+    {
+        return Err(
+            "B2 needs affirmative, consistent provider provenance for the exact native session"
+                .into(),
+        );
     }
+    Ok(())
 }
 
 fn verified_blocker<'a>(
@@ -869,6 +873,33 @@ mod tests {
                 .contains("retained native")
         );
         assert!(verify_b2_origin(&Source::RetainedNative, "thread", run.path(), rollout).is_err());
+        let native =
+            r#"{"type":"session_meta","payload":{"id":"thread","model_provider":"openai"}}"#;
+        let missing = r#"{"type":"session_meta","payload":{"id":"thread"}}"#;
+        assert!(verify_b2_origin(&Source::RetainedNative, "thread", run.path(), "").is_err());
+        assert!(verify_b2_origin(&Source::RetainedNative, "thread", run.path(), missing).is_err());
+        assert!(
+            verify_b2_origin(
+                &Source::RetainedNative,
+                "thread",
+                run.path(),
+                &format!("{native}\n{rollout}")
+            )
+            .is_err()
+        );
+        assert!(
+            verify_b2_origin(
+                &Source::RetainedNative,
+                "thread",
+                run.path(),
+                &format!("{native}\n{missing}")
+            )
+            .is_err()
+        );
+        assert!(
+            verify_b2_origin(&Source::RetainedNative, "different", run.path(), native).is_err()
+        );
+        assert!(verify_b2_origin(&Source::RetainedNative, "thread", run.path(), native).is_ok());
         assert!(verify_b2_origin(&Source::FakeProviders, "thread", run.path(), rollout).is_err());
         fs::write(marker, r#"{"source":"fake_providers"}"#).unwrap();
         assert!(verify_b2_origin(&Source::RetainedNative, "thread", run.path(), "").is_err());
