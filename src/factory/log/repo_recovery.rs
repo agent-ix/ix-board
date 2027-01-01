@@ -12,7 +12,7 @@ use crate::program_store::{RepoFence, RepoStream as Stream};
 
 use crate::factory::ingest::repo::RepoEvents;
 use crate::factory::journal_readback::{
-    JournalReadback, OriginalSources, PrefixRequest, StoredValue, StreamCut,
+    JournalReadback, OriginalSources, PrefixRequest, PublicationFence, StoredValue, StreamCut,
 };
 use crate::factory::source_cursor::{Facet, ResumeReceipt, WorkCut, WorkRotation, WorkStore};
 use crate::program_store::RepoEnrollment;
@@ -69,6 +69,7 @@ struct Disposition {
 /// Only qualified M54 and M55 producer output may populate this join. Never
 /// construct it from a successful GitHub request, a role name or a log marker.
 pub(super) struct QualifiedRecovery {
+    publication: Option<PublicationFence>,
     relay_domain: String,
     instance: String,
     owner_values: Vec<StoredValue>,
@@ -115,6 +116,7 @@ impl QualifiedRecovery {
             return None;
         }
         let mut proof = Self {
+            publication: None,
             program: stream.program.clone(),
             relay_domain: fence.relay_domain().into(),
             instance: stream.program_instance.clone(),
@@ -174,6 +176,7 @@ impl QualifiedRecovery {
                 return None;
             }
         }
+        proof.publication = Some(fence);
         Some(proof)
     }
 
@@ -376,9 +379,13 @@ impl FactoryLog<'_> {
         let candidate = candidate(&marker, now)?;
         let prefix = proof.prefix;
         let program = self.program.as_str();
+        let publication = crate::program_store::RepoPublication {
+            expected: &fence,
+            owner: proof.publication.as_ref(),
+        };
         match self
             .store
-            .append_repo_recovery(program, &fence, &prefix, &candidate)
+            .append_repo_recovery(program, &publication, &prefix, &candidate)
         {
             Ok(()) => self
                 .store
@@ -509,6 +516,7 @@ mod tests {
             .append(gaps, time(2))
             .unwrap();
         let mut proof = QualifiedRecovery {
+            publication: None,
             instance: "incarnation".into(),
             relay_domain: "relay".into(),
             owner_values: vec![StoredValue {
@@ -585,6 +593,24 @@ mod tests {
             receipts: vec!["receipt-0".into(), "receipt-1".into()],
         });
         (store, Read(request), proof)
+    }
+
+    #[trace("FR-088-AC-31")]
+    #[test]
+    fn unscoped_legacy_gap_blocks_otherwise_complete_recovery() {
+        let (mut store, read, mut proof) = fixture();
+        let program = proof.program.clone();
+        let legacy = source_changes(&[], &program, time(1), &[Source::Repo], &[], None).unwrap();
+        FactoryLog::new(&mut store, &program)
+            .append(legacy, time(3))
+            .unwrap();
+        let original = store.event_lines("p").unwrap();
+        proof.prefix.clone_from(&original);
+        let mut log = FactoryLog::new(&mut store, &program);
+        log.repo_recovery = Some(proof);
+        assert!(!log.covers_snapshot(&read.0, time(4)));
+        assert!(!log.settle_repo(&read.0, time(4)).unwrap());
+        assert_eq!(store.event_lines("p").unwrap(), original);
     }
 
     #[trace("FR-088-AC-31")]

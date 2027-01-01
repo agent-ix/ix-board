@@ -114,6 +114,13 @@ pub struct RepoEnrollment {
     pub(crate) relay_domain: String,
 }
 
+/// Opaque publication input. The Relay sink requires the original sealed
+/// owner witness alongside the consumer's projection of the admitted cut.
+pub struct RepoPublication<'a> {
+    pub(crate) expected: &'a RepoFence,
+    pub(crate) owner: Option<&'a crate::factory::journal_readback::PublicationFence>,
+}
+
 /// Exact current authority and independent stage-A and stage-B records required for publication.
 /// A backend unable to compare them in its append transaction must refuse.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -243,7 +250,7 @@ pub trait ProgramStore {
     fn append_repo_recovery(
         &mut self,
         _program: &str,
-        _fence: &RepoFence,
+        _publication: &RepoPublication<'_>,
         _prefix: &[String],
         _marker: &Candidate,
     ) -> Result<(), StoreError> {
@@ -478,8 +485,18 @@ impl ProgramStore for RelayStore {
         self.stream.verify_positions(program, start, lines)
     }
 
-    // The relay has no shared atomic fence over the external authority and
-    // checkpoint stores. Keep the default refusal for aggregate recovery.
+    #[implements("FR-088-AC-31")]
+    fn append_repo_recovery(
+        &mut self,
+        program: &str,
+        publication: &RepoPublication<'_>,
+        prefix: &[String],
+        marker: &Candidate,
+    ) -> Result<(), StoreError> {
+        self.stream
+            .append_repo_recovery(program, publication, prefix, marker)
+    }
+
     #[implements("FR-088-AC-30")]
     fn append_at_prefix(
         &mut self,
@@ -675,10 +692,11 @@ impl ProgramStore for MemoryStore {
     fn append_repo_recovery(
         &mut self,
         program: &str,
-        fence: &RepoFence,
+        publication: &RepoPublication<'_>,
         prefix: &[String],
         marker: &Candidate,
     ) -> Result<(), StoreError> {
+        let fence = publication.expected;
         if self.repo_fence.as_ref() != Some(fence)
             || fence.program != program
             || self.records.get(program).map(|r| r.revision) != Some(fence.revision)
@@ -861,11 +879,11 @@ impl ProgramStore for SharedMemoryStore {
     fn append_repo_recovery(
         &mut self,
         program: &str,
-        fence: &RepoFence,
+        publication: &RepoPublication<'_>,
         prefix: &[String],
         marker: &Candidate,
     ) -> Result<(), StoreError> {
-        self.with(|store| store.append_repo_recovery(program, fence, prefix, marker))
+        self.with(|store| store.append_repo_recovery(program, publication, prefix, marker))
     }
 
     fn put_flow_round(
