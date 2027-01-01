@@ -37,7 +37,7 @@ A reference to this contract is qualified by the exact operating transition_bind
 | M55-T13 | Atomically advance source cursor/checkpoint to that fully disposed prefix; no cursor can outrun a missing projection or refusal checkpoint |
 | M55-T14 | Resume A only for absent facts, B for appended-but-undisposed facts, C only for fully disposed prefix. A committed move/disposition is never applied twice |
 | M55-T15 | none |
-| M55-T16 | Append the resume fact; clear the incomplete mark for the interval; request append, with E240 issued solely by journal stage A |
+| M55-T16 | Authenticate and retain M54’s scoped E239 receipt. Clear only its matching interval. Emit no E239 and request no resume append. FR-088 separately gates the aggregate Repo marker on every open cut. |
 | M55-T17 | Gap stays open and visible |
 | M55-T18 | Append the outcome; resume from the conflicting position; request append, with E240 issued solely by journal stage A |
 | M55-T19 | Read the journal only; build a separate projection; no live effect, no intent, no cursor change |
