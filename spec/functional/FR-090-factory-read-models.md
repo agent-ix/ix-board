@@ -63,7 +63,7 @@ The holds come from one function, `eligibility`, that the build of this requirem
 
 For Repo, dispatch needs a read when the item has a linked pull request or a batch has frozen pull-request heads. An open gap applies to the referenced repositories within its declared scope. An unscoped gap applies to every such prerequisite. A scoped gap in another repository supplies no evidence about a referenced pull request, so its own observation must still be present. Work without a pull-request prerequisite can be offered during incomplete Repo coverage. Operations that require a live repository observation still check that evidence before moving. Coverage continues to report the original gaps.
 
-File reservations cover the unfinished changes in each item. A change in a state the governing pack declares as merged releases its files even while tracker closure is due. A batch's recorded final landing releases a member's stale file reservation when that exact membership still holds and there is no later assignment, change state or competing open batch for the member. Other unfinished members still reserve their files. A tracker state alone supplies neither proof. Explicit dependency and batch waits continue to apply.
+File reservations cover the unfinished changes in each item. A non-final change state reached only by transitions that establish merge releases that change's files while tracker closure is due. A batch's recorded lifecycle-final landing releases a member's stale file reservation when that exact membership still holds and there is no later change state or competing open batch for the member. Newer assignment evidence keeps a reservation when it conflicts with either release. Other unfinished members still reserve their files. A tracker state alone supplies neither proof. Explicit dependency and batch waits continue to apply.
 
 ### Waves, overlap and observed work
 
@@ -99,7 +99,7 @@ The versioned operation projection identifies the program, plan revision, observ
 | FR-090-AC-16 | Selecting a section or hiding a row changes neither placement nor holds. Declared wave membership, forecast references, sources and missing joins are available at the same projection revision and cutoff. | Test |
 | FR-090-AC-17 | The Gantt details give the slots of each lane without a binding, one where the program names none, and no lane that is bound to a duty. Without the details no lane is given. | Test |
 | FR-090-AC-18 | With Repo coverage unavailable, dispatch withholds each item that has an unread linked or frozen pull request in the affected repository and reports the `source_missing` hold for that item. Items without that prerequisite or with observed prerequisites outside the scoped gap remain eligible when otherwise clear, while the gap remains in coverage. | Test |
-| FR-090-AC-19 | `plan next`, assignment admission and `why_not_moving` reserve files for unfinished changes. A pack-declared merged change and stale members of an exact recorded landing release their own files. A newer assignment, competing open membership or another unfinished member retains its reservation. | Test |
+| FR-090-AC-19 | `plan next`, assignment admission for work governed by named handoffs, and `why_not_moving` reserve files for unfinished changes. An unambiguously merged change and stale members of an exact recorded lifecycle-final landing release their own files. A newer assignment, competing open membership or another unfinished member retains its reservation. | Test |
 
 ## Dependencies
 
