@@ -17,6 +17,8 @@ struct Reservation {
     valid_from: i64,
     valid_until: i64,
     subject: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    payload: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -55,8 +57,7 @@ pub(super) fn selected<T: serde::de::DeserializeOwned + Serialize>(
     let raw = j.pin()?.sources.get(owner).ok_or(Hold::Unverified(owner))?;
     let reservation: Reservation =
         serde_json::from_str(raw).map_err(|_| Hold::Unverified(owner))?;
-    let value: T =
-        serde_json::from_str(&reservation.subject).map_err(|_| Hold::Unverified(owner))?;
+    let value: T = serde_json::from_value(reservation.payload.ok_or(Hold::Unverified(owner))?).map_err(|_| Hold::Unverified(owner))?;
     require(j, owner, &value)?;
     Ok(value)
 }
@@ -277,6 +278,7 @@ pub(crate) fn witness(
             valid_from: 1,
             valid_until: i64::MAX,
             subject: canonical(subject).unwrap(),
+            payload: retained_payload(owner, &serde_json::to_value(subject).unwrap()),
         };
         db.owner_sources
             .insert(owner.to_string(), serde_json::to_string(&seal).unwrap());
@@ -408,6 +410,14 @@ struct Publication {
     subject: serde_json::Value,
 }
 
+/// Retain only the declared Case Stop-selection profile. Digest-only inputs keep their wire shape.
+#[implements("FR-1593-AC-3")]
+fn retained_payload(owner: &str, value: &serde_json::Value) -> Option<serde_json::Value> {
+    if owner != "Case" { return None; }
+    let cut: divergence::StopCut = serde_json::from_value(value.clone()).ok()?;
+    serde_json::to_value(cut).ok()
+}
+
 /// Operator-managed principal keys delegate only the named Board port.
 /// Runtime, Relay, Seat and other external originals have no local writer.
 #[implements("FR-055-AC-29", "FR-1572-AC-5")]
@@ -450,7 +460,8 @@ pub(crate) fn publish(name: &str, input: &str) -> Result<(), Hold> {
         }
         serde_json::to_string(&envelope)
     } else {
-        let subject = canonical(&publication.subject)?;
+        let payload = retained_payload(owner, &publication.subject);
+        let subject = canonical(payload.as_ref().unwrap_or(&publication.subject))?;
         let reservation = Reservation {
             operation: journal::key(owner, &(&caller, name, publication.revision, &subject))?,
             activation: activation(&p)?,
@@ -458,6 +469,7 @@ pub(crate) fn publish(name: &str, input: &str) -> Result<(), Hold> {
             valid_from: now,
             valid_until: publication.valid_until,
             subject,
+            payload,
         };
         serde_json::to_string(&reservation)
     }

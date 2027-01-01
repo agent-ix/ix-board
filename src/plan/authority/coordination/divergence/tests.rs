@@ -1389,12 +1389,26 @@ fn exact_membership_and_stop_fence_reject_foreign_scope_and_interleaved_owner_ch
     let body = serde_json::to_string(&j.program.scope().to_body().unwrap()).unwrap();
     let p = j.program.clone();
     drop(j);
+    let legacy = ("legacy-case-input", p.revision());
+    ingress::witness(&mut db, p.name(), &["Case"], &legacy);
+    let legacy_raw = db.owner_sources["Case"].clone();
+    assert!(serde_json::from_str::<serde_json::Value>(&legacy_raw).unwrap().get("payload").is_none());
+    let mut legacy_j = Journal::recover(&mut db, &p).unwrap();
+    ingress::require(&mut legacy_j, "Case", &legacy).unwrap();
+    drop(legacy_j);
+    assert_eq!(stop_membership_on(&mut db, &p, "lane", "session"), Err(Hold::Unverified("Case")), "a digest-only record cannot erase the active relevant investigation");
     ingress::witness(
         &mut db,
         p.name(),
         &["Case", "Runtime", "Custody", "Declaration"],
         &cut,
     );
+    let retained_case = db.owner_sources["Case"].clone();
+    let mut tampered: serde_json::Value = serde_json::from_str(&retained_case).unwrap();
+    tampered["payload"]["scopes"] = serde_json::json!([]);
+    db.owner_sources.insert("Case".into(), serde_json::to_string(&tampered).unwrap());
+    assert_eq!(stop_membership_on(&mut db, &p, "lane", "session"), Err(Hold::Unverified("Case")), "retained data must match its original authenticated digest");
+    db.owner_sources.insert("Case".into(), retained_case);
     let mut j = Journal::recover(&mut db, &p).unwrap();
     let (actual, fence) = stop_read_on(&mut j, "lane", "session").unwrap();
     assert_eq!(actual, membership);
