@@ -703,18 +703,25 @@ fn retire_recorded(root: &Path, record: RecordedRun, status: Option<ExitStatus>)
         return Err("provider retirement is unverified; retaining all assets".into());
     }
     let artifacts = root.join("artifacts");
+    let fake_board = root.join("h/.role-bin");
+    verify_fake_board_stage_root(root)?;
     let driver = root.join("native-driver");
     for other in proc_ids()? {
-        if fs::read_link(format!("/proc/{other}/exe"))
-            .is_ok_and(|exe| exe == driver || exe.starts_with(&artifacts))
-        {
+        if fs::read_link(format!("/proc/{other}/exe")).is_ok_and(|exe| {
+            exe == driver || exe.starts_with(&artifacts) || exe.starts_with(&fake_board)
+        }) {
             return Err(
                 format!("staged runtime still executing as PID {other}; retaining assets").into(),
             );
         }
     }
     let mut assets = Vec::new();
-    for (name, directory) in [("t", true), ("artifacts", true), ("native-driver", false)] {
+    for (name, directory) in [
+        ("t", true),
+        ("artifacts", true),
+        ("h/.role-bin", true),
+        ("native-driver", false),
+    ] {
         let asset = root.join(name);
         match fs::symlink_metadata(&asset) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -772,6 +779,43 @@ fn retire_recorded(root: &Path, record: RecordedRun, status: Option<ExitStatus>)
             Ok(())
         }
         result => result,
+    }
+}
+
+fn verify_fake_board_stage_root(root: &Path) -> Result<()> {
+    let owner = fs::metadata("/proc/self")?.uid();
+    let home = root.join("h");
+    match fs::symlink_metadata(&home) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+        Ok(metadata)
+            if metadata.is_dir()
+                && metadata.uid() == owner
+                && metadata.mode() & 0o077 == 0
+                && home.canonicalize()? == home => {}
+        Ok(_) => {
+            return Err(
+                "fake HOME staging root is not canonical and owner-private; retaining assets"
+                    .into(),
+            );
+        }
+    }
+    let board_dir = home.join(".role-bin");
+    match fs::symlink_metadata(&board_dir) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+        Ok(metadata)
+            if metadata.is_dir()
+                && metadata.uid() == owner
+                && metadata.mode() & 0o077 == 0
+                && board_dir.canonicalize()? == board_dir =>
+        {
+            Ok(())
+        }
+        Ok(_) => Err(
+            "fake HOME Board staging root is not canonical and owner-private; retaining assets"
+                .into(),
+        ),
     }
 }
 
@@ -1008,11 +1052,96 @@ mod tests {
                 );
                 assert!(root.join("t").is_dir());
             } else {
+                assert!(!root.join("h/.role-bin").exists());
                 retire_verified(&root).unwrap();
                 assert!(!root.join("t").exists());
             }
         }
         fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn retirement_fences_and_removes_fake_home_board_stage() {
+        let root = test_root("retire-fake-board");
+        let staged_dir = root.join("h/.role-bin");
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(&staged_dir)
+            .unwrap();
+        fs::create_dir(root.join("t")).unwrap();
+        fs::create_dir(root.join("artifacts")).unwrap();
+
+        let mut exited = Command::new("/usr/bin/true").spawn().unwrap();
+        let identity = RunnerIdentity::active(exited.id()).unwrap();
+        exited.wait().unwrap();
+        evidence::write_json(&root.join("run-identity.json"), &json!(identity)).unwrap();
+        verify_cleanup(&root).unwrap();
+
+        let source = Path::new("/usr/bin/sleep");
+        let staged = staged_dir.join("ix-board");
+        copy_verified(
+            source,
+            &staged,
+            &evidence::file_digest(source).unwrap(),
+            0o500,
+        )
+        .unwrap();
+        let mut running = Command::new(&staged)
+            .arg0("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        evidence::poll("staged fake Board process", Duration::from_secs(2), || {
+            let executable = fs::read_link(format!("/proc/{}/exe", running.id()))?;
+            Ok((executable == staged).then_some(()))
+        })
+        .unwrap();
+
+        assert!(
+            retire_verified(&root)
+                .unwrap_err()
+                .to_string()
+                .contains("staged runtime still executing")
+        );
+        assert!(staged.is_file());
+        assert!(!root.join("assets-retirement.json").exists());
+
+        running.kill().unwrap();
+        running.wait().unwrap();
+        retire_verified(&root).unwrap();
+        assert!(!staged_dir.exists());
+        assert!(root.join("assets-retirement.json").is_file());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn retirement_refuses_symlink_fake_home_without_touching_external_stage() {
+        use std::os::unix::fs::symlink;
+
+        let root = test_root("retire-fake-home-symlink");
+        let outside = test_root("retire-fake-home-outside");
+        let outside_board_dir = outside.join(".role-bin");
+        fs::create_dir(&outside_board_dir).unwrap();
+        let outside_stage = outside_board_dir.join("ix-board");
+        evidence::write_once(&outside_stage, b"external staged executable").unwrap();
+        symlink(&outside, root.join("h")).unwrap();
+        fs::create_dir(root.join("t")).unwrap();
+
+        let mut exited = Command::new("/usr/bin/true").spawn().unwrap();
+        let identity = RunnerIdentity::active(exited.id()).unwrap();
+        exited.wait().unwrap();
+        evidence::write_json(&root.join("run-identity.json"), &json!(identity)).unwrap();
+        verify_cleanup(&root).unwrap();
+
+        let error = retire_verified(&root).unwrap_err().to_string();
+        assert!(error.contains("fake HOME staging root is not canonical"));
+        assert!(outside_stage.is_file());
+        assert!(root.join("t").is_dir());
+        assert!(!root.join("assets-retirement.json").exists());
+
+        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(outside).unwrap();
     }
 
     #[test]
