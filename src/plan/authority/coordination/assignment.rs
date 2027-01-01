@@ -1213,14 +1213,11 @@ impl Move {
             {
                 self.uncertain = Some(op.clone());
             }
-            Disposition::Elapsed(reservation)
-                if op.issuer == "M49"
-                    && self.phase == Phase::Reserved
-                    && self.proposal.reservation == reservation
-                    && self.issue.is_none() =>
-            {
-                self.phase = Phase::Cancelled;
-                emit = Some(journal::key("E078", op)?);
+            // M12-ReservationElapsed is a local candidate. Neither M49
+            // nor the resource port authorizes its clock, issuer or causal
+            // binding. The uptake deadline is a different clock.
+            Disposition::Elapsed(_) => {
+                return Err(Hold::Unverified("M12 reservation_hold elapsed authority"));
             }
             Disposition::Activate(case)
                 if matches!(self.phase, Phase::Adopted | Phase::Active)
@@ -2065,6 +2062,159 @@ pub(crate) mod tests {
         }
     }
 
+    // The model supplies the configured clock and authenticated receipt
+    // explicitly. There is no production constructor for these premises.
+    struct ReservationClock {
+        commit: Original,
+        revision: u64,
+        deadline: Original,
+        at: i64,
+    }
+
+    impl ReservationClock {
+        fn anchored(m: &Move, at: i64) -> Self {
+            let commit = journal::key("M12-T02", &m.proposal.id).unwrap();
+            let deadline = journal::key(
+                "reservation_hold",
+                &(&commit, &m.proposal.reservation, m.revision, at),
+            )
+            .unwrap();
+            Self {
+                commit,
+                revision: m.revision,
+                deadline,
+                at,
+            }
+        }
+
+        fn elapsed(
+            &self,
+            m: &Move,
+            clock: &str,
+            deadline: &Original,
+            occurred_at: i64,
+        ) -> Original {
+            journal::key(
+                "M12-ReservationElapsed",
+                &(
+                    clock,
+                    &self.commit,
+                    self.revision,
+                    &m.proposal.reservation,
+                    deadline,
+                    occurred_at,
+                ),
+            )
+            .unwrap()
+        }
+
+        fn qualified(
+            &self,
+            j: &Journal<'_>,
+            m: &Move,
+            receipt: &Original,
+            occurred_at: i64,
+            unused: &Original,
+        ) -> Result<Disposition, Hold> {
+            if !matches!(j.get(&self.commit,"coordination.v1"),Some(Fact::Coordination(r)) if matches!(&r.movement,Movement::Assignment(original) if original.as_ref()==m))
+                || m.phase != Phase::Reserved
+                || m.revision != self.revision
+                || m.issue.is_some()
+                || self.deadline != Self::anchored(m, self.at).deadline
+                || occurred_at < self.at
+                || *receipt != self.elapsed(m, "reservation_hold", &self.deadline, occurred_at)
+                || unused.issuer != "M49"
+                || !unused.valid()
+            {
+                return Err(Hold::Unverified(
+                    "M12 original deadline or final nonapplication",
+                ));
+            }
+            Ok(Disposition::Withdraw)
+        }
+    }
+
+    #[test]
+    #[trace("FR-1572-AC-3")]
+    fn elapsed_candidate_cannot_release_an_unset_reservation_even_with_both_receipts() {
+        let (mut db, p) = governing::Record::ready_fixture();
+        enroll(&mut db, &p);
+        let mut j = Journal::open(&mut db, &p).unwrap();
+        let mut proposal = setup(&mut j, Route::Native);
+        // Even a past uptake deadline cannot start reservation_hold.
+        proposal.deadline = Some(1);
+        let m = reach(&mut j, proposal, "Reserved");
+        let claims = m.claims().unwrap();
+        assert!(!claims.is_empty());
+        let clock = ReservationClock::anchored(&m, 100);
+        let early = clock.elapsed(&m, "reservation_hold", &clock.deadline, 99);
+        let foreign = clock.elapsed(&m, "uptake", &clock.deadline, 100);
+        let wrong = clock.elapsed(&m, "reservation_hold", &key("other-deadline"), 100);
+        let exact = clock.elapsed(&m, "reservation_hold", &clock.deadline, 100);
+        for (receipt, at) in [(&early, 99), (&foreign, 100), (&wrong, 100)] {
+            assert!(clock.qualified(&j, &m, receipt, at, &key("M49")).is_err());
+        }
+        assert!(
+            clock
+                .qualified(&j, &m, &exact, 100, &key("Resource"))
+                .is_err()
+        );
+        let initial = j.length;
+        let p = j.program.clone();
+        drop(j);
+        for original in [m.proposal.reservation.clone(), early, foreign, wrong, exact] {
+            let request = Request {
+                assignment: m.proposal.id.clone(),
+                revision: m.revision,
+                input: Input::Update(Disposition::Elapsed(original)),
+            };
+            let op = journal::key("M49", &request).unwrap();
+            ingress::stage(
+                &mut db,
+                &op,
+                ingress::Command::Assignment(Box::new(request.clone())),
+            );
+            ingress::witness(
+                &mut db,
+                p.name(),
+                &["Resource", "Custody"],
+                &(&op, &request),
+            );
+            let mut j = Journal::open(&mut db, &p).unwrap();
+            assert_eq!(
+                ingress::apply(&mut j, &op.id),
+                Err(Hold::Unverified("M12 reservation_hold elapsed authority"))
+            );
+            assert_eq!(j.length, initial);
+            assert_eq!(current(&j.rows, &m.proposal.id), Some(&m));
+            assert_eq!(m.claims().unwrap(), claims);
+            assert_eq!(spends(&j.rows).count(), 0);
+            assert!(!moves(&j.rows).any(|v| v.event.as_ref().is_some_and(|o| o.issuer == "E078")));
+        }
+        let request = Request {
+            assignment: m.proposal.id.clone(),
+            revision: m.revision,
+            input: Input::Update(Disposition::Withdraw),
+        };
+        let op = journal::key("M49", &request).unwrap();
+        ingress::stage(
+            &mut db,
+            &op,
+            ingress::Command::Assignment(Box::new(request.clone())),
+        );
+        ingress::witness(&mut db, p.name(), &["Custody"], &(&op, &request));
+        ingress::apply(&mut Journal::open(&mut db, &p).unwrap(), &op.id).unwrap();
+        let p = crate::program_registry::fetch(&mut db, p.name()).unwrap();
+        let mut j = Journal::open(&mut db, &p).unwrap();
+        ingress::apply(&mut j, &op.id).unwrap();
+        assert_eq!(j.length, initial + 1);
+        let withdrawn = current(&j.rows, &m.proposal.id).unwrap();
+        assert_eq!(withdrawn.phase, Phase::Cancelled);
+        assert!(withdrawn.claims().unwrap().is_empty());
+        assert_eq!(withdrawn.event, Some(journal::key("E078", &op).unwrap()));
+        assert_eq!(spends(&j.rows).count(), 0);
+    }
+
     fn set_kind(p: &mut Proposal) {
         p.capacity.kind = digest(&(
             &p.role,
@@ -2282,7 +2432,11 @@ pub(crate) mod tests {
             "07" | "29" | "30" => {
                 event = Some("E078");
                 let d = if id == "07e" {
-                    Disposition::Elapsed(m.proposal.reservation.clone())
+                    // Conditioned T07E model only. Actual ingress holds the
+                    // candidate until its issuer and clock are approved.
+                    let clock = ReservationClock::anchored(&m, 100);
+                    let receipt = clock.elapsed(&m, "reservation_hold", &clock.deadline, 100);
+                    clock.qualified(&j, &m, &receipt, 100, &key("M49")).unwrap()
                 } else {
                     Disposition::Withdraw
                 };
