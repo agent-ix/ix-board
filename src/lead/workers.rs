@@ -695,6 +695,20 @@ fn reconcile_declared(
             return projection;
         }
     };
+    if let Some(occupied) = declared.occupied_slots {
+        projection.declared_slots = Some(occupied);
+        projection.unbound = !declared.unbound_child_ids.is_empty();
+        projection.uncertain = declared.provisional;
+        if declared.provisional {
+            projection
+                .gaps
+                .push("protected child ticket binding awaits exact native output".into());
+        }
+        for binding in &declared.bindings {
+            projection.executing.extend(binding.tickets.iter().cloned());
+        }
+        return projection;
+    }
     let mut slots = 0;
     for worker in sample
         .workers

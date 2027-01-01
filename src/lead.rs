@@ -1417,9 +1417,13 @@ fn sample_native_source(
     if !native::needs_observation(work) {
         return None;
     }
-    let mut sample = match row {
-        Some(row) => native::from_row(row, work),
-        None => native::observe(
+    let mut sample = match (declared, row) {
+        (true, _) => Some(native::observe_governed(
+            work,
+            halt_mode.map(|mode| mode.deadline),
+        )),
+        (false, Some(row)) => native::from_row(row, work),
+        (false, None) => native::observe(
             work,
             stop,
             halt_mode.is_some_and(|mode| stop && mode.managed_code_lead),
@@ -1680,7 +1684,8 @@ fn attach_declared_evaluation(
     }
     let children = native
         .and_then(|sample| sample.declared_children.as_ref())
-        .and_then(|view| view.as_ref().ok());
+        .and_then(|view| view.as_ref().ok())
+        .filter(|view| !view.provisional);
     if let Some((former, cases)) = resumed_projection
         && let Some(children) = children
         && let Ok(pending_move) =

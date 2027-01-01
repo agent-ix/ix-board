@@ -81,13 +81,21 @@ impl Stamp {
     #[implements("FR-057-AC-9")]
     pub(crate) fn capture(probe: &Probe, session: &str, pane: &str, harness: &str) -> Option<Self> {
         let files = probe.sessions.get(session)?;
+        if !files.lifecycle_availability.complete
+            || !files.lifecycle_availability.reasons.is_empty()
+        {
+            return None;
+        }
+        Self::capture_parent(probe, session, pane, harness)
+    }
+
+    fn capture_parent(probe: &Probe, session: &str, pane: &str, harness: &str) -> Option<Self> {
+        let files = probe.sessions.get(session)?;
         let parent = &files.parent_lifecycle;
         if session.is_empty()
             || pane.is_empty()
             || probe.started_at == 0
             || probe.started_at > probe.finished_at
-            || !files.lifecycle_availability.complete
-            || !files.lifecycle_availability.reasons.is_empty()
             || !files.transcript_availability.complete
             || !files.transcript_availability.reasons.is_empty()
             || !parent.issues.is_empty()
@@ -419,6 +427,30 @@ pub(crate) fn needs_observation(work: &Snapshot) -> bool {
     work.paused.is_none()
         && work.scope.is_some()
         && matches!(work.binding.kind.as_str(), "codex" | "claude")
+}
+
+/// Collect independent parent evidence without deriving child lifecycle from the rollout.
+#[implements("FR-057-AC-30")]
+pub(crate) fn observe_governed(work: &Snapshot, deadline: Option<Instant>) -> Evidence {
+    #[cfg(target_os = "linux")]
+    {
+        let binding = &work.binding;
+        let current = || deadline.is_none_or(|limit| Instant::now() < limit);
+        if current()
+            && let Ok(probe) = crate::agents::lead_eval::governed_native_interval(binding)
+            && current()
+            && let Some(stamp) =
+                Stamp::capture_parent(&probe, &binding.session, &binding.pane, "codex")
+            && let Ok(sample) = stamp
+                .with_process_id(Some(binding.process_id))
+                .bind(work, &[])
+        {
+            return sample;
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = deadline;
+    Evidence::missing(work, "governed native parent is unavailable")
 }
 
 #[implements("FR-057-AC-9")]

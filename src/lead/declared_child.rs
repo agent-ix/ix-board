@@ -39,8 +39,10 @@ const MAX_TRANSCRIPT_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_BINDINGS: usize = 512;
 const RECORD_TTL_SECONDS: usize = 7 * 24 * 60 * 60;
 
-#[cfg(test)]
+pub(super) mod callback;
+pub(super) mod coverage;
 mod journal;
+mod store;
 
 /// The bounded declaration passed to a native `spawn_agent` call.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -154,6 +156,9 @@ pub(crate) struct Projection {
     pub(super) terminal_bindings: Vec<DeclaredBinding>,
     /// Exact active direct worker IDs that lack a valid current declaration.
     pub(crate) unbound_child_ids: Vec<String>,
+    /// Protected occupancy includes live children whose ticket bindings remain provisional.
+    pub(super) occupied_slots: Option<usize>,
+    pub(super) provisional: bool,
 }
 
 impl Projection {
@@ -300,6 +305,72 @@ pub(super) fn repair(
 /// them against complete native direct-child evidence.
 #[implements("FR-057-AC-22", "FR-057-AC-24")]
 pub(crate) fn project(
+    program: &str,
+    work: &Snapshot,
+    sample: &native::Evidence,
+    now_ms: i64,
+    _stop_child: Option<&str>,
+) -> Result<Projection, &'static str> {
+    if !sample.matches(work, now_ms) {
+        return Err("native child inventory parent identity is unavailable");
+    }
+    let epochs = sample.epochs_for_declared_child(work)?;
+    let (parent, assigned) = verified_parent(program, work, &epochs, false)?;
+    let role = coverage::role(program, &work.binding)
+        .map_err(|_| "native child role coverage is unavailable")?;
+    let (prefix, mut conn) = connect()?;
+    let cut = store::load(&mut conn, &prefix, program, &work.binding, &role.digest)
+        .map_err(|_| "protected native child journal is unavailable")?;
+    let live = cut
+        .journal
+        .occupancy()
+        .map_err(|_| "protected native child journal is pending or conflicting")?;
+    let mut projection = Projection {
+        occupied_slots: Some(live.len()),
+        ..Projection::default()
+    };
+    if live.is_empty() {
+        return Ok(projection);
+    }
+    let records = read_parent_records(&role.rollout)?;
+    for (id, receipt) in live {
+        if receipt.parent.assignment != parent.assignment {
+            projection.unbound_child_ids.push(id.to_owned());
+            continue;
+        }
+        let journal::Operation::Spawn {
+            dispatch,
+            envelope_digest,
+        } = &receipt.operation
+        else {
+            return Err("protected child journal has conflicting spawn evidence");
+        };
+        let binding = DeclaredBinding {
+            schema: 2,
+            parent: receipt.parent.clone(),
+            child_id: id.to_owned(),
+            kind: dispatch.kind,
+            tickets: dispatch.tickets.clone(),
+            source: Source::NativeSpawn,
+            call: Some(receipt.call.clone()),
+            envelope_sha256: envelope_digest.clone(),
+            committed_at_ms: receipt
+                .result
+                .as_ref()
+                .ok_or("protected native spawn is unresolved")?
+                .observed_at_ms,
+        };
+        if binding_confirmed(&binding, &records, &assigned)? {
+            projection.bindings.push(binding);
+        } else {
+            projection.provisional = true;
+        }
+    }
+    Ok(projection)
+}
+
+#[cfg(test)]
+fn project_legacy_fixture(
     program: &str,
     work: &Snapshot,
     sample: &native::Evidence,

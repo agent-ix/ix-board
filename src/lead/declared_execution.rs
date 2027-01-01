@@ -328,12 +328,11 @@ fn assignment_epoch(work: &relay_work_wire::Snapshot) -> Result<epochs::Epochs, 
 }
 
 #[implements("FR-057-AC-24")]
-fn native_callback_assignment(
+fn native_callback_binding(
     target: &Target,
 ) -> Result<
     (
         relay_work_wire::Snapshot,
-        epochs::Epochs,
         crate::agents::lead_eval::NativeChildHookCaller,
     ),
     &'static str,
@@ -368,9 +367,8 @@ fn native_callback_assignment(
     if !native_registration_matches(&registrations, &work.binding, now_ms) {
         return Err("native callback has no exact fresh relay registration");
     }
-    let epoch = assignment_epoch(&work)?;
     callback.check_current()?;
-    Ok((work, epoch, callback))
+    Ok((work, callback))
 }
 
 pub(super) fn native_registration_matches(
@@ -419,19 +417,35 @@ pub(super) fn child_hook(target: Target) -> ExitCode {
     let tool = header
         .as_ref()
         .and_then(|event| event["tool_name"].as_str());
-    let result = native_callback_assignment(&target).and_then(|(work, epoch, callback)| {
-        if let Some(reason) = unsupported_child_operation(phase, tool) {
-            return Err(reason);
-        }
-        declared_child::handle_hook(&target.program, &work, &epoch, &callback, &raw)
-    });
+    let result = native_callback_binding(&target)
+        .map_err(str::to_owned)
+        .and_then(|(work, callback)| {
+            if phase == Some("SessionStart") {
+                return declared_child::coverage::session_start(
+                    &target.program,
+                    &work,
+                    &callback,
+                    &raw,
+                );
+            }
+            if let Some(reason) = unsupported_child_operation(phase, tool) {
+                return Err(reason.into());
+            }
+            let epoch = assignment_epoch(&work)?;
+            declared_child::callback::handle(&target.program, &work, &epoch, &callback, &raw)
+        });
     match (phase, result) {
+        (Some("SessionStart"), Ok(())) => ExitCode::SUCCESS,
+        (Some("SessionStart"), Err(reason)) => {
+            eprintln!("Declared child coverage refused. {reason}");
+            ExitCode::FAILURE
+        }
         (Some("PreToolUse"), Ok(_)) | (Some("PostToolUse"), Ok(_)) => {
             println!("{}", json!({}));
             ExitCode::SUCCESS
         }
         (Some("PreToolUse"), Err(reason)) | (None, Err(reason)) => {
-            println!("{}", pre_tool_denial(reason));
+            println!("{}", pre_tool_denial(&reason));
             ExitCode::SUCCESS
         }
         (Some("PostToolUse"), Err(reason)) => {
