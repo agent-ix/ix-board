@@ -115,6 +115,17 @@ pub(super) fn enabled(j:&mut Journal<'_>,lane:&str) -> Result<u64,Hold> {
     Ok(1)
 }
 
+pub(super) fn drain(j:&mut Journal<'_>,lane:&str,at:i64,deadline:i64,basis:&str)->Result<(),Hold>{
+    if basis.trim().is_empty(){return Err(Hold::Unverified("capacity basis"));}
+    let op=journal::key("M13",&(activation(&j.program)?,lane,at,deadline,basis))?;
+    if j.get(&op,"coordination.v1").is_some(){return Ok(());}
+    let revision=enabled(j,lane)?.checked_add(1).ok_or(Hold::Stale)?;
+    let action=Action::Drain{retire:false,deadline:Deadline{clock:"Relay".into(),at:deadline}};
+    let (state,event)=transition(&State::Enabled,&action,&op,at)?;
+    let m=Move{lane:lane.into(),revision,state,action,authority:op.clone(),now:at,event:event.map(String::from)};
+    commit(j,&op,Movement::Control(m))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

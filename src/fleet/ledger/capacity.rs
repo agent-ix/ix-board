@@ -5,6 +5,7 @@
 
 use super::{Ledger, LedgerError, VERSION, user_version};
 use crate::fleet::FleetConfig;
+use crate::plan::authority::coordination::capacity::{command,Command};
 use crate::fleet::capacity::{
     CapacityError, FieldBasis, MeasurementSource, WindowMeasurements, WindowRequest,
 };
@@ -335,6 +336,7 @@ pub fn start(
         params![host, trigger, at_ms],
         |row| row.get(0),
     )?;
+    command(config,&host,run_id,Command::Start{at:at_ms,trigger:trigger.to_owned()})?;
     tx.commit()?;
     Ok(run_id)
 }
@@ -513,6 +515,11 @@ pub fn mark_draining(
         params![host, lane, at_ms],
         |row| row.get(0),
     )?;
+    if config.governed {
+        let deadline=i64::try_from(drain_cap.as_millis()).ok().and_then(|n|at_ms.checked_add(n))
+            .ok_or_else(||LedgerError::Capacity("drain deadline overflow".into()))?;
+        command(config,&host,0,Command::Drain{at:at_ms,lane:lane.into(),deadline,basis:evidence.unwrap_or_default().into()})?;
+    }
     for kind in ["draining_mark", "step_down"] {
         tx.execute(
             "INSERT INTO capacity_event(host,lane,kind,reason,evidence_kind,at,ceiling_until,
@@ -755,6 +762,7 @@ pub fn open_step(
             rampup_end_ms,
         ],
     )?;
+    command(config,&host,run_id,Command::Step{at:lane_added_at_ms,ordinal:window.step_no,target:lanes,begin:rampup_end_ms})?;
     tx.commit()?;
     Ok(window)
 }
@@ -1053,6 +1061,7 @@ pub fn end(
             ],
         )?;
     }
+    command(config,&host,run_id,Command::End{at:at_ms,reason:reason.into()})?;
     tx.commit()?;
     Ok(level)
 }
@@ -2076,6 +2085,11 @@ fn record_window_inner(
     let build_slots_busy = measured(&measurement.build_slots_busy).map(i64::from);
     let build_slots_sustainable = measured(&measurement.build_slots_sustainable).map(i64::from);
     let measurement_values = serde_json::to_string(measurement)?;
+    command(config,&host,run_id,Command::Sample{
+        at:measurement.window_end_ms,begin:measurement.window_start_ms,
+        ordinal:u32::try_from(step_no).map_err(|_|LedgerError::Capacity("step overflow".into()))?,
+        complete:valid,evidence:measurement_values.clone(),
+    })?;
     tx.execute(
         "INSERT INTO capacity_step(
            run_id,step_no,repeat_of,host,lanes,window_start,window_end,rampup_end,valid,

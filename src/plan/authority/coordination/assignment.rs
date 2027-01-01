@@ -40,6 +40,7 @@ struct Proposal {
     members:Vec<Member>,
     slots:BTreeSet<String>,
     reservation:Original,
+    capacity:capacity::Capacity,
     deadline:Option<i64>,
 }
 
@@ -133,6 +134,15 @@ impl Proposal {
             || self.members.is_empty() || self.slots.is_empty() || self.slots.iter().any(|s|s.trim().is_empty())
             || self.deadline.is_some_and(|d|d<=0) || !self.reservation.valid() {
             return Err(Hold::Stale);
+        }
+        let mut sample=self.capacity.clone();
+        let now=crate::work_scope::now_ms();
+        let kind=digest(&(&self.role,self.members.iter().map(|m|&m.declarations.task_kind).collect::<Vec<_>>()))?;
+        if sample.status!=capacity::Status::Available || sample.control!=self.control || sample.lane!=self.lane ||
+            self.reservation.issuer!="M13" {return Err(Hold::Unverified("M13 exact scoped offer"));}
+        sample.classify(&kind,now,true,Some(false),false);
+        if sample.room(&kind,now).is_none_or(|n| usize::try_from(n).map_or(true,|room|room<self.slots.len())) {
+            return Err(Hold::Unverified("M13 fresh room"));
         }
         let mut seen=BTreeSet::new();
         for member in &self.members {
@@ -445,7 +455,10 @@ mod tests {
                 declarations:DeclarationBinding{role:version("role"),task_kind:version("task"),case_kind:version("Change"),lifecycle:version("lifecycle"),model:version("model")},
                 epoch:case.epoch+1,change:Some((case.clone(),claim)),eligibility:journal::key("E038",&ticket).unwrap()});
         }
-        Proposal{id:key("M12"),program:SubjectRevision{subject:reference(j.program.name()),revision:activation(&j.program).unwrap()},
+        let kind=digest(&(&version("role"),members.iter().map(|m|&m.declarations.task_kind).collect::<Vec<_>>())).unwrap();
+        let capacity=capacity::Capacity{lane:lane.clone(),control,policy:key("Board"),kind,limit:1,allocated:BTreeSet::new(),
+            pending:BTreeSet::new(),observed:1,expires:i64::MAX,measurement:key("E080"),inventory:key("E130"),status:capacity::Status::Available,retired:false};
+        Proposal{capacity,id:key("M12"),program:SubjectRevision{subject:reference(j.program.name()),revision:activation(&j.program).unwrap()},
             pass:pass::working(j,&actor).unwrap(),actor,lane,control,plan,role:version("role"),route,members,slots:["host:work:lane:1".into()].into(),reservation:key("M13"),deadline:None}
     }
     fn native(m:&Move)->Native {

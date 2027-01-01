@@ -14,6 +14,7 @@ use super::{
 use crate::{program_registry::ProgramDefinition, program_store::CoordinationSnapshot};
 
 pub(crate) mod assignment;
+pub(crate) mod capacity;
 pub(crate) mod control;
 pub(crate) mod observation;
 pub(crate) mod obligation;
@@ -58,6 +59,7 @@ pub(crate) struct Record {
 enum Movement {
     Pass(pass::Move),
     Control(control::Move),
+    Campaign(capacity::Campaign),
     Assignment(Box<assignment::Move>),
     Change(Box<super::change::assignment::Outcome>),
 }
@@ -132,6 +134,9 @@ impl Record {
         }
         if let Movement::Assignment(move_record)=&self.movement {
             move_record.fence(&mut index,rows)?;
+        }
+        if let Movement::Campaign(campaign)=&self.movement {
+            campaign.fence(&mut index)?;
         }
         index.revision = index.revision.checked_add(1).ok_or(Hold::Stale)?;
         index.heads.insert(self.activation.clone(), digest(self)?);
