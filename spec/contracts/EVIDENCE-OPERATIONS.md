@@ -6,7 +6,7 @@ object: value_object
 ---
 # Exact evidence operation registry
 
-Normative parsed-variant × execution-context × provider-port × subject-scope × ceiling join for M50 G50.1/M53 G53.1. Grounded in source base1d2a687c, unchanged src/deploy at reviewed draft97146a7d. Values tagged T1 targets are intended new acceptance ceilings, not claims of current enforcement. Current D082/D083/D110 provisional decisions are adopted below; D102/D105 parameters are declared unset for owner configuration before the code ticket, not SPEC holds.
+Normative parsed-variant × execution-context × provider-port × subject-scope × ceiling join for M50 G50.1/M53 G53.1. Grounded in source base1d2a687c, unchanged src/deploy at reviewed draft97146a7d. Values tagged T1 targets are intended new acceptance ceilings, not claims of current enforcement. Current D083/D110 provisional decisions are adopted below; D102/D105 parameters are declared unset for owner configuration before the code ticket, not SPEC holds.
 
 ## Properties
 
@@ -306,7 +306,7 @@ For scope blocks the W profile additionally admits OpenPullRequests for the exac
 | legacy round/forecast score |round minimum3 unique newly finished tickets; forecast score minimum5/nominal80% | Existing analytical rules, not approval of new M66 causal window/minimum |
 | quota current formulas |share0.5,reserve_fraction0.1,operator_share0.1,window3600s; capacity-dependent overrides |5000capacity yields250common/500operator as source arithmetic; D083 separately adopts those request starting parameters provisionally |
 | quota current horizon |provider reset else configured window; zero/no-retry fallback60s |Source implementation horizon remains distinct; D083 separately adopts60s positive-capacity evidence freshness bounded by provider reset |
-| quota current scope |local SQLite singleton; credentials not identity |D082 now provisionally adopts existing Relay Redis second-level background reservations for the real shared production quota identity |
+| quota current scope | One SQLite ledger for the configured source | D082 uses one run debit and reservation per physical request, including each page and probe. |
 | new clock/duty policies |EVIDENCE-CLOCKS + D102/D105/D110 |Exact instance/domain binding is authored; D102/D105 values are explicitly unset until before CODE, not SPEC holds; D110 provisional lapse/declared triage carry is adopted |
 
 ## Source and acceptance distinction
@@ -317,4 +317,4 @@ No implementation deferral remains for enumerating parsed variants/aliases/nativ
 
 ## Current decision adoption
 
-D082/D083/D110 now use the exact provisional values and scopes in [EVIDENCE-PARAMETERS](ix://agent-ix/ix-board/EVIDENCE-PARAMETERS), subject to explicit owner override. D102 per-series freshness and D105 per-measure coverage/window values are deliberately unset until before the code ticket, not SPEC holds. Existing sourced formulas/schedules remain distinct from adopted policy and from unbound new supervisor limits.
+D083/D110 now use the exact provisional values and scopes in [EVIDENCE-PARAMETERS](ix://agent-ix/ix-board/EVIDENCE-PARAMETERS), subject to explicit owner override. D102 per-series freshness and D105 per-measure coverage/window values are deliberately unset until before the code ticket, not SPEC holds. Existing sourced formulas/schedules remain distinct from adopted policy and from unbound new supervisor limits.
