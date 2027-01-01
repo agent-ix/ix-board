@@ -190,7 +190,7 @@ pub(crate) fn assign(
     tickets: &[String],
     lane: &str,
 ) -> Result<AssignReport, Hold> {
-    coordination::assignment::assign(store,p,actor,tickets,lane)
+    coordination::assignment::assign(store, p, actor, tickets, lane)
 }
 
 pub(crate) fn spent(
@@ -203,10 +203,13 @@ pub(crate) fn spent(
     eligible: &Original,
     lane: &str,
 ) -> bool {
-    rows.iter().filter_map(|row| match &row.fact {
-        Fact::Grant(Record(Action::Spent(s))) => Some(s),
-        _=>None,
-    }).chain(coordination::assignment::spends(rows)).any(|s| {
+    rows.iter()
+        .filter_map(|row| match &row.fact {
+            Fact::Grant(Record(Action::Spent(s))) => Some(s),
+            _ => None,
+        })
+        .chain(coordination::assignment::spends(rows))
+        .any(|s| {
             s.claim.ticket == ticket
                 && s.epoch == epoch
                 && s.assignment == *assignment
@@ -214,7 +217,7 @@ pub(crate) fn spent(
                 && s.claim.grant.plan == *plan
                 && s.claim.grant.predecessor == *eligible
                 && s.claim.lane == lane
-    })
+        })
 }
 
 #[cfg(test)]
@@ -253,7 +256,6 @@ mod tests {
                 epoch: 2,
             })
         }
-
     }
     fn setup() -> (MemoryStore, ProgramDefinition, Later) {
         let (db, p) = governing::installed();

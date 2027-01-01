@@ -78,7 +78,7 @@ pub struct TickSettings {
 impl Default for TickSettings {
     fn default() -> Self {
         Self {
-            governed_program:None,
+            governed_program: None,
             stale_pr_after: Duration::from_secs(3 * 3600),
             drain_build_window: Duration::from_secs(300),
             drain_cap: Duration::from_secs(4 * 3600),
@@ -217,7 +217,7 @@ impl TickSettings {
     #[implements("FR-038-AC-27", "FR-055-AC-9", "FR-038-AC-35")]
     pub fn apply_program(&mut self, program: &crate::program_registry::ProgramDefinition) {
         let scope = program.scope();
-        self.governed_program=scope.protected().then(||program.name().to_owned());
+        self.governed_program = scope.protected().then(|| program.name().to_owned());
         self.orchestrator.clone_from(&scope.orchestrator);
         self.minder.clone_from(&scope.coordinator);
         self.leads.clear();

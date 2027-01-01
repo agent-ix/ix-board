@@ -17,8 +17,8 @@ pub(crate) mod assignment;
 pub(crate) mod capacity;
 pub(crate) mod control;
 pub(crate) mod intervention;
-pub(crate) mod observation;
 pub(crate) mod obligation;
+pub(crate) mod observation;
 pub(crate) mod pass;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -76,12 +76,23 @@ fn activation(p: &ProgramDefinition) -> Result<String, Hold> {
     ))
 }
 
-pub(super) fn change_outcomes(rows:&[journal::Record])->impl DoubleEndedIterator<Item=&super::change::assignment::Outcome> {
-    records(rows).filter_map(|(_,r)|match &r.movement {Movement::Change(m)=>Some(m.as_ref()),_=>None})
+pub(super) fn change_outcomes(
+    rows: &[journal::Record],
+) -> impl DoubleEndedIterator<Item = &super::change::assignment::Outcome> {
+    records(rows).filter_map(|(_, r)| match &r.movement {
+        Movement::Change(m) => Some(m.as_ref()),
+        _ => None,
+    })
 }
 
-pub(super) fn change_fact(p:&ProgramDefinition,outcome:super::change::assignment::Outcome)->Result<Fact,Hold>{
-    Ok(Fact::Coordination(Box::new(Record{activation:activation(p)?,movement:Movement::Change(Box::new(outcome))})))
+pub(super) fn change_fact(
+    p: &ProgramDefinition,
+    outcome: super::change::assignment::Outcome,
+) -> Result<Fact, Hold> {
+    Ok(Fact::Coordination(Box::new(Record {
+        activation: activation(p)?,
+        movement: Movement::Change(Box::new(outcome)),
+    })))
 }
 
 fn records(rows: &[journal::Record]) -> impl DoubleEndedIterator<Item = (&Original, &Record)> {
@@ -134,10 +145,10 @@ impl Record {
         if index.revision == 0 || index.heads.get(&self.activation) != prior.as_ref() {
             return Err(Hold::Conflict);
         }
-        if let Movement::Assignment(move_record)=&self.movement {
-            move_record.fence(&mut index,rows)?;
+        if let Movement::Assignment(move_record) = &self.movement {
+            move_record.fence(&mut index, rows)?;
         }
-        if let Movement::Campaign(campaign)=&self.movement {
+        if let Movement::Campaign(campaign) = &self.movement {
             campaign.fence(&mut index)?;
         }
         index.revision = index.revision.checked_add(1).ok_or(Hold::Stale)?;
@@ -161,12 +172,12 @@ fn commit(j: &mut Journal<'_>, operation: &Original, movement: Movement) -> Resu
 #[cfg(test)]
 fn enrolled() -> (crate::program_store::MemoryStore, ProgramDefinition) {
     let (mut db, p) = journal::active();
-    enroll(&mut db,&p);
-    (db,p)
+    enroll(&mut db, &p);
+    (db, p)
 }
 
 #[cfg(test)]
-fn enroll(db:&mut crate::program_store::MemoryStore,p:&ProgramDefinition) {
+fn enroll(db: &mut crate::program_store::MemoryStore, p: &ProgramDefinition) {
     let reader = Reader {
         release: "r1".into(),
         codecs: [

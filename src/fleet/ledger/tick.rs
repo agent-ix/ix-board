@@ -426,12 +426,19 @@ impl Ledger {
                 )?;
             }
             if !item.record_only {
-                if let Some(name)=commit.settings.governed_program.as_deref() &&
-                    commit.session.is_none_or(|session|crate::plan::authority::coordination::intervention::tick(
-                        name,&action,session,run_ms
-                    ).is_err()) {
-                    planned.suppressed.push(crate::fleet::tick::Suppressed{kind:action.kind,
-                        subject:action.subject,reason:"M14 current original claim unavailable".into()});
+                if let Some(name) = commit.settings.governed_program.as_deref()
+                    && commit.session.is_none_or(|session| {
+                        crate::plan::authority::coordination::intervention::tick(
+                            name, &action, session, run_ms,
+                        )
+                        .is_err()
+                    })
+                {
+                    planned.suppressed.push(crate::fleet::tick::Suppressed {
+                        kind: action.kind,
+                        subject: action.subject,
+                        reason: "M14 current original claim unavailable".into(),
+                    });
                     continue;
                 }
                 actions.push(action);

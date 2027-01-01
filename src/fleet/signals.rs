@@ -93,7 +93,9 @@ impl Signals {
         self.ready_for_prompt()
             && !self.request_only
             && self.continuation.as_ref().is_some_and(|c| {
-                c.native_complete && c.gaps.is_empty() && matches!(c.status.as_str(),"UNASSIGNED"|"COMPLETE")
+                c.native_complete
+                    && c.gaps.is_empty()
+                    && matches!(c.status.as_str(), "UNASSIGNED" | "COMPLETE")
             })
     }
 

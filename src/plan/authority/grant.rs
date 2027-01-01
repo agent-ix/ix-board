@@ -75,22 +75,64 @@ mod custody {
         pub(in crate::plan::authority) e036: Original,
     }
     impl Claim {
-        pub(in crate::plan::authority) fn qualify(&self,p:&crate::program_registry::ProgramDefinition, rows:&[journal::Record]) -> Result<(),Hold> {
-            let index=p.scope().originals.as_ref().ok_or(Hold::Unverified("M04 publication"))?;
-            if index.finished() || index.governing_id()!=self.grant.plan.id || self.grant.program!=p.name()
-                || self.grant.approval.issuer!="M05" || self.grant.plan.issuer!="M04" || self.grant.predecessor.issuer!="M04"
-                || self.reservation.issuer!="M12" || self.grant.revision>p.revision()
-                || rows.iter().filter(|r| r.stage=="E029").filter_map(|r| match &r.fact {
-                    journal::Fact::Plan(record)=>record.member(&self.grant.plan,&self.ticket), _=>None
-                }).filter(|(_,verification)| **verification==self.grant.predecessor).count()!=1 {
+        pub(in crate::plan::authority) fn qualify(
+            &self,
+            p: &crate::program_registry::ProgramDefinition,
+            rows: &[journal::Record],
+        ) -> Result<(), Hold> {
+            let index = p
+                .scope()
+                .originals
+                .as_ref()
+                .ok_or(Hold::Unverified("M04 publication"))?;
+            if index.finished()
+                || index.governing_id() != self.grant.plan.id
+                || self.grant.program != p.name()
+                || self.grant.approval.issuer != "M05"
+                || self.grant.plan.issuer != "M04"
+                || self.grant.predecessor.issuer != "M04"
+                || self.reservation.issuer != "M12"
+                || self.grant.revision > p.revision()
+                || rows
+                    .iter()
+                    .filter(|r| r.stage == "E029")
+                    .filter_map(|r| match &r.fact {
+                        journal::Fact::Plan(record) => {
+                            record.member(&self.grant.plan, &self.ticket)
+                        }
+                        _ => None,
+                    })
+                    .filter(|(_, verification)| **verification == self.grant.predecessor)
+                    .count()
+                    != 1
+            {
                 return Err(Hold::Stale);
             }
-            State{enabled:self.grant.clone(),claim:None,spent:BTreeMap::new()}.reserve(self)?;
+            State {
+                enabled: self.grant.clone(),
+                claim: None,
+                spent: BTreeMap::new(),
+            }
+            .reserve(self)?;
             Ok(())
         }
-        pub(in crate::plan::authority) fn spend(&self,assignment:&Original,epoch:u64)->Result<Spend,Hold> {
-            let spend=Spend{claim:self.clone(),assignment:assignment.clone(),epoch,e036:journal::key("M05",&self.reservation)?};
-            State{enabled:self.grant.clone(),claim:Some(self.clone()),spent:BTreeMap::new()}.consume(&spend)?;
+        pub(in crate::plan::authority) fn spend(
+            &self,
+            assignment: &Original,
+            epoch: u64,
+        ) -> Result<Spend, Hold> {
+            let spend = Spend {
+                claim: self.clone(),
+                assignment: assignment.clone(),
+                epoch,
+                e036: journal::key("M05", &self.reservation)?,
+            };
+            State {
+                enabled: self.grant.clone(),
+                claim: Some(self.clone()),
+                spent: BTreeMap::new(),
+            }
+            .consume(&spend)?;
             Ok(spend)
         }
     }
@@ -220,5 +262,5 @@ mod custody {
 }
 #[cfg(test)]
 pub(crate) use custody::assigned;
+pub(super) use custody::{Claim, Grant, Spend};
 pub(crate) use custody::{Record, assign, spent};
-pub(super) use custody::{Claim,Grant,Spend};

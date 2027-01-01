@@ -180,7 +180,9 @@ pub(super) fn publish(tx: Transaction<'_>, report: &Report, older: bool) -> Resu
         "older"
     } else if let Err(failure) = save(&tx, report) {
         tx.execute_batch("ROLLBACK TO evaluation").map_err(error)?;
-        return Err(error(format!("E447 observation publication failed: {failure}")));
+        return Err(error(format!(
+            "E447 observation publication failed: {failure}"
+        )));
     } else {
         "published"
     };

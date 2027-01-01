@@ -229,10 +229,15 @@ pub(super) fn wake_request(
 
 #[implements("FR-058-AC-1", "FR-058-AC-2")]
 fn request(report: &Report, mode: Mode, key: &str) -> Result<Reply, &'static str> {
-    if report.governed && mode!=Mode::Observe {
+    if report.governed && mode != Mode::Observe {
         crate::plan::authority::coordination::intervention::reminder(
-            &report.program,&report.lane,key,&report.binding.session,crate::work_scope::now_ms()
-        ).map_err(|_|"M14 original recovery claim unavailable")?;
+            &report.program,
+            &report.lane,
+            key,
+            &report.binding.session,
+            crate::work_scope::now_ms(),
+        )
+        .map_err(|_| "M14 original recovery claim unavailable")?;
     }
     let input = request_body(report, report.next.as_deref(), mode, key).to_string();
     if input.len() > 65_536 {

@@ -745,7 +745,13 @@ fn decide_with_source(
     }
     report.executing = executing;
     // Preserve the case owner's selection and compare only distinct cases.
-    report.pending.make_contiguous().sort_by_key(|task| report.assigned.iter().position(|id| id.eq_ignore_ascii_case(&task.ticket)).unwrap_or(usize::MAX));
+    report.pending.make_contiguous().sort_by_key(|task| {
+        report
+            .assigned
+            .iter()
+            .position(|id| id.eq_ignore_ascii_case(&task.ticket))
+            .unwrap_or(usize::MAX)
+    });
     if !report.advance() {
         report.without_duty(entry.binding.is_some(), native.is_some(), snapshot);
     }
@@ -754,7 +760,10 @@ fn decide_with_source(
 
 impl Report {
     fn without_duty(&mut self, bound: bool, has_native: bool, snapshot: &WorkspaceSnapshot) {
-        if has_native && self.executing.is_empty() && self.remaining>0 && !bound
+        if has_native
+            && self.executing.is_empty()
+            && self.remaining > 0
+            && !bound
             && let Some(blockers) = all_blocked(snapshot, &self.assigned.iter().cloned().collect())
         {
             self.blockers = blockers;
@@ -762,10 +771,16 @@ impl Report {
         let admitted = crate::plan::authority::coordination::obligation::Role {
             local_gap: !self.gaps.is_empty(),
             executing: !self.executing.is_empty() && has_native,
-            all_blocked: self.remaining>0 && !self.blockers.is_empty(),
-            subscribed_capacity: bound && self.native_complete && self.occupied < self.slots as usize,
-            discharged: !self.assigned.is_empty() && self.remaining==0 && self.native_complete &&
-                self.occupied==0 && self.wake_tickets.is_empty() && self.executing.is_empty(),
+            all_blocked: self.remaining > 0 && !self.blockers.is_empty(),
+            subscribed_capacity: bound
+                && self.native_complete
+                && self.occupied < self.slots as usize,
+            discharged: !self.assigned.is_empty()
+                && self.remaining == 0
+                && self.native_complete
+                && self.occupied == 0
+                && self.wake_tickets.is_empty()
+                && self.executing.is_empty(),
             ..Default::default()
         };
         self.status = admitted.select().as_str();

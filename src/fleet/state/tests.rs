@@ -676,22 +676,42 @@ fn recent_hook_contradiction_is_deterministic_and_names_the_hook() {
 }
 
 #[test]
-#[trace("FR-1570-AC-1","FR-1570-AC-2","FR-1570-AC-3")]
+#[trace("FR-1570-AC-1", "FR-1570-AC-2", "FR-1570-AC-3")]
 fn independent_work_keeps_its_source_and_future_hooks_cannot_create_activity() {
-    let mut lane=evidence();
-    lane.turn=turn(None,None,None);
-    lane.children=Fact::known(vec![child()],100);
-    lane.builds=Fact::unavailable("unread");
-    let waiting=lane_state(&lane,&thresholds(),NOW);
-    assert_eq!(waiting.class,ClassKind::Waiting);
-    assert!(waiting.evidence.iter().any(|fact|fact.source=="live_child"));
-    lane.children=Fact::known(Vec::new(),100);
-    lane.hooks=Fact::known(vec![HookEvent{server_ms:NOW+5_000,kind:HookKind::Prompt}],100);
-    assert_eq!(lane_state(&lane,&thresholds(),NOW).class,ClassKind::Unknown);
-    lane.turn=turn(Some(true),Some(50),Some(Vec::new()));
-    lane.builds=Fact::known(Builds::default(),100);
-    lane.hooks=Fact::known(vec![HookEvent{server_ms:NOW-1,kind:HookKind::PostTool}],100);
-    let contradicted=lane_state(&lane,&thresholds(),NOW);
-    assert_eq!(contradicted.class,ClassKind::Unknown);
-    assert_eq!(contradicted.contradictions.len(),1);
+    let mut lane = evidence();
+    lane.turn = turn(None, None, None);
+    lane.children = Fact::known(vec![child()], 100);
+    lane.builds = Fact::unavailable("unread");
+    let waiting = lane_state(&lane, &thresholds(), NOW);
+    assert_eq!(waiting.class, ClassKind::Waiting);
+    assert!(
+        waiting
+            .evidence
+            .iter()
+            .any(|fact| fact.source == "live_child")
+    );
+    lane.children = Fact::known(Vec::new(), 100);
+    lane.hooks = Fact::known(
+        vec![HookEvent {
+            server_ms: NOW + 5_000,
+            kind: HookKind::Prompt,
+        }],
+        100,
+    );
+    assert_eq!(
+        lane_state(&lane, &thresholds(), NOW).class,
+        ClassKind::Unknown
+    );
+    lane.turn = turn(Some(true), Some(50), Some(Vec::new()));
+    lane.builds = Fact::known(Builds::default(), 100);
+    lane.hooks = Fact::known(
+        vec![HookEvent {
+            server_ms: NOW - 1,
+            kind: HookKind::PostTool,
+        }],
+        100,
+    );
+    let contradicted = lane_state(&lane, &thresholds(), NOW);
+    assert_eq!(contradicted.class, ClassKind::Unknown);
+    assert_eq!(contradicted.contradictions.len(), 1);
 }

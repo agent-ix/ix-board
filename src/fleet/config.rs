@@ -459,10 +459,14 @@ impl FleetConfig {
             }
             secs(table, "capacity_rampup_secs", &mut config.capacity_rampup)?;
             if table.contains_key("capacity_campaign_timeout_secs") {
-                let mut bound=Duration::ZERO;
-                secs(table,"capacity_campaign_timeout_secs",&mut bound)?;
-                if bound.is_zero(){return Err(FleetError::Config("capacity_campaign_timeout_secs must be positive".into()));}
-                config.capacity_campaign_timeout=Some(bound);
+                let mut bound = Duration::ZERO;
+                secs(table, "capacity_campaign_timeout_secs", &mut bound)?;
+                if bound.is_zero() {
+                    return Err(FleetError::Config(
+                        "capacity_campaign_timeout_secs must be positive".into(),
+                    ));
+                }
+                config.capacity_campaign_timeout = Some(bound);
             }
             secs(
                 table,

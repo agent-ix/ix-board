@@ -331,7 +331,9 @@ fn recover(j: &Journal<'_>) -> Result<Option<Pass>, Hold> {
         if record.activation != id {
             return Err(Hold::Conflict);
         }
-        let Movement::Pass(movement) = &record.movement else {continue};
+        let Movement::Pass(movement) = &record.movement else {
+            continue;
+        };
         if movement.request.action == Action::Create && !seen.insert(&movement.request.pass) {
             return Err(Hold::Conflict);
         }
@@ -345,7 +347,9 @@ fn recover(j: &Journal<'_>) -> Result<Option<Pass>, Hold> {
 
 fn apply(j: &mut Journal<'_>, op: &Original, request: &Request) -> Result<Pass, Hold> {
     if let Some((_, record)) = records(&j.rows).find(|(id, _)| *id == op) {
-        let Movement::Pass(movement) = &record.movement else {return Err(Hold::Conflict)};
+        let Movement::Pass(movement) = &record.movement else {
+            return Err(Hold::Conflict);
+        };
         return if movement.request == *request {
             Ok(movement.next.clone())
         } else {
@@ -379,13 +383,17 @@ fn apply(j: &mut Journal<'_>, op: &Original, request: &Request) -> Result<Pass, 
     Ok(next)
 }
 
-pub(super) fn working(j:&Journal<'_>,actor:&str) -> Result<(Original,u64,Original),Hold> {
-    let p=recover(j)?.ok_or(Hold::Unverified("M07 original pass"))?;
-    if p.phase != Phase::Working || p.retired.is_some() || p.paused.is_some() ||
-        p.holder.coordinator!=actor || j.program.scope().coordinator.as_deref()!=Some(actor) {
+pub(super) fn working(j: &Journal<'_>, actor: &str) -> Result<(Original, u64, Original), Hold> {
+    let p = recover(j)?.ok_or(Hold::Unverified("M07 original pass"))?;
+    if p.phase != Phase::Working
+        || p.retired.is_some()
+        || p.paused.is_some()
+        || p.holder.coordinator != actor
+        || j.program.scope().coordinator.as_deref() != Some(actor)
+    {
         return Err(Hold::Refused("M07 working coordinator"));
     }
-    Ok((p.id,p.revision,p.holder.authority))
+    Ok((p.id, p.revision, p.holder.authority))
 }
 
 pub(crate) fn settled(
@@ -399,13 +407,49 @@ pub(crate) fn settled(
 }
 
 #[cfg(test)]
-pub(super) fn start_fixture(j:&mut Journal<'_>)->Result<(),Hold> {
-    let pass=journal::key("E050",&j.program.name())?;
-    let holder=Holder{coordinator:j.program.scope().coordinator.clone().unwrap(),session:"coordinator".into(),generation:1,authority:journal::key("M27",&pass)?};
-    apply(j,&pass,&Request{pass:pass.clone(),expected:0,holder:holder.clone(),action:Action::Create})?;
-    let plan=Original{issuer:"M04".into(),id:j.program.scope().originals.as_ref().unwrap().governing_id().into()};
-    apply(j,&journal::key("Begin",&pass)?,&Request{pass:pass.clone(),expected:1,holder,action:Action::Begin{
-        observation:journal::key("E059",&pass)?,obligations:["assignment".into()].into(),plan}})?;
+pub(super) fn start_fixture(j: &mut Journal<'_>) -> Result<(), Hold> {
+    let pass = journal::key("E050", &j.program.name())?;
+    let holder = Holder {
+        coordinator: j.program.scope().coordinator.clone().unwrap(),
+        session: "coordinator".into(),
+        generation: 1,
+        authority: journal::key("M27", &pass)?,
+    };
+    apply(
+        j,
+        &pass,
+        &Request {
+            pass: pass.clone(),
+            expected: 0,
+            holder: holder.clone(),
+            action: Action::Create,
+        },
+    )?;
+    let plan = Original {
+        issuer: "M04".into(),
+        id: j
+            .program
+            .scope()
+            .originals
+            .as_ref()
+            .unwrap()
+            .governing_id()
+            .into(),
+    };
+    apply(
+        j,
+        &journal::key("Begin", &pass)?,
+        &Request {
+            pass: pass.clone(),
+            expected: 1,
+            holder,
+            action: Action::Begin {
+                observation: journal::key("E059", &pass)?,
+                obligations: ["assignment".into()].into(),
+                plan,
+            },
+        },
+    )?;
     Ok(())
 }
 

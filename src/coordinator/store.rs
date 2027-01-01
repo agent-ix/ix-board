@@ -382,8 +382,10 @@ impl Store {
                     && old.idle_epoch.is_some()
                     && old.idle_epoch == lane.idle_epoch
                     && old.assignments == lane.assignments
-                    && old.scope.as_ref().map(|scope|scope.set_at_ms) == lane.scope.as_ref().map(|scope|scope.set_at_ms)
-                    && old.signals.as_ref().and_then(|s|s.scope_set_at_ms) == lane.signals.as_ref().and_then(|s|s.scope_set_at_ms)
+                    && old.scope.as_ref().map(|scope| scope.set_at_ms)
+                        == lane.scope.as_ref().map(|scope| scope.set_at_ms)
+                    && old.signals.as_ref().and_then(|s| s.scope_set_at_ms)
+                        == lane.signals.as_ref().and_then(|s| s.scope_set_at_ms)
             });
             let remaining = remaining_assignments(&observation, lane);
             let assignments = remaining.as_deref();
@@ -447,8 +449,14 @@ impl Store {
                 } else {
                     sampled_since
                 };
-                let since = since.max(lane.scope.as_ref().map_or(0,|s|s.set_at_ms))
-                    .max(lane.signals.as_ref().and_then(|s|s.scope_set_at_ms).unwrap_or_default());
+                let since = since
+                    .max(lane.scope.as_ref().map_or(0, |s| s.set_at_ms))
+                    .max(
+                        lane.signals
+                            .as_ref()
+                            .and_then(|s| s.scope_set_at_ms)
+                            .unwrap_or_default(),
+                    );
                 // Outside the ready queue an idle unassigned lane needs work whatever the queue holds.
                 if first_ticket.is_some() || !ready_queue || !observation.inventory.ready.is_empty()
                 {
@@ -637,22 +645,43 @@ impl Store {
         let actionable = findings.iter().any(|finding| {
             finding.kind != ConditionKind::SourceFault && (finding.eligible || finding.escalated)
         });
-        let exhausted = ready_queue && observation.inventory.ready.is_empty()
-            && observation.lanes.iter().filter(|lane| lane.class == ClassKind::Idle).all(|lane|
-                remaining_assignments(&observation,lane).as_ref().is_some_and(Vec::is_empty));
+        let exhausted = ready_queue
+            && observation.inventory.ready.is_empty()
+            && observation
+                .lanes
+                .iter()
+                .filter(|lane| lane.class == ClassKind::Idle)
+                .all(|lane| {
+                    remaining_assignments(&observation, lane)
+                        .as_ref()
+                        .is_some_and(Vec::is_empty)
+                });
         let cut = crate::plan::authority::coordination::observation::Cut {
-            roster: !observation.lanes.is_empty() && observation.lanes.len() == entry.scope.lanes.len(),
+            roster: !observation.lanes.is_empty()
+                && observation.lanes.len() == entry.scope.lanes.len(),
             plan: inventory_fresh && members_known,
-            readable: observation.lanes.iter().any(|lane| lane.pause.is_some() ||
-                lane.class != ClassKind::Unknown),
+            readable: observation
+                .lanes
+                .iter()
+                .any(|lane| lane.pause.is_some() || lane.class != ClassKind::Unknown),
             due: actionable,
-            pending: !complete || !findings.is_empty() || observation.lanes.iter().any(|lane|
-                lane.pause.is_some() || matches!(lane.class,ClassKind::Working|ClassKind::Waiting|ClassKind::Unknown)),
+            pending: !complete
+                || !findings.is_empty()
+                || observation.lanes.iter().any(|lane| {
+                    lane.pause.is_some()
+                        || matches!(
+                            lane.class,
+                            ClassKind::Working | ClassKind::Waiting | ClassKind::Unknown
+                        )
+                }),
             exhausted,
         };
-        let (result,global_gap) = cut.evaluate();
+        let (result, global_gap) = cut.evaluate();
         if let Some(gap) = global_gap {
-            observation.inventory.unavailable.insert(0,format!("{gap:?}"));
+            observation
+                .inventory
+                .unavailable
+                .insert(0, format!("{gap:?}"));
             observation.inventory.evidence_complete = false;
         }
         let report = Report {
@@ -724,11 +753,22 @@ impl Store {
         }
         if entry.scope.protected() {
             for finding in &report.findings {
-                if finding.eligible && !finding.escalated && finding.suppressed.is_none() &&
-                    crate::plan::authority::coordination::intervention::reminder(
-                        program,&finding.lane,&finding.id,&binding.session_id,now
-                    ).is_ok() {
-                    return Ok(Some(format!("{} [{}] {}",finding.lane,finding.id,finding.action)));
+                if finding.eligible
+                    && !finding.escalated
+                    && finding.suppressed.is_none()
+                    && crate::plan::authority::coordination::intervention::reminder(
+                        program,
+                        &finding.lane,
+                        &finding.id,
+                        &binding.session_id,
+                        now,
+                    )
+                    .is_ok()
+                {
+                    return Ok(Some(format!(
+                        "{} [{}] {}",
+                        finding.lane, finding.id, finding.action
+                    )));
                 }
             }
             return Ok(None);

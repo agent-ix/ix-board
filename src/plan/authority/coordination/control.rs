@@ -4,126 +4,296 @@
 //! M09. A pause can hide a drain, but never consumes its original identity.
 use super::*;
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize,Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Deadline {
-    clock:String,
-    at:i64,
+    clock: String,
+    at: i64,
 }
-#[derive(Clone,Debug,Eq,PartialEq,Serialize,Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Drain {
-    original:Original,
-    retire:bool,
-    deadline:Deadline,
-    reported:bool,
+    original: Original,
+    retire: bool,
+    deadline: Deadline,
+    reported: bool,
 }
-#[derive(Clone,Debug,Eq,PartialEq,Serialize,Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 enum State {
     Enabled,
-    Paused { expiry:Option<Deadline>, pending:Option<Drain> },
+    Paused {
+        expiry: Option<Deadline>,
+        pending: Option<Drain>,
+    },
     Draining(Drain),
     Retiring(Drain),
     Retired,
 }
-#[derive(Clone,Debug,Eq,PartialEq,Serialize,Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 enum Action {
     Create,
     Pause(Option<Deadline>),
     Resume,
     Expire(Deadline),
-    Drain { retire:bool, deadline:Deadline },
+    Drain {
+        retire: bool,
+        deadline: Deadline,
+    },
     Cancel(Original),
     Due(Deadline),
-    Complete { original:Original, empty:Original },
-    Retire { original:Original, refreshed:Original, no_custody:Original },
+    Complete {
+        original: Original,
+        empty: Original,
+    },
+    Retire {
+        original: Original,
+        refreshed: Original,
+        no_custody: Original,
+    },
 }
-#[derive(Clone,Debug,Eq,PartialEq,Serialize,Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Move {
-    lane:String,
-    revision:u64,
-    state:State,
-    action:Action,
-    authority:Original,
-    now:i64,
-    event:Option<String>,
+    lane: String,
+    revision: u64,
+    state: State,
+    action: Action,
+    authority: Original,
+    now: i64,
+    event: Option<String>,
 }
 
-fn transition(old:&State, action:&Action, source:&Original, now:i64) -> Result<(State,Option<&'static str>),Hold> {
+fn transition(
+    old: &State,
+    action: &Action,
+    source: &Original,
+    now: i64,
+) -> Result<(State, Option<&'static str>), Hold> {
     use State::*;
-    let operator=source.issuer=="Operator";
-    let valid=|d:&Deadline| d.clock=="Relay" && d.at>now;
-    let resume=|pending:&Option<Drain>| (pending.clone().map_or(Enabled,Draining),Some("E061"));
-    if !source.valid() || now<=0 {return Err(Hold::Stale);}
-    Ok(match (old,action) {
-        (Enabled|Draining(_),Action::Pause(expiry)) if operator && expiry.as_ref().is_none_or(valid) => {
-            let pending=match old {Draining(d)=>Some(d.clone()),_=>None};
-            (Paused {expiry:expiry.clone(),pending},Some("E060"))
+    let operator = source.issuer == "Operator";
+    let valid = |d: &Deadline| d.clock == "Relay" && d.at > now;
+    let resume =
+        |pending: &Option<Drain>| (pending.clone().map_or(Enabled, Draining), Some("E061"));
+    if !source.valid() || now <= 0 {
+        return Err(Hold::Stale);
+    }
+    Ok(match (old, action) {
+        (Enabled | Draining(_), Action::Pause(expiry))
+            if operator && expiry.as_ref().is_none_or(valid) =>
+        {
+            let pending = match old {
+                Draining(d) => Some(d.clone()),
+                _ => None,
+            };
+            (
+                Paused {
+                    expiry: expiry.clone(),
+                    pending,
+                },
+                Some("E060"),
+            )
         }
-        (Paused{pending,..},Action::Resume) if operator => resume(pending),
-        (Paused{expiry:Some(expiry),pending},Action::Expire(d)) if source.issuer=="Relay" && expiry==d && now>=d.at=>resume(pending),
-        (Enabled,Action::Drain{retire,deadline}) if valid(deadline) && (operator || (!retire && source.issuer=="M13")) =>
-            (Draining(Drain{original:source.clone(),retire:*retire,deadline:deadline.clone(),reported:false}),Some("E062")),
-        (Paused{expiry,pending:None},Action::Drain{retire:true,deadline}) if operator && valid(deadline) =>
-            (Paused{expiry:expiry.clone(),pending:Some(Drain{original:source.clone(),retire:true,deadline:deadline.clone(),reported:false})},Some("E062")),
-        (Draining(d)|Retiring(d),Action::Cancel(id)) if operator && id==&d.original => (Enabled,Some("E061")),
-        (Draining(d),Action::Due(t)) if source.issuer=="Relay" && &d.deadline==t && now>=t.at && !d.reported =>
-            (Draining(Drain{reported:true,..d.clone()}),None),
-        (Draining(d),Action::Complete{original,empty}) if original==&d.original && source.issuer=="Board" && empty.valid() && empty.issuer=="M49" =>
-            (if d.retire {Retiring(d.clone())} else {Paused{expiry:None,pending:None}},Some("E063")),
-        (Retiring(d),Action::Retire{original,refreshed,no_custody}) if operator && original==&d.original &&
-            refreshed.valid() && refreshed.issuer=="M49" && no_custody.valid() && no_custody.issuer=="M49" && refreshed!=no_custody =>
-            (Retired,Some("E064")),
-        _=>return Err(Hold::Unverified("M09 current control, operator, timer or custody")),
+        (Paused { pending, .. }, Action::Resume) if operator => resume(pending),
+        (
+            Paused {
+                expiry: Some(expiry),
+                pending,
+            },
+            Action::Expire(d),
+        ) if source.issuer == "Relay" && expiry == d && now >= d.at => resume(pending),
+        (Enabled, Action::Drain { retire, deadline })
+            if valid(deadline) && (operator || (!retire && source.issuer == "M13")) =>
+        {
+            (
+                Draining(Drain {
+                    original: source.clone(),
+                    retire: *retire,
+                    deadline: deadline.clone(),
+                    reported: false,
+                }),
+                Some("E062"),
+            )
+        }
+        (
+            Paused {
+                expiry,
+                pending: None,
+            },
+            Action::Drain {
+                retire: true,
+                deadline,
+            },
+        ) if operator && valid(deadline) => (
+            Paused {
+                expiry: expiry.clone(),
+                pending: Some(Drain {
+                    original: source.clone(),
+                    retire: true,
+                    deadline: deadline.clone(),
+                    reported: false,
+                }),
+            },
+            Some("E062"),
+        ),
+        (Draining(d) | Retiring(d), Action::Cancel(id)) if operator && id == &d.original => {
+            (Enabled, Some("E061"))
+        }
+        (Draining(d), Action::Due(t))
+            if source.issuer == "Relay" && &d.deadline == t && now >= t.at && !d.reported =>
+        {
+            (
+                Draining(Drain {
+                    reported: true,
+                    ..d.clone()
+                }),
+                None,
+            )
+        }
+        (Draining(d), Action::Complete { original, empty })
+            if original == &d.original
+                && source.issuer == "Board"
+                && empty.valid()
+                && empty.issuer == "M49" =>
+        {
+            (
+                if d.retire {
+                    Retiring(d.clone())
+                } else {
+                    Paused {
+                        expiry: None,
+                        pending: None,
+                    }
+                },
+                Some("E063"),
+            )
+        }
+        (
+            Retiring(d),
+            Action::Retire {
+                original,
+                refreshed,
+                no_custody,
+            },
+        ) if operator
+            && original == &d.original
+            && refreshed.valid()
+            && refreshed.issuer == "M49"
+            && no_custody.valid()
+            && no_custody.issuer == "M49"
+            && refreshed != no_custody =>
+        {
+            (Retired, Some("E064"))
+        }
+        _ => {
+            return Err(Hold::Unverified(
+                "M09 current control, operator, timer or custody",
+            ));
+        }
     })
 }
 
-fn current<'a>(j:&'a Journal<'_>,lane:&str) -> Result<Option<&'a Move>,Hold> {
-    if j.program.scope().lanes.iter().filter(|l| l.address==lane).count()!=1 {
+fn current<'a>(j: &'a Journal<'_>, lane: &str) -> Result<Option<&'a Move>, Hold> {
+    if j.program
+        .scope()
+        .lanes
+        .iter()
+        .filter(|l| l.address == lane)
+        .count()
+        != 1
+    {
         return Err(Hold::Refused("lane is outside active M03 roster"));
     }
-    let mut prior:Option<&Move>=None;
-    for (_,record) in records(&j.rows) {
-        let Movement::Control(m)=&record.movement else {continue};
-        if m.lane!=lane {continue;}
-        if record.activation!=activation(&j.program)? {return Err(Hold::Stale);}
-        if let Some(old)=prior {
-            let (next,event)=transition(&old.state,&m.action,&m.authority,m.now)?;
-            if old.revision.checked_add(1)!=Some(m.revision) || m.state!=next || m.event.as_deref()!=event || m.now < old.now {
+    let mut prior: Option<&Move> = None;
+    for (_, record) in records(&j.rows) {
+        let Movement::Control(m) = &record.movement else {
+            continue;
+        };
+        if m.lane != lane {
+            continue;
+        }
+        if record.activation != activation(&j.program)? {
+            return Err(Hold::Stale);
+        }
+        if let Some(old) = prior {
+            let (next, event) = transition(&old.state, &m.action, &m.authority, m.now)?;
+            if old.revision.checked_add(1) != Some(m.revision)
+                || m.state != next
+                || m.event.as_deref() != event
+                || m.now < old.now
+            {
                 return Err(Hold::Conflict);
             }
-        } else if m.revision!=1 || m.state!=State::Enabled || m.action!=Action::Create ||
-            m.authority!=journal::key("M03",&(record.activation.as_str(),lane))? || m.event.is_some() {
+        } else if m.revision != 1
+            || m.state != State::Enabled
+            || m.action != Action::Create
+            || m.authority != journal::key("M03", &(record.activation.as_str(), lane))?
+            || m.event.is_some()
+        {
             return Err(Hold::Conflict);
         }
-        prior=Some(m);
+        prior = Some(m);
     }
     Ok(prior)
 }
 
 /// Only the activation verified by Journal::open can bootstrap a lane.
-pub(super) fn enabled(j:&mut Journal<'_>,lane:&str) -> Result<u64,Hold> {
-    if let Some(m)=current(j,lane)? {
-        return if m.state==State::Enabled {Ok(m.revision)} else {Err(Hold::Refused("lane control restricts placement"))};
+pub(super) fn enabled(j: &mut Journal<'_>, lane: &str) -> Result<u64, Hold> {
+    if let Some(m) = current(j, lane)? {
+        return if m.state == State::Enabled {
+            Ok(m.revision)
+        } else {
+            Err(Hold::Refused("lane control restricts placement"))
+        };
     }
-    let op=journal::key("M03",&(activation(&j.program)?,lane))?;
-    let m=Move{lane:lane.into(),revision:1,state:State::Enabled,action:Action::Create,authority:op.clone(),now:0,event:None};
-    commit(j,&op,Movement::Control(m))?;
+    let op = journal::key("M03", &(activation(&j.program)?, lane))?;
+    let m = Move {
+        lane: lane.into(),
+        revision: 1,
+        state: State::Enabled,
+        action: Action::Create,
+        authority: op.clone(),
+        now: 0,
+        event: None,
+    };
+    commit(j, &op, Movement::Control(m))?;
     Ok(1)
 }
 
-pub(super) fn drain(j:&mut Journal<'_>,lane:&str,at:i64,deadline:i64,basis:&str)->Result<(),Hold>{
-    if basis.trim().is_empty(){return Err(Hold::Unverified("capacity basis"));}
-    let op=journal::key("M13",&(activation(&j.program)?,lane,at,deadline,basis))?;
-    if j.get(&op,"coordination.v1").is_some(){return Ok(());}
-    let revision=enabled(j,lane)?.checked_add(1).ok_or(Hold::Stale)?;
-    let action=Action::Drain{retire:false,deadline:Deadline{clock:"Relay".into(),at:deadline}};
-    let (state,event)=transition(&State::Enabled,&action,&op,at)?;
-    let m=Move{lane:lane.into(),revision,state,action,authority:op.clone(),now:at,event:event.map(String::from)};
-    commit(j,&op,Movement::Control(m))
+pub(super) fn drain(
+    j: &mut Journal<'_>,
+    lane: &str,
+    at: i64,
+    deadline: i64,
+    basis: &str,
+) -> Result<(), Hold> {
+    if basis.trim().is_empty() {
+        return Err(Hold::Unverified("capacity basis"));
+    }
+    let op = journal::key("M13", &(activation(&j.program)?, lane, at, deadline, basis))?;
+    if j.get(&op, "coordination.v1").is_some() {
+        return Ok(());
+    }
+    let revision = enabled(j, lane)?.checked_add(1).ok_or(Hold::Stale)?;
+    let action = Action::Drain {
+        retire: false,
+        deadline: Deadline {
+            clock: "Relay".into(),
+            at: deadline,
+        },
+    };
+    let (state, event) = transition(&State::Enabled, &action, &op, at)?;
+    let m = Move {
+        lane: lane.into(),
+        revision,
+        state,
+        action,
+        authority: op.clone(),
+        now: at,
+        event: event.map(String::from),
+    };
+    commit(j, &op, Movement::Control(m))
 }
 
 #[cfg(test)]
@@ -133,31 +303,72 @@ mod tests {
     #[test]
     #[trace("FR-041-AC-28")]
     fn only_published_roster_creates_and_original_timer_survives_pause() {
-        let (mut db,p)=enrolled();
-        let mut j=Journal::open(&mut db,&p).unwrap();
-        assert!(matches!(enabled(&mut j,"host:work:other"),Err(Hold::Refused(_))));
-        assert_eq!(enabled(&mut j,"host:work:lane"),Ok(1));
-        assert_eq!(enabled(&mut j,"host:work:lane"),Ok(1));
-        assert_eq!(records(&j.rows).count(),1);
-        let operator=journal::key("Operator",&1).unwrap();
-        let timer=journal::key("Relay",&2).unwrap();
-        let deadline=Deadline{clock:"Relay".into(),at:40};
-        let expiry=Deadline{clock:"Relay".into(),at:30};
-        let (drain,emit)=transition(&State::Enabled,&Action::Drain{retire:true,deadline:deadline.clone()},&operator,1).unwrap();
-        assert_eq!(emit,Some("E062"));
-        let (paused,emit)=transition(&drain,&Action::Pause(Some(expiry.clone())),&operator,2).unwrap();
-        assert_eq!(emit,Some("E060"));
-        assert!(transition(&paused,&Action::Expire(expiry.clone()),&timer,29).is_err());
-        assert_eq!(transition(&paused,&Action::Expire(expiry),&timer,30),Ok((drain.clone(),Some("E061"))));
-        let due=Action::Due(deadline);
-        let (reported,event)=transition(&drain,&due,&timer,40).unwrap();
-        assert_eq!(event,None);
-        assert!(transition(&reported,&due,&timer,41).is_err());
-        let board=journal::key("Board",&3).unwrap();
-        let (retiring,emit)=transition(&reported,&Action::Complete{original:operator.clone(),empty:journal::key("M49",&3).unwrap()},&board,42).unwrap();
-        assert_eq!(emit,Some("E063"));
-        let (retired,emit)=transition(&retiring,&Action::Retire{original:operator.clone(),refreshed:journal::key("M49",&4).unwrap(),no_custody:journal::key("M49",&5).unwrap()},&operator,43).unwrap();
-        assert_eq!((retired.clone(),emit),(State::Retired,Some("E064")));
-        assert!(transition(&retired,&Action::Resume,&operator,44).is_err());
+        let (mut db, p) = enrolled();
+        let mut j = Journal::open(&mut db, &p).unwrap();
+        assert!(matches!(
+            enabled(&mut j, "host:work:other"),
+            Err(Hold::Refused(_))
+        ));
+        assert_eq!(enabled(&mut j, "host:work:lane"), Ok(1));
+        assert_eq!(enabled(&mut j, "host:work:lane"), Ok(1));
+        assert_eq!(records(&j.rows).count(), 1);
+        let operator = journal::key("Operator", &1).unwrap();
+        let timer = journal::key("Relay", &2).unwrap();
+        let deadline = Deadline {
+            clock: "Relay".into(),
+            at: 40,
+        };
+        let expiry = Deadline {
+            clock: "Relay".into(),
+            at: 30,
+        };
+        let (drain, emit) = transition(
+            &State::Enabled,
+            &Action::Drain {
+                retire: true,
+                deadline: deadline.clone(),
+            },
+            &operator,
+            1,
+        )
+        .unwrap();
+        assert_eq!(emit, Some("E062"));
+        let (paused, emit) =
+            transition(&drain, &Action::Pause(Some(expiry.clone())), &operator, 2).unwrap();
+        assert_eq!(emit, Some("E060"));
+        assert!(transition(&paused, &Action::Expire(expiry.clone()), &timer, 29).is_err());
+        assert_eq!(
+            transition(&paused, &Action::Expire(expiry), &timer, 30),
+            Ok((drain.clone(), Some("E061")))
+        );
+        let due = Action::Due(deadline);
+        let (reported, event) = transition(&drain, &due, &timer, 40).unwrap();
+        assert_eq!(event, None);
+        assert!(transition(&reported, &due, &timer, 41).is_err());
+        let board = journal::key("Board", &3).unwrap();
+        let (retiring, emit) = transition(
+            &reported,
+            &Action::Complete {
+                original: operator.clone(),
+                empty: journal::key("M49", &3).unwrap(),
+            },
+            &board,
+            42,
+        )
+        .unwrap();
+        assert_eq!(emit, Some("E063"));
+        let (retired, emit) = transition(
+            &retiring,
+            &Action::Retire {
+                original: operator.clone(),
+                refreshed: journal::key("M49", &4).unwrap(),
+                no_custody: journal::key("M49", &5).unwrap(),
+            },
+            &operator,
+            43,
+        )
+        .unwrap();
+        assert_eq!((retired.clone(), emit), (State::Retired, Some("E064")));
+        assert!(transition(&retired, &Action::Resume, &operator, 44).is_err());
     }
 }

@@ -3,428 +3,772 @@
 
 //! M12 ordered assignment originals. The stream holds the complete immutable
 //! issue even after a later fenced or partially transferred revision.
+use super::super::{Case, change, governing, grant};
 use super::*;
-use super::super::{Case,change,grant,governing};
+use crate::{fleet::assign::AssignReport, program_store::ProgramStore};
 use ix_factory_contracts::{
-    Validate, identity::{QualifiedRef,SubjectRevision},
-    scope::{CaseAuthorityCut,DeclarationBinding,OriginalEvidence},
+    Validate,
+    identity::{QualifiedRef, SubjectRevision},
+    scope::{CaseAuthorityCut, DeclarationBinding, OriginalEvidence},
 };
-use crate::{fleet::assign::AssignReport,program_store::ProgramStore};
 
-#[derive(Clone,Debug,Eq,PartialEq,Serialize,Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::plan::authority) struct Member {
-    pub(in crate::plan::authority) case:SubjectRevision,
-    pub(in crate::plan::authority) declarations:DeclarationBinding,
-    pub(in crate::plan::authority) epoch:u64,
-    pub(in crate::plan::authority) change:Option<(Case,grant::Claim)>,
-    pub(in crate::plan::authority) eligibility:Original,
+    pub(in crate::plan::authority) case: SubjectRevision,
+    pub(in crate::plan::authority) declarations: DeclarationBinding,
+    pub(in crate::plan::authority) epoch: u64,
+    pub(in crate::plan::authority) change: Option<(Case, grant::Claim)>,
+    pub(in crate::plan::authority) eligibility: Original,
 }
 
-#[derive(Clone,Debug,Eq,PartialEq,Serialize,Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-enum Route {Native,Relay}
+enum Route {
+    Native,
+    Relay,
+}
 
-#[derive(Clone,Debug,Eq,PartialEq,Serialize,Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Proposal {
-    id:Original,
-    program:SubjectRevision,
-    pass:(Original,u64,Original),
-    actor:String,
-    lane:String,
-    control:u64,
-    plan:Original,
-    role:SubjectRevision,
-    route:Route,
-    members:Vec<Member>,
-    slots:BTreeSet<String>,
-    reservation:Original,
-    capacity:capacity::Capacity,
-    deadline:Option<i64>,
+    id: Original,
+    program: SubjectRevision,
+    pass: (Original, u64, Original),
+    actor: String,
+    lane: String,
+    control: u64,
+    plan: Original,
+    role: SubjectRevision,
+    route: Route,
+    members: Vec<Member>,
+    slots: BTreeSet<String>,
+    reservation: Original,
+    capacity: capacity::Capacity,
+    deadline: Option<i64>,
 }
 
-#[derive(Clone,Debug,Eq,PartialEq,Serialize,Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Native {
-    holder:QualifiedRef,
-    session:QualifiedRef,
-    generation:QualifiedRef,
-    seat:SubjectRevision,
-    role_assignment:QualifiedRef,
-    turn:QualifiedRef,
-    grant:SubjectRevision,
-    dispatch:Original,
-    receipt:Original,
-    order:Original,
-    revision:u64,
-    epochs:Vec<u64>,
+    holder: QualifiedRef,
+    session: QualifiedRef,
+    generation: QualifiedRef,
+    seat: SubjectRevision,
+    role_assignment: QualifiedRef,
+    turn: QualifiedRef,
+    grant: SubjectRevision,
+    dispatch: Original,
+    receipt: Original,
+    order: Original,
+    revision: u64,
+    epochs: Vec<u64>,
 }
 
-#[derive(Clone,Debug,Eq,PartialEq,Serialize,Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Receipt {
-    message:Original,
-    proof:Original,
-    generation:QualifiedRef,
-    assignment:Original,
-    order:u64,
-    epochs:Vec<u64>,
+    message: Original,
+    proof: Original,
+    generation: QualifiedRef,
+    assignment: Original,
+    order: u64,
+    epochs: Vec<u64>,
 }
 
-#[derive(Clone,Debug,Eq,PartialEq,Serialize,Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Issue {
-    proposal:Proposal,
-    spends:Vec<grant::Spend>,
-    changes:Vec<change::assignment::Request>,
+    proposal: Proposal,
+    spends: Vec<grant::Spend>,
+    changes: Vec<change::assignment::Request>,
 }
 
-#[derive(Clone,Debug,Eq,PartialEq,Serialize,Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Adoption {
-    native:Native,
-    receipt:OriginalEvidence,
-    successors:BTreeMap<String,u64>,
+    native: Native,
+    receipt: OriginalEvidence,
+    successors: BTreeMap<String, u64>,
 }
 
-#[derive(Clone,Copy,Debug,Eq,PartialEq,Serialize,Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-enum Phase {Proposed,Reserved,Committed,DispatchPending,Delivered,Adopted,Active,TransferPending,Released,Superseded,Refused,Cancelled}
+enum Phase {
+    Proposed,
+    Reserved,
+    Committed,
+    DispatchPending,
+    Delivered,
+    Adopted,
+    Active,
+    TransferPending,
+    Released,
+    Superseded,
+    Refused,
+    Cancelled,
+}
 impl Phase {
-    fn terminal(self)->bool {matches!(self,Self::Released|Self::Superseded|Self::Refused|Self::Cancelled)}
+    fn terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Released | Self::Superseded | Self::Refused | Self::Cancelled
+        )
+    }
 }
 
-#[derive(Clone,Debug,Eq,PartialEq,Serialize,Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Move {
-    proposal:Proposal,
-    revision:u64,
-    order:u64,
-    phase:Phase,
-    previous:Option<Phase>,
-    issue:Option<Issue>,
-    message:Option<Receipt>,
-    delivery:Option<Receipt>,
-    consumption:Option<Receipt>,
-    uptake:Option<Native>,
-    adopted:Option<Adoption>,
-    active:BTreeSet<String>,
-    fenced:BTreeSet<String>,
-    transferred:BTreeSet<String>,
-    event:Option<Original>,
+    proposal: Proposal,
+    revision: u64,
+    order: u64,
+    phase: Phase,
+    previous: Option<Phase>,
+    issue: Option<Issue>,
+    message: Option<Receipt>,
+    delivery: Option<Receipt>,
+    consumption: Option<Receipt>,
+    uptake: Option<Native>,
+    adopted: Option<Adoption>,
+    active: BTreeSet<String>,
+    fenced: BTreeSet<String>,
+    transferred: BTreeSet<String>,
+    event: Option<Original>,
 }
 
-fn moves(rows:&[journal::Record])->impl DoubleEndedIterator<Item=&Move> {
-    records(rows).filter_map(|(_,r)| match &r.movement {
-        Movement::Assignment(m)=>Some(m.as_ref()),_=>None
+fn moves(rows: &[journal::Record]) -> impl DoubleEndedIterator<Item = &Move> {
+    records(rows).filter_map(|(_, r)| match &r.movement {
+        Movement::Assignment(m) => Some(m.as_ref()),
+        _ => None,
     })
 }
 
-fn current<'a>(rows:&'a [journal::Record],id:&Original)->Option<&'a Move> {
-    moves(rows).rev().find(|m| &m.proposal.id==id)
+fn current<'a>(rows: &'a [journal::Record], id: &Original) -> Option<&'a Move> {
+    moves(rows).rev().find(|m| &m.proposal.id == id)
 }
 
 impl Proposal {
-    fn validate(&self,j:&mut Journal<'_>)->Result<(),Hold> {
-        if !self.id.valid() || self.id.issuer!="M12" || self.program.subject.issued_id!=j.program.name()
-            || self.program.validate().is_err() || self.program.revision!=activation(&j.program)?
-            || self.pass!=pass::working(j,&self.actor)? || j.program.scope().assigner()!=Some(self.actor.as_str())
-            || control::enabled(j,&self.lane)?!=self.control || self.role.validate().is_err()
-            || self.members.is_empty() || self.slots.is_empty() || self.slots.iter().any(|s|s.trim().is_empty())
-            || self.deadline.is_some_and(|d|d<=0) || !self.reservation.valid() {
+    fn validate(&self, j: &mut Journal<'_>) -> Result<(), Hold> {
+        if !self.id.valid()
+            || self.id.issuer != "M12"
+            || self.program.subject.issued_id != j.program.name()
+            || self.program.validate().is_err()
+            || self.program.revision != activation(&j.program)?
+            || self.pass != pass::working(j, &self.actor)?
+            || j.program.scope().assigner() != Some(self.actor.as_str())
+            || control::enabled(j, &self.lane)? != self.control
+            || self.role.validate().is_err()
+            || self.members.is_empty()
+            || self.slots.is_empty()
+            || self.slots.iter().any(|s| s.trim().is_empty())
+            || self.deadline.is_some_and(|d| d <= 0)
+            || !self.reservation.valid()
+        {
             return Err(Hold::Stale);
         }
-        let mut sample=self.capacity.clone();
-        let now=crate::work_scope::now_ms();
-        let kind=digest(&(&self.role,self.members.iter().map(|m|&m.declarations.task_kind).collect::<Vec<_>>()))?;
-        if sample.status!=capacity::Status::Available || sample.control!=self.control || sample.lane!=self.lane ||
-            self.reservation.issuer!="M13" {return Err(Hold::Unverified("M13 exact scoped offer"));}
-        sample.classify(&kind,now,true,Some(false),false);
-        if sample.room(&kind,now).is_none_or(|n| usize::try_from(n).map_or(true,|room|room<self.slots.len())) {
+        let mut sample = self.capacity.clone();
+        let now = crate::work_scope::now_ms();
+        let kind = digest(&(
+            &self.role,
+            self.members
+                .iter()
+                .map(|m| &m.declarations.task_kind)
+                .collect::<Vec<_>>(),
+        ))?;
+        if sample.status != capacity::Status::Available
+            || sample.control != self.control
+            || sample.lane != self.lane
+            || self.reservation.issuer != "M13"
+        {
+            return Err(Hold::Unverified("M13 exact scoped offer"));
+        }
+        sample.classify(&kind, now, true, Some(false), false);
+        if sample
+            .room(&kind, now)
+            .is_none_or(|n| usize::try_from(n).map_or(true, |room| room < self.slots.len()))
+        {
             return Err(Hold::Unverified("M13 fresh room"));
         }
-        let mut seen=BTreeSet::new();
+        let mut seen = BTreeSet::new();
         for member in &self.members {
-            if !seen.insert(&member.case.subject) || member.case.validate().is_err() ||
-                member.declarations.validate().is_err() || member.declarations.role!=self.role ||
-                !member.eligibility.valid() || member.epoch==0 {
+            if !seen.insert(&member.case.subject)
+                || member.case.validate().is_err()
+                || member.declarations.validate().is_err()
+                || member.declarations.role != self.role
+                || !member.eligibility.valid()
+                || member.epoch == 0
+            {
                 return Err(Hold::Conflict);
             }
-            if let Some((case,claim))=&member.change {
-                if case.program!=j.program.name() || case.ticket!=claim.ticket || claim.lane!=self.lane ||
-                    case.revision.to_string()!=member.case.revision || claim.grant.plan!=self.plan ||
-                    !governing::includes(&j.rows,&self.plan,case) || !governing::covers_edges(&j.rows,&self.plan,&j.program.scope().plan)? ||
-                    j.program.scope().plan.change(&case.ticket).is_none_or(|c|c.status.ended || c.status.state!="Ready") {
+            if let Some((case, claim)) = &member.change {
+                if case.program != j.program.name()
+                    || case.ticket != claim.ticket
+                    || claim.lane != self.lane
+                    || case.revision.to_string() != member.case.revision
+                    || claim.grant.plan != self.plan
+                    || !governing::includes(&j.rows, &self.plan, case)
+                    || !governing::covers_edges(&j.rows, &self.plan, &j.program.scope().plan)?
+                    || j.program
+                        .scope()
+                        .plan
+                        .change(&case.ticket)
+                        .is_none_or(|c| c.status.ended || c.status.state != "Ready")
+                {
                     return Err(Hold::Stale);
                 }
-                claim.qualify(&j.program,&j.rows)?;
+                claim.qualify(&j.program, &j.rows)?;
             }
         }
         Ok(())
     }
-    fn epochs(&self)->Vec<u64>{self.members.iter().map(|m|m.epoch).collect()}
-    fn projection(&self,kind:&str)->Result<Option<Original>,Hold>{
-        if self.members.iter().all(|m|m.change.is_some()){
-            return journal::key(kind,self).map(Some);
+    fn epochs(&self) -> Vec<u64> {
+        self.members.iter().map(|m| m.epoch).collect()
+    }
+    fn projection(&self, kind: &str) -> Result<Option<Original>, Hold> {
+        if self.members.iter().all(|m| m.change.is_some()) {
+            return journal::key(kind, self).map(Some);
         }
         Ok(None)
     }
 }
 
 impl Move {
-    fn claims(&self)->Result<BTreeSet<String>,Hold>{
-        let mut claims=BTreeSet::new();
-        if self.phase==Phase::Proposed || self.phase.terminal() { return Ok(claims); }
-        claims.insert(digest(&("lane-role",&self.proposal.lane,&self.proposal.role.subject))?);
-        for slot in &self.proposal.slots {claims.insert(digest(&("slot",slot))?);}
+    fn claims(&self) -> Result<BTreeSet<String>, Hold> {
+        let mut claims = BTreeSet::new();
+        if self.phase == Phase::Proposed || self.phase.terminal() {
+            return Ok(claims);
+        }
+        claims.insert(digest(&(
+            "lane-role",
+            &self.proposal.lane,
+            &self.proposal.role.subject,
+        ))?);
+        for slot in &self.proposal.slots {
+            claims.insert(digest(&("slot", slot))?);
+        }
         for member in &self.proposal.members {
-            if self.transferred.contains(&member.case.subject.issued_id) {continue;}
-            claims.insert(digest(&("case",&member.case.subject))?);
-            if let Some((case,claim))=&member.change {
-                claims.insert(digest(&("ticket",&case.ticket))?);
-                claims.insert(digest(&("grant",&claim.grant.approval,&case.ticket))?);
+            if self.transferred.contains(&member.case.subject.issued_id) {
+                continue;
+            }
+            claims.insert(digest(&("case", &member.case.subject))?);
+            if let Some((case, claim)) = &member.change {
+                claims.insert(digest(&("ticket", &case.ticket))?);
+                claims.insert(digest(&("grant", &claim.grant.approval, &case.ticket))?);
             }
         }
         Ok(claims)
     }
-    pub(super) fn fence(&self,index:&mut Index,rows:&[journal::Record])->Result<(),Hold>{
-        let id=&self.proposal.id;
-        let prior=current(rows,id);
-        if prior.map_or(0,|m|m.revision).checked_add(1)!=Some(self.revision) || prior.is_some_and(|m|m.phase.terminal()){
+    pub(super) fn fence(&self, index: &mut Index, rows: &[journal::Record]) -> Result<(), Hold> {
+        let id = &self.proposal.id;
+        let prior = current(rows, id);
+        if prior.map_or(0, |m| m.revision).checked_add(1) != Some(self.revision)
+            || prior.is_some_and(|m| m.phase.terminal())
+        {
             return Err(Hold::Stale);
         }
-        let old=prior.map(Self::claims).transpose()?.unwrap_or_default();
-        let next=self.claims()?;
+        let old = prior.map(Self::claims).transpose()?.unwrap_or_default();
+        let next = self.claims()?;
         for key in &old {
-            if index.claims.get(key)!=Some(id) {return Err(Hold::Conflict);}
+            if index.claims.get(key) != Some(id) {
+                return Err(Hold::Conflict);
+            }
         }
         for key in next.difference(&old) {
-            if index.claims.insert(key.clone(),id.clone()).is_some(){return Err(Hold::Conflict);}
+            if index.claims.insert(key.clone(), id.clone()).is_some() {
+                return Err(Hold::Conflict);
+            }
         }
-        for key in old.difference(&next){index.claims.remove(key);}
+        for key in old.difference(&next) {
+            index.claims.remove(key);
+        }
         Ok(())
     }
-    fn save(mut self,j:&mut Journal<'_>,op:&Original,event:Option<Original>)->Result<Self,Hold>{
-        self.revision=self.revision.checked_add(1).ok_or(Hold::Stale)?;
-        self.event=event;
-        commit(j,op,Movement::Assignment(Box::new(self.clone())))?;
+    fn save(
+        mut self,
+        j: &mut Journal<'_>,
+        op: &Original,
+        event: Option<Original>,
+    ) -> Result<Self, Hold> {
+        self.revision = self.revision.checked_add(1).ok_or(Hold::Stale)?;
+        self.event = event;
+        commit(j, op, Movement::Assignment(Box::new(self.clone())))?;
         Ok(self)
     }
-    fn propose(j:&mut Journal<'_>,proposal:Proposal)->Result<Self,Hold>{
-        if let Some(prior)=current(&j.rows,&proposal.id){
-            return if prior.proposal==proposal {Ok(prior.clone())}else{Err(Hold::Conflict)};
+    fn propose(j: &mut Journal<'_>, proposal: Proposal) -> Result<Self, Hold> {
+        if let Some(prior) = current(&j.rows, &proposal.id) {
+            return if prior.proposal == proposal {
+                Ok(prior.clone())
+            } else {
+                Err(Hold::Conflict)
+            };
         }
         proposal.validate(j)?;
-        let op=journal::key("M12-T01",&proposal.id)?;
-        let event=proposal.projection("E071")?;
-        Self{proposal,revision:0,order:1,phase:Phase::Proposed,previous:None,issue:None,message:None,
-            delivery:None,consumption:None,uptake:None,adopted:None,active:BTreeSet::new(),
-            fenced:BTreeSet::new(),transferred:BTreeSet::new(),event:None}.save(j,&op,event)
+        let op = journal::key("M12-T01", &proposal.id)?;
+        let event = proposal.projection("E071")?;
+        Self {
+            proposal,
+            revision: 0,
+            order: 1,
+            phase: Phase::Proposed,
+            previous: None,
+            issue: None,
+            message: None,
+            delivery: None,
+            consumption: None,
+            uptake: None,
+            adopted: None,
+            active: BTreeSet::new(),
+            fenced: BTreeSet::new(),
+            transferred: BTreeSet::new(),
+            event: None,
+        }
+        .save(j, &op, event)
     }
-    fn reserve(mut self,j:&mut Journal<'_>)->Result<Self,Hold>{
-        if self.phase!=Phase::Proposed {return Err(Hold::Stale);}
+    fn reserve(mut self, j: &mut Journal<'_>) -> Result<Self, Hold> {
+        if self.phase != Phase::Proposed {
+            return Err(Hold::Stale);
+        }
         self.proposal.validate(j)?;
         for member in &self.proposal.members {
-            if let Some((case,claim))=&member.change {
-                if moves(&j.rows).filter_map(|m|m.issue.as_ref()).flat_map(|i|&i.spends).any(|s|
-                    s.claim.ticket==case.ticket && s.claim.grant.approval==claim.grant.approval) {
+            if let Some((case, claim)) = &member.change {
+                if moves(&j.rows)
+                    .filter_map(|m| m.issue.as_ref())
+                    .flat_map(|i| &i.spends)
+                    .any(|s| {
+                        s.claim.ticket == case.ticket
+                            && s.claim.grant.approval == claim.grant.approval
+                    })
+                {
                     return Err(Hold::Conflict);
                 }
             }
         }
-        self.phase=Phase::Reserved;
-        let op=journal::key("M12-T02",&self.proposal.id)?;
-        let event=self.proposal.projection("E072")?;
-        self.save(j,&op,event)
+        self.phase = Phase::Reserved;
+        let op = journal::key("M12-T02", &self.proposal.id)?;
+        let event = self.proposal.projection("E072")?;
+        self.save(j, &op, event)
     }
-    fn issue(mut self,j:&mut Journal<'_>)->Result<Self,Hold>{
-        if self.phase!=Phase::Reserved || current(&j.rows,&self.proposal.id)!=Some(&self){return Err(Hold::Stale);}
+    fn issue(mut self, j: &mut Journal<'_>) -> Result<Self, Hold> {
+        if self.phase != Phase::Reserved || current(&j.rows, &self.proposal.id) != Some(&self) {
+            return Err(Hold::Stale);
+        }
         self.proposal.validate(j)?;
-        let p=&self.proposal;
-        let mut spends=Vec::new();
-        let mut changes=Vec::new();
+        let p = &self.proposal;
+        let mut spends = Vec::new();
+        let mut changes = Vec::new();
         for member in &p.members {
-            if let Some((case,claim))=&member.change {
-                let spend=claim.spend(&p.id,member.epoch)?;
-                changes.push(change::assignment::Request::new(case,&p.lane,&spend,member)?);
+            if let Some((case, claim)) = &member.change {
+                let spend = claim.spend(&p.id, member.epoch)?;
+                changes.push(change::assignment::Request::new(
+                    case, &p.lane, &spend, member,
+                )?);
                 spends.push(spend);
             }
         }
-        let op=journal::key("M12-T05",&p.id)?;
-        let event=p.projection("E073")?;
-        self.issue=Some(Issue{proposal:p.clone(),spends,changes});
-        self.phase=Phase::Committed;
-        self.save(j,&op,event)
+        let op = journal::key("M12-T05", &p.id)?;
+        let event = p.projection("E073")?;
+        self.issue = Some(Issue {
+            proposal: p.clone(),
+            spends,
+            changes,
+        });
+        self.phase = Phase::Committed;
+        self.save(j, &op, event)
     }
-    fn deliver_changes(&self,j:&mut Journal<'_>)->Result<(),Hold>{
-        let issue=self.issue.as_ref().ok_or(Hold::Stale)?;
-        if current(&j.rows,&self.proposal.id).and_then(|m|m.issue.as_ref())!=Some(issue){return Err(Hold::Conflict);}
+    fn deliver_changes(&self, j: &mut Journal<'_>) -> Result<(), Hold> {
+        let issue = self.issue.as_ref().ok_or(Hold::Stale)?;
+        if current(&j.rows, &self.proposal.id).and_then(|m| m.issue.as_ref()) != Some(issue) {
+            return Err(Hold::Conflict);
+        }
         for request in &issue.changes {
-            change::assignment::apply(j,request)?;
+            change::assignment::apply(j, request)?;
         }
         Ok(())
     }
-    fn relay(mut self,j:&mut Journal<'_>,receipt:Receipt)->Result<Self,Hold>{
-        let p=&self.proposal;
-        if p.route!=Route::Relay || receipt.assignment!=p.id || receipt.order!=self.order ||
-            receipt.epochs!=p.epochs() || !receipt.proof.valid() || !receipt.message.valid() || receipt.generation.validate().is_err(){
+    fn relay(mut self, j: &mut Journal<'_>, receipt: Receipt) -> Result<Self, Hold> {
+        let p = &self.proposal;
+        if p.route != Route::Relay
+            || receipt.assignment != p.id
+            || receipt.order != self.order
+            || receipt.epochs != p.epochs()
+            || !receipt.proof.valid()
+            || !receipt.message.valid()
+            || receipt.generation.validate().is_err()
+        {
             return Err(Hold::Stale);
         }
-        let op=receipt.proof.clone();
-        match (self.phase,op.issuer.as_str()){
-            (Phase::Committed,"E094")=>{self.phase=Phase::DispatchPending;self.message=Some(receipt);}
-            (Phase::Committed,"E095")=>{}
-            (Phase::DispatchPending|Phase::Delivered,kind) if self.message.as_ref().is_some_and(|r|r.message==receipt.message && r.generation==receipt.generation)=>{
+        let op = receipt.proof.clone();
+        match (self.phase, op.issuer.as_str()) {
+            (Phase::Committed, "E094") => {
+                self.phase = Phase::DispatchPending;
+                self.message = Some(receipt);
+            }
+            (Phase::Committed, "E095") => {}
+            (Phase::DispatchPending | Phase::Delivered, kind)
+                if self.message.as_ref().is_some_and(|r| {
+                    r.message == receipt.message && r.generation == receipt.generation
+                }) =>
+            {
                 match kind {
-                    "E098" if self.phase==Phase::DispatchPending=>{self.phase=Phase::Delivered;self.delivery=Some(receipt);}
-                    "E101" if self.consumption.is_none()=>self.consumption=Some(receipt),
-                    "E342"=>{self.phase=Phase::Committed;self.message=None;self.delivery=None;self.consumption=None;}
-                    _=>return Err(Hold::Conflict),
+                    "E098" if self.phase == Phase::DispatchPending => {
+                        self.phase = Phase::Delivered;
+                        self.delivery = Some(receipt);
+                    }
+                    "E101" if self.consumption.is_none() => self.consumption = Some(receipt),
+                    "E342" => {
+                        self.phase = Phase::Committed;
+                        self.message = None;
+                        self.delivery = None;
+                        self.consumption = None;
+                    }
+                    _ => return Err(Hold::Conflict),
                 }
             }
-            _=>return Err(Hold::Stale),
+            _ => return Err(Hold::Stale),
         }
-        self.save(j,&op,None)
+        self.save(j, &op, None)
     }
-    fn acknowledge(mut self,j:&mut Journal<'_>,native:Native,dispatch:&Original)->Result<Self,Hold>{
-        if !matches!(self.phase,Phase::Committed|Phase::DispatchPending|Phase::Delivered)
-            || native.order!=self.proposal.id || native.revision!=self.order || native.epochs!=self.proposal.epochs()
-            || native.holder.issued_id!=self.proposal.lane || native.dispatch!=*dispatch || dispatch.issuer!="E067"
-            || !dispatch.valid() || native.receipt.issuer!="E333" || !native.receipt.valid() ||
-            native.seat.validate().is_err() || native.grant.validate().is_err() ||
-            [&native.holder,&native.session,&native.generation,&native.role_assignment,&native.turn].iter().any(|v|v.validate().is_err()) {
+    fn acknowledge(
+        mut self,
+        j: &mut Journal<'_>,
+        native: Native,
+        dispatch: &Original,
+    ) -> Result<Self, Hold> {
+        if !matches!(
+            self.phase,
+            Phase::Committed | Phase::DispatchPending | Phase::Delivered
+        ) || native.order != self.proposal.id
+            || native.revision != self.order
+            || native.epochs != self.proposal.epochs()
+            || native.holder.issued_id != self.proposal.lane
+            || native.dispatch != *dispatch
+            || dispatch.issuer != "E067"
+            || !dispatch.valid()
+            || native.receipt.issuer != "E333"
+            || !native.receipt.valid()
+            || native.seat.validate().is_err()
+            || native.grant.validate().is_err()
+            || [
+                &native.holder,
+                &native.session,
+                &native.generation,
+                &native.role_assignment,
+                &native.turn,
+            ]
+            .iter()
+            .any(|v| v.validate().is_err())
+        {
             return Err(Hold::Unverified("M26 dispatch and M27 seat for E333"));
         }
-        let op=native.receipt.clone();
-        self.uptake=Some(native);
-        self.save(j,&op,None)
+        let op = native.receipt.clone();
+        self.uptake = Some(native);
+        self.save(j, &op, None)
     }
-    fn adopt(mut self,j:&mut Journal<'_>,native:&Native)->Result<Self,Hold>{
-        if self.uptake.as_ref()!=Some(native) || self.adopted.is_some() || !self.fenced.is_empty() ||
-            current(&j.rows,&self.proposal.id)!=Some(&self){
+    fn adopt(mut self, j: &mut Journal<'_>, native: &Native) -> Result<Self, Hold> {
+        if self.uptake.as_ref() != Some(native)
+            || self.adopted.is_some()
+            || !self.fenced.is_empty()
+            || current(&j.rows, &self.proposal.id) != Some(&self)
+        {
             return Err(Hold::Stale);
         }
-        match (&self.proposal.route,self.phase) {
-            (Route::Native,Phase::Committed)=>{}
-            (Route::Relay,Phase::Delivered) if self.delivery.as_ref().is_some_and(|r|r.generation==native.generation)
-                && self.consumption.as_ref().is_some_and(|r|r.generation==native.generation)=>{}
-            _=>return Err(Hold::Unverified("original delivery and E101")),
+        match (&self.proposal.route, self.phase) {
+            (Route::Native, Phase::Committed) => {}
+            (Route::Relay, Phase::Delivered)
+                if self
+                    .delivery
+                    .as_ref()
+                    .is_some_and(|r| r.generation == native.generation)
+                    && self
+                        .consumption
+                        .as_ref()
+                        .is_some_and(|r| r.generation == native.generation) => {}
+            _ => return Err(Hold::Unverified("original delivery and E101")),
         }
-        let issue=self.issue.as_ref().ok_or(Hold::Conflict)?;
-        let mut successors=BTreeMap::new();
+        let issue = self.issue.as_ref().ok_or(Hold::Conflict)?;
+        let mut successors = BTreeMap::new();
         for request in &issue.changes {
-            let case=change::assignment::successor(j,request)?;
-            successors.insert(case.ticket,case.revision);
+            let case = change::assignment::successor(j, request)?;
+            successors.insert(case.ticket, case.revision);
         }
-        let body=(&issue,&native,&self.delivery,&self.consumption,&successors);
-        let op=journal::key("E075",&body)?;
-        let receipt=OriginalEvidence{source:SubjectRevision{subject:QualifiedRef{kind:"adoption".into(),issuer:"Board".into(),issued_id:op.id.clone()},revision:self.order.to_string()},
-            bytes:serde_json::to_vec(&body).map_err(|_| Hold::Conflict)?};
-        receipt.validate().map_err(|_|Hold::Conflict)?;
-        self.adopted=Some(Adoption{native:native.clone(),receipt,successors});
-        self.phase=Phase::Adopted;
-        self.save(j,&op,Some(op.clone()))
+        let body = (
+            &issue,
+            &native,
+            &self.delivery,
+            &self.consumption,
+            &successors,
+        );
+        let op = journal::key("E075", &body)?;
+        let receipt = OriginalEvidence {
+            source: SubjectRevision {
+                subject: QualifiedRef {
+                    kind: "adoption".into(),
+                    issuer: "Board".into(),
+                    issued_id: op.id.clone(),
+                },
+                revision: self.order.to_string(),
+            },
+            bytes: serde_json::to_vec(&body).map_err(|_| Hold::Conflict)?,
+        };
+        receipt.validate().map_err(|_| Hold::Conflict)?;
+        self.adopted = Some(Adoption {
+            native: native.clone(),
+            receipt,
+            successors,
+        });
+        self.phase = Phase::Adopted;
+        self.save(j, &op, Some(op.clone()))
     }
 }
 
-pub(in crate::plan::authority) fn issued_change(rows:&[journal::Record],request:&change::assignment::Request)->bool{
-    moves(rows).any(|m|m.issue.as_ref().is_some_and(|issue|issue.changes.contains(request)) &&
-        current(rows,&m.proposal.id).is_some_and(|head|!head.phase.terminal() && head.fenced.is_empty() && head.issue==m.issue))
+pub(in crate::plan::authority) fn issued_change(
+    rows: &[journal::Record],
+    request: &change::assignment::Request,
+) -> bool {
+    moves(rows).any(|m| {
+        m.issue
+            .as_ref()
+            .is_some_and(|issue| issue.changes.contains(request))
+            && current(rows, &m.proposal.id).is_some_and(|head| {
+                !head.phase.terminal() && head.fenced.is_empty() && head.issue == m.issue
+            })
+    })
 }
 
-pub(in crate::plan::authority) fn spends(rows:&[journal::Record])->impl Iterator<Item=&grant::Spend> {
-    moves(rows).filter(|m|m.phase==Phase::Committed && m.revision==3)
-        .filter_map(|m|m.issue.as_ref()).flat_map(|i|&i.spends)
+pub(in crate::plan::authority) fn spends(
+    rows: &[journal::Record],
+) -> impl Iterator<Item = &grant::Spend> {
+    moves(rows)
+        .filter(|m| m.phase == Phase::Committed && m.revision == 3)
+        .filter_map(|m| m.issue.as_ref())
+        .flat_map(|i| &i.spends)
 }
 
 /// Resolve an exact command through the issuing owner. Legacy scopes do not
 /// establish either a proposal or a successful provider publication.
-pub(in crate::plan::authority) fn assign(store:&mut dyn ProgramStore,p:&ProgramDefinition,actor:&str,tickets:&[String],lane:&str)->Result<AssignReport,Hold>{
-    let mut j=Journal::open(store,p)?;
-    let pass=pass::working(&j,actor)?;
-    if tickets.is_empty() || tickets.iter().collect::<BTreeSet<_>>().len()!=tickets.len(){return Err(Hold::Conflict);}
-    let mut orders=moves(&j.rows).filter(|m|m.phase==Phase::Proposed && m.proposal.pass==pass &&
-        m.proposal.lane==lane && m.proposal.actor==actor &&
-        m.proposal.members.iter().filter_map(|m|m.change.as_ref().map(|(case,_)|&case.ticket)).eq(tickets));
-    let proposal=orders.next().ok_or(Hold::Unverified("M12 original coordinator order and owner reservations"))?.proposal.clone();
-    if orders.next().is_some(){return Err(Hold::Conflict);}
+pub(in crate::plan::authority) fn assign(
+    store: &mut dyn ProgramStore,
+    p: &ProgramDefinition,
+    actor: &str,
+    tickets: &[String],
+    lane: &str,
+) -> Result<AssignReport, Hold> {
+    let mut j = Journal::open(store, p)?;
+    let pass = pass::working(&j, actor)?;
+    if tickets.is_empty() || tickets.iter().collect::<BTreeSet<_>>().len() != tickets.len() {
+        return Err(Hold::Conflict);
+    }
+    let mut orders = moves(&j.rows).filter(|m| {
+        m.phase == Phase::Proposed
+            && m.proposal.pass == pass
+            && m.proposal.lane == lane
+            && m.proposal.actor == actor
+            && m.proposal
+                .members
+                .iter()
+                .filter_map(|m| m.change.as_ref().map(|(case, _)| &case.ticket))
+                .eq(tickets)
+    });
+    let proposal = orders
+        .next()
+        .ok_or(Hold::Unverified(
+            "M12 original coordinator order and owner reservations",
+        ))?
+        .proposal
+        .clone();
+    if orders.next().is_some() {
+        return Err(Hold::Conflict);
+    }
     drop(orders);
-    let mut order=Move::propose(&mut j,proposal)?;
-    if order.phase==Phase::Proposed {order=order.reserve(&mut j)?;}
-    if order.phase==Phase::Reserved {order=order.issue(&mut j)?;}
-    if order.phase==Phase::Committed {order.deliver_changes(&mut j)?;}
+    let mut order = Move::propose(&mut j, proposal)?;
+    if order.phase == Phase::Proposed {
+        order = order.reserve(&mut j)?;
+    }
+    if order.phase == Phase::Reserved {
+        order = order.issue(&mut j)?;
+    }
+    if order.phase == Phase::Committed {
+        order.deliver_changes(&mut j)?;
+    }
     Err(Hold::Unverified("M17 exact committed publication receipt"))
 }
 
 impl Move {
-    fn update(mut self,j:&mut Journal<'_>,op:&Original,action:Disposition)->Result<Self,Hold> {
-        if current(&j.rows,&self.proposal.id)!=Some(&self) || !op.valid() || self.phase.terminal() {return Err(Hold::Stale);}
-        let mut emit=None;
+    fn update(
+        mut self,
+        j: &mut Journal<'_>,
+        op: &Original,
+        action: Disposition,
+    ) -> Result<Self, Hold> {
+        if current(&j.rows, &self.proposal.id) != Some(&self)
+            || !op.valid()
+            || self.phase.terminal()
+        {
+            return Err(Hold::Stale);
+        }
+        let mut emit = None;
         match action {
-            Disposition::Deny if self.phase==Phase::Proposed && op.issuer=="Board"=>self.phase=Phase::Refused,
-            Disposition::Activate(case) if matches!(self.phase,Phase::Adopted|Phase::Active) && self.fenced.is_empty()
-                && self.proposal.members.iter().any(|m|m.case.subject.issued_id==case) &&
-                self.adopted.is_some() && op.issuer=="E040" => {
-                if !self.active.insert(case){return Err(Hold::Conflict);}
-                self.phase=Phase::Active;
+            Disposition::Deny if self.phase == Phase::Proposed && op.issuer == "Board" => {
+                self.phase = Phase::Refused
             }
-            Disposition::Fence(cases) if op.issuer=="E076" && !cases.is_empty() && matches!(self.phase,Phase::Committed|Phase::DispatchPending|Phase::Delivered|Phase::Adopted|Phase::Active)
-                && cases.iter().all(|id|self.proposal.members.iter().any(|m|m.case.subject.issued_id==*id)) => {
-                self.previous=Some(self.phase);
-                self.phase=Phase::TransferPending;
+            Disposition::Activate(case)
+                if matches!(self.phase, Phase::Adopted | Phase::Active)
+                    && self.fenced.is_empty()
+                    && self
+                        .proposal
+                        .members
+                        .iter()
+                        .any(|m| m.case.subject.issued_id == case)
+                    && self.adopted.is_some()
+                    && op.issuer == "E040" =>
+            {
+                if !self.active.insert(case) {
+                    return Err(Hold::Conflict);
+                }
+                self.phase = Phase::Active;
+            }
+            Disposition::Fence(cases)
+                if op.issuer == "E076"
+                    && !cases.is_empty()
+                    && matches!(
+                        self.phase,
+                        Phase::Committed
+                            | Phase::DispatchPending
+                            | Phase::Delivered
+                            | Phase::Adopted
+                            | Phase::Active
+                    )
+                    && cases.iter().all(|id| {
+                        self.proposal
+                            .members
+                            .iter()
+                            .any(|m| m.case.subject.issued_id == *id)
+                    }) =>
+            {
+                self.previous = Some(self.phase);
+                self.phase = Phase::TransferPending;
                 self.fenced.extend(cases);
             }
-            Disposition::Replace(generation) if op.issuer=="M26" && self.adopted.as_ref().is_some_and(|a|a.native.generation!=generation) && generation.validate().is_ok() => {
-                self.fenced.extend(self.proposal.members.iter().map(|m|m.case.subject.issued_id.clone()));
+            Disposition::Replace(generation)
+                if op.issuer == "M26"
+                    && self
+                        .adopted
+                        .as_ref()
+                        .is_some_and(|a| a.native.generation != generation)
+                    && generation.validate().is_ok() =>
+            {
+                self.fenced.extend(
+                    self.proposal
+                        .members
+                        .iter()
+                        .map(|m| m.case.subject.issued_id.clone()),
+                );
             }
-            Disposition::Rollback(no_successor) if self.phase==Phase::TransferPending && op.issuer=="M21" && no_successor.issuer=="M49" && no_successor.valid()=> {
-                self.phase=self.previous.take().ok_or(Hold::Conflict)?;
+            Disposition::Rollback(no_successor)
+                if self.phase == Phase::TransferPending
+                    && op.issuer == "M21"
+                    && no_successor.issuer == "M49"
+                    && no_successor.valid() =>
+            {
+                self.phase = self.previous.take().ok_or(Hold::Conflict)?;
                 self.fenced.clear();
             }
-            Disposition::Transfer{settled,successors} if self.phase==Phase::TransferPending && op.issuer=="M21" &&
-                settled.issuer=="M49" && settled.valid() && successors.keys().eq(self.fenced.iter()) &&
-                successors.iter().all(|(id,epoch)|self.proposal.members.iter().any(|m| m.case.subject.issued_id==*id && *epoch>m.epoch)) => {
+            Disposition::Transfer {
+                settled,
+                successors,
+            } if self.phase == Phase::TransferPending
+                && op.issuer == "M21"
+                && settled.issuer == "M49"
+                && settled.valid()
+                && successors.keys().eq(self.fenced.iter())
+                && successors.iter().all(|(id, epoch)| {
+                    self.proposal
+                        .members
+                        .iter()
+                        .any(|m| m.case.subject.issued_id == *id && *epoch > m.epoch)
+                }) =>
+            {
                 self.transferred.append(&mut self.fenced);
-                self.phase=if self.transferred.len()==self.proposal.members.len(){Phase::Superseded}else{self.previous.take().ok_or(Hold::Conflict)?};
-                emit=Some(journal::key("E077",&(op,settled,successors))?);
+                self.phase = if self.transferred.len() == self.proposal.members.len() {
+                    Phase::Superseded
+                } else {
+                    self.previous.take().ok_or(Hold::Conflict)?
+                };
+                emit = Some(journal::key("E077", &(op, settled, successors))?);
             }
-            Disposition::Release if self.phase==Phase::Active && op.issuer=="M49" && self.fenced.is_empty()=>self.phase=Phase::Released,
-            Disposition::Withdraw if op.issuer=="M49" && self.phase!=Phase::TransferPending=>{
-                self.phase=Phase::Cancelled;
-                emit=Some(journal::key("E078",op)?);
+            Disposition::Release
+                if self.phase == Phase::Active && op.issuer == "M49" && self.fenced.is_empty() =>
+            {
+                self.phase = Phase::Released
             }
-            _=>return Err(Hold::Unverified("M12 case, fence or custody settlement")),
+            Disposition::Withdraw if op.issuer == "M49" && self.phase != Phase::TransferPending => {
+                self.phase = Phase::Cancelled;
+                emit = Some(journal::key("E078", op)?);
+            }
+            _ => return Err(Hold::Unverified("M12 case, fence or custody settlement")),
         }
-        self.save(j,op,emit)
+        self.save(j, op, emit)
     }
 }
 
 enum Disposition {
-    Deny,Activate(String),Fence(BTreeSet<String>),Replace(QualifiedRef),Rollback(Original),
-    Transfer{settled:Original,successors:BTreeMap<String,u64>},Release,Withdraw,
+    Deny,
+    Activate(String),
+    Fence(BTreeSet<String>),
+    Replace(QualifiedRef),
+    Rollback(Original),
+    Transfer {
+        settled: Original,
+        successors: BTreeMap<String, u64>,
+    },
+    Release,
+    Withdraw,
 }
 
 /// Admission by exact original joins precedes the separate current claim.
 /// Historical inspection intentionally survives an M12 fence.
-fn qualify<'a>(rows:&'a [journal::Record],scope:&CaseAuthorityCut,fresh:bool)->Result<&'a Move,Hold>{
-    scope.validate().map_err(|_|Hold::Conflict)?;
-    let id=Original{issuer:"M12".into(),id:scope.assignment.subject.issued_id.clone()};
-    let m=current(rows,&id).ok_or(Hold::Unverified("M12 assignment"))?;
-    let issue=m.issue.as_ref().ok_or(Hold::Unverified("M12 issuance"))?;
-    let p=&issue.proposal;
-    let adoption=m.adopted.as_ref().ok_or(Hold::Unverified("E075"))?;
-    let native=&adoption.native;
-    let member=p.members.iter().find(|v|v.case.subject==scope.case).ok_or(Hold::Stale)?;
-    if p.program!=scope.program || scope.assignment.subject.issuer!="Board" || scope.assignment.subject.kind!="assignment" ||
-        scope.assignment.revision!=native.revision.to_string() || member.epoch.to_string()!=scope.assignment_epoch ||
-        member.declarations!=scope.declarations || scope.adoption!=adoption.receipt ||
-        native.holder!=scope.holder || native.session!=scope.native_session || native.generation!=scope.native_generation ||
-        native.grant!=scope.grant || native.role_assignment!=scope.role_assignment {
+fn qualify<'a>(
+    rows: &'a [journal::Record],
+    scope: &CaseAuthorityCut,
+    fresh: bool,
+) -> Result<&'a Move, Hold> {
+    scope.validate().map_err(|_| Hold::Conflict)?;
+    let id = Original {
+        issuer: "M12".into(),
+        id: scope.assignment.subject.issued_id.clone(),
+    };
+    let m = current(rows, &id).ok_or(Hold::Unverified("M12 assignment"))?;
+    let issue = m.issue.as_ref().ok_or(Hold::Unverified("M12 issuance"))?;
+    let p = &issue.proposal;
+    let adoption = m.adopted.as_ref().ok_or(Hold::Unverified("E075"))?;
+    let native = &adoption.native;
+    let member = p
+        .members
+        .iter()
+        .find(|v| v.case.subject == scope.case)
+        .ok_or(Hold::Stale)?;
+    if p.program != scope.program
+        || scope.assignment.subject.issuer != "Board"
+        || scope.assignment.subject.kind != "assignment"
+        || scope.assignment.revision != native.revision.to_string()
+        || member.epoch.to_string() != scope.assignment_epoch
+        || member.declarations != scope.declarations
+        || scope.adoption != adoption.receipt
+        || native.holder != scope.holder
+        || native.session != scope.native_session
+        || native.generation != scope.native_generation
+        || native.grant != scope.grant
+        || native.role_assignment != scope.role_assignment
+    {
         return Err(Hold::Conflict);
     }
-    if fresh && (m.phase.terminal() || m.fenced.contains(&scope.case.issued_id) ||
-        m.transferred.contains(&scope.case.issued_id) || !m.active.contains(&scope.case.issued_id)){
+    if fresh
+        && (m.phase.terminal()
+            || m.fenced.contains(&scope.case.issued_id)
+            || m.transferred.contains(&scope.case.issued_id)
+            || !m.active.contains(&scope.case.issued_id))
+    {
         return Err(Hold::Refused("M12 current custody"));
     }
     Ok(m)
@@ -434,94 +778,242 @@ fn qualify<'a>(rows:&'a [journal::Record],scope:&CaseAuthorityCut,fresh:bool)->R
 mod tests {
     use super::*;
     use ix_trace_rs::trace;
-    fn reference(s:&str)->QualifiedRef{QualifiedRef{kind:"fixture".into(),issuer:"test".into(),issued_id:s.into()}}
-    fn version(s:&str)->SubjectRevision{SubjectRevision{subject:reference(s),revision:"1".into()}}
-    fn key(s:&str)->Original{journal::key(s,&s).unwrap()}
-    fn setup(j:&mut Journal<'_>,route:Route)->Proposal {
-        pass::start_fixture(j).unwrap();
-        let actor=j.program.scope().coordinator.clone().unwrap();
-        let lane="host:work:lane".to_owned();
-        let control=control::enabled(j,&lane).unwrap();
-        let plan=Original{issuer:"M04".into(),id:j.program.scope().originals.as_ref().unwrap().governing_id().into()};
-        let mut members=vec![];
-        for ticket in ["T-2","T-3"] {
-            let (case,verification)=j.rows.iter().find_map(|r|match &r.fact{
-                Fact::Plan(record)=>record.member(&plan,ticket),_=>None
-            }).unwrap();
-            let grant=grant::Grant{program:j.program.name().into(),revision:j.program.revision(),plan:plan.clone(),
-                approval:key("M05"),predecessor:verification.clone(),members:["T-2".into(),"T-3".into()].into(),lanes:[lane.clone()].into()};
-            let claim=grant::Claim{grant,ticket:ticket.into(),lane:lane.clone(),reservation:journal::key("M12",&ticket).unwrap()};
-            members.push(Member{case:SubjectRevision{subject:reference(ticket),revision:case.revision.to_string()},
-                declarations:DeclarationBinding{role:version("role"),task_kind:version("task"),case_kind:version("Change"),lifecycle:version("lifecycle"),model:version("model")},
-                epoch:case.epoch+1,change:Some((case.clone(),claim)),eligibility:journal::key("E038",&ticket).unwrap()});
+    fn reference(s: &str) -> QualifiedRef {
+        QualifiedRef {
+            kind: "fixture".into(),
+            issuer: "test".into(),
+            issued_id: s.into(),
         }
-        let kind=digest(&(&version("role"),members.iter().map(|m|&m.declarations.task_kind).collect::<Vec<_>>())).unwrap();
-        let capacity=capacity::Capacity{lane:lane.clone(),control,policy:key("Board"),kind,limit:1,allocated:BTreeSet::new(),
-            pending:BTreeSet::new(),observed:1,expires:i64::MAX,measurement:key("E080"),inventory:key("E130"),status:capacity::Status::Available,retired:false};
-        Proposal{capacity,id:key("M12"),program:SubjectRevision{subject:reference(j.program.name()),revision:activation(&j.program).unwrap()},
-            pass:pass::working(j,&actor).unwrap(),actor,lane,control,plan,role:version("role"),route,members,slots:["host:work:lane:1".into()].into(),reservation:key("M13"),deadline:None}
     }
-    fn native(m:&Move)->Native {
-        Native{holder:reference(&m.proposal.lane),session:reference("seat"),generation:reference("generation"),
-            seat:version("M27"),role_assignment:reference("assigned"),turn:reference("turn"),grant:version("active"),
-            dispatch:key("E067"),receipt:key("E333"),order:m.proposal.id.clone(),revision:m.order,epochs:m.proposal.epochs()}
+    fn version(s: &str) -> SubjectRevision {
+        SubjectRevision {
+            subject: reference(s),
+            revision: "1".into(),
+        }
     }
-    fn scope(m:&Move,n:&Native)->CaseAuthorityCut{
-        let member=&m.proposal.members[0];
-        CaseAuthorityCut{program:m.proposal.program.clone(),case:member.case.subject.clone(),pre_revision:"6".into(),state:"Assigned".into(),
-            assignment:SubjectRevision{subject:QualifiedRef{kind:"assignment".into(),issuer:"Board".into(),issued_id:m.proposal.id.id.clone()},revision:"1".into()},
-            assignment_epoch:member.epoch.to_string(),role_assignment:n.role_assignment.clone(),holder:n.holder.clone(),
-            native_session:n.session.clone(),native_generation:n.generation.clone(),grant:n.grant.clone(),adoption:m.adopted.as_ref().unwrap().receipt.clone(),
-            declarations:member.declarations.clone()}
+    fn key(s: &str) -> Original {
+        journal::key(s, &s).unwrap()
+    }
+    fn setup(j: &mut Journal<'_>, route: Route) -> Proposal {
+        pass::start_fixture(j).unwrap();
+        let actor = j.program.scope().coordinator.clone().unwrap();
+        let lane = "host:work:lane".to_owned();
+        let control = control::enabled(j, &lane).unwrap();
+        let plan = Original {
+            issuer: "M04".into(),
+            id: j
+                .program
+                .scope()
+                .originals
+                .as_ref()
+                .unwrap()
+                .governing_id()
+                .into(),
+        };
+        let mut members = vec![];
+        for ticket in ["T-2", "T-3"] {
+            let (case, verification) = j
+                .rows
+                .iter()
+                .find_map(|r| match &r.fact {
+                    Fact::Plan(record) => record.member(&plan, ticket),
+                    _ => None,
+                })
+                .unwrap();
+            let grant = grant::Grant {
+                program: j.program.name().into(),
+                revision: j.program.revision(),
+                plan: plan.clone(),
+                approval: key("M05"),
+                predecessor: verification.clone(),
+                members: ["T-2".into(), "T-3".into()].into(),
+                lanes: [lane.clone()].into(),
+            };
+            let claim = grant::Claim {
+                grant,
+                ticket: ticket.into(),
+                lane: lane.clone(),
+                reservation: journal::key("M12", &ticket).unwrap(),
+            };
+            members.push(Member {
+                case: SubjectRevision {
+                    subject: reference(ticket),
+                    revision: case.revision.to_string(),
+                },
+                declarations: DeclarationBinding {
+                    role: version("role"),
+                    task_kind: version("task"),
+                    case_kind: version("Change"),
+                    lifecycle: version("lifecycle"),
+                    model: version("model"),
+                },
+                epoch: case.epoch + 1,
+                change: Some((case.clone(), claim)),
+                eligibility: journal::key("E038", &ticket).unwrap(),
+            });
+        }
+        let kind = digest(&(
+            &version("role"),
+            members
+                .iter()
+                .map(|m| &m.declarations.task_kind)
+                .collect::<Vec<_>>(),
+        ))
+        .unwrap();
+        let capacity = capacity::Capacity {
+            lane: lane.clone(),
+            control,
+            policy: key("Board"),
+            kind,
+            limit: 1,
+            allocated: BTreeSet::new(),
+            pending: BTreeSet::new(),
+            observed: 1,
+            expires: i64::MAX,
+            measurement: key("E080"),
+            inventory: key("E130"),
+            status: capacity::Status::Available,
+            retired: false,
+        };
+        Proposal {
+            capacity,
+            id: key("M12"),
+            program: SubjectRevision {
+                subject: reference(j.program.name()),
+                revision: activation(&j.program).unwrap(),
+            },
+            pass: pass::working(j, &actor).unwrap(),
+            actor,
+            lane,
+            control,
+            plan,
+            role: version("role"),
+            route,
+            members,
+            slots: ["host:work:lane:1".into()].into(),
+            reservation: key("M13"),
+            deadline: None,
+        }
+    }
+    fn native(m: &Move) -> Native {
+        Native {
+            holder: reference(&m.proposal.lane),
+            session: reference("seat"),
+            generation: reference("generation"),
+            seat: version("M27"),
+            role_assignment: reference("assigned"),
+            turn: reference("turn"),
+            grant: version("active"),
+            dispatch: key("E067"),
+            receipt: key("E333"),
+            order: m.proposal.id.clone(),
+            revision: m.order,
+            epochs: m.proposal.epochs(),
+        }
+    }
+    fn scope(m: &Move, n: &Native) -> CaseAuthorityCut {
+        let member = &m.proposal.members[0];
+        CaseAuthorityCut {
+            program: m.proposal.program.clone(),
+            case: member.case.subject.clone(),
+            pre_revision: "6".into(),
+            state: "Assigned".into(),
+            assignment: SubjectRevision {
+                subject: QualifiedRef {
+                    kind: "assignment".into(),
+                    issuer: "Board".into(),
+                    issued_id: m.proposal.id.id.clone(),
+                },
+                revision: "1".into(),
+            },
+            assignment_epoch: member.epoch.to_string(),
+            role_assignment: n.role_assignment.clone(),
+            holder: n.holder.clone(),
+            native_session: n.session.clone(),
+            native_generation: n.generation.clone(),
+            grant: n.grant.clone(),
+            adoption: m.adopted.as_ref().unwrap().receipt.clone(),
+            declarations: member.declarations.clone(),
+        }
     }
 
     #[test]
-    #[trace("FR-1572-AC-1","FR-1572-AC-2","FR-1572-AC-3","FR-1572-AC-5","FR-061-AC-2")]
-    fn issue_batch_then_exact_change_successors_and_separate_native_or_relay_uptake(){
-        for route in [Route::Relay,Route::Native] {
-            let (mut db,p)=governing::Record::ready_fixture();
-            enroll(&mut db,&p);
-            let mut j=Journal::open(&mut db,&p).unwrap();
-            let proposal=setup(&mut j,route.clone());
-            let proposed=Move::propose(&mut j,proposal.clone()).unwrap();
-            assert_eq!(proposed.phase,Phase::Proposed);
-            let reserved=proposed.reserve(&mut j).unwrap();
-            assert_eq!(spends(&j.rows).count(),0);
-            let issued=reserved.issue(&mut j).unwrap();
-            assert_eq!(spends(&j.rows).count(),2);
-            let n=native(&issued);
-            assert!(issued.clone().acknowledge(&mut j,n.clone(),&key("foreign")).is_err());
-            let mut order=issued.acknowledge(&mut j,n.clone(),&n.dispatch).unwrap();
-            assert!(order.clone().adopt(&mut j,&n).is_err());
-            let p=j.program.clone();
+    #[trace(
+        "FR-1572-AC-1",
+        "FR-1572-AC-2",
+        "FR-1572-AC-3",
+        "FR-1572-AC-5",
+        "FR-061-AC-2"
+    )]
+    fn issue_batch_then_exact_change_successors_and_separate_native_or_relay_uptake() {
+        for route in [Route::Relay, Route::Native] {
+            let (mut db, p) = governing::Record::ready_fixture();
+            enroll(&mut db, &p);
+            let mut j = Journal::open(&mut db, &p).unwrap();
+            let proposal = setup(&mut j, route.clone());
+            let proposed = Move::propose(&mut j, proposal.clone()).unwrap();
+            assert_eq!(proposed.phase, Phase::Proposed);
+            let reserved = proposed.reserve(&mut j).unwrap();
+            assert_eq!(spends(&j.rows).count(), 0);
+            let issued = reserved.issue(&mut j).unwrap();
+            assert_eq!(spends(&j.rows).count(), 2);
+            let n = native(&issued);
+            assert!(
+                issued
+                    .clone()
+                    .acknowledge(&mut j, n.clone(), &key("foreign"))
+                    .is_err()
+            );
+            let mut order = issued.acknowledge(&mut j, n.clone(), &n.dispatch).unwrap();
+            assert!(order.clone().adopt(&mut j, &n).is_err());
+            let p = j.program.clone();
             drop(j);
-            db.lose_owner_reply=true;
-            let mut j=Journal::open(&mut db,&p).unwrap();
+            db.lose_owner_reply = true;
+            let mut j = Journal::open(&mut db, &p).unwrap();
             order.deliver_changes(&mut j).unwrap();
-            let length=j.length;
+            let length = j.length;
             order.deliver_changes(&mut j).unwrap();
-            assert_eq!(length,j.length);
-            assert_eq!(change_outcomes(&j.rows).count(),2);
-            if route==Route::Relay {
-                for event in ["E094","E098","E101"]{
-                    assert!(order.clone().adopt(&mut j,&n).is_err());
-                    let receipt=Receipt{message:key("message"),proof:key(event),generation:n.generation.clone(),assignment:proposal.id.clone(),order:1,epochs:proposal.epochs()};
-                    order=order.relay(&mut j,receipt).unwrap();
+            assert_eq!(length, j.length);
+            assert_eq!(change_outcomes(&j.rows).count(), 2);
+            if route == Route::Relay {
+                for event in ["E094", "E098", "E101"] {
+                    assert!(order.clone().adopt(&mut j, &n).is_err());
+                    let receipt = Receipt {
+                        message: key("message"),
+                        proof: key(event),
+                        generation: n.generation.clone(),
+                        assignment: proposal.id.clone(),
+                        order: 1,
+                        epochs: proposal.epochs(),
+                    };
+                    order = order.relay(&mut j, receipt).unwrap();
                 }
             }
-            let adopted=order.adopt(&mut j,&n).unwrap();
-            let cut=scope(&adopted,&n);
-            assert_eq!(adopted.phase,Phase::Adopted);
-            assert!(qualify(&j.rows,&cut,true).is_err());
-            let active=adopted.update(&mut j,&key("E040"),Disposition::Activate(cut.case.issued_id.clone())).unwrap();
-            assert_eq!(qualify(&j.rows,&cut,true),Ok(&active));
-            let mut foreign=cut.clone();
-            foreign.declarations.role.revision="other".into();
-            assert!(qualify(&j.rows,&foreign,false).is_err());
-            let replaced=active.update(&mut j,&key("M26"),Disposition::Replace(reference("new-generation"))).unwrap();
-            assert!(qualify(&j.rows,&cut,true).is_err());
-            assert_eq!(qualify(&j.rows,&cut,false),Ok(&replaced));
-            assert_eq!(spends(&j.rows).count(),2);
+            let adopted = order.adopt(&mut j, &n).unwrap();
+            let cut = scope(&adopted, &n);
+            assert_eq!(adopted.phase, Phase::Adopted);
+            assert!(qualify(&j.rows, &cut, true).is_err());
+            let active = adopted
+                .update(
+                    &mut j,
+                    &key("E040"),
+                    Disposition::Activate(cut.case.issued_id.clone()),
+                )
+                .unwrap();
+            assert_eq!(qualify(&j.rows, &cut, true), Ok(&active));
+            let mut foreign = cut.clone();
+            foreign.declarations.role.revision = "other".into();
+            assert!(qualify(&j.rows, &foreign, false).is_err());
+            let replaced = active
+                .update(
+                    &mut j,
+                    &key("M26"),
+                    Disposition::Replace(reference("new-generation")),
+                )
+                .unwrap();
+            assert!(qualify(&j.rows, &cut, true).is_err());
+            assert_eq!(qualify(&j.rows, &cut, false), Ok(&replaced));
+            assert_eq!(spends(&j.rows).count(), 2);
         }
     }
 }
