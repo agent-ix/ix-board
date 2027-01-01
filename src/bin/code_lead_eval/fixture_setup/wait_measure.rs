@@ -571,6 +571,7 @@ pub(crate) fn measure(
     prepared: &PreparedNative<'_>,
     options: &WaitOptions,
     resources: &mut WaitResources,
+    after_measurement: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     let runtime = prepared.runtime;
     let ticket = resources.ticket.clone();
@@ -584,7 +585,7 @@ pub(crate) fn measure(
         samples: options.samples,
         interval_ms: options.interval_ms,
     };
-    measure_inner(prepared, options, &run, resources)
+    measure_inner(prepared, options, &run, resources, after_measurement)
 }
 
 fn measure_inner(
@@ -592,6 +593,7 @@ fn measure_inner(
     options: &WaitOptions,
     run: &WaitRun<'_>,
     resources: &mut WaitResources,
+    after_measurement: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     let runtime = prepared.runtime;
     let fleet_boundary = declared_wait::fleet::verify_quiet_boundary(prepared, || {
@@ -809,7 +811,7 @@ fn measure_inner(
             },
         )
     })();
-    require_fixture_proof([result, watcher.close()])
+    require_fixture_proof([result.and_then(after_measurement), watcher.close()])
 }
 
 fn wait_for_watcher(run: &WaitRun<'_>, log: &Path) -> Result<(), String> {

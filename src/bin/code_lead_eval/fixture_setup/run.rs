@@ -1922,6 +1922,7 @@ impl NativeRun {
                         &prepared,
                         options,
                         resources.ok_or("dry wait needs its verified fixture resources")?,
+                        || Ok(()),
                     )
                     .map_err(Into::into);
                 }
@@ -1930,12 +1931,16 @@ impl NativeRun {
             |(turn, _watcher, resources)| {
                 let prepared = transfer.prepared(self, original, &turn);
                 if let Some(options) = &self.wait {
-                    wait_measure::measure(
+                    return wait_measure::measure(
                         &prepared,
                         options,
                         resources.ok_or("measured wait needs its verified fixture resources")?,
-                    )?;
-                    return self.fake_table(&prepared, opened);
+                        || {
+                            self.fake_table(&prepared, opened)
+                                .map_err(|error| error.to_string())
+                        },
+                    )
+                    .map_err(Into::into);
                 }
                 let mut observer = if blocked && self.tickets.len() == 2 {
                     Some(
@@ -2006,7 +2011,18 @@ impl NativeRun {
         }
         verify()?;
         use crate::code_lead_eval::live_table::Table;
-        let table = if providers.checks.is_empty() {
+        let mut retained = Vec::new();
+        let mut remaining = Vec::new();
+        for check in &providers.checks {
+            if let Some(row) =
+                fake::retained_wait_row(&self.root, &self.program, &self.lane, check)?
+            {
+                retained.push(row);
+            } else {
+                remaining.push(check.as_str());
+            }
+        }
+        let mut table = if remaining.is_empty() {
             Table {
                 program: self.program.clone(),
                 lane: self.lane.clone(),
@@ -2022,7 +2038,7 @@ impl NativeRun {
                 "--lane",
                 &self.lane,
                 "--only",
-                &providers.checks.join(","),
+                &remaining.join(","),
             ]);
             let watcher = self.root.join("board-watcher.jsonl");
             if watcher.is_file() {
@@ -2032,6 +2048,7 @@ impl NativeRun {
             evidence::write_once(&self.root.join("fake-checklist.stderr"), &output.stderr)?;
             serde_json::from_slice(&output.stdout)?
         };
+        table.rows.extend(retained);
         verify()?;
         let expected: std::collections::BTreeSet<_> =
             providers.checks.iter().map(String::as_str).collect();

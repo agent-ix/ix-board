@@ -15,7 +15,10 @@ use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{super::live_table::Table, Result, evidence};
+use super::{
+    super::live_table::{Row, Table},
+    Result, evidence,
+};
 
 pub(super) const MODE: &str = "fake-run";
 const PROVIDERS: &str = "IX_BOARD_EVAL_FAKE_PROVIDERS";
@@ -211,6 +214,73 @@ pub(super) fn verify_consumption(status: &Value) -> Result<()> {
     Ok(())
 }
 
+#[implements("FR-057-AC-38")]
+pub(super) fn retained_wait_row(
+    root: &Path,
+    program: &str,
+    lane: &str,
+    check: &str,
+) -> Result<Option<Row>> {
+    let file = match check {
+        "A3" => "a3",
+        "C1" | "C2" | "C3" if root.join("table-delayed-native.json").try_exists()? => {
+            "delayed-native"
+        }
+        "C1" | "C2" | "C3" => "c1-c3",
+        "C4" => "c4",
+        "C5" => "c5",
+        _ => return Ok(None),
+    };
+    let receipt = root.join(format!("table-{file}.json"));
+    if !receipt.try_exists()? {
+        return Ok(None);
+    }
+    let receipt = evidence::read_json(&receipt)?;
+    let output = fs::read_to_string(root.join(format!("table-{file}.txt")))?;
+    let pass = retained_wait_pass(&output, program, lane, check);
+    let status = if pass.is_some()
+        && (receipt["exit_code"] == 0 || (file == "c1-c3" && receipt["exit_code"] == 3))
+    {
+        "PASS"
+    } else {
+        "NO DATA"
+    };
+    Ok(Some(Row {
+        check: check.into(),
+        status: status.into(),
+        reason: pass
+            .unwrap_or("timed native scenario retained no affirmative evidence for this check")
+            .into(),
+    }))
+}
+
+fn retained_wait_pass<'a>(
+    output: &'a str,
+    program: &str,
+    lane: &str,
+    check: &str,
+) -> Option<&'a str> {
+    let mut lines = output.lines();
+    if check == "A3" {
+        let prefix = format!("PASS A3 program={program} lane={lane} ticket=");
+        return lines.find(|line| {
+            line.strip_prefix(&prefix)
+                .is_some_and(ix_board::work_scope::is_ticket_identifier)
+        });
+    }
+    if lines.next() != Some(format!("Program {program}   Lane {lane}").as_str()) {
+        return None;
+    }
+    lines.find_map(|line| {
+        line.strip_prefix(check)?
+            .strip_prefix(' ')?
+            .trim_start()
+            .strip_prefix("PASS ")
+            .map(str::trim_start)
+            .filter(|evidence| !evidence.is_empty())
+    })
+}
+
 fn client() -> Result<Client> {
     Ok(Client::builder()
         .no_proxy()
@@ -396,7 +466,7 @@ fn linear_complete(
 
 #[cfg(test)]
 mod tests {
-    use super::{json, verify_consumption};
+    use super::{json, retained_wait_pass, verify_consumption};
 
     /// Trace: FR-057-AC-38
     #[test]
@@ -415,5 +485,32 @@ mod tests {
         status["routes"][2]["remaining"] = json!(0);
         status["unexpected"] = json!(1);
         assert!(verify_consumption(&status).is_err());
+    }
+
+    /// Trace: FR-057-AC-38
+    #[test]
+    fn fake_qualification_uses_only_positive_wait_rows_from_the_exact_scope() {
+        let output = "Program TEST   Lane test:private:lead\nC4     PASS     observed long and failed builds\nC5     NO DATA  no open-turn evidence\n";
+        assert_eq!(
+            retained_wait_pass(output, "TEST", "test:private:lead", "C4"),
+            Some("observed long and failed builds")
+        );
+        assert_eq!(
+            retained_wait_pass(output, "TEST", "test:private:lead", "C5"),
+            None
+        );
+        assert_eq!(
+            retained_wait_pass(output, "TEST", "test:other:lead", "C4"),
+            None
+        );
+        assert_eq!(
+            retained_wait_pass(
+                "PASS A3 program=TEST lane=test:private:lead ticket=SWM-123\n",
+                "TEST",
+                "test:private:lead",
+                "A3"
+            ),
+            Some("PASS A3 program=TEST lane=test:private:lead ticket=SWM-123")
+        );
     }
 }
