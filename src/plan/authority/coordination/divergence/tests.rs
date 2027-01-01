@@ -1182,7 +1182,10 @@ fn delayed_scoped_release_never_removes_a_new_occurrences_shared_hold() {
             owner.completed.is_empty(),
             "Board rejects foreign receipts before owner execution"
         );
-        assert_eq!(owner.calls, 0, "foreign evidence must not reach the scoped owner");
+        assert_eq!(
+            owner.calls, 0,
+            "foreign evidence must not reach the scoped owner"
+        );
     }
     assert_eq!(reduce(Some(&state), &request, &mut owner), Err(Hold::Stale));
     assert_eq!(owner.members, [a.clone(), b.clone()].into());
@@ -1659,7 +1662,12 @@ fn authenticated_board_guards_verify_provider_scope_and_current_qualified_receip
             }
             let op = id("Board", &format!("foreign-{variant}"));
             authorize(&mut db, &p, &op, &foreign);
-            ingress::witness(&mut db, p.name(), &["Runtime", "Declaration"], &(&op, &foreign));
+            ingress::witness(
+                &mut db,
+                p.name(),
+                &["Runtime", "Declaration"],
+                &(&op, &foreign),
+            );
             let mut j = Journal::recover(&mut db, &p).unwrap();
             let mut ports = TestOwners::default();
             assert_eq!(
@@ -1671,7 +1679,12 @@ fn authenticated_board_guards_verify_provider_scope_and_current_qualified_receip
         }
         let op = id("Board", "valid");
         authorize(&mut db, &p, &op, &request);
-        ingress::witness(&mut db, p.name(), &["Runtime", "Declaration"], &(&op, &request));
+        ingress::witness(
+            &mut db,
+            p.name(),
+            &["Runtime", "Declaration"],
+            &(&op, &request),
+        );
         let mut j = Journal::recover(&mut db, &p).unwrap();
         assert!(
             matches!(

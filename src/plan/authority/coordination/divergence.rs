@@ -1056,10 +1056,15 @@ fn prepare(
     if matches!(&request.evidence, Evidence::Read(_) | Evidence::Route(_)) {
         ingress::require(j, "Seat", &(op, request))?;
     }
-    if matches!(request.evidence, Evidence::Contain { .. } | Evidence::Read(_)) {
+    if matches!(
+        request.evidence,
+        Evidence::Contain { .. } | Evidence::Read(_)
+    ) {
         ingress::require(j, "Runtime", &(op, request))?;
     }
-    if matches!(request.evidence, Evidence::Read(_)) { ingress::require(j, "Declaration", &(op, request))?; }
+    if matches!(request.evidence, Evidence::Read(_)) {
+        ingress::require(j, "Declaration", &(op, request))?;
+    }
     let mut prior = current(&j.rows, &request.occurrence).cloned();
     if let Some(state) = &mut prior {
         state.investigation =
