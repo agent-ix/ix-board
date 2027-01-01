@@ -145,6 +145,20 @@ pub(crate) enum Value {
         key: String,
         value: Vec<delivery::Delivers>,
     },
+    TicketDelivery {
+        key: String,
+        value: Option<Box<delivery::TicketDelivery>>,
+        delivers: Vec<delivery::Delivers>,
+        needs: Vec<delivery::Need>,
+    },
+    DependencyEdge {
+        key: String,
+        value: Option<Box<delivery::DependencyEdge>>,
+    },
+    ReasonKinds {
+        key: String,
+        value: Vec<delivery::ReasonKind>,
+    },
     Needs {
         key: String,
         value: Vec<delivery::Need>,
@@ -213,6 +227,30 @@ impl Value {
             }
             Self::Delivers { key, value } => {
                 replace(&mut delivery.delivers, &key, value, |d| &d.ticket);
+            }
+            Self::TicketDelivery {
+                key,
+                value,
+                delivers,
+                needs,
+            } => {
+                replace(
+                    &mut delivery.ticket_delivery,
+                    &key,
+                    value.map(|v| *v),
+                    |row| &row.ticket,
+                );
+                replace(&mut delivery.delivers, &key, delivers, |row| &row.ticket);
+                replace(&mut delivery.needs, &key, needs, |row| &row.ticket);
+            }
+            Self::DependencyEdge { key, value } => replace(
+                &mut delivery.dependency_edges,
+                &key,
+                value.map(|v| *v),
+                |row| &row.id,
+            ),
+            Self::ReasonKinds { key, value } => {
+                replace(&mut delivery.reason_kinds, &key, value, |kind| &kind.id)
             }
             Self::Needs { key, value } => replace(&mut delivery.needs, &key, value, |n| &n.ticket),
             Self::Milestone { key, value } => {

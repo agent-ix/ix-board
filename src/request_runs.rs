@@ -143,7 +143,7 @@ impl<'a> RequestLabel<'a> {
 }
 
 /// This process's run identity: when it was first asked for, and the process.
-fn run_id() -> &'static str {
+pub(crate) fn run_id() -> &'static str {
     static RUN: OnceLock<String> = OnceLock::new();
     RUN.get_or_init(|| format!("{:x}-{:x}", crate::work_scope::now_ms(), std::process::id()))
 }
@@ -151,6 +151,7 @@ fn run_id() -> &'static str {
 /// Adds the run columns to a ledger written before them, and the table of runs.
 #[implements("FR-031-AC-8")]
 pub(crate) fn migrate(connection: &Connection) -> Result<(), Error> {
+    crate::source::attempt::migrate(connection)?;
     for column in ["run_id", "operation", "purpose"] {
         let present: bool = connection
             .query_row(
@@ -211,12 +212,12 @@ pub(crate) fn begin(path: &Path, caller: &RequestCaller, limit: usize) -> Result
     let now = crate::work_scope::now_ms();
     connection
         .execute(
-            "DELETE FROM linear_runs WHERE started_at < ?1",
+            "DELETE FROM linear_runs WHERE started_at < ?1 AND NOT EXISTS (SELECT 1 FROM source_attempts a WHERE a.run_id=linear_runs.run_id AND a.expired IS NULL AND a.dispatched IS NULL)",
             [now.saturating_sub(RETENTION_MS)],
         )
         .and_then(|_| {
             connection.execute(
-                "INSERT OR REPLACE INTO linear_runs\
+                "INSERT INTO linear_runs\
                  (run_id, started_at, command, program, lane, observation_limit) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
@@ -238,7 +239,7 @@ pub(crate) fn begin(path: &Path, caller: &RequestCaller, limit: usize) -> Result
 pub(crate) fn finish(path: &Path, deferred: Option<&str>) -> Result<(), Error> {
     open(path)?
         .execute(
-            "UPDATE linear_runs SET finished_at = ?2, deferred = ?3 WHERE run_id = ?1",
+            "UPDATE linear_runs SET finished_at = ?2, deferred = ?3 WHERE run_id = ?1 AND finished_at IS NULL",
             params![run_id(), crate::work_scope::now_ms(), deferred],
         )
         .map(|_| ())

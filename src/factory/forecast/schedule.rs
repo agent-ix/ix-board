@@ -198,6 +198,27 @@ pub(super) fn predecessors_with(
     id: &str,
     evidence: &Evidence,
 ) -> Result<Vec<(String, Constraint)>, Finish> {
+    if !plan.delivery.ticket_delivery.is_empty() && !crate::plan::delivery::anchored(plan) {
+        return Err(missing(
+            format!("{id} lacks verified ticket delivery declarations"),
+            0,
+            1,
+        ));
+    }
+    for edge in plan
+        .delivery
+        .dependency_edges
+        .iter()
+        .filter(|e| e.waiting_task.id == id)
+    {
+        if let Some(owner) = crate::plan::authority::readiness::unresolved(plan, edge) {
+            return Err(missing(
+                format!("{id} waits for {} from {owner}", edge.id),
+                0,
+                1,
+            ));
+        }
+    }
     let mut after = Vec::new();
     for hold in eligibility(plan, id, &[], evidence) {
         match hold {
@@ -283,9 +304,8 @@ pub(super) fn jobs(
     history: &History<'_>,
     pool: &mut Resources,
     order: &[ItemId],
-    as_of: i64,
+    evidence: &Evidence,
 ) -> Result<Vec<Job>, FactoryError> {
-    let evidence = Evidence::default().at(as_of);
     let mut priority = BTreeMap::new();
     for (rank, id) in order.iter().enumerate() {
         if plan.status(id.as_str()).is_none_or(|s| s.ended)
@@ -337,7 +357,7 @@ pub(super) fn jobs(
         // A batch reserves its own remaining stages after its open members.
         let measures = history.builds.measures(batch);
         let mut needs = BTreeMap::<String, Arc<Choices>>::new();
-        let (mut after, paths) = match predecessors_with(plan, &id, &evidence) {
+        let (mut after, paths) = match predecessors_with(plan, &id, evidence) {
             Ok(required) => {
                 let paths = history.samples(&id, status).map(|draws| {
                     draws

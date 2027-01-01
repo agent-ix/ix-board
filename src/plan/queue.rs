@@ -376,7 +376,10 @@ pub(crate) fn next_with_factory_events(
         super::handoff::Graph::new(plan, &plan.handoffs, lifecycle, crate::work_scope::now_ms())
             .with_admissions(rules.of(Kind::Batch).ok(), rules.of(Kind::Change).ok())
             .projection();
-    let mut evidence = evidence.clone().at(crate::work_scope::now_ms());
+    let mut evidence = evidence
+        .clone()
+        .at(crate::work_scope::now_ms())
+        .with_change_rules(rules.of(Kind::Change).ok());
     evidence.include_handoffs(&handoffs);
     let mut found = Vec::new();
     let mut waiting = Vec::new();

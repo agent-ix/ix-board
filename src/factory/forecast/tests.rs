@@ -89,7 +89,7 @@ fn a_need_is_placed_after_its_tickets_and_undated_when_none_will_meet_it() {
     plan.delivery = serde_json::from_value(json!({
         "deliverables":[{"name":"base", "title":"Base", "done_when":"it is there"}],
         "delivers":[{"ticket":first, "deliverable":"base"}],
-        "needs":[{"ticket":later, "deliverable":"base", "reason":"it stands on it"}]
+        "needs":[{"ticket":later, "deliverable":"base", "why":{"kind":"deliverable","kind_revision":1,"subject":{"deliverable":"base","level":"in_place"},"note":"it stands on it"}}]
     }))
     .unwrap();
     let after = predecessors(&plan, &later).unwrap();
@@ -99,6 +99,8 @@ fn a_need_is_placed_after_its_tickets_and_undated_when_none_will_meet_it() {
     );
 
     plan.delivery.needs[0].level = crate::plan::delivery::Level::Proven;
+    plan.delivery.needs[0].why.as_mut().unwrap().subject.level =
+        crate::plan::delivery::Level::Proven;
     let Finish::NoEstimate { reason, .. } = predecessors(&plan, &later).unwrap_err() else {
         panic!("nobody brings the proof");
     };
@@ -1135,4 +1137,23 @@ fn a_corrected_item_never_ends_before_one_that_it_waits_for() {
         let end = |name| twice.replays.of(name).unwrap().ends[run].at;
         assert!(end("A") <= end("F"));
     }
+}
+
+#[test]
+#[trace("FR-098-AC-8")]
+fn typed_external_dependency_is_undated_even_when_its_producer_ended() {
+    let mut plan = crate::factory::tests::plan();
+    let (a, b) = (
+        plan.changes[0].ticket.clone(),
+        plan.changes[1].ticket.clone(),
+    );
+    plan.changes[0].status.ended = true;
+    plan.delivery.dependency_edges=serde_json::from_value(json!([{
+        "id":"authority","source":{"type":"tracker","reference":"relation-1"},
+        "waiting_task":{"kind":"change","id":b,"revision":1},"producing_task":{"kind":"change","id":a,"revision":2},
+        "why":{"kind":"decision","kind_revision":1,"subject":{"decision":"review","disposition":"approved"}}
+    }])).unwrap();
+    assert!(
+        matches!(super::schedule::predecessors(&plan,&b),Err(Finish::NoEstimate{reason,..}) if reason.contains("authority")&&reason.contains("M04"))
+    );
 }

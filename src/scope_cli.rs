@@ -134,6 +134,10 @@ pub enum ScopeCommand {
 
 #[derive(Subcommand, Debug)]
 pub enum ProgramCommand {
+    /// Record Board validation of this exact verified-empty candidate.
+    Validate(LifecycleArgs),
+    /// Activate the exact revision carrying Board validation.
+    Activate(LifecycleArgs),
     /// Authorize or revoke fixed work and one-shot project starts as the planner.
     #[command(flatten)]
     Approval(ix_board::automation::Approval),
@@ -328,6 +332,8 @@ pub struct ScopeResolved {
 /// One program as `program show` and `program create` report it.
 #[derive(Debug, Serialize)]
 pub struct ProgramShow {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lifecycle: Option<String>,
     /// Explicit grants, omitted on programs without approvals.
     #[serde(skip_serializing_if = "ix_board::automation::Policy::is_empty")]
     pub automation: ix_board::automation::Policy,
@@ -370,6 +376,7 @@ impl ProgramShow {
     fn of(program: &ProgramDefinition) -> Self {
         let file = program.scope();
         Self {
+            lifecycle: None,
             program: file.program.clone(),
             document_schema_version: file.version,
             reader_schema_version: ix_board::program_review::PROGRAM_SCHEMA_VERSION,
@@ -681,6 +688,12 @@ pub fn run_owner_command(command: ScopeCommand) -> Result<Output, Error> {
 #[implements("FR-061-AC-1", "FR-061-AC-6")]
 pub fn run_program(command: ProgramCommand) -> Result<Output, Error> {
     match command {
+        ProgramCommand::Validate(args) => {
+            lifecycle(args, program_registry::lifecycle::Action::Validate)
+        }
+        ProgramCommand::Activate(args) => {
+            lifecycle(args, program_registry::lifecycle::Action::Activate)
+        }
         ProgramCommand::Approval(command) => {
             let edited = command.apply().map_err(review)?;
             Ok(Output::ProgramShow(Box::new(ProgramShow::of(&edited))))
@@ -689,7 +702,15 @@ pub fn run_program(command: ProgramCommand) -> Result<Output, Error> {
         ProgramCommand::Show { program } => {
             let program =
                 program_registry::select_configured(program.as_deref()).map_err(Error::from)?;
-            Ok(Output::ProgramShow(Box::new(ProgramShow::of(&program))))
+            let mut show = ProgramShow::of(&program);
+            if program.scope().lifecycle.is_some() {
+                show.lifecycle = Some(
+                    program_registry::lifecycle::project(&mut programs_store()?, &program)
+                        .map_err(review)?
+                        .into(),
+                );
+            }
+            Ok(Output::ProgramShow(Box::new(show)))
         }
         ProgramCommand::Create {
             program,
@@ -1039,6 +1060,7 @@ pub fn render_program(show: &ProgramShow) -> String {
         format!("herdr_workspace: {}", show.herdr_workspace),
     ];
     for (field, value) in [
+        ("lifecycle", &show.lifecycle),
         ("linear_team", &show.linear_team),
         ("coordinator", &show.coordinator),
         ("orchestrator", &show.orchestrator),
@@ -1523,4 +1545,37 @@ mod tests {
             json!({"refs": [{"kind": "ticket", "id": "EX-1", "label": null}]})
         );
     }
+}
+
+#[derive(clap::Args, Debug, Clone)]
+pub struct LifecycleArgs {
+    program: String,
+    /// Exact current program document revision. This operation never rebases.
+    #[arg(long)]
+    revision: u64,
+    /// Confirm all program and factory readers support program.lifecycle records.
+    #[arg(long)]
+    allow_incompatible_readers: bool,
+}
+
+fn lifecycle(
+    args: LifecycleArgs,
+    action: program_registry::lifecycle::Action,
+) -> Result<Output, Error> {
+    let mut store = programs_store()?;
+    let program = program_registry::lifecycle::apply(
+        &mut store,
+        &args.program,
+        args.revision,
+        action,
+        args.allow_incompatible_readers,
+    )
+    .map_err(review)?;
+    let mut show = ProgramShow::of(&program);
+    show.lifecycle = Some(
+        program_registry::lifecycle::project(&mut store, &program)
+            .map_err(review)?
+            .into(),
+    );
+    Ok(Output::ProgramShow(Box::new(show)))
 }

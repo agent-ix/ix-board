@@ -57,6 +57,7 @@ mod scope_activity;
 pub mod session_cost;
 mod settings;
 pub mod skills_check;
+mod source;
 mod state_path;
 mod summary_cache;
 pub mod team_metrics;
@@ -196,6 +197,9 @@ pub enum Error {
     /// The ordinary refresh could not acquire its shared lock within five seconds.
     #[error("Linear refresh lock timed out; refresh in progress, retry after it completes")]
     RefreshLockTimeout,
+    /// The source claim is unreadable, stale or invalidated during collection.
+    #[error("workspace evidence unavailable: {0}")]
+    WorkspaceClaim(String),
     /// The refresh lock wait expired, with diagnostic owner metadata.
     #[error(
         "Linear refresh lock timed out after {waited_secs}s at {path}; recorded holder {holder}; refresh in progress, retry after that process completes or check its status; do not delete a held lock file"
@@ -1065,7 +1069,7 @@ impl<S: WorkspaceSource, C: Clock> ReadService<S, C> {
         {
             return Ok(snapshot);
         }
-        let _lock = self.cache.refresh_lock(None)?;
+        let lease = self.cache.refresh_claim(None)?;
         let started = self.clock.now_epoch_seconds();
         if (!force || self.cache.revision()? != revision)
             && let Some(snapshot) = self.cache.verified_workspace(started, true)?
@@ -1079,7 +1083,7 @@ impl<S: WorkspaceSource, C: Clock> ReadService<S, C> {
             .map_err(Error::legacy_rate_limit)?;
         snapshot.fetched_at = started;
         self.cache
-            .replace_refresh(started, &snapshot, baseline.is_none())?;
+            .replace_refresh(&lease, started, &snapshot, baseline.is_none())?;
         Ok(snapshot)
     }
 
@@ -1167,7 +1171,7 @@ impl<S: WorkspaceSource, C: Clock> ReadService<S, C> {
             if !force && let Some(snapshot) = self.cache.fresh(now)? {
                 return Ok(snapshot);
             }
-            let _lock = self.cache.refresh_lock(None)?;
+            let lease = self.cache.refresh_claim(None)?;
             let now = self.clock.now_epoch_seconds();
             if let Some(snapshot) = self.cache.fresh(now)?
                 && (!force || self.cache.revision()? != before)
@@ -1188,7 +1192,8 @@ impl<S: WorkspaceSource, C: Clock> ReadService<S, C> {
                 .source
                 .refresh_workspace_evaluated(baseline.as_ref(), None)?;
             snapshot.fetched_at = started;
-            self.cache.replace_refresh(started, &snapshot, full)?;
+            self.cache
+                .replace_refresh(&lease, started, &snapshot, full)?;
             self.outcome = RefreshOutcome::Refreshed;
             Ok(snapshot)
         })();
@@ -1262,6 +1267,7 @@ impl<S: ProjectMutationSource, C: Clock> ReadService<S, C> {
     ) -> Result<(), Error> {
         let mut snapshot = self.snapshot()?;
         let project_id = project_id(&snapshot, identifier)?;
+        let lease = self.cache.begin_mutation(&snapshot)?;
         self.source.set_project_status(&project_id, status)?;
         let project = snapshot
             .projects
@@ -1272,7 +1278,7 @@ impl<S: ProjectMutationSource, C: Clock> ReadService<S, C> {
             })?;
         project.status = status.as_str().to_owned();
         self.cache
-            .replace(self.clock.now_epoch_seconds(), &snapshot)
+            .replace_mutation(&lease, self.clock.now_epoch_seconds(), &snapshot)
     }
 
     /// Sets a project's priority and refreshes the cached queue snapshot.
@@ -1283,6 +1289,7 @@ impl<S: ProjectMutationSource, C: Clock> ReadService<S, C> {
     ) -> Result<(), Error> {
         let mut snapshot = self.snapshot()?;
         let project_id = project_id(&snapshot, identifier)?;
+        let lease = self.cache.begin_mutation(&snapshot)?;
         self.source.set_project_priority(&project_id, priority)?;
         let project = snapshot
             .projects
@@ -1293,7 +1300,7 @@ impl<S: ProjectMutationSource, C: Clock> ReadService<S, C> {
             })?;
         project.priority = priority.linear_value();
         self.cache
-            .replace(self.clock.now_epoch_seconds(), &snapshot)
+            .replace_mutation(&lease, self.clock.now_epoch_seconds(), &snapshot)
     }
 }
 
@@ -1320,7 +1327,7 @@ fn read_within<S: WorkspaceSource>(
             return Ok(snapshot);
         }
         deadline.remaining()?;
-        let _lock = cache.refresh_lock(Some(deadline))?;
+        let lease = cache.refresh_claim(Some(deadline))?;
         if !force_refresh
             && let Some(snapshot) =
                 cache.fresh_within(clock.now_epoch_seconds(), max_age, deadline)?
@@ -1332,7 +1339,7 @@ fn read_within<S: WorkspaceSource>(
         deadline.remaining()?;
         let mut snapshot = source.refresh_workspace_evaluated(baseline.as_ref(), Some(deadline))?;
         snapshot.fetched_at = read_started_at;
-        cache.replace_bounded(&snapshot, read_started_at, deadline, full)?;
+        cache.replace_bounded(&lease, &snapshot, read_started_at, deadline, full)?;
         deadline.remaining()?;
         *outcome = RefreshOutcome::Refreshed;
         Ok(snapshot)

@@ -6,7 +6,7 @@
 mod scope_cli;
 mod tick_supervisor;
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use ix_board::agents::{AgentsReport, ReadyTicket, parse_duration, render_text};
 use ix_board::chain::{ChainReport, evaluate_chain, open_scope_issues, resolve_issue};
 use ix_board::orphans::{OrphansReport, find_orphans};
@@ -939,7 +939,11 @@ fn parse_positive_size(value: &str) -> Result<NonZeroUsize, String> {
 
 #[implements("FR-018-AC-20", "FR-054-AC-1", "FR-054-AC-7", "FR-057-AC-3")]
 fn main() -> std::process::ExitCode {
-    let mut cli = match Cli::try_parse() {
+    let mut cli = match Cli::command().try_get_matches().and_then(|matches| {
+        let parsed = Cli::from_arg_matches(&matches)?;
+        ix_board::quota::install_command(&matches);
+        Ok(parsed)
+    }) {
         Ok(cli) => cli,
         Err(error) => {
             let args: Vec<_> = std::env::args_os().collect();
@@ -2329,6 +2333,14 @@ fn run_fleet_assign(
         program,
         covered,
     } = assign_inputs(lane, refs, description, block, program)?;
+    if let Some(result) = ix_board::plan::assign::protected(
+        &program,
+        &writer.name,
+        &request.lane,
+        &request.scope.tickets(),
+    ) {
+        return result.map_err(|why| assign::AssignError::Refused(why).into());
+    }
     let prepared = record_in_plan(&program, &request, &writer.name, plan, covered);
     let (mut recording, mut sent) = ix_board::plan::assign::dispatch_after_plan(prepared, || {
         let mut sink = ix_board::fleet::ledger::AssignSink::resolve(&fleet)
@@ -4526,6 +4538,7 @@ fn run_host_check() -> ix_board::host_check::HostCheckReport {
 
     let gh_path = find_executable(&path, "gh");
     let gh_state = match gh_path {
+        Some(_) if !ix_board::quota::host_auth_status_allowed() => AuthState::Unavailable,
         None => auth_state(false, false, false, None, false),
         Some(executable) => {
             let result = Command::new(executable)
@@ -8192,5 +8205,162 @@ mod no_program_outcome {
             message: "none".into(),
         };
         assert_eq!(super::error_outcome(&none).code(), 2);
+    }
+}
+
+#[cfg(test)]
+mod source_command_tests {
+    #[test]
+    #[ix_trace_rs::trace("FR-031-AC-8")]
+    fn parsed_provider_modes_have_disjoint_permissions() {
+        use ix_board::quota::{Port::*, declares_port};
+        let allows = |command: &str, port| {
+            let parsed = Cli::command()
+                .try_get_matches_from(command.split_ascii_whitespace())
+                .unwrap();
+            declares_port(&parsed, port)
+        };
+        for port in [
+            RepoPullPage,
+            RepoPullDetail,
+            RepoMergeability,
+            RepoPullEvents,
+            RepoCommitStatus,
+            PushActivity,
+        ] {
+            assert!(allows(
+                "ix-board factory ingest --program ABC --source repo",
+                port
+            ));
+            assert!(!allows(
+                "ix-board factory ingest --program ABC --source tracker",
+                port
+            ));
+        }
+        assert!(allows(
+            "ix-board coordinator hook --program ABC --refresh",
+            CoordinatorPulls
+        ));
+        assert!(!allows(
+            "ix-board coordinator hook --program ABC",
+            CoordinatorPulls
+        ));
+        assert!(!allows(
+            "ix-board coordinator hook --program ABC --refresh",
+            ReconcilePulls
+        ));
+        assert!(allows("ix-board logjam --program ABC", MainCheckState));
+        assert!(!allows(
+            "ix-board logjam --program ABC --no-pull-requests",
+            MainCheckState
+        ));
+        assert!(allows("ix-board host check", HostAuthStatus));
+        assert!(!allows("ix-board auth status", HostAuthStatus));
+        assert!(!allows("ix-board next", LaneWrite));
+        assert!(allows(
+            "ix-board plan controller --program ABC",
+            ControllerMerge
+        ));
+        assert!(!allows(
+            "ix-board factory replay --program ABC",
+            ControllerMerge
+        ));
+    }
+    use super::*;
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-031-AC-8", "FR-032-AC-14")]
+    fn source_registry_uses_parsed_nested_modes_before_early_dispatch() {
+        let allows = |command: &str, op: &str| {
+            let matches = Cli::command()
+                .try_get_matches_from(command.split_ascii_whitespace())
+                .unwrap();
+            ix_board::quota::declares_linear(&matches, op)
+        };
+        assert!(allows("ix-board --json host check", "HostCheck"));
+        for mode in ["validate", "activate"] {
+            let matches = Cli::command()
+                .try_get_matches_from([
+                    "ix-board",
+                    "program",
+                    mode,
+                    "ABC",
+                    "--revision",
+                    "1",
+                    "--allow-incompatible-readers",
+                ])
+                .unwrap();
+            assert!(!ix_board::quota::declares_linear(
+                &matches,
+                "FactoryIssueHistories"
+            ));
+            assert!(ix_board::quota::declares_linear(
+                &matches,
+                "WorkspaceProjects"
+            ));
+            assert!(!ix_board::quota::declares_linear(&matches, "CompleteIssue"));
+            assert!(
+                Cli::command()
+                    .try_get_matches_from([
+                        "ix-board", "program", mode, "ABC", "--owner", "somebody"
+                    ])
+                    .is_err()
+            );
+        }
+        assert!(allows(
+            "ix-board factory ingest --program ABC --source tracker",
+            "FactoryIssueHistories"
+        ));
+        assert!(!allows(
+            "ix-board factory ingest --program ABC --source repo",
+            "FactoryIssueHistories"
+        ));
+        assert!(allows(
+            "ix-board lead check --program ABC --lane h:w:t",
+            "LeadRecords"
+        ));
+        assert!(!allows(
+            "ix-board lead check --program ABC --lane h:w:t --build-wake a",
+            "LeadRecords"
+        ));
+        assert!(allows("ix-board fleet status", "LaneAuthorComments"));
+        assert!(!allows(
+            "ix-board coordinator hook --program ABC",
+            "LaneAuthorComments"
+        ));
+        assert!(!allows("ix-board auth status", "HostCheck"));
+        assert!(!allows(
+            "ix-board coordinator hook --program ABC",
+            "WorkspaceIssues"
+        ));
+        assert!(allows(
+            "ix-board coordinator hook --program ABC --refresh",
+            "WorkspaceIssues"
+        ));
+        assert!(!allows(
+            "ix-board plan delivery show --program ABC",
+            "IssueHistory"
+        ));
+        assert!(allows(
+            "ix-board plan controller --program ABC",
+            "FlowReviewConfirm"
+        ));
+        assert!(!allows(
+            "ix-board plan controller --program ABC",
+            "WorkspaceIssues"
+        ));
+        assert!(!allows(
+            "ix-board factory ingest --program ABC --source build",
+            "WorkspaceIssues"
+        ));
+        assert!(allows(
+            "ix-board factory ingest --program ABC --source tracker",
+            "WorkspaceIssues"
+        ));
+        assert!(!allows(
+            "ix-board factory replay --program ABC",
+            "WorkspaceIssues"
+        ));
     }
 }

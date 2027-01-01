@@ -276,6 +276,9 @@ impl Approval {
         let record = store
             .put(def.name(), Some(def.revision()), &body, caller)
             .map_err(|e| e.to_string())?;
+        if !crate::plan::authority::program::published(&program, def.revision(), &record) {
+            return Err("approval write returned a different program document or revision".into());
+        }
         Ok(ProgramDefinition::new(record.revision, program))
     }
 }

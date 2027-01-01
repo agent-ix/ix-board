@@ -120,6 +120,15 @@ impl Editor<'_> {
     /// A rule run gave no answer.
     #[implements("FR-076-AC-3", "FR-076-AC-6", "FR-076-AC-7", "FR-076-AC-8")]
     pub fn controller(&mut self) -> Result<(), PlanError> {
+        if let Some(reason) = super::authority::governing::pending(&self.plan) {
+            self.skip("plan", "commit_governing_plan", reason);
+        }
+        if let Some(reason) = super::authority::satisfaction::pending(&self.plan) {
+            self.skip("plan", "commit_satisfaction", reason);
+        }
+        for (ticket, reason) in super::authority::readiness::reassess(&self.plan) {
+            self.skip(&ticket, "readiness", reason);
+        }
         self.form_batches()?;
         self.form_landing_groups()?;
         let groups = self
@@ -1150,6 +1159,10 @@ impl Editor<'_> {
     /// Forms a batch, in each repository, of the changes that are in no batch and are in the state
     /// the batch pack names. As many join as the pack's limits allow.
     fn form_batches(&mut self) -> Result<(), PlanError> {
+        if !self.plan.delivery.ticket_delivery.is_empty() && !super::delivery::anchored(&self.plan)
+        {
+            return Ok(());
+        }
         let rules = self.rules();
         let Ok(batch) = rules.of(Kind::Batch) else {
             return Ok(());
@@ -1161,6 +1174,10 @@ impl Editor<'_> {
         for change in &self.plan.changes {
             if change.status.state == formation.member_state
                 && change.status.wait.is_none()
+                && !self.plan.delivery.dependency_edges.iter().any(|e| {
+                    e.waiting_task.id == change.ticket
+                        && super::authority::readiness::unresolved(&self.plan, e).is_some()
+                })
                 && container(&self.plan, rules, &change.ticket)?.is_none()
             {
                 waiting

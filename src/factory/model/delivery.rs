@@ -107,8 +107,12 @@ pub struct Need {
     /// The level it must have reached.
     #[serde(default, skip_serializing_if = "Level::is_default")]
     pub level: Level,
-    /// Why the ticket needs it.
-    pub reason: String,
+    /// Versioned dependency. Absent only on a historical record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<super::dependency::Why>,
+    /// Original free text, preserved verbatim for historical readback.
+    #[serde(default, rename = "reason", skip_serializing_if = "Option::is_none")]
+    pub historical_reason: Option<String>,
 }
 
 /// A deliverable, or one part of it, that a milestone is made of.
@@ -212,10 +216,47 @@ pub struct Mark {
     pub at_ms: i64,
 }
 
+/// A row named by a ticket's delivery declaration.
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeliveryKey {
+    /// Change that owns the row.
+    pub ticket: String,
+    /// Name within the plan.
+    pub deliverable: String,
+    /// The entire deliverable when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<String>,
+    /// Required or supplied level.
+    #[serde(default)]
+    pub level: Level,
+}
+
+/// Both lists are mandatory, including a declaration of no dependencies.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TicketDelivery {
+    /// Planned change.
+    pub ticket: String,
+    /// Complete set of delivery rows.
+    pub delivers: Vec<DeliveryKey>,
+    /// Complete set of need rows.
+    pub needs: Vec<DeliveryKey>,
+}
+
 /// The delivery records of a plan. A plan without any leaves them out.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Delivery {
+    /// Explicit change declarations. Historical documents lack this section.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ticket_delivery: Vec<TicketDelivery>,
+    /// Materialized typed constraints supplied by plan owners.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependency_edges: Vec<super::dependency::DependencyEdge>,
+    /// Additional reason definitions supplied by the program.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reason_kinds: Vec<super::dependency::ReasonKind>,
     /// What the program delivers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deliverables: Vec<Deliverable>,

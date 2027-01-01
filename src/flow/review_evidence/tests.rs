@@ -819,3 +819,63 @@ fn a_record_the_evidence_already_read_is_not_replaced_by_the_posted_text() {
     // Long after the edit, no read of updates would bring it back.
     store.run(&tracker, &prs, NOW + 3 * DAY);
 }
+
+#[test]
+#[trace("FR-071-AC-15")]
+fn refresh_claim_is_exclusive_and_stale_drop_cannot_release_a_successor() {
+    let (tracker, store) = (Tracker::default(), Store::new());
+    let path = store.0.path().join("cache.sqlite3");
+    let mut first = store.open(&tracker, NOW);
+    let same = || Kept::open(&tracker, &|| usize::MAX, "workspace", &path, NOW);
+    assert!(same().is_err());
+    let other = Kept::open(&tracker, &|| usize::MAX, "other", &path, NOW).unwrap();
+    assert!(other.connection.is_autocommit());
+    first.claim.release(&first.connection).unwrap();
+    let mut successor = same().unwrap();
+    assert!(first.begin().is_err());
+    assert_eq!(tracker.requests.get(), 0);
+    assert!(first.mark_covered(&BTreeMap::new()).is_err());
+    drop(first);
+    assert!(same().is_err());
+    assert!(successor.begin().unwrap());
+    drop(successor);
+    assert!(same().is_ok());
+}
+
+#[test]
+#[trace("FR-071-AC-15")]
+fn retention_never_moves_a_different_workspace_coverage_cut() {
+    let (tracker, store) = (Tracker::default(), Store::new());
+    let mut first = store.open(&tracker, NOW);
+    let path = store.0.path().join("cache.sqlite3");
+    let mut other = Kept::open(&tracker, &|| usize::MAX, "other", &path, NOW).unwrap();
+    assert!(other.begin().unwrap());
+    first.now += UNUSED_SECONDS + DAY;
+    first.forget_unused(&BTreeSet::new()).unwrap();
+    let cut: i64 = other
+        .connection
+        .query_row(
+            "SELECT covered_from FROM review_evidence WHERE namespace='other'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(cut, NOW);
+}
+
+#[test]
+#[trace("FR-071-AC-15", "FR-066-AC-18")]
+fn a_posted_positive_fences_the_prior_refresh_once() {
+    let (tracker, store) = (Tracker::default(), Store::new());
+    let path = store.0.path().join("cache.sqlite3");
+    let mut stale = store.open(&tracker, NOW);
+    assert!(stale.begin().unwrap());
+    let comment = posted(&tracker, "first", "t1", 1, NOW + 60);
+    keep_posted(&path, "workspace", "t1", std::slice::from_ref(&comment)).unwrap();
+    assert!(stale.mark_covered(&BTreeMap::new()).is_err());
+    let mut successor = store.open(&tracker, NOW + 60);
+    keep_posted(&path, "workspace", "t1", &[comment]).unwrap();
+    drop(stale);
+    successor.mark_covered(&BTreeMap::new()).unwrap();
+    assert_eq!(held(&store), ["first"]);
+}

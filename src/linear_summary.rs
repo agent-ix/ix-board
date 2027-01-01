@@ -111,7 +111,9 @@ impl LinearGraphQlSource {
         &self,
         since_epoch: i64,
     ) -> Result<SummarySnapshot, Error> {
-        let epoch = since_epoch.checked_sub(60).ok_or(Error::CacheTimestamp)?;
+        let epoch = since_epoch
+            .checked_sub(crate::source::LINEAR_OVERLAP)
+            .ok_or(Error::CacheTimestamp)?;
         let timestamp = chrono::DateTime::from_timestamp(epoch, 0)
             .ok_or(Error::CacheTimestamp)?
             .to_rfc3339();
@@ -153,9 +155,12 @@ impl LinearGraphQlSource {
         since_epoch: i64,
         deadline: Option<&crate::Deadline<'_>>,
     ) -> Result<Vec<InitiativeSummary>, Error> {
-        let timestamp = chrono::DateTime::from_timestamp(since_epoch.saturating_sub(60), 0)
-            .ok_or(Error::CacheTimestamp)?
-            .to_rfc3339();
+        let timestamp = chrono::DateTime::from_timestamp(
+            since_epoch.saturating_sub(crate::source::LINEAR_OVERLAP),
+            0,
+        )
+        .ok_or(Error::CacheTimestamp)?
+        .to_rfc3339();
         self.fetch_initiatives_filtered(Some(&timestamp), deadline)
     }
 
@@ -322,16 +327,12 @@ impl Cursor {
         if !page.has_next_page {
             return Ok(false);
         }
-        let cursor = page.end_cursor.as_ref().ok_or(Error::MissingCursor)?;
-        if cursor.is_empty() || !self.seen.insert(cursor.clone()) {
-            return Err(Error::InvalidCursor {
-                resource: self.resource.to_owned(),
-            });
-        }
+        let cursor =
+            crate::source::continuation(&mut self.seen, page.end_cursor.clone(), self.resource)?;
         if self.seen.len() >= PAGE_LIMIT {
             return Err(Error::PaginationLimit { pages: PAGE_LIMIT });
         }
-        self.cursor = Some(cursor.clone());
+        self.cursor = Some(cursor);
         Ok(true)
     }
 }

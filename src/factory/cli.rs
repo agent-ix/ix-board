@@ -913,6 +913,15 @@ fn earlier_forecasts(
     }
 }
 
+pub(super) fn replay_checked(
+    input: &Replay<'_>,
+    events: &[super::event::Event],
+    cut: Cut,
+) -> Result<super::fold::ReplayReport, Failure> {
+    super::advance::replay::verify_identities(events)?;
+    Ok(replay(input, events, cut))
+}
+
 fn replay_command(args: &ReplayArgs) -> Result<u8, Failure> {
     let at = time_arg(args.at.as_ref())?;
     let known_at = time_arg(args.known_at.as_ref())?;
@@ -922,7 +931,7 @@ fn replay_command(args: &ReplayArgs) -> Result<u8, Failure> {
     let program = program_registry::fetch(&mut store, &args.program).map_err(lookup_failure)?;
     let runner: Box<dyn RuleRunner> = Box::new(Fsl(args.packs.fsl.clone()));
     let events = FactoryLog::new(&mut store, &program_id).read()?;
-    let report = replay(
+    let report = replay_checked(
         &Replay {
             rules: &rules,
             plan: &program.scope().plan,
@@ -932,7 +941,7 @@ fn replay_command(args: &ReplayArgs) -> Result<u8, Failure> {
         },
         &events,
         Cut { at, known_at },
-    );
+    )?;
     println!(
         "{}",
         serde_json::to_string_pretty(&report)

@@ -5,6 +5,7 @@
 //! enums for the sources, kinds and subjects, and the time type of an event.
 
 pub mod delivery;
+pub mod dependency;
 pub mod handoff;
 
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -418,6 +419,7 @@ macro_rules! kinds {
 kinds! {
     PlanItemAdded => (Plan, "item_added"),
     PlanActivityRecorded => (Plan, "activity_recorded"),
+    PlanOwnerRecorded => (Plan, "owner_recorded"),
     PlanHandoffRecorded => (Plan, "handoff_recorded"),
     PlanMoved => (Plan, "moved"),
     PlanAssigned => (Plan, "assigned"),

@@ -31,6 +31,7 @@ pub fn connect(timeout: std::time::Duration) -> Result<Relay, String> {
 /// The relay could not be read.
 #[implements("FR-055-AC-6")]
 pub fn read_all(relay: &mut Relay) -> Result<BTreeMap<String, Scope>, String> {
+    crate::source::operation::Port::LaneRead.admit()?;
     Ok(relay
         .lane_scopes()
         .map_err(|error| format!("relay lane scopes: {error}"))?
@@ -107,6 +108,7 @@ pub fn read_isolated(
     store: &ScopeStore,
     timeout: Duration,
 ) -> Result<ScopeRead, String> {
+    crate::source::operation::Port::LaneRead.admit()?;
     let whole = match relay.lane_scopes() {
         Ok(scopes) => {
             return Ok(ScopeRead {
@@ -150,6 +152,7 @@ pub fn read_isolated(
 ///
 /// The relay could not be read.
 pub fn read(relay: &mut Relay, lane: &str) -> Result<Option<Scope>, String> {
+    crate::source::operation::Port::LaneRead.admit()?;
     relay
         .lane_scope(lane)
         .map(|scope| scope.map(Scope::from))
@@ -182,6 +185,7 @@ pub fn read_ticket_lists(relay: &mut Relay) -> Result<BTreeMap<String, Vec<Strin
 /// The relay could not be read.
 #[implements("FR-055-AC-14")]
 pub fn read_versioned(relay: &mut Relay, lane: &str) -> Result<(Option<Scope>, u64), String> {
+    crate::source::operation::Port::LaneRead.admit()?;
     relay
         .lane_scope_versioned(lane)
         .map(|(scope, revision)| (scope.map(Scope::from), revision))
@@ -201,6 +205,7 @@ pub fn write(
     scope: &Scope,
     expected_revision: u64,
 ) -> Result<Scope, String> {
+    crate::source::operation::Port::LaneWrite.admit()?;
     relay
         .set_lane_scope(lane, &scope.into(), expected_revision)
         .map(Scope::from)
@@ -215,6 +220,7 @@ pub fn write(
 #[implements("FR-055-AC-3")]
 #[implements("FR-055-AC-14")]
 pub fn clear(relay: &mut Relay, lane: &str, expected_revision: u64) -> Result<bool, String> {
+    crate::source::operation::Port::LaneClear.admit()?;
     relay
         .clear_lane_scope(lane, expected_revision)
         .map_err(|error| format!("relay lane scope clear: {error}"))

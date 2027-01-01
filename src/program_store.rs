@@ -161,6 +161,11 @@ pub(crate) struct RepoStream {
 
 /// Program-document storage: the relay in production, an in-memory store in tests.
 pub trait ProgramStore {
+    /// Capabilities confirmed across the installed readers for this program.
+    /// An older store or unknown deployment cannot authorize a first emission.
+    fn confirmed_readers(&self, _program: &str) -> &[&str] {
+        &[]
+    }
     /// Atomically compare current operator grant, incarnation and original log.
     /// A backend without the protected operation must refuse.
     /// # Errors
@@ -576,6 +581,14 @@ impl ProgramStore for RelayStore {
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Debug, Default)]
 pub struct MemoryStore {
+    #[cfg(test)]
+    pub(crate) readers: Vec<&'static str>,
+    #[cfg(test)]
+    pub(crate) fail_next_get: bool,
+    #[cfg(test)]
+    pub(crate) lose_owner_reply: bool,
+    #[cfg(test)]
+    pub(crate) delete_calls: usize,
     pub(crate) repo_fence: Option<RepoFence>,
     pub(crate) repo_action: Option<RepoAction>,
     records: std::collections::BTreeMap<String, ProgramRecord>,
@@ -610,6 +623,10 @@ impl MemoryStore {
 
 #[cfg(any(test, feature = "test-support"))]
 impl ProgramStore for MemoryStore {
+    #[cfg(test)]
+    fn confirmed_readers(&self, _: &str) -> &[&str] {
+        &self.readers
+    }
     #[implements("FR-088-AC-32")]
     fn append_repo_disposition(
         &mut self,
@@ -630,6 +647,10 @@ impl ProgramStore for MemoryStore {
     }
 
     fn get(&mut self, name: &str) -> Result<Option<ProgramRecord>, StoreError> {
+        #[cfg(test)]
+        if std::mem::take(&mut self.fail_next_get) {
+            return Err(StoreError::Relay("lookup unavailable".into()));
+        }
         if let Some(error) = self.broken.get(name) {
             return Err(StoreError::Broken(error.clone()));
         }
@@ -713,6 +734,10 @@ impl ProgramStore for MemoryStore {
         }
         let record = self.put(name, expected, body, updated_by)?;
         self.stream.append(name, events);
+        #[cfg(test)]
+        if std::mem::take(&mut self.lose_owner_reply) {
+            return Err(StoreError::Relay("reply lost after commit".into()));
+        }
         Ok(record)
     }
 
@@ -830,6 +855,10 @@ impl ProgramStore for MemoryStore {
     }
 
     fn delete_undecodable(&mut self, name: &str) -> Result<bool, StoreError> {
+        #[cfg(test)]
+        {
+            self.delete_calls += 1;
+        }
         if self.records.contains_key(name) {
             return Err(StoreError::Decodable);
         }
@@ -842,6 +871,10 @@ impl ProgramStore for MemoryStore {
     }
 
     fn delete(&mut self, name: &str, expected: u64) -> Result<bool, StoreError> {
+        #[cfg(test)]
+        {
+            self.delete_calls += 1;
+        }
         match self.records.get(name).map(|record| record.revision) {
             None => Ok(false),
             Some(current) if current != expected => Err(StoreError::RevisionMismatch { current }),

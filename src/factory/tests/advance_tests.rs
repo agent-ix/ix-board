@@ -386,3 +386,25 @@ mod race {
         }
     }
 }
+
+#[test]
+#[trace("FR-088-AC-12", "FR-088-AC-18")]
+fn isolated_advance_replay_rejects_changed_facts_under_a_reused_identity() {
+    use crate::factory::advance::replay::verify_identities;
+    let mut events = facts();
+    let mut repeated = events[1].clone();
+    events.push(repeated.clone());
+    assert!(verify_identities(&events).is_ok());
+    repeated.fact.payload = events[2].fact.payload.clone();
+    events.push(repeated);
+    assert!(verify_identities(&events).is_err());
+    let fixture = world();
+    let input = Replay {
+        rules: &fixture.rules,
+        plan: &fixture.plan,
+        program: "P",
+        plan_revision: 10,
+        runner: &Guards,
+    };
+    assert!(crate::factory::cli::replay_checked(&input, &events, Cut::default()).is_err());
+}
