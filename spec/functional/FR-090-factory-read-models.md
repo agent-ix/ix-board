@@ -59,7 +59,11 @@ A hold is one of a closed set, each with the evidence that gives it:
 | `deliverable_open`, `milestone_open` | the need or the milestone that is not met, as [FR-098](./FR-098-release-work-by-needs-and-milestones.md#holds) gives them |
 | `source_missing` | the source whose silence leaves the cause unknown |
 
-The holds come from one function, `eligibility`, that the build of this requirement extracts from `plan next` (`plan/queue.rs`) and the two `explain()` functions of `plan show`, which hold today's withholding rules; it is extended by the plan's holds and by capacity and merge facts. `plan next` and this view call it; neither models it again. A dependency that was met releases only the work that waited on it: a ticket whose own prerequisites are done is offered without waiting for unrelated members of its batch. A source that could not be read gives `source_missing` and never an empty list.
+The holds come from one function, `eligibility`, that the build of this requirement extracts from `plan next` (`plan/queue.rs`) and the two `explain()` functions of `plan show`, which hold today's withholding rules; it is extended by the plan's holds and by capacity and merge facts. `plan next` and this view call it; neither models it again. A dependency that was met releases only the work that waited on it: a ticket whose own prerequisites are done is offered without waiting for unrelated members of its batch. When a required source could not be read, the affected item has a `source_missing` hold.
+
+For Repo, dispatch needs a read when the item has a linked pull request or a batch has frozen pull-request heads. An open gap applies to the referenced repositories within its declared scope. An unscoped gap applies to every such prerequisite. A scoped gap in another repository supplies no evidence about a referenced pull request, so its own observation must still be present. Work without a pull-request prerequisite can be offered during incomplete Repo coverage. Operations that require a live repository observation still check that evidence before moving. Coverage continues to report the original gaps.
+
+File reservations cover the unfinished changes in each item. A change in a state the governing pack declares as merged releases its files even while tracker closure is due. A batch's recorded final landing releases a member's stale file reservation when that exact membership still holds and there is no later assignment, change state or competing open batch for the member. Other unfinished members still reserve their files. A tracker state alone supplies neither proof. Explicit dependency and batch waits continue to apply.
 
 ### Waves, overlap and observed work
 
@@ -94,6 +98,8 @@ The versioned operation projection identifies the program, plan revision, observ
 | FR-090-AC-15 | At the same plan revision and observation cut, next, why and the wave data supplied to the Gantt use the same operation-level decisions. Stable operation IDs, paths and wave levels preserve parallel roots, separate stages in one batch, and mandatory external holds without guessing a release. | Test |
 | FR-090-AC-16 | Selecting a section or hiding a row changes neither placement nor holds. Declared wave membership, forecast references, sources and missing joins are available at the same projection revision and cutoff. | Test |
 | FR-090-AC-17 | The Gantt details give the slots of each lane without a binding, one where the program names none, and no lane that is bound to a duty. Without the details no lane is given. | Test |
+| FR-090-AC-18 | With Repo coverage unavailable, dispatch withholds each item that has an unread linked or frozen pull request in the affected repository and reports the `source_missing` hold for that item. Items without that prerequisite or with observed prerequisites outside the scoped gap remain eligible when otherwise clear, while the gap remains in coverage. | Test |
+| FR-090-AC-19 | `plan next`, assignment admission and `why_not_moving` reserve files for unfinished changes. A pack-declared merged change and stale members of an exact recorded landing release their own files. A newer assignment, competing open membership or another unfinished member retains its reservation. | Test |
 
 ## Dependencies
 
