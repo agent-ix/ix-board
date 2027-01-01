@@ -13,6 +13,7 @@ use super::{
 };
 use crate::{program_registry::ProgramDefinition, program_store::CoordinationSnapshot};
 
+pub(crate) mod control;
 pub(crate) mod observation;
 pub(crate) mod pass;
 
@@ -54,6 +55,7 @@ pub(crate) struct Record {
 #[serde(deny_unknown_fields)]
 enum Movement {
     Pass(pass::Move),
+    Control(control::Move),
 }
 
 fn activation(p: &ProgramDefinition) -> Result<String, Hold> {

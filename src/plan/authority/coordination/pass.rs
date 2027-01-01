@@ -331,7 +331,7 @@ fn recover(j: &Journal<'_>) -> Result<Option<Pass>, Hold> {
         if record.activation != id {
             return Err(Hold::Conflict);
         }
-        let Movement::Pass(movement) = &record.movement;
+        let Movement::Pass(movement) = &record.movement else {continue};
         if movement.request.action == Action::Create && !seen.insert(&movement.request.pass) {
             return Err(Hold::Conflict);
         }
@@ -345,7 +345,7 @@ fn recover(j: &Journal<'_>) -> Result<Option<Pass>, Hold> {
 
 fn apply(j: &mut Journal<'_>, op: &Original, request: &Request) -> Result<Pass, Hold> {
     if let Some((_, record)) = records(&j.rows).find(|(id, _)| *id == op) {
-        let Movement::Pass(movement) = &record.movement;
+        let Movement::Pass(movement) = &record.movement else {return Err(Hold::Conflict)};
         return if movement.request == *request {
             Ok(movement.next.clone())
         } else {
