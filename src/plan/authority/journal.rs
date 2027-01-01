@@ -25,6 +25,7 @@ pub(crate) enum Fact {
     Plan(governing::Record),
     Grant(grant::Record),
     Change(change::Record),
+    Coordination(Box<coordination::Record>),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -64,6 +65,7 @@ pub(super) struct Journal<'a> {
     pub(super) program: ProgramDefinition,
     pub(super) rows: Vec<Record>,
     pub(super) length: usize,
+    prefix: Vec<String>,
 }
 
 pub(super) fn owner_event(
@@ -109,6 +111,7 @@ impl<'a> Journal<'a> {
             program: p.clone(),
             rows: Vec::new(),
             length: 0,
+            prefix: Vec::new(),
         };
         journal.read()?;
         Ok(journal)
@@ -150,6 +153,7 @@ impl<'a> Journal<'a> {
             return Err(Hold::Unverified("original operation chain"));
         }
         self.length = lines.len();
+        self.prefix = lines;
         self.rows = rows;
         Ok(())
     }
@@ -180,7 +184,15 @@ impl<'a> Journal<'a> {
             };
         }
         let p = &self.program;
-        if p.scope().owner_tip.is_none() {
+        let fence = if let Fact::Coordination(record) = &fact {
+            let snapshot = self.store.coordination_snapshot(p.name())
+                .map_err(|_| Hold::Unverified("operator deployment and custody"))?;
+            let index = record.admit(p, &self.rows, &snapshot)?;
+            Some((snapshot, index))
+        } else {
+            None
+        };
+        if fence.is_none() && p.scope().owner_tip.is_none() {
             let readers = self.store.confirmed_readers(p.name());
             if !["program.owner-tip", "plan.owner-recorded.board"]
                 .iter()
@@ -213,9 +225,14 @@ impl<'a> Journal<'a> {
             read_len: Some(self.length),
         };
         let body = scope.to_body().map_err(|_| Hold::Conflict)?;
-        let write =
-            self.store
-                .put_with_events(p.name(), Some(p.revision()), &body, "Board", &batch);
+        let write = if let Some((snapshot, index)) = &fence {
+            self.store.put_coordination(&crate::program_store::CoordinationWrite {
+                name: p.name(), revision: p.revision(), body: &body, batch: &batch,
+                prefix: &self.prefix, snapshot, next_index: index,
+            })
+        } else {
+            self.store.put_with_events(p.name(), Some(p.revision()), &body, "Board", &batch)
+        };
         let read =
             fetch(self.store, p.name()).map_err(|_| Hold::Unverified("owner commit readback"))?;
         if !program::same(&read, &ProgramDefinition::new(next, scope)) {

@@ -12,6 +12,7 @@ use ix_trace_rs::implements;
 use std::collections::BTreeMap;
 
 pub(crate) mod change;
+pub(crate) mod coordination;
 pub(crate) mod governing;
 pub(crate) mod grant;
 pub(crate) mod intake;

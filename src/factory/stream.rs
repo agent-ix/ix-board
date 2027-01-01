@@ -18,7 +18,7 @@ use ix_trace_rs::implements;
 use redis::{Commands, Connection, Pipeline, RedisResult};
 
 use super::journal_readback::StoredValue;
-use crate::program_store::{RepoPublication, StoreError};
+use crate::program_store::{CoordinationSnapshot, CoordinationWrite, RepoPublication, StoreError};
 
 /// An event ready to append: its id, its payload as canonical JSON text, and its whole line.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -350,6 +350,19 @@ impl RelayStream {
         ]
     }
 
+    // Deployment alone may write the readers key. Board reads it and
+    // updates custody under the same WATCH as the program and its stream.
+    fn coordination_keys(&self, program: &str) -> [String; 2] {
+        [format!("{}board:readers:{program}", self.prefix), format!("{}board:custody:v1", self.prefix)]
+    }
+
+    pub(crate) fn coordination_snapshot(&self, name: &str) -> Result<CoordinationSnapshot, String> {
+        let keys = self.coordination_keys(name);
+        let (enrollment, index): (String, String) = self.connection()
+            .and_then(|mut conn| conn.get(&keys[..])).map_err(|error| error.to_string())?;
+        Ok(CoordinationSnapshot { enrollment, index })
+    }
+
     /// Every line of the program's stream.
     ///
     /// # Errors
@@ -623,13 +636,34 @@ impl RelayStream {
         keep: &BTreeSet<String>,
         batch: &EventBatch,
     ) -> Result<Put, String> {
+        self.put_fenced(program, expected, text, updated_by, keep, batch, None)
+    }
+
+    pub(crate) fn put_fenced(
+        &self, program: &str, expected: Option<u64>, text: &str, updated_by: &str,
+        keep: &BTreeSet<String>, batch: &EventBatch, fence: Option<&CoordinationWrite<'_>>,
+    ) -> Result<Put, String> {
         let keys = self.keys(program);
         let doc = format!("{}program:{program}", self.prefix);
         let index = format!("{}programs", self.prefix);
         let mut watched = keys.to_vec();
         watched.extend([doc.clone(), index.clone()]);
+        let protected = self.coordination_keys(program);
+        if fence.is_some() {
+            watched.extend(protected.iter().cloned());
+        }
         let mut conn = self.connection().map_err(|error| error.to_string())?;
         let result = redis::transaction(&mut conn, &watched, |conn, pipe| {
+            if let Some(write) = fence {
+                let enrollment: Option<String> = conn.get(&protected[0])?;
+                let custody: Option<String> = conn.get(&protected[1])?;
+                if enrollment.as_ref() != Some(&write.snapshot.enrollment)
+                    || custody.as_ref() != Some(&write.snapshot.index)
+                    || conn.lrange::<_, Vec<String>>(&keys[0], 0, -1)? != write.prefix {
+                    return Ok(Some(Put::StreamChanged));
+                }
+                pipe.set(&protected[1], write.next_index).ignore();
+            }
             let current: Option<u64> = conn.hget(&doc, "revision")?;
             let revision = match (expected, current) {
                 (None, Some(_)) => return Ok(Some(Put::Exists)),
