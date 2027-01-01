@@ -257,9 +257,82 @@ fn inventory_matches(
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum RequestKind {
+    ApproveMemberDesign,
+    ReturnMember,
+    CancelOriginalTest,
+    ObtainReview,
+    CorrectBatch,
+    EvaluateNewVerification,
+    QualifyChangedMemberRevision,
+    RecordJointReview,
+    RetainMemberMergeDuty,
+    AccountCancelledMember,
+    ReconcileBatchHoldRelease,
+    RetainChildCustody,
+    ReadOriginalChildInventory,
+    RetainOwnedResource,
+    ReadOriginalArtifactCustody,
+    RetainOriginalEffectOrWake,
+    ReadQualifiedCapacity,
+    ReadOverdueSettlementOwner,
+    OpenSuccessorCase,
+    CancelOriginalCombinedTest,
+    AccountReturnedGroupMember,
+    QualifyNextOrderedMerge,
+    DissolveFailedGroup,
+    QualifyNewCombinedTest,
+    ReconcileOriginalMerge,
+    ObserveOriginalDelivery,
+    RecordExternalMergeDivergence,
+    RepinGroupTest,
+    ReadMissingDelivery,
+    CompleteClosure,
+    ReconcileOriginalClose,
+    RecordPrematureTrackerClose,
+    ClosureDue,
+}
+
+impl RequestKind {
+    pub(super) fn owner(&self) -> &'static str {
+        match self {
+            Self::ApproveMemberDesign => "Declaration",
+            Self::ReturnMember
+            | Self::CorrectBatch
+            | Self::QualifyChangedMemberRevision
+            | Self::AccountCancelledMember
+            | Self::OpenSuccessorCase
+            | Self::RecordExternalMergeDivergence => "Case",
+            Self::CancelOriginalTest
+            | Self::EvaluateNewVerification
+            | Self::CancelOriginalCombinedTest
+            | Self::QualifyNewCombinedTest => "Build",
+            Self::ObtainReview | Self::RecordJointReview => "Review",
+            Self::RetainMemberMergeDuty
+            | Self::ReconcileBatchHoldRelease
+            | Self::RetainOriginalEffectOrWake
+            | Self::ReadOverdueSettlementOwner => "Custody",
+            Self::RetainChildCustody | Self::ReadOriginalChildInventory => "Runtime",
+            Self::RetainOwnedResource | Self::ReadOriginalArtifactCustody => "Resource",
+            Self::ReadQualifiedCapacity => "Capacity",
+            Self::AccountReturnedGroupMember => "Batch",
+            Self::QualifyNextOrderedMerge => "Merge",
+            Self::DissolveFailedGroup | Self::RepinGroupTest => "Landing",
+            Self::ReconcileOriginalMerge | Self::ReconcileOriginalClose => "Reconciliation",
+            Self::ObserveOriginalDelivery | Self::ReadMissingDelivery | Self::CompleteClosure => {
+                "Delivery"
+            }
+            Self::RecordPrematureTrackerClose => "Tracker",
+            Self::ClosureDue => "Obligation",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 enum Effect {
     Request {
-        operation: String,
+        operation: RequestKind,
         subject: QualifiedRef,
     },
     Publish {
@@ -296,6 +369,14 @@ pub(super) struct Record {
 }
 
 impl Record {
+    pub(super) fn settled_attempt(&self, attempt: &QualifiedRef) -> bool {
+        match &self.input.data {
+            Data::Merge(data) => merge::settled_attempt(data, attempt),
+            Data::Closure(data) => closure::settled_attempt(data, attempt),
+            _ => false,
+        }
+    }
+
     pub(super) fn input(&self) -> &Input {
         &self.input
     }
@@ -305,7 +386,7 @@ impl Record {
             && self.input.scope.subject.subject == input.scope.subject.subject
             && match (&self.input.data, &input.data) {
                 (Data::MergeClock(old), Data::MergeClock(new)) => old.slot() == new.slot(),
-                (Data::Release(_), Data::Release(_)) => {
+                (Data::Release(_), Data::Release(_)) | (Data::Closure(_), Data::Closure(_)) => {
                     self.input.scope.subject.revision == input.scope.subject.revision
                 }
                 _ => true,
@@ -326,7 +407,7 @@ impl Record {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-enum Refusal {
+pub(super) enum Refusal {
     Model,
     Scope,
     Stale,
@@ -338,7 +419,7 @@ enum Refusal {
 }
 
 impl Refusal {
-    fn hold(self) -> Hold {
+    pub(super) fn hold(self) -> Hold {
         match self {
             Refusal::Model => Hold::Unverified("pinned delivery model"),
             Refusal::Stale => Hold::Stale,
@@ -357,9 +438,9 @@ struct Step {
     effects: Vec<Effect>,
 }
 
-fn request(operation: &str, subject: &QualifiedRef) -> Effect {
+fn request(operation: RequestKind, subject: &QualifiedRef) -> Effect {
     Effect::Request {
-        operation: operation.into(),
+        operation,
         subject: subject.clone(),
     }
 }
@@ -502,6 +583,56 @@ fn apply(prior: &Record, input: &Input, operation: &str) -> Result<Option<Step>,
 }
 
 impl Input {
+    /// Classify original custody dispositions that M03 permits during intake closure.
+    pub(super) fn settlement(&self) -> bool {
+        match &self.data {
+            Data::Batch(data) => matches!(
+                data.as_ref(),
+                batch::Input::Merge { .. }
+                    | batch::Input::Terminal { .. }
+                    | batch::Input::Cancel { .. }
+            ),
+            Data::Landing(data) => matches!(
+                data.as_ref(),
+                landing::Input::Merged(_)
+                    | landing::Input::Account { .. }
+                    | landing::Input::NotApplied { .. }
+                    | landing::Input::Uncertain(_)
+                    | landing::Input::ProjectDissolution(_)
+                    | landing::Input::ProjectTerminal(_)
+            ),
+            Data::Merge(data) => matches!(
+                data.as_ref(),
+                merge::Input::Dispatched(_)
+                    | merge::Input::Merged(_)
+                    | merge::Input::Outside { .. }
+                    | merge::Input::Refused { .. }
+                    | merge::Input::Recovered { .. }
+                    | merge::Input::Uncertain(_)
+                    | merge::Input::RefMoved { .. }
+                    | merge::Input::Withdraw { .. }
+                    | merge::Input::Fence { .. }
+                    | merge::Input::Lapse { .. }
+            ),
+            Data::MergeClock(_) => false,
+            Data::Closure(data) => matches!(
+                data.as_ref(),
+                closure::Input::Dispatched(_)
+                    | closure::Input::ProviderClosed(_)
+                    | closure::Input::Uncertain { .. }
+                    | closure::Input::NoEffect { .. }
+                    | closure::Input::Recovered { .. }
+                    | closure::Input::EarlyClosed(_)
+                    | closure::Input::AcceptEarly(_)
+                    | closure::Input::Deadline { .. }
+            ),
+            Data::Release(data) => !matches!(
+                data.as_ref(),
+                release::Input::Adopt(_) | release::Input::Proposed(_)
+            ),
+        }
+    }
+
     pub(in crate::plan::authority) fn scope_machine(&self) -> Machine {
         self.scope.machine
     }
@@ -538,30 +669,46 @@ pub(super) fn prepare(
             Err(Hold::Conflict)
         };
     }
-    if journal.phase != "Active" {
-        return Err(Hold::Refused("active program required for delivery"));
+    if journal.phase != "Active"
+        && !(matches!(journal.phase, "Paused" | "Completing") && input.settlement())
+    {
+        return Err(Hold::Refused("M03 delivery intake closed"));
     }
-    let mut evidence = Vec::new();
-    for owner in input.owners() {
-        evidence.push(super::coordination::ingress::require(
-            journal,
-            owner,
-            &(operation, &input),
-        )?);
-    }
-    if evidence.is_empty() {
-        return Err(Hold::Unverified("delivery owner"));
-    }
+    let evidence = current_owners(journal, operation, &input)?;
     let prior = records
         .iter()
         .rev()
         .find(|record| record.same_subject(&input));
-    check_governing_membership(journal, &input)?;
+    check_governing_membership(journal, operation, &input)?;
+    if let Data::Batch(data) = &input.data {
+        batch::verify_landing_admission(journal, operation, &input, data)?;
+    }
+    if let Data::Merge(data) = &input.data
+        && let Some(cut) = merge::input_cut(data)
+    {
+        merge::qualify_cut(journal, &(operation, &input), cut)?;
+    }
+    if let Data::Release(data) = &input.data {
+        release::qualify_current(journal, operation, &input, data, prior)?;
+    }
     batch::exclusive(records, &input, prior)?;
     landing::exclusive(records, &input, prior)?;
     merge::exclusive(records, &input, prior)?;
     let record = transition(prior, &input, evidence).map_err(Refusal::hold)?;
     Ok(Some(record))
+}
+
+/// Collect the exact independently compared owner originals for the next durable movement.
+pub(super) fn current_owners(
+    journal: &mut journal::Journal<'_>,
+    operation: &Original,
+    input: &Input,
+) -> Result<Vec<Original>, Hold> {
+    input
+        .owners()
+        .into_iter()
+        .map(|owner| super::coordination::ingress::require(journal, owner, &(operation, input)))
+        .collect()
 }
 
 /// Original Board event emitted in the same compare as its delivery decision.
@@ -574,6 +721,30 @@ pub struct Publication {
     source_operation: Original,
     source_input: OriginalEvidence,
     owner_revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    request: Option<OwnerRequest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    capacity: Option<release::CapacityProjection>,
+}
+
+/// Recoverable owner input. Its predecessor identifies the exact earlier custody and pins.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct OwnerRequest {
+    pub(super) id: Original,
+    pub(super) kind: RequestKind,
+    pub(super) subject: QualifiedRef,
+    pub(super) decision: Original,
+    pub(super) predecessor: Option<Original>,
+    pub(super) input: Input,
+}
+
+/// Original acknowledgement from the independently addressed owner.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct OwnerReceipt {
+    pub(super) request: OwnerRequest,
+    pub(super) original: OriginalEvidence,
 }
 
 impl crate::factory::event::Fields for Publication {
@@ -584,6 +755,8 @@ impl crate::factory::event::Fields for Publication {
         "source_operation",
         "source_input",
         "owner_revision",
+        "request",
+        "capacity",
     ];
 }
 
@@ -614,29 +787,91 @@ impl Publication {
 }
 
 impl Record {
+    pub(super) fn qualify_dispatch_cut(
+        &self,
+        journal: &mut journal::Journal<'_>,
+        request: &effect::Dispatch,
+    ) -> Result<(), Hold> {
+        if let Data::Merge(data) = &self.input.data
+            && let Some(cut) = merge::input_cut(data)
+        {
+            merge::qualify_cut(journal, request, cut)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn replace_evidence(&mut self, evidence: Vec<Original>) {
+        self.evidence = evidence;
+    }
+
     pub(super) fn attach_pend(&mut self, receipt: effect::PendingReceipt) {
         self.pend = Some(receipt);
     }
 
     pub(super) fn publications(&self, operation: &Original) -> Result<Vec<Publication>, Hold> {
+        self.publications_with_custody(operation, None)
+    }
+
+    /// Publish the durable owner request next to the Board transition under the same compare.
+    pub(super) fn publications_with_custody(
+        &self,
+        operation: &Original,
+        predecessor: Option<&Original>,
+    ) -> Result<Vec<Publication>, Hold> {
         self.effects
             .iter()
             .filter_map(|effect| match effect {
-                Effect::Publish { event, subject } => Some((event, subject)),
-                _ => None,
+                Effect::Publish { event, subject } => Some((event.as_str(), subject, None)),
+                Effect::Request {
+                    operation: kind,
+                    subject,
+                } => Some(("owner_request", subject, Some(kind))),
+                Effect::Invoke { .. } => None,
             })
-            .map(|(event, subject)| {
-                let key = journal::digest(&(operation, event, subject))?;
+            .map(|(event, subject, kind)| {
+                let key = if let Some(kind) = kind {
+                    journal::digest(&(operation, kind, subject))?
+                } else {
+                    journal::digest(&(operation, event, subject))?
+                };
                 Ok(Publication {
-                    event: event.clone(),
+                    event: event.to_owned(),
                     occurrence: format!("delivery:{key}"),
                     subject: subject.clone(),
                     source_operation: operation.clone(),
                     source_input: self.input.occurrence.clone(),
                     owner_revision: 0,
+                    request: kind.map(|kind| OwnerRequest {
+                        id: Original {
+                            issuer: "Board-delivery-request".into(),
+                            id: key,
+                        },
+                        kind: kind.clone(),
+                        subject: subject.clone(),
+                        decision: operation.clone(),
+                        predecessor: predecessor.cloned(),
+                        input: self.input.clone(),
+                    }),
+                    capacity: match (&self.next, event) {
+                        (State::Release(state), "E208") => release::capacity_projection(state),
+                        _ => None,
+                    },
                 })
             })
             .collect()
+    }
+
+    pub(super) fn owner_request(
+        &self,
+        operation: &Original,
+        predecessor: Option<&Original>,
+        id: &Original,
+    ) -> Result<Option<OwnerRequest>, Hold> {
+        Ok(self
+            .publications_with_custody(operation, predecessor)?
+            .into_iter()
+            .filter_map(|publication| publication.request)
+            .find(|request| &request.id == id))
     }
 }
 
@@ -734,19 +969,40 @@ impl Record {
 
     pub(super) fn verify_effect_owner(&self, latest: &[&Record]) -> Result<(), Hold> {
         if let State::Merge(state) = &self.next
-            && let Some((group, member, attempt)) = merge::group_custody(state)
+            && let Some((group, member, target, attempt)) = merge::group_custody(state)
         {
-            let current = latest.iter().rev().find_map(|record| {
-                (record.input.scope.subject.subject == group.subject
-                    && record.input.scope.machine == Machine::Landing)
-                    .then_some(&record.next)
-            });
-            if !matches!(current, Some(State::Landing(state)) if landing::holds_member(state, group, member, attempt))
+            let current =
+                current_landing(latest, &group.membership.subject).map(|record| &record.next);
+            if !matches!(current, Some(State::Landing(state)) if landing::holds_member(state, group, member, target, attempt, true))
             {
                 return Err(Hold::Unverified("M44 original landing slot"));
             }
         }
         Ok(())
+    }
+
+    /// Bind reservation and first admission to the current tested M44 pin.
+    #[implements("FR-1689-AC-2", "FR-1690-AC-2")]
+    pub(super) fn qualify_group(&self, latest: &[&Record]) -> Result<Option<Record>, Hold> {
+        if !matches!(self.row.as_str(), "M47-T013" | "M47-T016") {
+            return Ok(None);
+        }
+        let State::Merge(state) = &self.next else {
+            return Ok(None);
+        };
+        let Some((group, member, target, attempt)) = merge::group_custody(state) else {
+            return Ok(None);
+        };
+        let current = current_landing(latest, &group.membership.subject)
+            .ok_or(Hold::Unverified("M44 tested landing pin"))?;
+        if !matches!(&current.next, State::Landing(state) if landing::holds_member(state, group, member, target, attempt, false))
+        {
+            return Err(Hold::Unverified("M44 tested landing pin"));
+        }
+        if self.row == "M47-T016" {
+            return landing::admit_merge(current, &self.input, attempt).map_err(Refusal::hold);
+        }
+        Ok(None)
     }
 
     fn provider_arguments(&self) -> Option<serde_json::Value> {
@@ -762,6 +1018,13 @@ impl Record {
             "arguments": arguments,
         }))
     }
+}
+
+fn current_landing<'a>(latest: &[&'a Record], subject: &QualifiedRef) -> Option<&'a Record> {
+    latest.iter().rev().copied().find(|record| {
+        &record.input.scope.subject.subject == subject
+            && record.input.scope.machine == Machine::Landing
+    })
 }
 
 pub(super) fn verify_current_closure(
@@ -823,15 +1086,50 @@ impl Input {
     }
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct MembershipRead {
+    plan: SubjectRevision,
+    declaration: String,
+    ordered: Vec<(SubjectRevision, u64, Original)>,
+}
+
 #[implements("FR-1688-AC-1", "FR-1689-AC-1")]
-fn check_governing_membership(journal: &journal::Journal<'_>, input: &Input) -> Result<(), Hold> {
+fn check_governing_membership(
+    journal: &mut journal::Journal<'_>,
+    operation: &Original,
+    input: &Input,
+) -> Result<(), Hold> {
+    let Some(expected) = membership_read(journal, input)? else {
+        return Ok(());
+    };
+    let subject = &(operation, input);
+    let selection: MembershipRead =
+        super::coordination::ingress::attestation(journal, "Planner", subject)?;
+    let owner = if input.scope.machine == Machine::Batch {
+        "Declaration"
+    } else {
+        "Batch"
+    };
+    let governing: MembershipRead =
+        super::coordination::ingress::attestation(journal, owner, subject)?;
+    if selection != expected || governing != expected {
+        return Err(Hold::Unverified("complete ordered delivery membership"));
+    }
+    Ok(())
+}
+
+fn membership_read(
+    journal: &journal::Journal<'_>,
+    input: &Input,
+) -> Result<Option<MembershipRead>, Hold> {
     let formation = match &input.data {
         Data::Batch(data) => batch::formation(data),
         Data::Landing(data) => landing::formation(data),
         _ => None,
     };
-    let Some((pin, members)) = formation else {
-        return Ok(());
+    let Some((pin, members, declaration)) = formation else {
+        return Ok(None);
     };
     let id = journal
         .program
@@ -846,6 +1144,7 @@ fn check_governing_membership(journal: &journal::Journal<'_>, input: &Input) -> 
         issuer: "M04".into(),
         id: id.governing_id().into(),
     };
+    let mut ordered = Vec::with_capacity(members.len());
     for member in members {
         let ticket = &member.case.subject.issued_id;
         let revision = member
@@ -853,17 +1152,21 @@ fn check_governing_membership(journal: &journal::Journal<'_>, input: &Input) -> 
             .revision
             .parse::<u64>()
             .map_err(|_| Hold::Stale)?;
-        let qualified = journal.rows.iter().any(|row| match &row.fact {
+        let qualified = journal.rows.iter().find_map(|row| match &row.fact {
             journal::Fact::Plan(record) if row.stage == "E029" => {
-                record.member(&commit, ticket).is_some_and(|(case, _)| {
+                record.member(&commit, ticket).filter(|(case, _)| {
                     case.program == journal.program.name() && case.revision == revision
                 })
             }
-            _ => false,
+            _ => None,
         });
-        if !qualified {
-            return Err(Hold::Unverified("current M04 case membership"));
-        }
+        let (case, verification) =
+            qualified.ok_or(Hold::Unverified("current M04 case membership"))?;
+        ordered.push((member.case.clone(), case.epoch, verification.clone()));
     }
-    Ok(())
+    Ok(Some(MembershipRead {
+        plan: pin.clone(),
+        declaration,
+        ordered,
+    }))
 }

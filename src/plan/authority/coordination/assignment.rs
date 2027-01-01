@@ -6388,6 +6388,42 @@ pub(super) fn qualify_release_profile(
     Ok(())
 }
 
+/// Scope the capacity measurement to the actual released member and the current lane.
+pub(super) fn release_peers<'a>(
+    rows: &'a [journal::Record],
+    cut: &CaseAuthorityCut,
+) -> Result<(&'a str, BTreeMap<QualifiedRef, String>), Hold> {
+    let released = qualify(rows, cut, false)?;
+    let order = current(rows, &released.proposal.id).ok_or(Hold::Stale)?;
+    if !order.returned.contains(&cut.case.issued_id) {
+        return Err(Hold::Unverified("M12 original member release"));
+    }
+    let lane = order.proposal.lane.as_str();
+    let mut seen = BTreeSet::new();
+    let mut siblings = BTreeMap::new();
+    for movement in moves(rows).rev() {
+        if !seen.insert(&movement.proposal.id)
+            || movement.proposal.lane != lane
+            || movement.phase.terminal()
+        {
+            continue;
+        }
+        for member in &movement.proposal.members {
+            let id = &member.case.subject;
+            if id != &cut.case
+                && !movement.returned.contains(&id.issued_id)
+                && !movement.transferred.contains(&id.issued_id)
+                && siblings
+                    .insert(id.clone(), member.epoch.to_string())
+                    .is_some()
+            {
+                return Err(Hold::Conflict);
+            }
+        }
+    }
+    Ok((lane, siblings))
+}
+
 /// Prepare only this epoch's transition for the joint M49 and M12 owner commit.
 #[implements("FR-1692-AC-2", "FR-1572-AC-3")]
 pub(super) fn prepare_release(journal: &Journal<'_>, cut: &CaseAuthorityCut) -> Result<Move, Hold> {
@@ -6401,6 +6437,7 @@ pub(super) fn prepare_release(journal: &Journal<'_>, cut: &CaseAuthorityCut) -> 
             &movement.proposal.id,
             Some(&[id.clone()].into()),
         )
+        || delivery_route::unsettled(&journal.rows, cut)
     {
         return Err(Hold::Unverified("M12 member release custody"));
     }

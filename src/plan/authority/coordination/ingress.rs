@@ -8,6 +8,8 @@ use super::*;
 use crate::program_registry;
 use ix_trace_rs::implements;
 
+use crate::plan::authority::delivery::effect::{NativeExecutor, PermissionOwner, Unavailable};
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Reservation {
@@ -36,6 +38,10 @@ pub(super) enum Command {
     ChangeRevision(Box<super::super::change::assignment::PrematureClosure>),
     Delivery(Box<super::super::delivery::Input>),
     DeliveryDispatch(Box<super::super::delivery::effect::Dispatch>),
+    DeliveryOwnerRequest {
+        decision: Original,
+        request: Original,
+    },
     Divergence(Box<divergence::Request>),
     Investigation(Box<intervention::InvestigationDisposition>),
     PublishDivergence(Original),
@@ -93,6 +99,36 @@ pub(in crate::plan::authority) fn require(
             .map_or(record.valid_until, |d| d.min(record.valid_until)),
     );
     Ok(record.operation)
+}
+
+/// Decode an independently issued answer for the request under the same compared owner key.
+pub(in crate::plan::authority) fn attestation<T: serde::de::DeserializeOwned>(
+    journal: &mut Journal<'_>,
+    owner: &'static str,
+    subject: &impl Serialize,
+) -> Result<T, Hold> {
+    require(journal, owner, subject)?;
+    let source = journal
+        .pin()?
+        .sources
+        .get(owner)
+        .ok_or(Hold::Unverified(owner))?;
+    let reservation: Reservation =
+        serde_json::from_str(source).map_err(|_| Hold::Unverified(owner))?;
+    serde_json::from_value(reservation.payload.ok_or(Hold::Unverified(owner))?)
+        .map_err(|_| Hold::Unverified(owner))
+}
+
+#[cfg(test)]
+pub(in crate::plan::authority) fn attest_fixture(
+    db: &mut crate::program_store::MemoryStore,
+    owner: &str,
+    answer: &impl Serialize,
+) {
+    let raw = db.owner_sources.get_mut(owner).unwrap();
+    let mut record: Reservation = serde_json::from_str(raw).unwrap();
+    record.payload = Some(serde_json::to_value(answer).unwrap());
+    *raw = serde_json::to_string(&record).unwrap();
 }
 
 #[implements("FR-055-AC-29", "FR-1572-AC-5")]
@@ -175,6 +211,16 @@ fn apply_selected(
     qualified: Option<&Original>,
     published: impl FnOnce(&str) -> Option<crate::coordinator::Report>,
 ) -> Result<(), Hold> {
+    apply_with_ports(j, id, qualified, published, &mut Unavailable)
+}
+
+fn apply_with_ports(
+    j: &mut Journal<'_>,
+    id: &str,
+    qualified: Option<&Original>,
+    published: impl FnOnce(&str) -> Option<crate::coordinator::Report>,
+    ports: &mut (impl PermissionOwner + NativeExecutor),
+) -> Result<(), Hold> {
     let envelope = controller(j)?;
     let op = &envelope.original;
     if !op.valid() || (op.id != id && qualified != Some(op)) {
@@ -199,6 +245,9 @@ fn apply_selected(
         && match &envelope.command {
             Command::Assignment(request) => assignment::settlement(request),
             Command::Intervention(request) => intervention::settlement(request),
+            Command::Delivery(request) => request.settlement(),
+            Command::DeliveryDispatch(_) => true,
+            Command::DeliveryOwnerRequest { .. } => true,
             Command::Divergence(_)
             | Command::Investigation(_)
             | Command::InvestigationDeadline(_)
@@ -226,8 +275,13 @@ fn apply_selected(
         Command::Assignment(request) => assignment::accept(j, op, *request),
         Command::Intervention(request) => intervention::accept(j, op, *request),
         Command::Handoff(request) => handoff::accept(j, op, *request),
-        Command::Delivery(request) => delivery_route::apply_delivery(j, op, *request),
-        Command::DeliveryDispatch(request) => delivery_route::dispatch_delivery(j, &request),
+        Command::Delivery(request) => delivery_route::apply_delivery(j, op, *request, ports),
+        Command::DeliveryDispatch(request) => {
+            delivery_route::dispatch_delivery(j, op, &request, ports)
+        }
+        Command::DeliveryOwnerRequest { decision, request } => {
+            delivery_route::owner_request(j, op, &decision, &request, ports)
+        }
         Command::Divergence(request) => divergence::accept(j, op, *request),
         Command::Investigation(request) => {
             intervention::apply_investigation_disposition(j, op, *request)
@@ -499,6 +553,17 @@ pub(in crate::plan::authority) fn delivery(
     machines: &[super::super::delivery::Machine],
     tracker_case: Option<(&str, &str)>,
 ) -> Result<(), Hold> {
+    delivery_with(journal, id, machines, tracker_case, &mut Unavailable)
+}
+
+/// Use the installed ingress on the given set of authenticated owner ports.
+pub(in crate::plan::authority) fn delivery_with(
+    journal: &mut Journal<'_>,
+    id: &str,
+    machines: &[super::super::delivery::Machine],
+    tracker_case: Option<(&str, &str)>,
+    ports: &mut (impl PermissionOwner + NativeExecutor),
+) -> Result<(), Hold> {
     let envelope = controller(journal)?;
     if envelope.original.id != id
         && format!("{}:{}", envelope.original.issuer, envelope.original.id) != id
@@ -510,7 +575,7 @@ pub(in crate::plan::authority) fn delivery(
             "delivery original is outside the requested route",
         ));
     }
-    apply_selected(journal, id, Some(&envelope.original), |_| None)
+    apply_with_ports(journal, id, Some(&envelope.original), |_| None, ports)
 }
 
 #[cfg(test)]

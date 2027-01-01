@@ -93,9 +93,19 @@ pub(super) struct State {
     authorization: Option<CloseAuthorization>,
     dispatched: Option<OriginalEvidence>,
     final_no_effect: Option<OriginalEvidence>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    previous_attempts: Vec<SettledAttempt>,
     premature: Option<CloseReceipt>,
     closed: Option<CloseReceipt>,
     clock: Option<merge::Clock>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SettledAttempt {
+    authorization: CloseAuthorization,
+    dispatched: Option<OriginalEvidence>,
+    no_effect: OriginalEvidence,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -283,6 +293,7 @@ pub(super) fn found(command: &super::Input, input: &Input) -> Result<Step, Refus
         authorization: None,
         dispatched: None,
         final_no_effect: None,
+        previous_attempts: Vec::new(),
         premature: None,
         closed: None,
         clock: None,
@@ -396,7 +407,7 @@ pub(super) fn apply(
                     effects.push(publish("E425", subject));
                 }
                 "m48_t08" if matches!(delivery, Delivery::Unknown | Delivery::Missing) => {
-                    effects.push(request("read_missing_delivery", subject));
+                    effects.push(request(RequestKind::ReadMissingDelivery, subject));
                 }
                 "m48_t09_evidence"
                     if delivery != Delivery::Complete
@@ -412,7 +423,7 @@ pub(super) fn apply(
                     .get(part)
                     .is_none_or(|proof| matches!(proof, PartProof::Missing(_))) =>
         {
-            effects.push(request("read_missing_delivery", part));
+            effects.push(request(RequestKind::ReadMissingDelivery, part));
         }
         ("m48_t12" | "m48_t21", Input::Authorize(authorization))
             if state.delivered.as_ref() == Some(&authorization.delivery) =>
@@ -430,13 +441,31 @@ pub(super) fn apply(
             {
                 return Err(Refusal::Scope);
             }
+            if operation == "m48_t21" {
+                let prior = state.authorization.as_ref().ok_or(Refusal::Scope)?;
+                let no_effect = state.final_no_effect.as_ref().ok_or(Refusal::Scope)?;
+                if state
+                    .previous_attempts
+                    .iter()
+                    .any(|previous| previous.authorization.attempt == authorization.attempt)
+                {
+                    return Err(Refusal::Scope);
+                }
+                next.previous_attempts.push(SettledAttempt {
+                    authorization: prior.clone(),
+                    dispatched: state.dispatched.clone(),
+                    no_effect: no_effect.clone(),
+                });
+                next.dispatched = None;
+                next.clock = None;
+            }
             next.authorization = Some(authorization.clone());
             next.final_no_effect = None;
             effects.push(publish("E203", subject));
         }
         ("m48_t13", Input::RemainingDuty(duty)) => {
             valid(duty)?;
-            effects.push(request("complete_closure", &duty.subject));
+            effects.push(request(RequestKind::CompleteClosure, &duty.subject));
         }
         (
             "m48_t14",
@@ -462,12 +491,18 @@ pub(super) fn apply(
             }
             next.closed = Some(receipt.clone());
             next.clock = None;
+            if operation == "m48_t18_linear" {
+                effects.push(publish("M48-UnconfirmedResolved", subject));
+            }
             effects.push(publish("M48-ClosureFinalized", subject));
         }
         ("m48_t16" | "m48_t27", Input::Uncertain { attempt, arm }) if state.attempt(attempt) => {
             next.clock = arm.clone();
             effects.push(publish("M48-UnconfirmedRecorded", subject));
-            effects.push(request("reconcile_original_close", &attempt.lookup));
+            effects.push(request(
+                RequestKind::ReconcileOriginalClose,
+                &attempt.lookup,
+            ));
         }
         ("m48_t17", Input::NoEffect { attempt, original }) if state.attempt(attempt) => {
             no_effect(original)?;
@@ -501,7 +536,7 @@ pub(super) fn apply(
             next.final_no_effect = Some(original.clone());
             next.clock = None;
             effects.push(publish("M48-UnconfirmedResolved", subject));
-            effects.push(request("complete_closure", subject));
+            effects.push(request(RequestKind::CompleteClosure, subject));
         }
         (
             "m48_t20",
@@ -511,7 +546,10 @@ pub(super) fn apply(
                 final_no_effect: None,
             },
         ) if state.attempt(attempt) => {
-            effects.push(request("reconcile_original_close", &attempt.lookup));
+            effects.push(request(
+                RequestKind::ReconcileOriginalClose,
+                &attempt.lookup,
+            ));
         }
         (
             "m48_t23_1" | "m48_t23_2" | "m48_t23_3" | "m48_t23_4" | "m48_t23_5",
@@ -525,7 +563,7 @@ pub(super) fn apply(
                 return Err(Refusal::Scope);
             }
             next.premature = Some(receipt.clone());
-            effects.push(request("record_premature_tracker_close", subject));
+            effects.push(request(RequestKind::RecordPrematureTrackerClose, subject));
         }
         ("m48_t24", Input::Reopened { prior, revision })
             if state.premature.as_ref() == Some(prior) =>
@@ -578,7 +616,7 @@ pub(super) fn apply(
                 unused: None,
             },
         ) if state.clock.as_ref() == Some(clock) && *observed_at >= clock.expires => {
-            effects.push(request("closure_due", subject));
+            effects.push(request(RequestKind::ClosureDue, subject));
         }
         _ => return Ok(None),
     }
@@ -611,6 +649,22 @@ pub(super) fn ticket(input: &Input, wanted: &str) -> bool {
 
 pub(super) fn state_ticket(state: &State, wanted: &str) -> bool {
     state.ticket.identifier == wanted
+}
+
+pub(super) fn settled_attempt(input: &Input, wanted: &QualifiedRef) -> bool {
+    match input {
+        Input::ProviderClosed(receipt) => receipt
+            .attempt
+            .as_ref()
+            .is_some_and(|a| &a.attempt == wanted),
+        Input::NoEffect { attempt, .. } => &attempt.attempt == wanted,
+        Input::Recovered {
+            attempt,
+            closed,
+            final_no_effect,
+        } => &attempt.attempt == wanted && (closed.is_some() || final_no_effect.is_some()),
+        _ => false,
+    }
 }
 
 #[cfg(test)]

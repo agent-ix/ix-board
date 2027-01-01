@@ -2023,6 +2023,7 @@ mod reconcile_many_tests {
     }
 }
 
+#[implements("FR-1688-AC-4", "FR-1689-AC-4", "FR-1690-AC-2", "FR-1692-AC-2")]
 fn owner_delivery_route(
     action: &Action,
 ) -> Option<(&str, &'static [super::authority::delivery::Machine])> {
@@ -2054,6 +2055,7 @@ fn owner_delivery_route(
     }
 }
 
+#[implements("FR-1688-AC-4", "FR-1689-AC-4")]
 fn legacy_delivery_write(action: &Action, plan: &Plan) -> bool {
     match action {
         Action::Batch {

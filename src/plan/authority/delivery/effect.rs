@@ -24,20 +24,53 @@ pub(in crate::plan::authority) struct Dispatch {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[cfg_attr(not(test), allow(dead_code))]
-enum Outcome<T> {
+pub(in crate::plan::authority) enum Outcome<T> {
     Original(Box<NativeClaimRead>),
     Invoked(T),
 }
 
-trait NativeExecutor {
+pub(in crate::plan::authority) trait NativeExecutor {
     fn with_protected_effect<T>(
         &self,
         request: &Dispatch,
         only_fresh: impl FnOnce(&NativeClaimRead) -> Result<T, Refusal>,
     ) -> Result<Outcome<T>, Refusal>;
+
+    /// Invoke the exact conditional operation while the native callback is live.
+    fn send(&self, _: &Dispatch, _: u64) -> Result<(), Refusal> {
+        Err(Refusal::MissingRuntime)
+    }
+
+    /// Read the original native claim after loss. This method grants no send authority.
+    fn original_claim(&self, _: &Dispatch) -> Result<NativeClaimRead, Refusal> {
+        Err(Refusal::MissingRuntime)
+    }
+
+    /// Read the authoritative operation clock, in its own scope.
+    fn now(&self, _: &QualifiedRef) -> Result<u64, Refusal> {
+        Err(Refusal::MissingRuntime)
+    }
+
+    /// Project the exact native spend into the M31 owner. A projected record alone
+    /// carries reconciliation rights.
+    fn project(&self, request: &Dispatch, claim: &NativeClaimRead) -> Result<(), Refusal> {
+        let mut projection = request.claim.clone();
+        projection.row_id = "m31_t10_dispatching_1_1".into();
+        projection.facts.native_claim = Some(claim.clone());
+        let record =
+            crate::fleet::ledger::declared_cases::original::boundary::protected_transition(
+                &request.identity,
+                &projection,
+            )
+            .map_err(|_| Refusal::Reconcile("M31 original spend projection"))?;
+        if record.claim.as_ref() != Some(claim) {
+            return Err(Refusal::Conflict);
+        }
+        Ok(())
+    }
 }
 
-struct Unavailable;
+pub(in crate::plan::authority) struct Unavailable;
 
 impl NativeExecutor for Unavailable {
     fn with_protected_effect<T>(
@@ -99,8 +132,10 @@ fn execute<T>(
 /// The installed boundary has no authenticated native claim context or local provider callback.
 pub(in crate::plan::authority) fn dispatch(
     journal: &mut journal::Journal<'_>,
+    _operation: &Original,
     request: &Dispatch,
     decision: &Record,
+    ports: &impl NativeExecutor,
 ) -> Result<(), Hold> {
     let attempt = decision
         .effects
@@ -119,48 +154,157 @@ pub(in crate::plan::authority) fn dispatch(
     if request.claim.facts.current_case.as_ref() != Some(&request.identity.decision.scope) {
         return Err(Hold::Stale);
     }
-    let action = |claim: &NativeClaimRead| {
-        let mut projection = request.claim.clone();
-        projection.row_id = "m31_t10_dispatching_1_1".into();
-        projection.facts.native_claim = Some(claim.clone());
-        let record =
-            crate::fleet::ledger::declared_cases::original::boundary::protected_transition(
-                &request.identity,
-                &projection,
-            )
-            .map_err(|_| Refusal::Reconcile("M31 original spend projection"))?;
-        if record.claim.as_ref() != Some(claim) {
-            return Err(Refusal::Conflict);
-        }
-        Ok(())
-    };
+    request.validate(attempt).map_err(Refusal::hold)?;
+    let admission = request.claim.facts.admission.as_ref().ok_or(Hold::Stale)?;
+    if admission.scope != request.identity.decision.scope
+        || admission.conflict_key != request.identity.conflict_key
+        || admission.policy != request.identity.policy
+    {
+        return Err(Hold::Conflict);
+    }
+    let cutoff = admission
+        .effective_deadline
+        .min(request.identity.authorization_deadline)
+        .min(request.identity.reservation_deadline);
     super::super::coordination::ingress::require(journal, "Custody", request)?;
-    execute(&Unavailable, request, attempt, action, || {
-        Err::<(), _>(Refusal::MissingRuntime)
-    })
+    check_cutoff(ports, request, cutoff).map_err(Refusal::hold)?;
+    let handoff = Handoff {
+        key: handoff_key(request)?,
+        request: request.clone(),
+        claim: None,
+    };
+    super::super::coordination::delivery_route::record_handoff(journal, handoff.clone())?;
+    let outcome = execute(
+        ports,
+        request,
+        attempt,
+        |claim| {
+            check_cutoff(ports, request, cutoff)?;
+            record_claim(journal, ports, &handoff, claim)?;
+            check_cutoff(ports, request, cutoff)
+        },
+        || ports.send(request, cutoff),
+    )
     .map_err(Refusal::hold)?;
+    match outcome {
+        Outcome::Invoked(()) => Ok(()),
+        Outcome::Original(claim) => {
+            record_claim(journal, ports, &handoff, &claim).map_err(Refusal::hold)?;
+            Err(Hold::Unverified("reconcile original provider effect"))
+        }
+    }
+}
+
+/// Durable scoped request and optional original native spend readback.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::plan::authority) struct Handoff {
+    pub(in crate::plan::authority) key: Original,
+    pub(in crate::plan::authority) request: Dispatch,
+    pub(in crate::plan::authority) claim: Option<NativeClaimRead>,
+}
+
+pub(in crate::plan::authority) fn handoff_key(request: &Dispatch) -> Result<Original, Hold> {
+    journal::key("M31-delivery-handoff", &request.identity.attempt)
+}
+
+fn record_claim(
+    journal: &mut journal::Journal<'_>,
+    ports: &impl NativeExecutor,
+    handoff: &Handoff,
+    claim: &NativeClaimRead,
+) -> Result<(), Refusal> {
+    let request = &handoff.request;
+    let admission = request
+        .claim
+        .facts
+        .admission
+        .as_ref()
+        .ok_or(Refusal::Scope)?;
+    request
+        .identity
+        .validate_binding(&claim.binding)
+        .map_err(|_| Refusal::Scope)?;
+    if claim.disposition != ClaimDisposition::Spent
+        || claim.reservation.as_ref() != Some(&admission.reservation)
+        || claim.admission.as_ref() != Some(&admission.original.source)
+        || claim.clock != request.identity.clock
+    {
+        return Err(Refusal::Scope);
+    }
+    ports.project(request, claim)?;
+    let mut record = handoff.clone();
+    record.claim = Some(claim.clone());
+    super::super::coordination::delivery_route::record_handoff(journal, record)
+        .map_err(|_| Refusal::Reconcile("M31 original custody"))
+}
+
+fn check_cutoff(
+    ports: &impl NativeExecutor,
+    request: &Dispatch,
+    cutoff: u64,
+) -> Result<(), Refusal> {
+    if ports.now(&request.identity.clock)? >= cutoff {
+        return Err(Refusal::Reconcile("original protected effect cutoff"));
+    }
     Ok(())
+}
+
+/// Original readback may finish missing Board accounting, but it has no send callback.
+pub(in crate::plan::authority) fn reconcile(
+    journal: &mut journal::Journal<'_>,
+    request: &Dispatch,
+    ports: &impl NativeExecutor,
+    handoff: &Handoff,
+) -> Result<(), Hold> {
+    super::super::coordination::ingress::require(journal, "Reconciliation", request)?;
+    if handoff.claim.is_none() {
+        let claim = ports.original_claim(request).map_err(Refusal::hold)?;
+        record_claim(journal, ports, handoff, &claim).map_err(Refusal::hold)?;
+    }
+    Err(Hold::Unverified("reconcile original provider effect"))
 }
 
 pub(in crate::plan::authority) fn decision(request: &Dispatch) -> &Original {
     &request.decision
 }
 
+pub(in crate::plan::authority) fn scope(
+    request: &Dispatch,
+) -> &ix_factory_contracts::scope::CaseAuthorityCut {
+    &request.identity.decision.scope
+}
+
+pub(in crate::plan::authority) fn attempt(request: &Dispatch) -> &QualifiedRef {
+    &request.identity.attempt
+}
+
 /// A resolved domain is authenticated by the native owner. Only a positive independent read
 /// can supply verified non-enrollment.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(super) enum Domain {
+pub(in crate::plan::authority) enum Domain {
     Enrolled(Box<SourcePermissionDomain>),
     NotEnrolled(OriginalEvidence),
 }
 
-pub(super) trait PermissionOwner {
+pub(in crate::plan::authority) trait PermissionOwner {
     fn domain(&mut self, prior: &Record) -> Result<Domain, ContractError>;
     fn pend(&mut self, request: &PendSourcePermissionDomain) -> Result<(), ContractError>;
     fn original(
         &mut self,
         request: &ReadOriginalGroupPermissionDisposition,
     ) -> Result<OriginalGroupPermissionDisposition, ContractError>;
+
+    /// Read only the original handoff acknowledgement by request id from the owning port.
+    fn read_handoff(&mut self, _: &OwnerRequest) -> Result<Option<OwnerReceipt>, Refusal> {
+        Err(Refusal::Unknown("original delivery handoff owner"))
+    }
+
+    /// Submit the immutable original request id. The receiving owner must compare and
+    /// deduplicate that id and issue its own acknowledgement.
+    fn accept_handoff(&mut self, _: &OwnerRequest) -> Result<(), Refusal> {
+        Err(Refusal::Unknown("delivery handoff owner"))
+    }
 }
 
 impl PermissionOwner for Unavailable {
@@ -194,7 +338,17 @@ pub(in crate::plan::authority) enum Pending {
     NotEnrolled(OriginalEvidence),
 }
 
-pub(super) fn pending_with(
+/// Compare-fence for an in-progress invalidation. Only the exact operation may resume it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::plan::authority) struct PendingFence {
+    pub(in crate::plan::authority) predecessor: Original,
+    pub(in crate::plan::authority) operation: Original,
+    pub(in crate::plan::authority) proposal: String,
+    pub(in crate::plan::authority) request: Pending,
+}
+
+pub(in crate::plan::authority) fn pending_with(
     native: &mut impl PermissionOwner,
     prior: &Record,
     next: &Record,
@@ -233,7 +387,7 @@ pub(super) fn pending_with(
 }
 
 #[implements("FR-1690-AC-4")]
-pub(super) fn pend_with(
+pub(in crate::plan::authority) fn pend_with(
     native: &mut impl PermissionOwner,
     expected: &Pending,
 ) -> Result<PendingReceipt, Refusal> {
@@ -275,18 +429,6 @@ pub(super) fn pend_with(
 pub(in crate::plan::authority) enum PendingReceipt {
     Pended(Box<OriginalGroupPermissionDisposition>),
     NotEnrolled(OriginalEvidence),
-}
-
-pub(in crate::plan::authority) fn pending(
-    prior: &Record,
-    next: &Record,
-    operation: &Original,
-) -> Result<Pending, Hold> {
-    pending_with(&mut Unavailable, prior, next, operation).map_err(Refusal::hold)
-}
-
-pub(in crate::plan::authority) fn pend(expected: &Pending) -> Result<PendingReceipt, Hold> {
-    pend_with(&mut Unavailable, expected).map_err(Refusal::hold)
 }
 
 #[cfg(test)]

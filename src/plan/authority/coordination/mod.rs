@@ -101,7 +101,7 @@ fn verify_enrollment(
 pub(crate) mod assignment;
 pub(crate) mod capacity;
 pub(crate) mod control;
-mod delivery_route;
+pub(super) mod delivery_route;
 pub(crate) mod divergence;
 pub(crate) mod handoff;
 pub(crate) mod ingress;
@@ -189,8 +189,12 @@ enum Movement {
     Delivery {
         record: Box<super::delivery::Record>,
         assignment: Option<Box<assignment::Move>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        landing: Option<Box<super::delivery::Record>>,
     },
-    DeliveryPend(Box<super::delivery::effect::Pending>),
+    DeliveryPend(Box<super::delivery::effect::PendingFence>),
+    DeliveryHandoff(Box<super::delivery::effect::Handoff>),
+    DeliveryOwnerReceipt(Box<super::delivery::OwnerReceipt>),
     Investigation(Box<intervention::Investigation>),
     InvestigationDeadline {
         investigation: Original,
@@ -214,7 +218,13 @@ fn requires_handoff_codec(rows: &[journal::Record]) -> bool {
 
 impl Movement {
     fn delivery_codec(&self) -> bool {
-        matches!(self, Self::Delivery { .. } | Self::DeliveryPend(_))
+        matches!(
+            self,
+            Self::Delivery { .. }
+                | Self::DeliveryPend(_)
+                | Self::DeliveryHandoff(_)
+                | Self::DeliveryOwnerReceipt(_)
+        )
     }
 
     fn handoff_codec(&self) -> bool {

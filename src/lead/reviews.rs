@@ -656,7 +656,7 @@ pub(super) fn read(
         return records;
     };
     let members = plan.members(snapshot);
-    let train = queue(entry);
+    let train = program.lifecycle.is_none().then(|| queue(entry)).flatten();
     let review_binding = entry
         .binding
         .as_ref()

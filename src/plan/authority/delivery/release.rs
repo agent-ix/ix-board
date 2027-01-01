@@ -34,6 +34,57 @@ pub(super) struct Capacity {
     remaining: u32,
     sibling_epochs: QualifiedMap<String>,
     lane_enabled: bool,
+    #[serde(default)]
+    duties: QualifiedMap<Duty>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum CapacityHold {
+    LaneHeld,
+    SessionDuty,
+    NoRemainingCapacity,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CapacityProjection {
+    measured: Capacity,
+    held: Option<CapacityHold>,
+}
+
+impl Capacity {
+    fn held(&self) -> Option<CapacityHold> {
+        if !self.lane_enabled {
+            Some(CapacityHold::LaneHeld)
+        } else if self
+            .duties
+            .values()
+            .any(|duty| duty.session.as_ref() == Some(&self.scope.native_session))
+        {
+            Some(CapacityHold::SessionDuty)
+        } else if self.remaining == 0 {
+            Some(CapacityHold::NoRemainingCapacity)
+        } else {
+            None
+        }
+    }
+}
+
+pub(super) fn capacity_projection(state: &State) -> Option<CapacityProjection> {
+    let measured = state.capacity.clone()?;
+    Some(CapacityProjection {
+        held: measured.held(),
+        measured,
+    })
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct CaseSettlementRead {
+    member: CaseAuthorityCut,
+    outcome: OriginalEvidence,
+    settlement: OriginalEvidence,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -246,6 +297,9 @@ pub(super) fn apply(
             },
         ) if member == &state.scope.member => {
             valid(original)?;
+            if operation == "m49_t02" && original != &command.occurrence {
+                return Err(Refusal::Scope);
+            }
             if state.scope.tracker.is_some() {
                 let Some(closed) = tracker_closed else {
                     return Err(Refusal::Unknown("M48 protected Closed"));
@@ -293,13 +347,13 @@ pub(super) fn apply(
                 next.clock = arm.clone();
                 entered_step = true;
             } else {
-                effects.push(request("retain_child_custody", subject));
+                effects.push(request(RequestKind::RetainChildCustody, subject));
             }
         }
         ("m49_t10_fence" | "m49_t10_close", Input::Generation { generation })
             if generation == &state.scope.member.native_generation =>
         {
-            effects.push(request("read_original_child_inventory", subject));
+            effects.push(request(RequestKind::ReadOriginalChildInventory, subject));
         }
         (
             "m49_t10_cleanup",
@@ -336,13 +390,13 @@ pub(super) fn apply(
                 next.clock = arm.clone();
                 entered_step = true;
             } else {
-                effects.push(request("retain_owned_resource", subject));
+                effects.push(request(RequestKind::RetainOwnedResource, subject));
             }
         }
         ("m49_t13_request" | "m49_t13_publication", Input::ResourceNotice { resource })
             if state.scope.resources.contains(resource) =>
         {
-            effects.push(request("read_original_artifact_custody", resource));
+            effects.push(request(RequestKind::ReadOriginalArtifactCustody, resource));
         }
         (
             "m49_t14_evaluate" | "m49_t14_wait" | "m49_t15_evaluation",
@@ -363,7 +417,7 @@ pub(super) fn apply(
                 next.clock = arm.clone();
                 entered_step = true;
             } else {
-                effects.push(request("retain_original_effect_or_wake", subject));
+                effects.push(request(RequestKind::RetainOriginalEffectOrWake, subject));
             }
         }
         (
@@ -385,14 +439,10 @@ pub(super) fn apply(
             valid(settlement)?;
             if member != &state.scope.member
                 || state.release.is_some()
-                || !inventory_matches(&state.scope.children, children)?
-                || !inventory_matches(&state.scope.resources, resources)?
-                || !inventory_matches(&state.scope.effects, pending)?
-                || !inventory_matches(&state.scope.waits, wakes)?
-                || state.child_settlement.as_ref() != Some(children)
-                || state.resource_settlement.as_ref() != Some(resources)
-                || state.effect_settlement.as_ref() != Some(pending)
-                || state.wake_settlement.as_ref() != Some(wakes)
+                || !settles_current(&state.child_settlement, children)?
+                || !settles_current(&state.resource_settlement, resources)?
+                || !settles_current(&state.effect_settlement, pending)?
+                || !settles_current(&state.wake_settlement, wakes)?
             {
                 return Err(Refusal::Scope);
             }
@@ -417,25 +467,20 @@ pub(super) fn apply(
             if state.release.as_ref() != Some(&capacity.release)
                 || capacity.scope != state.scope.member
                 || capacity.sibling_epochs.contains_key(&capacity.scope.case)
+                || capacity.released != 1
+                || state.capacity.is_some()
             {
                 return Err(Refusal::Scope);
             }
-            let available = capacity.lane_enabled
-                && capacity.remaining > 0
-                && !state
-                    .duties
-                    .values()
-                    .any(|duty| duty.session.as_ref() == Some(&capacity.scope.native_session));
+            let available = capacity.held().is_none();
             if (operation == "m49_t17") != available {
                 return Ok(None);
             }
             next.capacity = Some(capacity.clone());
-            if available {
-                effects.push(publish("E208", subject));
-            }
+            effects.push(publish("E208", subject));
         }
         ("m49_t19", Input::CapacityUnknown) => {
-            effects.push(request("read_qualified_capacity", subject))
+            effects.push(request(RequestKind::ReadQualifiedCapacity, subject))
         }
         (
             "m49_t20_1" | "m49_t20_2" | "m49_t20_3" | "m49_t20_4" | "m49_t20_5",
@@ -452,7 +497,7 @@ pub(super) fn apply(
             "m49_t25_clock_1" | "m49_t25_clock_2" | "m49_t25_clock_3" | "m49_t25_clock_4",
             Input::Deadline { clock, observed_at },
         ) if state.clock.as_ref() == Some(clock) && *observed_at >= clock.expires => {
-            effects.push(request("read_overdue_settlement_owner", subject));
+            effects.push(request(RequestKind::ReadOverdueSettlementOwner, subject));
         }
         _ => return Ok(None),
     }
@@ -463,6 +508,83 @@ pub(super) fn apply(
         next: super::State::Release(Box::new(next)),
         effects,
     }))
+}
+
+fn settles_current(prior: &Option<Inventory>, current: &Inventory) -> Result<bool, Refusal> {
+    let Some(prior) = prior else {
+        return Err(Refusal::Unknown("retained settlement inventory"));
+    };
+    let same_retained = prior
+        .iter()
+        .all(|(key, disposition)| current.get(key) == Some(disposition));
+    Ok(same_retained && inventory_matches(&current.keys().cloned().collect(), current)?)
+}
+
+#[implements("FR-1692-AC-2", "FR-1692-AC-3")]
+pub(super) fn qualify_current(
+    journal: &mut journal::Journal<'_>,
+    operation: &Original,
+    command: &super::Input,
+    input: &Input,
+    current: Option<&Record>,
+) -> Result<(), Hold> {
+    use super::super::coordination::{delivery_route, ingress};
+    let subject = &(operation, command);
+    match input {
+        Input::Commit {
+            member,
+            settlement,
+            children,
+            resources,
+            effects,
+            wakes,
+            duties,
+            ..
+        } => {
+            let Some(Record {
+                next: super::State::Release(state),
+                ..
+            }) = current
+            else {
+                return Err(Hold::Stale);
+            };
+            let case: CaseSettlementRead = ingress::attestation(journal, "Case", subject)?;
+            let runtime: (Inventory, Inventory) =
+                ingress::attestation(journal, "Runtime", subject)?;
+            let allocated: Inventory = ingress::attestation(journal, "Resource", subject)?;
+            let active_wakes: Inventory = ingress::attestation(journal, "Wake", subject)?;
+            let outstanding: QualifiedMap<Duty> =
+                ingress::attestation(journal, "Custody", subject)?;
+            if case.member != *member
+                || case.settlement != *settlement
+                || state.outcome.as_ref() != Some(&case.outcome)
+                || runtime.0 != *children
+                || runtime.1 != *effects
+                || allocated != *resources
+                || active_wakes != *wakes
+                || outstanding != *duties
+            {
+                return Err(Hold::Unverified("M49 current case settlement and custody"));
+            }
+        }
+        Input::Measure(capacity) => {
+            let actual: Capacity = ingress::attestation(journal, "Capacity", subject)?;
+            let duties: QualifiedMap<Duty> = ingress::attestation(journal, "Obligation", subject)?;
+            if actual != *capacity || duties != capacity.duties {
+                return Err(Hold::Unverified(
+                    "M13 capacity inventory and original duties",
+                ));
+            }
+            delivery_route::compare_release_capacity(
+                journal,
+                &capacity.scope,
+                &capacity.sibling_epochs.0,
+                capacity.lane_enabled,
+            )?;
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -518,7 +640,7 @@ pub(super) fn capacity_fixture() {
             original: original("duty", "original"),
         },
     );
-    let capacity = Capacity {
+    let mut capacity = Capacity {
         release: command.occurrence.clone(),
         scope: member,
         measurement: original("measurement", "m13"),
@@ -526,21 +648,34 @@ pub(super) fn capacity_fixture() {
         remaining: 1,
         sibling_epochs: [(revision("case", "sibling").subject, "2".into())].into(),
         lane_enabled: true,
+        duties: state.duties.clone(),
     };
-    let measure = Input::Measure(capacity);
+    let measure = Input::Measure(capacity.clone());
     assert!(
         apply(&state, &command, &measure, "m49_t17")
             .unwrap()
             .is_none()
     );
-    assert!(
-        apply(&state, &command, &measure, "m49_t18")
-            .unwrap()
-            .unwrap()
-            .effects
-            .is_empty()
+    let held = apply(&state, &command, &measure, "m49_t18")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        held.effects,
+        [publish("E208", &command.scope.subject.subject)]
     );
-    state.duties.values_mut().next().unwrap().session = Some(reference("session", "elsewhere"));
+    let super::State::Release(held) = held.next else {
+        panic!("expected release state");
+    };
+    assert_eq!(
+        capacity_projection(&held).unwrap().held,
+        Some(CapacityHold::SessionDuty)
+    );
+    assert!(matches!(
+        apply(&held, &command, &measure, "m49_t18"),
+        Err(Refusal::Scope)
+    ));
+    capacity.duties.values_mut().next().unwrap().session = Some(reference("session", "elsewhere"));
+    let measure = Input::Measure(capacity);
     assert_eq!(
         apply(&state, &command, &measure, "m49_t17")
             .unwrap()
@@ -606,7 +741,7 @@ pub(super) fn reopen_after_release(
     }
     Ok(Some(Step {
         next: super::State::Release(state.clone()),
-        effects: vec![request("open_successor_case", ticket)],
+        effects: vec![request(RequestKind::OpenSuccessorCase, ticket)],
     }))
 }
 

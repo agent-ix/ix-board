@@ -2,14 +2,32 @@
 // Copyright (C) 2027 Agent IX
 
 use crate::plan::authority::delivery;
+use delivery::effect::{self, NativeExecutor, PendingFence, PermissionOwner};
+use ix_factory_contracts::Validate;
 
 use super::*;
 
 fn originals<'a>(
     journal: &'a Journal<'_>,
 ) -> impl DoubleEndedIterator<Item = (&'a Original, &'a delivery::Record)> {
-    records(&journal.rows).filter_map(|(id, record)| match &record.movement {
-        Movement::Delivery { record, .. } => Some((id, record.as_ref())),
+    records(&journal.rows)
+        .flat_map(|(id, record)| match &record.movement {
+            Movement::Delivery {
+                record, landing, ..
+            } => [
+                Some((id, record.as_ref())),
+                landing.as_deref().map(|landing| (id, landing)),
+            ],
+            _ => [None, None],
+        })
+        .flatten()
+}
+
+fn pending_for<'a>(journal: &'a Journal<'_>, predecessor: &Original) -> Option<&'a PendingFence> {
+    records(&journal.rows).find_map(|(_, record)| match &record.movement {
+        Movement::DeliveryPend(pending) if &pending.predecessor == predecessor => {
+            Some(pending.as_ref())
+        }
         _ => None,
     })
 }
@@ -18,7 +36,23 @@ pub(super) fn apply_delivery(
     journal: &mut Journal<'_>,
     operation: &Original,
     input: delivery::Input,
+    ports: &mut impl PermissionOwner,
 ) -> Result<(), Hold> {
+    let predecessor = originals(journal)
+        .rev()
+        .find(|(_, record)| record.same_subject(&input))
+        .map(|(id, _)| id.clone());
+    let retained_pend = predecessor
+        .as_ref()
+        .and_then(|id| pending_for(journal, id))
+        .cloned();
+    let proposal = digest(&input)?;
+    if retained_pend
+        .as_ref()
+        .is_some_and(|pending| &pending.operation != operation || pending.proposal != proposal)
+    {
+        return Err(Hold::Unverified("original M47 invalidation pending"));
+    }
     let prior: Vec<_> = originals(journal)
         .map(|(_, record)| record.clone())
         .collect();
@@ -30,50 +64,56 @@ pub(super) fn apply_delivery(
     }
     let retained: Vec<_> = originals(journal).collect();
     delivery::verify_current_closure(next.input(), &retained)?;
+    let landing = next.qualify_group(
+        &retained
+            .iter()
+            .map(|(_, record)| *record)
+            .collect::<Vec<_>>(),
+    )?;
     let assignment = delivery::release::release_member(&next)
         .map(|member| assignment::prepare_release(journal, member))
         .transpose()?;
-    if delivery::merge::invalidates(&next)
+    if let Some(predecessor) = predecessor.as_ref()
         && let Some(previous) = prior
             .iter()
             .rev()
             .find(|record| record.same_subject(next.input()))
+        && delivery::merge::invalidates(previous, &next)
     {
-        let key = digest(&(operation, next.input()))?;
-        let pending = Original {
-            issuer: "M47-pending".into(),
-            id: key,
-        };
-        let expected = match journal.get(&pending, "coordination.v1") {
-            Some(Fact::Coordination(record)) => match &record.movement {
-                Movement::DeliveryPend(pending) => pending.as_ref().clone(),
-                _ => return Err(Hold::Conflict),
-            },
-            Some(_) => return Err(Hold::Conflict),
+        let expected = match retained_pend {
+            Some(pending) => pending.request,
             None => {
-                let expected = delivery::effect::pending(previous, &next, operation)?;
+                let expected = effect::pending_with(ports, previous, &next, operation)
+                    .map_err(delivery::Refusal::hold)?;
                 let command = journal.command.take();
+                let pending = journal::key("M47-pending", predecessor)?;
                 let result = commit(
                     journal,
                     &pending,
-                    Movement::DeliveryPend(Box::new(expected.clone())),
+                    Movement::DeliveryPend(Box::new(PendingFence {
+                        predecessor: predecessor.clone(),
+                        operation: operation.clone(),
+                        proposal,
+                        request: expected.clone(),
+                    })),
                 );
                 journal.command = command;
                 result?;
                 expected
             }
         };
-        next.attach_pend(delivery::effect::pend(&expected)?);
+        next.attach_pend(effect::pend_with(ports, &expected).map_err(delivery::Refusal::hold)?);
         // Pending insertion advanced the coordinating head. A fresh deployment source cut
         // must authorize this exact compare before the effective invalidity is published.
-        for owner in next.input().owners() {
-            ingress::require(journal, owner, &(operation, next.input()))?;
-        }
+        journal.refresh_sources();
+        let evidence = delivery::current_owners(journal, operation, next.input())?;
+        next.replace_evidence(evidence);
     }
-    let publications = next.publications(operation)?;
+    let publications = next.publications_with_custody(operation, predecessor.as_ref())?;
     let movement = Movement::Delivery {
         record: Box::new(next),
         assignment: assignment.map(Box::new),
+        landing: landing.map(Box::new),
     };
     let record = Record {
         activation: activation(&journal.program)?,
@@ -94,14 +134,91 @@ pub(super) fn apply_delivery(
     )
 }
 
+/// Recover or submit the exact Board handoff through its owner. A lost reply leaves the
+/// original request addressable and cannot be interpreted as the business result.
+pub(super) fn owner_request(
+    journal: &mut Journal<'_>,
+    operation: &Original,
+    decision: &Original,
+    id: &Original,
+    port: &mut impl PermissionOwner,
+) -> Result<(), Hold> {
+    let request = retained_request(journal, decision, id)?
+        .ok_or(Hold::Unverified("original delivery owner request"))?;
+    let already_replied = records(&journal.rows).any(|(_, record)| {
+        matches!(&record.movement, Movement::DeliveryOwnerReceipt(receipt) if receipt.request == request)
+    });
+    if already_replied {
+        return Ok(());
+    }
+    let owner = request.kind.owner();
+    ingress::require(journal, owner, &request)?;
+    let receipt = match port
+        .read_handoff(&request)
+        .map_err(delivery::Refusal::hold)?
+    {
+        Some(receipt) => receipt,
+        None => {
+            port.accept_handoff(&request)
+                .map_err(delivery::Refusal::hold)?;
+            port.read_handoff(&request)
+                .map_err(delivery::Refusal::hold)?
+                .ok_or(Hold::Unverified(
+                    "original delivery handoff acknowledgement",
+                ))?
+        }
+    };
+    if receipt.request != request
+        || receipt.original.validate().is_err()
+        || receipt.original.source.subject.issuer != owner
+    {
+        return Err(Hold::Conflict);
+    }
+    commit(
+        journal,
+        operation,
+        Movement::DeliveryOwnerReceipt(Box::new(receipt)),
+    )
+}
+
+fn retained_request(
+    journal: &Journal<'_>,
+    decision: &Original,
+    id: &Original,
+) -> Result<Option<delivery::OwnerRequest>, Hold> {
+    let mut retained: Vec<(&Original, &delivery::Record)> = Vec::new();
+    for (original, record) in originals(journal) {
+        let predecessor = retained
+            .iter()
+            .rev()
+            .find(|(_, before)| before.same_record_subject(record))
+            .map(|(operation, _)| *operation);
+        if original == decision
+            && let Some(request) = record.owner_request(original, predecessor, id)?
+        {
+            return Ok(Some(request));
+        }
+        retained.push((original, record));
+    }
+    Ok(None)
+}
+
 pub(super) fn dispatch_delivery(
     journal: &mut Journal<'_>,
+    operation: &Original,
     request: &delivery::effect::Dispatch,
+    ports: &impl NativeExecutor,
 ) -> Result<(), Hold> {
-    let decision = originals(journal)
+    let (decision_id, decision) = originals(journal)
         .find(|(id, _)| *id == delivery::effect::decision(request))
-        .map(|(_, record)| record.clone())
+        .map(|(id, record)| (id.clone(), record.clone()))
         .ok_or(Hold::Unverified("original Board delivery admission"))?;
+    if let Some(original) = handoff(journal, request)? {
+        return effect::reconcile(journal, request, ports, &original);
+    }
+    if journal.phase != "Active" {
+        return Err(Hold::Refused("M03 protected effect intake closed"));
+    }
     let latest: Vec<_> = originals(journal).map(|(_, record)| record).collect();
     if latest
         .iter()
@@ -112,8 +229,93 @@ pub(super) fn dispatch_delivery(
     {
         return Err(Hold::Unverified("reconcile original delivery attempt"));
     }
+    if pending_for(journal, &decision_id).is_some() {
+        return Err(Hold::Unverified("original M47 invalidation pending"));
+    }
     decision.verify_effect_owner(&latest)?;
-    delivery::effect::dispatch(journal, request, &decision)
+    for owner in decision.input().owners() {
+        ingress::require(journal, owner, request)?;
+    }
+    decision.qualify_dispatch_cut(journal, request)?;
+    delivery::effect::dispatch(journal, operation, request, &decision, ports)
+}
+
+fn handoff(
+    journal: &Journal<'_>,
+    request: &effect::Dispatch,
+) -> Result<Option<effect::Handoff>, Hold> {
+    let key = effect::handoff_key(request)?;
+    records(&journal.rows)
+        .rev()
+        .find_map(|(_, record)| match &record.movement {
+            Movement::DeliveryHandoff(handoff) if handoff.key == key => Some(handoff.as_ref()),
+            _ => None,
+        })
+        .map(|retained| {
+            if &retained.request != request {
+                return Err(Hold::Conflict);
+            }
+            Ok(retained.clone())
+        })
+        .transpose()
+}
+
+/// Retain custody of the exact native claim request before entering the native port.
+pub(in crate::plan::authority) fn record_handoff(
+    journal: &mut Journal<'_>,
+    handoff: effect::Handoff,
+) -> Result<(), Hold> {
+    let operation = if handoff.claim.is_none() {
+        handoff.key.clone()
+    } else {
+        journal::key("M31-delivery-claim", &handoff.key)?
+    };
+    let command = journal.command.take();
+    let result = commit(
+        journal,
+        &operation,
+        Movement::DeliveryHandoff(Box::new(handoff)),
+    );
+    journal.command = command;
+    result
+}
+
+pub(super) fn unsettled(
+    rows: &[journal::Record],
+    cut: &ix_factory_contracts::scope::CaseAuthorityCut,
+) -> bool {
+    records(rows).any(|(_, record)| {
+        let Movement::DeliveryHandoff(handoff) = &record.movement else {
+            return false;
+        };
+        if effect::scope(&handoff.request) != cut {
+            return false;
+        }
+        !records(rows).any(|(_, movement)| {
+            matches!(
+                &movement.movement,
+                Movement::Delivery { record, .. }
+                    if record.settled_attempt(effect::attempt(&handoff.request))
+            )
+        })
+    })
+}
+
+/// Compare a capacity projection with the original lane and every surviving assignment member.
+pub(in crate::plan::authority) fn compare_release_capacity(
+    journal: &Journal<'_>,
+    scope: &ix_factory_contracts::scope::CaseAuthorityCut,
+    siblings: &BTreeMap<ix_factory_contracts::identity::QualifiedRef, String>,
+    lane_enabled: bool,
+) -> Result<(), Hold> {
+    let (lane, expected) = assignment::release_peers(&journal.rows, scope)?;
+    let (_, disposition) = control::capacity_state(journal, lane)?;
+    if siblings != &expected || lane_enabled != disposition.is_none() {
+        return Err(Hold::Unverified(
+            "current M12 lane member epochs or control",
+        ));
+    }
+    Ok(())
 }
 
 pub(super) fn matches(
@@ -135,6 +337,14 @@ pub(super) fn matches(
         ingress::Command::DeliveryDispatch(request) => {
             originals(journal).any(|(operation, record)| {
                 operation == delivery::effect::decision(request)
+                    && machines.contains(&record.input().scope_machine())
+                    && tracker_case
+                        .is_none_or(|(case, ticket)| record.matches_tracker_case(case, ticket))
+            })
+        }
+        ingress::Command::DeliveryOwnerRequest { decision, .. } => {
+            originals(journal).any(|(id, record)| {
+                id == decision
                     && machines.contains(&record.input().scope_machine())
                     && tracker_case
                         .is_none_or(|(case, ticket)| record.matches_tracker_case(case, ticket))

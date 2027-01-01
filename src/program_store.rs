@@ -175,6 +175,21 @@ pub(crate) const COORDINATION_OWNERS: &[&str] = &[
     "Declaration",
     "Case",
     "Planner",
+    "Batch",
+    "Build",
+    "Capacity",
+    "Clock",
+    "Delivery",
+    "Finding",
+    "Landing",
+    "Lane",
+    "Merge",
+    "Methods",
+    "Obligation",
+    "Repository",
+    "Review",
+    "Tracker",
+    "Wake",
 ];
 
 /// Raw operator-owned enrollment and the shared Board custody index, both
@@ -762,7 +777,14 @@ impl ProgramStore for MemoryStore {
     #[implements("FR-055-AC-28")]
     fn coordination_snapshot(&mut self, name: &str) -> Result<CoordinationSnapshot, StoreError> {
         Ok(CoordinationSnapshot {
-            sources: self.owner_sources.clone(),
+            sources: COORDINATION_OWNERS
+                .iter()
+                .filter_map(|owner| {
+                    self.owner_sources
+                        .get(*owner)
+                        .map(|value| (owner.to_string(), value.clone()))
+                })
+                .collect(),
             enrollment: self
                 .enrollments
                 .get(name)

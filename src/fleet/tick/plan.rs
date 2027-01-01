@@ -611,6 +611,9 @@ pub fn plan(input: &PlanInput<'_>) -> Plan {
     for row in &input.report.rows {
         match row.class {
             ClassKind::Idle => {
+                if !input.settings.legacy_idle_dispatch() {
+                    continue;
+                }
                 let investigation_pending = input
                     .report
                     .defects

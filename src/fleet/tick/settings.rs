@@ -167,6 +167,12 @@ fn lane_capacities(file: Option<&toml::Value>) -> Result<BTreeMap<String, u32>, 
 }
 
 impl TickSettings {
+    /// Governed lanes wait for the assignment and capacity owners to publish their disposition.
+    #[implements("FR-1692-AC-3")]
+    pub(super) fn legacy_idle_dispatch(&self) -> bool {
+        self.governed_program.is_none()
+    }
+
     /// Reads the `[fleet_tick]` table of a parsed configuration file; absent means defaults.
     /// The orchestrator, minder, lane leads and planner come from the program the command
     /// serves, set with [`TickSettings::apply_program`].

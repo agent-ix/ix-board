@@ -243,11 +243,14 @@ fn dissolve(
     if let Some(test) = &state.test
         && test.verdict == TestOutcome::Live
     {
-        effects.push(request("cancel_original_combined_test", &test.request));
+        effects.push(request(
+            RequestKind::CancelOriginalCombinedTest,
+            &test.request,
+        ));
     }
     let partition = state.partition();
     for member in &partition.returning {
-        effects.push(request("account_returned_group_member", member));
+        effects.push(request(RequestKind::AccountReturnedGroupMember, member));
     }
     state.partition = Some(partition);
     effects.push(publish("E429", subject));
@@ -291,11 +294,13 @@ pub(super) fn apply(
             }
             match (row, result.verdict) {
                 (2, TestOutcome::Passed) => {
-                    effects.push(request("qualify_next_ordered_merge", subject))
+                    effects.push(request(RequestKind::QualifyNextOrderedMerge, subject))
                 }
-                (3, TestOutcome::Failed) => effects.push(request("dissolve_failed_group", subject)),
+                (3, TestOutcome::Failed) => {
+                    effects.push(request(RequestKind::DissolveFailedGroup, subject))
+                }
                 (4, TestOutcome::NoVerdict) => {
-                    effects.push(request("qualify_new_combined_test", subject))
+                    effects.push(request(RequestKind::QualifyNewCombinedTest, subject))
                 }
                 _ => return Ok(None),
             }
@@ -325,7 +330,10 @@ pub(super) fn apply(
             if let Some(test) = &state.test
                 && test.verdict == TestOutcome::Live
             {
-                effects.push(request("cancel_original_combined_test", &test.request));
+                effects.push(request(
+                    RequestKind::CancelOriginalCombinedTest,
+                    &test.request,
+                ));
             }
             next.test = None;
             next.definition.membership = membership.clone();
@@ -435,7 +443,10 @@ pub(super) fn apply(
             }
         }
         (39, Input::Uncertain(attempt)) if state.inflight.as_ref() == Some(attempt) => {
-            effects.push(request("reconcile_original_merge", &attempt.lookup));
+            effects.push(request(
+                RequestKind::ReconcileOriginalMerge,
+                &attempt.lookup,
+            ));
         }
         (40 | 41, Input::ProjectTerminal(original))
             if state.terminal.as_ref() == Some(original) => {}
@@ -592,12 +603,20 @@ pub(super) fn partial_fixture() {
 
 pub(super) fn holds_member(
     state: &State,
-    group: &SubjectRevision,
+    group: &merge::GroupPin,
     candidate: &Member,
+    target: &str,
     attempt: &Attempt,
+    in_flight: bool,
 ) -> bool {
-    &state.definition.membership == group
-        && state.inflight.as_ref() == Some(attempt)
+    state.definition.membership == group.membership
+        && state.definition.target == target
+        && state.definition.tree == group.tree
+        && state.expected_base == group.expected_base
+        && usize::try_from(group.position).ok() == Some(state.landed.len())
+        && !state.pending_dissolution.is_some()
+        && state.partition.is_none()
+        && (state.inflight.as_ref() == Some(attempt) || !in_flight && state.inflight.is_none())
         && state.next_member() == Some(candidate)
         && state
             .test
@@ -605,9 +624,48 @@ pub(super) fn holds_member(
             .is_some_and(|test| test.verdict == TestOutcome::Passed)
 }
 
-pub(super) fn formation(input: &Input) -> Option<(&SubjectRevision, &[Member])> {
+/// Apply the pinned E199 landing-slot transition as part of the M47 commit.
+pub(super) fn admit_merge(
+    current: &Record,
+    merge: &super::Input,
+    attempt: &Attempt,
+) -> Result<Option<Record>, Refusal> {
+    let super::State::Landing(state) = &current.next else {
+        return Err(Refusal::Scope);
+    };
+    if state.inflight.as_ref() == Some(attempt) {
+        return Ok(None);
+    }
+    let test = state
+        .test
+        .as_ref()
+        .ok_or(Refusal::Unknown("M44 original test"))?;
+    let candidate = state.next_member().ok_or(Refusal::Stale)?.clone();
+    let input = super::Input {
+        scope: Scope {
+            revision: current.revision()?,
+            ..current.input.scope.clone()
+        },
+        event: merge.event.clone(),
+        actor: "merge_authority".into(),
+        occurrence: merge.occurrence.clone(),
+        data: Data::Landing(Box::new(Input::Begin {
+            candidate,
+            expected_base: state.expected_base.clone(),
+            attempt: attempt.clone(),
+            test: test.request.clone(),
+        })),
+    };
+    transition(Some(current), &input, Vec::new()).map(Some)
+}
+
+pub(super) fn formation(input: &Input) -> Option<(&SubjectRevision, &[Member], String)> {
     match input {
-        Input::Form(definition) => Some((&definition.plan, &definition.ordered)),
+        Input::Form(definition) => Some((
+            &definition.plan,
+            &definition.ordered,
+            journal::digest(definition).ok()?,
+        )),
         _ => None,
     }
 }
