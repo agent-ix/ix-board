@@ -4,11 +4,11 @@
 //! M14 keeps the original ordinal separate from message and recovery facts.
 //! A terminal handoff changes who may settle the attempt, never its identity.
 use super::*;
-use ix_factory_contracts::{identity::SubjectRevision,protected_effect::ReconciliationRead};
 use crate::{
     fleet::tick::{Action, ActionKind},
     program_registry,
 };
+use ix_factory_contracts::{identity::SubjectRevision, protected_effect::ReconciliationRead};
 use ix_trace_rs::implements;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -152,7 +152,7 @@ pub(super) struct Ledger {
     epoch: u64,
     generation: Original,
     action_digest: String,
-    lookup:Original,
+    lookup: Original,
     condition: Original,
     valid_until: i64,
     phase: Phase,
@@ -275,7 +275,7 @@ impl Ledger {
                 self.claim = Some(Claim {
                     obligation: self.obligation.clone(),
                     attempt: attempt.clone(),
-                    lookup:self.lookup.clone(),
+                    lookup: self.lookup.clone(),
                     executor: executor.clone(),
                     epoch: *epoch,
                     ordinal: self.ordinal,
@@ -448,7 +448,8 @@ pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Re
                 || m.evidence != [op.clone()]
                 || m.subject.trim().is_empty()
                 || m.executor.trim().is_empty()
-                || !m.lookup.valid() || m.action_digest.trim().is_empty()
+                || !m.lookup.valid()
+                || m.action_digest.trim().is_empty()
                 || m.held
             {
                 return Err(Hold::Conflict);
@@ -467,7 +468,11 @@ pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Re
             let owner = match input.as_ref() {
                 Input::Claim { .. } => return Err(Hold::Refused("executor claim required")),
                 Input::Received(_) | Input::Sent(_) | Input::Refused(_) => "Relay",
-                Input::Terminal(_, Some(_)) | Input::Reconciled(..) => return Err(Hold::Refused("M31 durable acceptance and original readback required")),
+                Input::Terminal(_, Some(_)) | Input::Reconciled(..) => {
+                    return Err(Hold::Refused(
+                        "M31 durable acceptance and original readback required",
+                    ));
+                }
                 Input::Uncertain(_) | Input::Returned(_) => "Custody",
                 _ => "Case",
             };
@@ -573,7 +578,7 @@ pub(crate) mod tests {
             epoch: 1,
             generation: key("M26"),
             action_digest: "original".into(),
-            lookup:key("lookup"),
+            lookup: key("lookup"),
             condition: key("E084"),
             valid_until: 5_000_000,
             phase: Phase::Observed,
@@ -588,37 +593,53 @@ pub(crate) mod tests {
             held: false,
         }
     }
-    pub(crate) fn reconciliation_fixture(db:&mut crate::program_store::MemoryStore,name:&str,source:&mut ReconciliationRead){
-        let p=crate::program_registry::fetch(db,name).unwrap();
-        let mut j=Journal::open(db,&p).unwrap();
-        let mut ledger=observed();
-        ledger.duty=Duty::ReconcileProviderEffect;
-        ledger.lookup=Original{issuer:source.binding.recovery_lookup.issuer.clone(),id:source.binding.recovery_lookup.issued_id.clone()};
-        commit(&mut j,&ledger.condition,Movement::Intervention(Box::new(ledger.clone()))).unwrap();
-        let due=ledger.apply(&mut j,&key("E085"),Input::Due,100).unwrap();
-        let claimed=due.apply(&mut j,&key("E086"),attempt(),101).unwrap();
-        let claim=claimed.claim.as_ref().unwrap();
-        source.obligation.subject.issuer="Board".into();
-        source.obligation.subject.issued_id=claim.obligation.id.clone();
-        source.obligation.revision=claimed.revision.to_string();
-        source.claim.subject.issuer="Board".into();
-        source.claim.subject.issued_id=claim.attempt.id.clone();
-        source.claim.revision=claimed.revision.to_string();
-        source.epoch=claim.epoch.to_string();
-        source.ordinal=claim.ordinal;
-        source.budget.revision=claim.budget.to_string();
-        source.original.source=source.claim.clone();
-        source.original.bytes=serde_json::to_vec(claim).unwrap();
+    pub(crate) fn reconciliation_fixture(
+        db: &mut crate::program_store::MemoryStore,
+        name: &str,
+        source: &mut ReconciliationRead,
+    ) {
+        let p = crate::program_registry::fetch(db, name).unwrap();
+        let mut j = Journal::open(db, &p).unwrap();
+        let mut ledger = observed();
+        ledger.duty = Duty::ReconcileProviderEffect;
+        ledger.lookup = Original {
+            issuer: source.binding.recovery_lookup.issuer.clone(),
+            id: source.binding.recovery_lookup.issued_id.clone(),
+        };
+        commit(
+            &mut j,
+            &ledger.condition,
+            Movement::Intervention(Box::new(ledger.clone())),
+        )
+        .unwrap();
+        let due = ledger.apply(&mut j, &key("E085"), Input::Due, 100).unwrap();
+        let claimed = due.apply(&mut j, &key("E086"), attempt(), 101).unwrap();
+        let claim = claimed.claim.as_ref().unwrap();
+        source.obligation.subject.issuer = "Board".into();
+        source.obligation.subject.issued_id = claim.obligation.id.clone();
+        source.obligation.revision = claimed.revision.to_string();
+        source.claim.subject.issuer = "Board".into();
+        source.claim.subject.issued_id = claim.attempt.id.clone();
+        source.claim.revision = claimed.revision.to_string();
+        source.epoch = claim.epoch.to_string();
+        source.ordinal = claim.ordinal;
+        source.budget.revision = claim.budget.to_string();
+        source.original.source = source.claim.clone();
+        source.original.bytes = serde_json::to_vec(claim).unwrap();
     }
 
-    pub(crate) fn assert_debit(db:&mut crate::program_store::MemoryStore,name:&str,source:&ReconciliationRead){
-        let p=crate::program_registry::fetch(db,name).unwrap();
-        let j=Journal::open(db,&p).unwrap();
-        let ledger=original_claim(&j,source).unwrap();
-        assert_eq!(ledger.phase,Phase::Superseded);
+    pub(crate) fn assert_debit(
+        db: &mut crate::program_store::MemoryStore,
+        name: &str,
+        source: &ReconciliationRead,
+    ) {
+        let p = crate::program_registry::fetch(db, name).unwrap();
+        let j = Journal::open(db, &p).unwrap();
+        let ledger = original_claim(&j, source).unwrap();
+        assert_eq!(ledger.phase, Phase::Superseded);
         assert!(ledger.claim.is_none());
-        assert_eq!(ledger.count(),1);
-        assert_eq!(ledger.ordinal,1);
+        assert_eq!(ledger.count(), 1);
+        assert_eq!(ledger.ordinal, 1);
     }
 
     fn attempt() -> Input {
@@ -813,34 +834,70 @@ pub(crate) mod tests {
 }
 
 #[implements("FR-1574-AC-3")]
-pub(super) fn original_claim(j:&Journal<'_>,source:&ReconciliationRead)->Result<Ledger,Hold>{
-    let id=Original{issuer:"M14".into(),id:source.obligation.subject.issued_id.clone()};
-    let ledger=current(j,&id).ok_or(Hold::Unverified("M14 original obligation"))?;
-    let claim=ledger.claim.as_ref().or_else(||ledger.handoff.as_ref().map(|h|&h.claim)).ok_or(Hold::Unverified("M14 original claim"))?;
-    if source.obligation.subject.issuer!="Board" || source.claim.subject.issuer!="Board" ||
-        source.claim.subject.issued_id!=claim.attempt.id || source.binding.recovery_lookup.issued_id!=claim.lookup.id
-        || source.binding.recovery_lookup.issuer!=claim.lookup.issuer || source.epoch!=claim.epoch.to_string()
-        || source.ordinal!=claim.ordinal || source.budget.revision!=claim.budget.to_string()
-        || source.principal.issued_id==claim.executor || source.original.source!=source.claim
-        || serde_json::from_slice::<Claim>(&source.original.bytes).as_ref().ok()!=Some(claim){
+pub(super) fn original_claim(j: &Journal<'_>, source: &ReconciliationRead) -> Result<Ledger, Hold> {
+    let id = Original {
+        issuer: "M14".into(),
+        id: source.obligation.subject.issued_id.clone(),
+    };
+    let ledger = current(j, &id).ok_or(Hold::Unverified("M14 original obligation"))?;
+    let claim = ledger
+        .claim
+        .as_ref()
+        .or_else(|| ledger.handoff.as_ref().map(|h| &h.claim))
+        .ok_or(Hold::Unverified("M14 original claim"))?;
+    if source.obligation.subject.issuer != "Board"
+        || source.claim.subject.issuer != "Board"
+        || source.claim.subject.issued_id != claim.attempt.id
+        || source.binding.recovery_lookup.issued_id != claim.lookup.id
+        || source.binding.recovery_lookup.issuer != claim.lookup.issuer
+        || source.epoch != claim.epoch.to_string()
+        || source.ordinal != claim.ordinal
+        || source.budget.revision != claim.budget.to_string()
+        || source.principal.issued_id == claim.executor
+        || source.original.source != source.claim
+        || serde_json::from_slice::<Claim>(&source.original.bytes)
+            .as_ref()
+            .ok()
+            != Some(claim)
+    {
         return Err(Hold::Conflict);
     }
     Ok(ledger.clone())
 }
 
 #[implements("FR-1574-AC-3")]
-pub(super) fn handoff(j:&mut Journal<'_>,source:&ReconciliationRead,acceptance:&SubjectRevision,spent:Option<bool>)->Result<(),Hold>{
-    let ledger=original_claim(j,source)?;
-    let claim=ledger.claim.clone().or_else(||ledger.handoff.as_ref().map(|h|h.claim.clone())).ok_or(Hold::Stale)?;
-    let custodian=Custodian{claim,owner:journal::key("M31",&source.principal)?,acceptance:journal::key("M31",&(source,acceptance))?};
-    let now=crate::work_scope::now_ms();
-    if let Some(spent)=spent{
-        let op=journal::key("E009",&(&custodian,spent))?;
-        if ledger.evidence.contains(&op){return Ok(());}
-        ledger.apply(j,&op,Input::Reconciled(custodian,spent),now)?;
-    }else if ledger.handoff.as_ref()!=Some(&custodian){
-        let op=journal::key("E092",&custodian)?;
-        ledger.apply(j,&op,Input::Terminal(Phase::Superseded,Some(custodian)),now)?;
+pub(super) fn handoff(
+    j: &mut Journal<'_>,
+    source: &ReconciliationRead,
+    acceptance: &SubjectRevision,
+    spent: Option<bool>,
+) -> Result<(), Hold> {
+    let ledger = original_claim(j, source)?;
+    let claim = ledger
+        .claim
+        .clone()
+        .or_else(|| ledger.handoff.as_ref().map(|h| h.claim.clone()))
+        .ok_or(Hold::Stale)?;
+    let custodian = Custodian {
+        claim,
+        owner: journal::key("M31", &source.principal)?,
+        acceptance: journal::key("M31", &(source, acceptance))?,
+    };
+    let now = crate::work_scope::now_ms();
+    if let Some(spent) = spent {
+        let op = journal::key("E009", &(&custodian, spent))?;
+        if ledger.evidence.contains(&op) {
+            return Ok(());
+        }
+        ledger.apply(j, &op, Input::Reconciled(custodian, spent), now)?;
+    } else if ledger.handoff.as_ref() != Some(&custodian) {
+        let op = journal::key("E092", &custodian)?;
+        ledger.apply(
+            j,
+            &op,
+            Input::Terminal(Phase::Superseded, Some(custodian)),
+            now,
+        )?;
     }
     Ok(())
 }

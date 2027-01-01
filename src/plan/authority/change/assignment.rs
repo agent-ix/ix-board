@@ -3,12 +3,12 @@
 
 //! Original E039 delivery and M06-T05 acceptance share one idempotency
 //! key. A rejection is an original diagnostic and never unwinds M05.
-use ix_trace_rs::implements;
 use super::super::coordination::{
     self,
     assignment::{self, Member},
 };
 use super::*;
+use ix_trace_rs::implements;
 use journal::Journal;
 use serde::{Deserialize, Serialize};
 

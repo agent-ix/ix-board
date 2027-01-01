@@ -4,13 +4,13 @@
 //! The durable conflict claim is the linearization point for M31 dispatch.
 //! A lost writer reply leaves the original attempt in custody. Recovery can
 //! inspect the immutable attempt after a fence without authorizing a caller.
-use ix_trace_rs::implements;
 use super::*;
 use ix_factory_contracts::{
     Validate,
     protected_effect::{EffectIdentity, EffectInput},
     scope::CaseAuthorityCut,
 };
+use ix_trace_rs::implements;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -255,13 +255,21 @@ pub(crate) fn claim_fixture(claim: &ix_factory_contracts::scope::OriginalEvidenc
     journal::key("M31-claim", claim).unwrap()
 }
 
-impl Owner<'_>{
+impl Owner<'_> {
     #[implements("FR-1574-AC-3")]
-    pub(crate) fn verify_claim(&self,source:&ix_factory_contracts::protected_effect::ReconciliationRead)->Result<(),Hold>{
-        intervention::original_claim(&self.0,source).map(drop)
+    pub(crate) fn verify_claim(
+        &self,
+        source: &ix_factory_contracts::protected_effect::ReconciliationRead,
+    ) -> Result<(), Hold> {
+        intervention::original_claim(&self.0, source).map(drop)
     }
     #[implements("FR-1574-AC-3")]
-    pub(crate) fn handoff(&mut self,source:&ix_factory_contracts::protected_effect::ReconciliationRead,acceptance:&ix_factory_contracts::identity::SubjectRevision,spent:Option<bool>)->Result<(),Hold>{
-        intervention::handoff(&mut self.0,source,acceptance,spent)
+    pub(crate) fn handoff(
+        &mut self,
+        source: &ix_factory_contracts::protected_effect::ReconciliationRead,
+        acceptance: &ix_factory_contracts::identity::SubjectRevision,
+        spent: Option<bool>,
+    ) -> Result<(), Hold> {
+        intervention::handoff(&mut self.0, source, acceptance, spent)
     }
 }

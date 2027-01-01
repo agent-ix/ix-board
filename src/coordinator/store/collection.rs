@@ -3,9 +3,9 @@
 
 //! M56. A short writer elects one collector. Joined supervisors never launch
 //! a worker or take reminder custody. Each immutable result has its own key.
-use ix_trace_rs::implements;
 use super::*;
 use crate::coordinator::now_ms;
+use ix_trace_rs::implements;
 use std::{collections::BTreeSet, time::Instant};
 
 pub(super) const SCHEMA:&str="CREATE TABLE IF NOT EXISTS guard_collections(

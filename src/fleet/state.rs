@@ -233,7 +233,11 @@ impl LaneEvidence {
 }
 
 /// Reduce one lane's typed evidence to its only class and corroboration list.
-#[implements("FR-1570-AC-1", "FR-1570-AC-2", "FR-1570-AC-3", "FR-1570-AC-4",
+#[implements(
+    "FR-1570-AC-1",
+    "FR-1570-AC-2",
+    "FR-1570-AC-3",
+    "FR-1570-AC-4",
     "FR-034-AC-1",
     "FR-034-AC-2",
     "FR-034-AC-3",

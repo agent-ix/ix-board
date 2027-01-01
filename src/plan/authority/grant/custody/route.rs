@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
-use ix_trace_rs::implements;
 use super::*;
 use crate::{
     fleet::assign::AssignReport, program_registry::ProgramDefinition, program_store::ProgramStore,
 };
+use ix_trace_rs::implements;
 use journal::Fact;
 #[cfg(test)]
 use journal::Journal;

@@ -3,9 +3,9 @@
 
 //! M05. A queue projection may narrow its lanes, never add authority.
 
-use ix_trace_rs::implements;
 use super::*;
 use crate::{automation::Queue, program_review::ProgramScope};
+use ix_trace_rs::implements;
 
 #[implements("FR-061-AC-1", "FR-061-AC-2")]
 pub(crate) fn permits(program: &ProgramScope, proposed: &Queue, lane: &str) -> bool {

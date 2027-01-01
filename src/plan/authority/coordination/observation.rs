@@ -3,8 +3,8 @@
 
 //! The M08 partition is evaluated once on the sealed run. A scoped gap
 //! does not invalidate independently proved work on another lane.
-use ix_trace_rs::implements;
 use crate::coordinator::ResultKind;
+use ix_trace_rs::implements;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Gap {

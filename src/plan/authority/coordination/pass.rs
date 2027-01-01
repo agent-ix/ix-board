@@ -2,9 +2,9 @@
 // Copyright (C) 2026 Agent-IX
 
 //! M07. Replay validates each predecessor and recomputes the result.
-use ix_trace_rs::implements;
 use super::*;
 use crate::program_store::ProgramStore;
+use ix_trace_rs::implements;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

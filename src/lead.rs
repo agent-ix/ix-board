@@ -498,7 +498,13 @@ fn decide_with_workers_mode(
     )
 }
 
-#[implements("FR-1571-AC-1", "FR-1571-AC-2", "FR-1571-AC-4", "FR-057-AC-16", "FR-058-AC-2")]
+#[implements(
+    "FR-1571-AC-1",
+    "FR-1571-AC-2",
+    "FR-1571-AC-4",
+    "FR-057-AC-16",
+    "FR-058-AC-2"
+)]
 fn decide_with_source(
     lane: &str,
     program: &ProgramScope,

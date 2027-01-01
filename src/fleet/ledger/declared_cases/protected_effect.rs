@@ -973,7 +973,9 @@ pub(super) fn accept(
     input: &EffectInput,
 ) -> Result<EffectRecord, ContractError> {
     let model = OperatingSource::installed_m31(&identity.model)?;
-    if model.source()!=&identity.model{return Err(mismatch());}
+    if model.source() != &identity.model {
+        return Err(mismatch());
+    }
     let denied = |_| {
         error(
             ErrorCode::Unauthorized,
@@ -991,17 +993,22 @@ pub(super) fn accept(
     let competing = competing_on(&store.connection, identity)?;
     reduce(&model, &prior, input, competing)?;
     owner.transition(identity, input).map_err(denied)?;
-    if let Some(source)=input.facts.reconciliation.as_ref(){owner.verify_claim(source).map_err(denied)?;}
-    let result = apply(store, &model, identity, prior.revision, input, None)?;
-    if let (Some(source),Some(acceptance))=(&result.record.reconciliation,&result.record.reconciliation_acceptance){
-        let spent=match input.row_id.as_str(){
-            "m31_t22_reconciling_1_1"=>Some(true),
-            "m31_t23_reconciling_1_1"=>Some(false),
-            _=>None,
-        };
-        owner.handoff(source,acceptance,spent).map_err(denied)?;
+    if let Some(source) = input.facts.reconciliation.as_ref() {
+        owner.verify_claim(source).map_err(denied)?;
     }
-    if input.row_id=="m31_t23_reconciling_1_1" && result.record.state=="Abandoned" {
+    let result = apply(store, &model, identity, prior.revision, input, None)?;
+    if let (Some(source), Some(acceptance)) = (
+        &result.record.reconciliation,
+        &result.record.reconciliation_acceptance,
+    ) {
+        let spent = match input.row_id.as_str() {
+            "m31_t22_reconciling_1_1" => Some(true),
+            "m31_t23_reconciling_1_1" => Some(false),
+            _ => None,
+        };
+        owner.handoff(source, acceptance, spent).map_err(denied)?;
+    }
+    if input.row_id == "m31_t23_reconciling_1_1" && result.record.state == "Abandoned" {
         owner.settle(identity, input).map_err(denied)?;
     }
     Ok(*result.record)

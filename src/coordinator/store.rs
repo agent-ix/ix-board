@@ -224,7 +224,8 @@ impl Store {
         self.observe_inner(program, entry, observation, Some(attempt))
     }
 
-    #[implements("FR-054-AC-29",
+    #[implements(
+        "FR-054-AC-29",
         "FR-054-AC-1",
         "FR-054-AC-2",
         "FR-054-AC-3",
@@ -711,7 +712,8 @@ impl Store {
         Ok(report)
     }
 
-    #[implements("FR-1574-AC-1",
+    #[implements(
+        "FR-1574-AC-1",
         "FR-054-AC-5",
         "FR-054-AC-6",
         "FR-054-AC-7",

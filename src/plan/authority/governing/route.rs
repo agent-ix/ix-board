@@ -3,9 +3,9 @@
 
 //! Production M04 controller. External owners supply member and blocker cuts,
 //! never the Board verdict or the governing commit.
-use ix_trace_rs::implements;
 use super::*;
 use crate::{program_registry::ProgramDefinition, program_store::ProgramStore};
+use ix_trace_rs::implements;
 use journal::{Fact, Journal};
 use satisfaction::store::{self, TerminalRead};
 

@@ -3,7 +3,6 @@
 
 //! A single ProgramStore compare seals the original, its program head and any
 //! companion facts. Only the owner codecs can construct these operations.
-use ix_trace_rs::implements;
 use super::*;
 use crate::{
     factory::{
@@ -16,6 +15,7 @@ use crate::{
     program_review::ProgramScope,
     program_store::ProgramStore,
 };
+use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
