@@ -35,6 +35,7 @@ pub(super) enum Command {
     Divergence(Box<divergence::Request>),
     Investigation(Box<intervention::InvestigationDisposition>),
     PublishDivergence(Original),
+    InvestigationDeadline(Original),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -180,6 +181,10 @@ fn apply_selected(
         && match &envelope.command {
             Command::Assignment(request) => assignment::settlement(request),
             Command::Intervention(request) => intervention::settlement(request),
+            Command::Divergence(_)
+            | Command::Investigation(_)
+            | Command::InvestigationDeadline(_)
+            | Command::PublishDivergence(_) => true,
             _ => false,
         };
     if j.phase != "Active"
@@ -208,6 +213,9 @@ fn apply_selected(
             intervention::apply_investigation_disposition(j, op, *request)
         }
         Command::PublishDivergence(route) => divergence::publish(j, op, &route),
+        Command::InvestigationDeadline(id) => {
+            intervention::record_investigation_deadline(j, op, &id)
+        }
         Command::ChangeRevision(request) => {
             super::super::change::assignment::retain_closure(j, op, *request)
         }

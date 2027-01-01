@@ -80,7 +80,7 @@ pub(super) struct Outcome {
 pub(super) enum RouteCause {
     Deadline {
         due: OriginalEvidence,
-        investigation: intervention::Investigation,
+        investigation: Box<intervention::Investigation>,
     },
     Correction {
         outcome: Outcome,
@@ -121,7 +121,7 @@ pub(super) enum Closure {
     },
     Administrative {
         authorization: OriginalEvidence,
-        investigation: intervention::Investigation,
+        investigation: Box<intervention::Investigation>,
     },
     Resolved {
         releases: Vec<OriginalEvidence>,
@@ -610,7 +610,7 @@ fn reduce(
                 (12, RouteCause::Deadline { due, investigation }) => {
                     valid(due)?;
                     intervention::verify_investigation_due(investigation, due)?;
-                    if investigation != &next.investigation
+                    if investigation.as_ref() != &next.investigation
                         || due.source.subject.kind != "E085"
                         || request.event.id != due.source.subject.issued_id
                     {
@@ -695,7 +695,7 @@ fn reduce(
                     },
                 ) => {
                     valid(authorization)?;
-                    if investigation != &next.investigation || !investigation.active() {
+                    if investigation.as_ref() != &next.investigation || !investigation.active() {
                         return Err(Hold::Conflict);
                     }
                     effects.push(Effect::RetainInvestigation(investigation.id.clone()));
@@ -802,6 +802,22 @@ fn prepare(
     if let Some(state) = &mut prior {
         state.investigation =
             intervention::read_investigation(&j.rows, &state.investigation.id)?.clone();
+    }
+    let deadline = match &request.evidence {
+        Evidence::Due {
+            investigation,
+            proof,
+        } if request.event.issuer == "E085" => Some((&investigation.id, proof)),
+        Evidence::Route(route) => match &route.cause {
+            RouteCause::Deadline { investigation, due } => Some((&investigation.id, due)),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some((duty, proof)) = deadline
+        && intervention::investigation_deadline(&j.rows, duty) != Some(proof)
+    {
+        return Err(Hold::Unverified("M14 original recorded deadline"));
     }
     reduce(prior.as_ref(), request, owners)
 }

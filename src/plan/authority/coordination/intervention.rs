@@ -50,6 +50,7 @@ pub(super) struct Investigation {
     pub(super) owner: SubjectRevision,
     pub(super) missing: Vec<SubjectRevision>,
     pub(super) policy: SubjectRevision,
+    pub(super) clock: ix_factory_contracts::identity::QualifiedRef,
     pub(super) started_at: i64,
     pub(super) duration_ms: i64,
     pub(super) due_at: i64,
@@ -66,6 +67,7 @@ impl Investigation {
             r.validate().map_err(|_| Hold::Conflict)?;
         }
         self.admission.validate().map_err(|_| Hold::Conflict)?;
+        self.clock.validate().map_err(|_| Hold::Conflict)?;
         for r in &self.missing {
             r.validate().map_err(|_| Hold::Conflict)?;
         }
@@ -122,10 +124,10 @@ pub(super) fn prepare_investigation(
     if let InvestigationScope::Assigned(cut) = &investigation.scope {
         assignment::qualify(&j.rows, cut, true)?;
     }
-    if let InvestigationScope::Change(case) = &investigation.scope {
-        if super::super::change::assignment::current_case(j, case)?.0 != *case {
-            return Err(Hold::Stale);
-        }
+    if let InvestigationScope::Change(case) = &investigation.scope
+        && super::super::change::assignment::current_case(j, case)?.0 != *case
+    {
+        return Err(Hold::Stale);
     }
     if divergence::investigations(&j.rows).any(|i| i.id == investigation.id) {
         return Err(Hold::Conflict);
@@ -147,6 +149,7 @@ pub(super) struct InvestigationDue {
     pub(super) investigation: Original,
     pub(super) revision: u64,
     pub(super) policy: SubjectRevision,
+    pub(super) clock: ix_factory_contracts::identity::QualifiedRef,
     pub(super) due_at: i64,
     pub(super) evaluated_at: i64,
 }
@@ -162,8 +165,10 @@ pub(super) fn verify_investigation_due(
         .map_err(|_| Hold::Unverified("M14 original due read"))?;
     if !matches!(proof.source.subject.kind.as_str(), "E085" | "E002")
         || due.investigation != i.id
-        || due.revision != i.revision
+        || due.revision == 0
+        || due.revision > i.revision
         || due.policy != i.policy
+        || due.clock != i.clock
         || due.due_at != i.due_at
         || due.evaluated_at < i.due_at
         || !i.active()
@@ -171,6 +176,82 @@ pub(super) fn verify_investigation_due(
         return Err(Hold::Conflict);
     }
     Ok(())
+}
+
+#[implements("FR-1593-AC-4")]
+pub(super) fn record_investigation_deadline(
+    j: &mut Journal<'_>,
+    op: &Original,
+    id: &Original,
+) -> Result<(), Hold> {
+    record_deadline_at(j, op, id, crate::work_scope::now_ms()).map(drop)
+}
+
+#[implements("FR-1593-AC-3", "FR-1593-AC-4")]
+pub(super) fn record_deadline_at(
+    j: &mut Journal<'_>,
+    op: &Original,
+    id: &Original,
+    now: i64,
+) -> Result<ix_factory_contracts::scope::OriginalEvidence, Hold> {
+    let i = read_investigation(&j.rows, id)?.clone();
+    let expected = journal::key("E085", &(id, &i.policy, &i.clock, i.due_at))?;
+    if *op != expected {
+        return Err(Hold::Conflict);
+    }
+    if let Some(proof) = investigation_deadline(&j.rows, id) {
+        return Ok(proof.clone());
+    }
+    if !i.active() || now < i.due_at {
+        return Err(Hold::Unverified("M14 original investigation not due"));
+    }
+    if i.clock.issuer != "Board" || i.clock.kind != "clock" || i.clock.issued_id != "unix-ms" {
+        return Err(Hold::Unverified("M14 original deadline clock adapter"));
+    }
+    for owner in ["Case", "Custody"] {
+        ingress::require(j, owner, &(op, id, &i.policy, &i.clock, i.due_at))?;
+    }
+    let due = InvestigationDue {
+        investigation: id.clone(),
+        revision: i.revision,
+        policy: i.policy,
+        clock: i.clock,
+        due_at: i.due_at,
+        evaluated_at: now,
+    };
+    let original = ix_factory_contracts::scope::OriginalEvidence {
+        source: SubjectRevision {
+            subject: ix_factory_contracts::identity::QualifiedRef {
+                kind: "E085".into(),
+                issuer: "Board".into(),
+                issued_id: op.id.clone(),
+            },
+            revision: "1".into(),
+        },
+        bytes: serde_json::to_vec(&due).map_err(|_| Hold::Conflict)?,
+    };
+    commit(
+        j,
+        op,
+        Movement::InvestigationDeadline {
+            investigation: id.clone(),
+            original: original.clone(),
+        },
+    )?;
+    Ok(original)
+}
+
+pub(super) fn investigation_deadline<'a>(
+    rows: &'a [journal::Record],
+    id: &Original,
+) -> Option<&'a ix_factory_contracts::scope::OriginalEvidence> {
+    records(rows).find_map(|(_, r)| match &r.movement {
+        Movement::InvestigationDeadline {
+            investigation,
+            original,
+        } if investigation == id => Some(original),
+        _ => None,
+    })
 }
 
 #[implements("FR-1593-AC-2")]

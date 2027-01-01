@@ -76,6 +76,7 @@ fn admission() -> Request {
                 owner: reference("principal", "Board", "investigator"),
                 missing: vec![reference("read", "GitHub", "missing")],
                 policy: reference("policy", "M14", "original-policy"),
+                clock: reference("clock", "Board", "unix-ms").subject,
                 started_at: 100,
                 duration_ms: 20,
                 due_at: 120,
@@ -118,6 +119,7 @@ fn due(state: &Occurrence) -> OriginalEvidence {
             investigation: i.id.clone(),
             revision: i.revision,
             policy: i.policy.clone(),
+            clock: i.clock.clone(),
             due_at: i.due_at,
             evaluated_at: i.due_at,
         })
@@ -176,7 +178,7 @@ fn request_for(operation: &str, binding: &Binding) -> (Occurrence, Request) {
             let cause = match binding.row {
                 12 => RouteCause::Deadline {
                     due: due(&state),
-                    investigation: state.investigation.clone(),
+                    investigation: Box::new(state.investigation.clone()),
                 },
                 14 => RouteCause::Correction {
                     outcome: outcome(&state),
@@ -218,7 +220,7 @@ fn request_for(operation: &str, binding: &Binding) -> (Occurrence, Request) {
         }
         24 => Evidence::Close(Box::new(Closure::Administrative {
             authorization: proof("inquiry-closure"),
-            investigation: state.investigation.clone(),
+            investigation: Box::new(state.investigation.clone()),
         })),
         18 => {
             state.reconciled = state.kinds.clone();
@@ -523,7 +525,7 @@ fn administrative_closure_keeps_the_original_duty_before_due_and_after_due() {
         event: id("E394", "closure"),
         evidence: Evidence::Close(Box::new(Closure::Administrative {
             authorization: proof("independent-inquiry-closure"),
-            investigation: state.investigation.clone(),
+            investigation: Box::new(state.investigation.clone()),
         })),
     };
     let p = j.program.clone();
@@ -574,6 +576,91 @@ fn administrative_closure_keeps_the_original_duty_before_due_and_after_due() {
         assert_eq!(result.state.phase, Phase::Closed);
         assert_eq!(result.state.investigation.id, state.investigation.id);
     }
+    let investigation = &closed.investigation;
+    let deadline_op = journal::key(
+        "E085",
+        &(
+            &investigation.id,
+            &investigation.policy,
+            &investigation.clock,
+            investigation.due_at,
+        ),
+    )
+    .unwrap();
+    ingress::witness(
+        &mut db,
+        p.name(),
+        &["Case", "Custody"],
+        &(
+            &deadline_op,
+            &investigation.id,
+            &investigation.policy,
+            &investigation.clock,
+            investigation.due_at,
+        ),
+    );
+    let mut j = Journal::recover(&mut db, &p).unwrap();
+    assert_eq!(
+        intervention::record_deadline_at(
+            &mut j,
+            &deadline_op,
+            &investigation.id,
+            investigation.due_at - 1
+        ),
+        Err(Hold::Unverified("M14 original investigation not due"))
+    );
+    let original_due = intervention::record_deadline_at(
+        &mut j,
+        &deadline_op,
+        &investigation.id,
+        investigation.due_at,
+    )
+    .unwrap();
+    let replay_due = intervention::record_deadline_at(
+        &mut j,
+        &deadline_op,
+        &investigation.id,
+        investigation.due_at + 10_000,
+    )
+    .unwrap();
+    assert_eq!(
+        original_due, replay_due,
+        "a replay keeps the original evaluation and policy"
+    );
+    let p = j.program.clone();
+    drop(j);
+    let (operation, binding) = bindings()
+        .unwrap()
+        .iter()
+        .find(|(_, b)| b.row == 26)
+        .unwrap();
+    let request = Request {
+        occurrence: closed.observation.occurrence.clone(),
+        revision: closed.revision,
+        operation: operation.clone(),
+        actor: binding.actor.clone(),
+        event: id("E085", &original_due.source.subject.issued_id),
+        evidence: Evidence::Due {
+            investigation: Box::new(investigation.clone()),
+            proof: original_due,
+        },
+    };
+    let retained = id("Board", "closed-original-due");
+    authorize(&mut db, &p, &retained, &request);
+    let mut j = Journal::recover(&mut db, &p).unwrap();
+    accept(&mut j, &retained, request).unwrap();
+    assert_eq!(
+        current(&j.rows, &closed.observation.occurrence)
+            .unwrap()
+            .phase,
+        Phase::Closed
+    );
+    let p = j.program.clone();
+    drop(j);
+    assert_eq!(
+        stop_membership_on(&mut db, &p),
+        Err(Hold::Refused("M32 active investigation membership"))
+    );
     let disposition = intervention::InvestigationDisposition {
         investigation: closed.investigation.id.clone(),
         revision: 1,
@@ -827,6 +914,37 @@ fn deadline_rows_refuse_a_foreign_event_identity_or_an_amended_original_due_inst
             Err(Hold::Conflict)
         );
     }
+}
+
+#[test]
+#[trace("FR-1593-AC-4")]
+fn unknown_original_clock_cannot_be_replaced_with_the_local_clock() {
+    let (mut db, p) = enrolled();
+    let mut request = admission();
+    let Evidence::Admit { investigation, .. } = &mut request.evidence else {
+        unreachable!()
+    };
+    investigation.clock.issuer = "External".into();
+    let original = *investigation.clone();
+    let op = id("Board", "admit");
+    authorize(&mut db, &p, &op, &request);
+    let mut j = Journal::open(&mut db, &p).unwrap();
+    accept(&mut j, &op, request).unwrap();
+    let deadline = journal::key(
+        "E085",
+        &(
+            &original.id,
+            &original.policy,
+            &original.clock,
+            original.due_at,
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        intervention::record_deadline_at(&mut j, &deadline, &original.id, original.due_at),
+        Err(Hold::Unverified("M14 original deadline clock adapter"))
+    );
+    assert!(intervention::investigation_deadline(&j.rows, &original.id).is_none());
 }
 
 #[test]

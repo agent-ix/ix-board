@@ -27,6 +27,7 @@ pub(crate) fn install_readers(name: &str, operation: &str) -> Result<(), Hold> {
             r.movement,
             Movement::Divergence(_)
                 | Movement::Investigation(_)
+                | Movement::InvestigationDeadline { .. }
                 | Movement::DivergentChange { .. }
                 | Movement::DivergenceDelivery { .. }
         )
@@ -181,6 +182,10 @@ enum Movement {
     AdoptionRefused(Box<handoff::AdoptionRefusal>),
     Divergence(Box<divergence::Transition>),
     Investigation(Box<intervention::Investigation>),
+    InvestigationDeadline {
+        investigation: Original,
+        original: ix_factory_contracts::scope::OriginalEvidence,
+    },
     DivergenceDelivery {
         route: Original,
         receipt: ix_factory_contracts::scope::OriginalEvidence,
@@ -445,6 +450,7 @@ impl Record {
             self.movement,
             Movement::Divergence(_)
                 | Movement::Investigation(_)
+                | Movement::InvestigationDeadline { .. }
                 | Movement::DivergentChange { .. }
                 | Movement::DivergenceDelivery { .. }
         ) || records(rows).any(|(_, r)| {
@@ -452,6 +458,7 @@ impl Record {
                 r.movement,
                 Movement::Divergence(_)
                     | Movement::Investigation(_)
+                    | Movement::InvestigationDeadline { .. }
                     | Movement::DivergentChange { .. }
                     | Movement::DivergenceDelivery { .. }
             )
