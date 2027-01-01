@@ -215,6 +215,12 @@ impl<'a> Journal<'a> {
         }
         self.pinned.as_ref().ok_or(Hold::Stale)
     }
+
+    /// Require new source reservations for a subsequent compare at the advanced revision.
+    pub(super) fn refresh_sources(&mut self) {
+        self.pinned = None;
+        self.valid_until = None;
+    }
     pub(super) fn get(&self, op: &Original, stage: &str) -> Option<&Fact> {
         self.rows
             .iter()

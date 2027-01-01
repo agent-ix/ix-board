@@ -599,9 +599,13 @@ pub(super) fn collect(
         let candidate = if !issue.attachments_complete {
             Err("incomplete PR links")
         } else if let Some(binding) = &entry.binding {
-            records.task(issue, entry).unwrap_or_else(|| {
-                service(issue, binding, pulls, now).map(|task| task.into_iter().collect())
-            })
+            if program.lifecycle.is_some() && binding.role == DutyRole::Integrator {
+                Err("M43/M44 original delivery disposition required")
+            } else {
+                records.task(issue, entry).unwrap_or_else(|| {
+                    service(issue, binding, pulls, now).map(|task| task.into_iter().collect())
+                })
+            }
         } else if issue.state_type == WorkflowStateType::Started
             && issue.pull_requests.is_empty()
             && let Some(task) = super::sources::disposition(report, id)

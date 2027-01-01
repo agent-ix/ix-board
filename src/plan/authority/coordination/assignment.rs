@@ -222,7 +222,11 @@ pub(super) fn change_identity(rows: &[journal::Record], subject: &QualifiedRef) 
 fn moves(rows: &[journal::Record]) -> impl DoubleEndedIterator<Item = &Move> {
     records(rows)
         .flat_map(|(_, r)| match &r.movement {
-            Movement::Assignment(m) => [Some(m.as_ref()), None],
+            Movement::Assignment(m)
+            | Movement::Delivery {
+                assignment: Some(m),
+                ..
+            } => [Some(m.as_ref()), None],
             Movement::Transfer {
                 source, successor, ..
             } => [Some(source.as_ref()), Some(successor.as_ref())],
@@ -6356,4 +6360,113 @@ pub(super) fn approval_already_settled(rows: &[journal::Record], approval: &Qual
                 .is_some_and(|settlement| settlement.approval.subject == *approval)
         })
     })
+}
+
+/// Read the exact member's release profile from the retained issuance.
+#[implements("FR-1692-AC-1")]
+pub(super) fn qualify_release_profile(
+    journal: &Journal<'_>,
+    cut: &CaseAuthorityCut,
+    tracker: Option<&str>,
+) -> Result<(), Hold> {
+    let movement = qualify(&journal.rows, cut, true)?;
+    let member = movement
+        .issue
+        .iter()
+        .chain(&movement.appends)
+        .flat_map(|issue| &issue.proposal.members)
+        .find(|member| member.case.subject == cut.case)
+        .ok_or(Hold::Unverified("M12 issued release profile"))?;
+    if member
+        .change
+        .as_ref()
+        .map(|(change, _)| change.ticket.as_str())
+        != tracker
+    {
+        return Err(Hold::Unverified("M12 issued release profile"));
+    }
+    Ok(())
+}
+
+/// Scope the capacity measurement to the actual released member and the current lane.
+pub(super) fn release_peers<'a>(
+    rows: &'a [journal::Record],
+    cut: &CaseAuthorityCut,
+) -> Result<(&'a str, BTreeMap<QualifiedRef, String>), Hold> {
+    let released = qualify(rows, cut, false)?;
+    let order = current(rows, &released.proposal.id).ok_or(Hold::Stale)?;
+    if !order.returned.contains(&cut.case.issued_id) {
+        return Err(Hold::Unverified("M12 original member release"));
+    }
+    let lane = order.proposal.lane.as_str();
+    let mut seen = BTreeSet::new();
+    let mut siblings = BTreeMap::new();
+    for movement in moves(rows).rev() {
+        if !seen.insert(&movement.proposal.id)
+            || movement.proposal.lane != lane
+            || movement.phase.terminal()
+        {
+            continue;
+        }
+        for member in &movement.proposal.members {
+            let id = &member.case.subject;
+            if id != &cut.case
+                && !movement.returned.contains(&id.issued_id)
+                && !movement.transferred.contains(&id.issued_id)
+                && siblings
+                    .insert(id.clone(), member.epoch.to_string())
+                    .is_some()
+            {
+                return Err(Hold::Conflict);
+            }
+        }
+    }
+    Ok((lane, siblings))
+}
+
+/// Prepare only this epoch's transition for the joint M49 and M12 owner commit.
+#[implements("FR-1692-AC-2", "FR-1572-AC-3")]
+pub(super) fn prepare_release(journal: &Journal<'_>, cut: &CaseAuthorityCut) -> Result<Move, Hold> {
+    let mut movement = qualify(&journal.rows, cut, true)?.clone();
+    let id = &cut.case.issued_id;
+    if movement.phase != Phase::Active
+        || movement.fenced.contains(id)
+        || !movement.active.contains(id)
+        || protection::busy(
+            &journal.rows,
+            &movement.proposal.id,
+            Some(&[id.clone()].into()),
+        )
+        || delivery_route::unsettled(&journal.rows, cut)
+    {
+        return Err(Hold::Unverified("M12 member release custody"));
+    }
+    movement.active.remove(id);
+    movement.returned.insert(id.clone());
+    movement.revision = movement.revision.checked_add(1).ok_or(Hold::Stale)?;
+    movement.event = None;
+    Ok(movement)
+}
+
+#[cfg(test)]
+pub(in crate::plan::authority) fn release_inventory(
+    db: &mut crate::program_store::MemoryStore,
+    cut: &CaseAuthorityCut,
+) -> (BTreeMap<QualifiedRef, u64>, BTreeSet<String>) {
+    let program = crate::program_registry::fetch(db, &cut.program.subject.issued_id).unwrap();
+    let journal = Journal::open(db, &program).unwrap();
+    let id = Original {
+        issuer: "M12".into(),
+        id: cut.assignment.subject.issued_id.clone(),
+    };
+    let movement = current(&journal.rows, &id).unwrap();
+    (
+        movement
+            .proposal
+            .members
+            .iter()
+            .map(|member| (member.case.subject.clone(), member.epoch))
+            .collect(),
+        movement.returned.clone(),
+    )
 }

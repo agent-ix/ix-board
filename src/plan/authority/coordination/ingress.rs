@@ -8,6 +8,8 @@ use super::*;
 use crate::program_registry;
 use ix_trace_rs::implements;
 
+use crate::plan::authority::delivery::effect::{NativeExecutor, PermissionOwner, Unavailable};
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Reservation {
@@ -19,6 +21,8 @@ struct Reservation {
     subject: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     payload: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    publisher: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -34,6 +38,12 @@ pub(super) enum Command {
     Intervention(Box<intervention::Request>),
     Handoff(Box<handoff::Request>),
     ChangeRevision(Box<super::super::change::assignment::PrematureClosure>),
+    Delivery(Box<super::super::delivery::Input>),
+    DeliveryDispatch(Box<super::super::delivery::effect::Dispatch>),
+    DeliveryOwnerRequest {
+        decision: Original,
+        request: Original,
+    },
     Divergence(Box<divergence::Request>),
     Investigation(Box<intervention::InvestigationDisposition>),
     PublishDivergence(Original),
@@ -69,6 +79,14 @@ pub(in crate::plan::authority) fn require(
     owner: &'static str,
     subject: &impl Serialize,
 ) -> Result<Original, Hold> {
+    Ok(compared_reservation(j, owner, subject)?.operation)
+}
+
+fn compared_reservation(
+    j: &mut Journal<'_>,
+    owner: &'static str,
+    subject: &impl Serialize,
+) -> Result<Reservation, Hold> {
     let active = activation(&j.program)?;
     let revision = j.program.revision();
     let snapshot = j.pin()?;
@@ -90,7 +108,55 @@ pub(in crate::plan::authority) fn require(
         j.valid_until
             .map_or(record.valid_until, |d| d.min(record.valid_until)),
     );
-    Ok(record.operation)
+    Ok(record)
+}
+
+pub(in crate::plan::authority) fn require_delivery(
+    journal: &mut Journal<'_>,
+    owner: &'static str,
+    subject: &impl Serialize,
+) -> Result<Original, Hold> {
+    Ok(delivery_reservation(journal, owner, subject)?.operation)
+}
+
+/// Decode an independently issued answer for the request under the same compared owner key.
+pub(in crate::plan::authority) fn attestation<T: serde::de::DeserializeOwned>(
+    journal: &mut Journal<'_>,
+    owner: &'static str,
+    subject: &impl Serialize,
+) -> Result<T, Hold> {
+    let reservation = delivery_reservation(journal, owner, subject)?;
+    serde_json::from_value(reservation.payload.ok_or(Hold::Unverified(owner))?)
+        .map_err(|_| Hold::Unverified(owner))
+}
+
+fn delivery_reservation(
+    journal: &mut Journal<'_>,
+    owner: &'static str,
+    subject: &impl Serialize,
+) -> Result<Reservation, Hold> {
+    let reservation = compared_reservation(journal, owner, subject)?;
+    let principal = journal.pin()?.sources.get(&format!("principal:{owner}"));
+    if reservation.publisher.is_none() || reservation.publisher.as_ref() != principal {
+        return Err(Hold::Unverified(owner));
+    }
+    Ok(reservation)
+}
+
+#[cfg(test)]
+pub(in crate::plan::authority) fn attest_fixture(
+    db: &mut crate::program_store::MemoryStore,
+    owner: &str,
+    answer: &impl Serialize,
+) {
+    let raw = db.owner_sources.get_mut(owner).unwrap();
+    let mut record: Reservation = serde_json::from_str(raw).unwrap();
+    record.payload = Some(serde_json::to_value(answer).unwrap());
+    let publisher = format!("fixture:{owner}");
+    record.publisher = Some(publisher.clone());
+    *raw = serde_json::to_string(&record).unwrap();
+    db.owner_sources
+        .insert(format!("principal:{owner}"), publisher);
 }
 
 #[implements("FR-055-AC-29", "FR-1572-AC-5")]
@@ -173,30 +239,49 @@ fn apply_selected(
     qualified: Option<&Original>,
     published: impl FnOnce(&str) -> Option<crate::coordinator::Report>,
 ) -> Result<(), Hold> {
+    apply_with_ports(j, id, qualified, published, &mut Unavailable)
+}
+
+#[implements("FR-1690-AC-2", "FR-1690-AC-4", "FR-1691-AC-2")]
+fn apply_with_ports(
+    j: &mut Journal<'_>,
+    id: &str,
+    qualified: Option<&Original>,
+    published: impl FnOnce(&str) -> Option<crate::coordinator::Report>,
+    ports: &mut (impl PermissionOwner + NativeExecutor),
+) -> Result<(), Hold> {
     let envelope = controller(j)?;
     let op = &envelope.original;
     if !op.valid() || (op.id != id && qualified != Some(op)) {
         return Err(Hold::Conflict);
     }
     let fingerprint = digest(&envelope)?;
-    let prior = records(&j.rows)
-        .filter_map(|(_, r)| r.command.as_ref())
-        .find(|(id, _)| id == op);
-    if let Some((_, previous)) = prior {
+    let prior = records(&j.rows).rev().find_map(|(_, record)| {
+        let (id, previous) = record.command.as_ref()?;
+        (id == op).then_some((previous, &record.movement))
+    });
+    if let Some((previous, movement)) = prior {
         if previous != &fingerprint {
             return Err(Hold::Conflict);
         }
-        return match &envelope.command {
-            Command::Assignment(request) => assignment::recover_delivery(j, op, request),
-            Command::Handoff(request) => handoff::accept(j, op, *request.clone()),
-            _ => Ok(()),
-        };
+        match (&envelope.command, movement) {
+            (Command::Delivery(_), Movement::DeliveryPend(_))
+            | (Command::DeliveryDispatch(_), Movement::DeliveryHandoff(_)) => {}
+            (Command::Assignment(request), _) => {
+                return assignment::recover_delivery(j, op, request);
+            }
+            (Command::Handoff(request), _) => return handoff::accept(j, op, *request.clone()),
+            _ => return Ok(()),
+        }
     }
     j.command = Some((op.clone(), fingerprint));
     let disposition = matches!(j.phase, "Paused" | "Completing")
         && match &envelope.command {
             Command::Assignment(request) => assignment::settlement(request),
             Command::Intervention(request) => intervention::settlement(request),
+            Command::Delivery(request) => request.settlement(),
+            Command::DeliveryDispatch(_) => true,
+            Command::DeliveryOwnerRequest { .. } => true,
             Command::Divergence(_)
             | Command::Investigation(_)
             | Command::InvestigationDeadline(_)
@@ -224,6 +309,11 @@ fn apply_selected(
         Command::Assignment(request) => assignment::accept(j, op, *request),
         Command::Intervention(request) => intervention::accept(j, op, *request),
         Command::Handoff(request) => handoff::accept(j, op, *request),
+        Command::Delivery(request) => delivery_route::apply_delivery(j, op, *request, ports),
+        Command::DeliveryDispatch(request) => delivery_route::dispatch_delivery(j, &request, ports),
+        Command::DeliveryOwnerRequest { decision, request } => {
+            delivery_route::owner_request(j, op, &decision, &request, ports)
+        }
         Command::Divergence(request) => divergence::accept(j, op, *request),
         Command::Investigation(request) => {
             intervention::apply_investigation_disposition(j, op, *request)
@@ -271,7 +361,15 @@ pub(crate) fn witness(
     subject: &impl Serialize,
 ) {
     let p = crate::program_registry::fetch(db, name).unwrap();
+    let value = serde_json::to_value(subject).unwrap();
+    let delivery = delivery_subject(&value);
     for owner in owners {
+        let publisher = delivery.then(|| format!("fixture:{owner}"));
+        if let Some(publisher) = &publisher {
+            assert!(crate::program_store::COORDINATION_OWNERS.contains(owner));
+            db.owner_sources
+                .insert(format!("principal:{owner}"), publisher.clone());
+        }
         let seal = Reservation {
             activation: activation(&p).unwrap(),
             revision: p.revision(),
@@ -279,7 +377,8 @@ pub(crate) fn witness(
             valid_from: 1,
             valid_until: i64::MAX,
             subject: canonical(subject).unwrap(),
-            payload: retained_payload(owner, &serde_json::to_value(subject).unwrap()),
+            payload: retained_payload(owner, &value),
+            publisher,
         };
         db.owner_sources
             .insert(owner.to_string(), serde_json::to_string(&seal).unwrap());
@@ -409,6 +508,8 @@ struct Publication {
     previous: Option<String>,
     valid_until: i64,
     subject: serde_json::Value,
+    #[serde(default)]
+    payload: Option<serde_json::Value>,
 }
 
 /// Retain only the declared Case Stop-selection profile. Digest-only inputs keep their wire shape.
@@ -421,16 +522,33 @@ fn retained_payload(owner: &str, value: &serde_json::Value) -> Option<serde_json
     serde_json::to_value(cut).ok()
 }
 
-/// Operator-managed principal keys delegate only the named Board port.
-/// Runtime, Relay, Seat and other external originals have no local writer.
+fn delivery_subject(value: &serde_json::Value) -> bool {
+    use crate::plan::authority::delivery::{Input, OwnerRequest, effect::Dispatch};
+
+    serde_json::from_value::<(Original, Input)>(value.clone()).is_ok()
+        || serde_json::from_value::<Dispatch>(value.clone()).is_ok()
+        || serde_json::from_value::<OwnerRequest>(value.clone()).is_ok()
+}
+
+/// Operator-managed principal keys authorize only their own named source.
+/// External delivery answers require the typed delivery request and that port's principal.
 #[implements("FR-055-AC-29", "FR-1572-AC-5")]
 pub(crate) fn publish(name: &str, input: &str) -> Result<(), Hold> {
     let publication: Publication = serde_json::from_str(input).map_err(|_| Hold::Conflict)?;
     let owner = publication.owner.as_str();
-    if !matches!(
-        owner,
-        "Controller" | "Operator" | "Planner" | "Case" | "Resource" | "Declaration"
-    ) {
+    let scoped_delivery = publication.payload.is_some()
+        && crate::program_store::COORDINATION_OWNERS.contains(&owner)
+        && owner != "Controller"
+        && delivery_subject(&publication.subject);
+    if publication.payload.is_some() && !scoped_delivery {
+        return Err(Hold::Refused("delivery evidence subject"));
+    }
+    if !scoped_delivery
+        && !matches!(
+            owner,
+            "Controller" | "Operator" | "Planner" | "Case" | "Resource" | "Declaration"
+        )
+    {
         return Err(Hold::Refused("external port"));
     }
     let caller =
@@ -463,16 +581,44 @@ pub(crate) fn publish(name: &str, input: &str) -> Result<(), Hold> {
         }
         serde_json::to_string(&envelope)
     } else {
-        let payload = retained_payload(owner, &publication.subject);
-        let subject = canonical(payload.as_ref().unwrap_or(&publication.subject))?;
+        let (subject, payload, publisher) = if scoped_delivery {
+            let payload = publication.payload.ok_or(Hold::Conflict)?;
+            if serde_json::to_vec(&payload)
+                .map_err(|_| Hold::Conflict)?
+                .len()
+                > 64 * 1024
+            {
+                return Err(Hold::Refused("delivery evidence payload bound"));
+            }
+            (
+                canonical(&publication.subject)?,
+                Some(payload),
+                Some(caller.clone()),
+            )
+        } else {
+            let payload = retained_payload(owner, &publication.subject);
+            (
+                canonical(payload.as_ref().unwrap_or(&publication.subject))?,
+                payload,
+                None,
+            )
+        };
         let reservation = Reservation {
-            operation: journal::key(owner, &(&caller, name, publication.revision, &subject))?,
+            operation: if scoped_delivery {
+                journal::key(
+                    owner,
+                    &(&caller, name, publication.revision, &subject, &payload),
+                )?
+            } else {
+                journal::key(owner, &(&caller, name, publication.revision, &subject))?
+            },
             activation: activation(&p)?,
             revision: publication.revision,
             valid_from: now,
             valid_until: publication.valid_until,
             subject,
             payload,
+            publisher,
         };
         serde_json::to_string(&reservation)
     }
@@ -486,4 +632,58 @@ pub(crate) fn publish(name: &str, input: &str) -> Result<(), Hold> {
         publication.previous.as_deref(),
     )
     .map_err(|_| Hold::Unverified("current delegated owner and original"))
+}
+
+/// Use the installed ingress on the given set of authenticated owner ports.
+pub(in crate::plan::authority) fn delivery_with(
+    journal: &mut Journal<'_>,
+    id: &str,
+    machines: &[super::super::delivery::Machine],
+    tracker_case: Option<(&str, &str)>,
+    ports: &mut (impl PermissionOwner + NativeExecutor),
+) -> Result<(), Hold> {
+    let envelope = controller(journal)?;
+    if envelope.original.id != id
+        && format!("{}:{}", envelope.original.issuer, envelope.original.id) != id
+    {
+        return Err(Hold::Conflict);
+    }
+    if !delivery_route::matches(journal, &envelope.command, machines, tracker_case) {
+        return Err(Hold::Refused(
+            "delivery original is outside the requested route",
+        ));
+    }
+    apply_with_ports(journal, id, Some(&envelope.original), |_| None, ports)
+}
+
+#[cfg(test)]
+pub(in crate::plan::authority) fn stage_delivery(
+    db: &mut crate::program_store::MemoryStore,
+    operation: &Original,
+    input: super::super::delivery::Input,
+) {
+    stage(db, operation, Command::Delivery(Box::new(input)));
+}
+
+#[cfg(test)]
+pub(in crate::plan::authority) fn stage_delivery_dispatch(
+    db: &mut crate::program_store::MemoryStore,
+    operation: &Original,
+    input: super::super::delivery::effect::Dispatch,
+) {
+    stage(db, operation, Command::DeliveryDispatch(Box::new(input)));
+}
+
+#[cfg(test)]
+pub(in crate::plan::authority) fn stage_owner_request(
+    db: &mut crate::program_store::MemoryStore,
+    operation: &Original,
+    decision: Original,
+    request: Original,
+) {
+    stage(
+        db,
+        operation,
+        Command::DeliveryOwnerRequest { decision, request },
+    );
 }

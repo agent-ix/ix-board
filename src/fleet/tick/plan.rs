@@ -611,6 +611,9 @@ pub fn plan(input: &PlanInput<'_>) -> Plan {
     for row in &input.report.rows {
         match row.class {
             ClassKind::Idle => {
+                if !input.settings.legacy_idle_dispatch() {
+                    continue;
+                }
                 let investigation_pending = input
                     .report
                     .defects
@@ -842,7 +845,7 @@ mod tests {
     use crate::fleet::{FleetReport, HostSummary};
     use ix_trace_rs::trace;
 
-    #[trace("FR-038-AC-10")]
+    #[trace("FR-038-AC-10", "FR-1692-AC-3")]
     #[test]
     fn unknown_and_lane_defect_rows_get_investigation_without_idle_actions() {
         let unknown_lane = "host-a:team:unknown";
@@ -956,6 +959,37 @@ mod tests {
                 ActionKind::PushNextTicket | ActionKind::RouteIdleLane
             )
         }));
+        let mut report = report;
+        report.defects.clear();
+        report.rows.retain(|row| row.class == ClassKind::Idle);
+        let inputs = PlanInput {
+            report: &report,
+            first_seen: &[],
+            settings: &settings,
+            interval_ms: 60_000,
+            facts: &facts,
+            capacity: &capacity,
+            orders: &orders,
+            open: &[],
+        };
+        assert!(
+            plan(&inputs)
+                .actions
+                .iter()
+                .any(|planned| planned.action.kind == ActionKind::PushNextTicket)
+        );
+        let governed = TickSettings {
+            governed_program: Some("factory".into()),
+            ..TickSettings::default()
+        };
+        let governed = plan(&PlanInput {
+            settings: &governed,
+            ..inputs
+        });
+        assert!(governed.actions.iter().all(|planned| !matches!(
+            planned.action.kind,
+            ActionKind::PushNextTicket | ActionKind::RouteIdleLane
+        )));
     }
 
     #[test]

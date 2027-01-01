@@ -22,6 +22,7 @@ pub(crate) fn install_readers(name: &str, operation: &str) -> Result<(), Hold> {
     let active = activation(&p)?;
     let (rows, _) = journal::retained_prefix(&mut store, &p)?;
     let handoff = requires_handoff_codec(&rows);
+    let delivery = records(&rows).any(|(_, record)| record.movement.delivery_codec());
     let divergence = records(&rows).any(|(_, r)| {
         matches!(
             r.movement,
@@ -42,6 +43,9 @@ pub(crate) fn install_readers(name: &str, operation: &str) -> Result<(), Hold> {
                 && (!divergence
                     || serde_json::from_str::<Deployment>(raw)
                         .is_ok_and(|d| d.revoked || d.supports(&[divergence::CODEC])))
+                && (!delivery
+                    || serde_json::from_str::<Deployment>(raw)
+                        .is_ok_and(|d| d.revoked || d.supports(&[super::delivery::CODEC])))
         })
         .map_err(|_| Hold::Unverified("operator enrollment"))
 }
@@ -97,6 +101,7 @@ fn verify_enrollment(
 pub(crate) mod assignment;
 pub(crate) mod capacity;
 pub(crate) mod control;
+pub(super) mod delivery_route;
 pub(crate) mod divergence;
 pub(crate) mod handoff;
 pub(crate) mod ingress;
@@ -181,6 +186,15 @@ enum Movement {
     Handoff(Box<handoff::Transition>),
     AdoptionRefused(Box<handoff::AdoptionRefusal>),
     Divergence(Box<divergence::Transition>),
+    Delivery {
+        record: Box<super::delivery::Record>,
+        assignment: Option<Box<assignment::Move>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        landing: Option<Box<super::delivery::Record>>,
+    },
+    DeliveryPend(Box<super::delivery::effect::PendingFence>),
+    DeliveryHandoff(Box<super::delivery::effect::Handoff>),
+    DeliveryOwnerReceipt(Box<super::delivery::OwnerReceipt>),
     Investigation(Box<intervention::Investigation>),
     InvestigationDeadline {
         investigation: Original,
@@ -203,6 +217,16 @@ fn requires_handoff_codec(rows: &[journal::Record]) -> bool {
 }
 
 impl Movement {
+    fn delivery_codec(&self) -> bool {
+        matches!(
+            self,
+            Self::Delivery { .. }
+                | Self::DeliveryPend(_)
+                | Self::DeliveryHandoff(_)
+                | Self::DeliveryOwnerReceipt(_)
+        )
+    }
+
     fn handoff_codec(&self) -> bool {
         match self {
             Self::Handoff(_) | Self::AdoptionRefused(_) => true,
@@ -446,6 +470,8 @@ impl Record {
             "board.coordination.v1",
         ];
         let handoff_codec = self.movement.handoff_codec() || requires_handoff_codec(rows);
+        let delivery_codec = self.movement.delivery_codec()
+            || records(rows).any(|(_, record)| record.movement.delivery_codec());
         let divergence_codec = matches!(
             self.movement,
             Movement::Divergence(_)
@@ -473,11 +499,17 @@ impl Record {
             || !deployment.supports(&required)
             || handoff_codec && !deployment.supports(&[HANDOFF_CODEC])
             || divergence_codec && !deployment.supports(&[divergence::CODEC])
+            || delivery_codec && !deployment.supports(&[super::delivery::CODEC])
         {
             return Err(Hold::Unverified("installed coordination readers"));
         }
         verify_head(p, rows, raw)?;
-        if let Movement::Assignment(move_record) = &self.movement {
+        if let Movement::Assignment(move_record)
+        | Movement::Delivery {
+            assignment: Some(move_record),
+            ..
+        } = &self.movement
+        {
             move_record.fence(&mut index, rows)?;
         }
         if let Movement::Transfer {
@@ -514,14 +546,18 @@ fn commit(j: &mut Journal<'_>, operation: &Original, movement: Movement) -> Resu
 }
 
 #[cfg(test)]
-fn enrolled() -> (crate::program_store::MemoryStore, ProgramDefinition) {
+pub(in crate::plan::authority) fn enrolled()
+-> (crate::program_store::MemoryStore, ProgramDefinition) {
     let (mut db, p) = journal::active();
     enroll(&mut db, &p);
     (db, p)
 }
 
 #[cfg(test)]
-fn enroll(db: &mut crate::program_store::MemoryStore, p: &ProgramDefinition) {
+pub(in crate::plan::authority) fn enroll(
+    db: &mut crate::program_store::MemoryStore,
+    p: &ProgramDefinition,
+) {
     let reader = Reader {
         release: "r1".into(),
         codecs: [
@@ -529,6 +565,7 @@ fn enroll(db: &mut crate::program_store::MemoryStore, p: &ProgramDefinition) {
             "plan.owner-recorded.board",
             "board.coordination.v1",
             divergence::CODEC,
+            super::delivery::CODEC,
         ]
         .map(String::from)
         .into(),
