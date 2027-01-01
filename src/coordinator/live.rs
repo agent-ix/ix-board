@@ -2216,6 +2216,99 @@ mod rollout_tests {
     }
 
     #[test]
+    #[trace("FR-1570-AC-4", "FR-1571-AC-3", "FR-1571-AC-4")]
+    fn same_activity_cut_preserves_known_evidence_and_requires_verified_empty_custody() {
+        use crate::fleet::{
+            activity::{Activity, IdleProof},
+            signals::{RelayInput, Signals, governed_unscoped},
+        };
+        use crate::plan::authority::coordination::{ingress, obligation};
+        let (mut db, scope) = obligation::vacancy_fixture();
+        let lane = "host:work:lane";
+        let session = "native";
+        let idle = IdleProof {
+            epoch: "closed-turn".into(),
+            proven_since_ms: Some(5),
+        };
+        for (class, proof) in [
+            (ClassKind::Working, false),
+            (ClassKind::Dead, false),
+            (ClassKind::Blocked, false),
+            (ClassKind::Loop, false),
+            (ClassKind::Stuck, false),
+            (ClassKind::Idle, false),
+            (ClassKind::Idle, true),
+        ] {
+            if proof {
+                ingress::witness(
+                    &mut db,
+                    &scope.program,
+                    &["Declaration", "Seat", "Custody"],
+                    &(lane, session, 1u64, &idle),
+                );
+            }
+            let mut report = tests::lane_report(class, 100);
+            let row = &mut report.rows[0];
+            row.lane = lane.into();
+            row.session_id = Some(session.into());
+            row.reason = Some(format!("reason {class:?}"));
+            row.evidence = vec![crate::fleet::Evidence {
+                item: format!("{class:?}"),
+                source: "native".into(),
+                ts_ms: Some(97),
+            }];
+            row.activity = Some(Activity {
+                idle: (class == ClassKind::Idle).then(|| idle.clone()),
+                phrases: vec![],
+                diagnostics: Default::default(),
+                sources: Default::default(),
+                signals: Signals {
+                    turn_open: Some(false),
+                    relay_input: Some(RelayInput {
+                        queued: 0,
+                        in_flight: 0,
+                        oldest_sent_at_ms: None,
+                    }),
+                    ..Default::default()
+                },
+            });
+            assert!(governed_unscoped(row, &scope, |s, i, l| {
+                obligation::unassigned_on(&mut db, &scope, l, s, i).ok()
+            }));
+            let decision = &row.activity.as_ref().unwrap().signals;
+            let basis = decision.activity_basis.as_ref().unwrap();
+            assert_eq!(basis.class, class);
+            assert_eq!(basis.evidence, row.evidence);
+            assert_eq!(basis.reason, row.reason);
+            assert_eq!(decision.can_staff(), proof);
+            assert_eq!(decision.next_duty(), None);
+            assert_eq!(
+                decision.continuation.as_ref().unwrap().status,
+                if proof { "UNASSIGNED" } else { "UNKNOWN" }
+            );
+            let mut faults = BTreeMap::new();
+            let lanes = lane_observations(
+                &report,
+                &[lane.to_owned()].into(),
+                None,
+                &BTreeMap::new(),
+                (&BTreeMap::new(), &BTreeMap::new()),
+                &mut faults,
+            );
+            assert!(faults.is_empty());
+            assert_eq!(lanes[0].class, class);
+            assert!(lanes[0].unavailable.is_none());
+            assert_eq!(
+                lanes[0].signals.as_ref(),
+                report.rows[0].activity.as_ref().map(|a| &a.signals)
+            );
+            assert_eq!(
+                lanes[0].idle_proven_since_ms,
+                (class == ClassKind::Idle).then_some(5)
+            );
+        }
+    }
+    #[test]
     #[trace("FR-054-AC-16", "FR-054-AC-17")]
     fn a_paused_lane_is_observed_paused_even_without_fleet_evidence() {
         let report = tests::lane_report(ClassKind::Working, 1_000_000);

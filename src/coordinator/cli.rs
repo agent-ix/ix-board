@@ -120,7 +120,10 @@ fn parse_timeout(value: &str) -> Result<u64, String> {
 pub(crate) fn published(program: &str) -> Option<Report> {
     let (config, name, entry) = super::load(program).ok()?;
     let store = Store::open(&config.state_path).ok()?;
-    let report = store.read_current(&entry.coordinator, &name).ok()??;
+    published_at(&store, &name, &entry)
+}
+pub(crate) fn published_at(store: &Store, name: &str, entry: &super::Program) -> Option<Report> {
+    let report = store.read_current(&entry.coordinator, name).ok()??;
     (report.scope_revision == entry.scope.report_revision()
         && (0..=super::CACHE_MAX_AGE_MS)
             .contains(&super::now_ms().saturating_sub(report.observed_ms))

@@ -160,12 +160,21 @@ pub(crate) fn unassigned(
 ) -> Result<Label, super::Hold> {
     use super::*;
     let mut store = crate::program_registry::connect().map_err(|_| Hold::Stale)?;
-    let p =
-        crate::program_registry::fetch(&mut store, &program.program).map_err(|_| Hold::Stale)?;
+    unassigned_on(&mut store, program, lane, session, idle)
+}
+pub(crate) fn unassigned_on(
+    store: &mut dyn crate::program_store::ProgramStore,
+    program: &crate::program_review::ProgramScope,
+    lane: &str,
+    session: &str,
+    idle: &impl serde::Serialize,
+) -> Result<Label, super::Hold> {
+    use super::*;
+    let p = crate::program_registry::fetch(store, &program.program).map_err(|_| Hold::Stale)?;
     if p.scope().report_revision() != program.report_revision() {
         return Err(Hold::Stale);
     }
-    let mut j = Journal::open(&mut store, &p)?;
+    let mut j = Journal::open(store, &p)?;
     let (revision, overlay) = control::capacity_state(&j, lane)?;
     if overlay.is_some() || session.trim().is_empty() || !assignment::lane_free(&j.rows, lane) {
         return Err(Hold::Stale);
@@ -258,4 +267,18 @@ impl TickChoice {
             detail: self.detail.clone(),
         })
     }
+}
+
+#[cfg(test)]
+pub(crate) fn vacancy_fixture() -> (
+    crate::program_store::MemoryStore,
+    crate::program_review::ProgramScope,
+) {
+    use super::*;
+    let (mut db, p) = super::super::governing::Record::ready_fixture();
+    enroll(&mut db, &p);
+    let mut j = Journal::open(&mut db, &p).unwrap();
+    control::enabled(&mut j, "host:work:lane").unwrap();
+    let scope = j.program.scope().clone();
+    (db, scope)
 }

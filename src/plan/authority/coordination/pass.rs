@@ -373,7 +373,12 @@ fn recover(j: &Journal<'_>) -> Result<Option<Pass>, Hold> {
 }
 
 #[implements("FR-054-AC-28")]
-pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: &Request) -> Result<(), Hold> {
+pub(super) fn accept(
+    j: &mut Journal<'_>,
+    op: &Original,
+    request: &Request,
+    published: impl FnOnce(&str) -> Option<crate::coordinator::Report>,
+) -> Result<(), Hold> {
     if j.get(op, "coordination.v1").is_some() {
         return apply(j, op, request).map(drop);
     }
@@ -394,8 +399,8 @@ pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: &Request) -> R
             obligations,
             observation,
         } => {
-            let report = crate::coordinator::cli::published(j.program.name())
-                .ok_or(Hold::Unverified("sealed M08 observation"))?;
+            let report =
+                published(j.program.name()).ok_or(Hold::Unverified("sealed M08 observation"))?;
             let originals = j
                 .program
                 .scope()
@@ -426,8 +431,8 @@ pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: &Request) -> R
             ingress::require(j, "Runtime", &subject)?;
             ingress::require(j, "Custody", &subject)?;
             assignment::settled(&j.rows)?;
-            let report = crate::coordinator::cli::published(j.program.name())
-                .ok_or(Hold::Unverified("M08 settlement coverage"))?;
+            let report =
+                published(j.program.name()).ok_or(Hold::Unverified("M08 settlement coverage"))?;
             if *obligations_cut != obligation_cut(&report)?
                 || report
                     .binding
@@ -656,6 +661,147 @@ mod tests {
         journal::key(issuer, &issuer).unwrap()
     }
 
+    fn drive(
+        db: &mut crate::program_store::MemoryStore,
+        name: &str,
+        request: &Request,
+        report: &crate::coordinator::Report,
+    ) -> Pass {
+        let op = journal::key("M07", request).unwrap();
+        ingress::stage(db, &op, ingress::Command::Pass(Box::new(request.clone())));
+        ingress::witness(
+            db,
+            name,
+            &["Seat", "Runtime", "Relay", "Custody"],
+            &(&op, request),
+        );
+        let p = fetch(db, name).unwrap();
+        let mut j = Journal::recover(db, &p).unwrap();
+        ingress::apply_with(&mut j, &op.id, |program| {
+            (program == name).then(|| report.clone())
+        })
+        .unwrap();
+        recover(&j).unwrap().unwrap()
+    }
+
+    #[test]
+    #[trace("FR-054-AC-28", "FR-055-AC-29", "FR-055-AC-19")]
+    fn published_pass_rebind_loss_retirement_and_current_stop_cut() {
+        let (mut db, p) = crate::plan::authority::governing::Record::ready_fixture();
+        enroll(&mut db, &p);
+        let name = p.name();
+        let mut report = crate::coordinator::tests::published_pass_fixture(p.scope());
+        let mut req = create(&p);
+        assert_eq!(drive(&mut db, name, &req, &report).phase, Phase::Opened);
+        req.expected = 1;
+        req.action = Action::Begin {
+            observation: journal::key("E059", &report).unwrap(),
+            plan: Original {
+                issuer: "M04".into(),
+                id: p.scope().originals.as_ref().unwrap().governing_id().into(),
+            },
+            obligations: BTreeSet::new(),
+        };
+        assert_eq!(drive(&mut db, name, &req, &report).phase, Phase::Working);
+        let wait = Wait {
+            registration: key("E122"),
+            case: req.pass.clone(),
+            epoch: 1,
+            generation: 1,
+            resume: key("wake"),
+            coverage: BTreeSet::new(),
+            clock: "runtime".into(),
+            deadline: 100,
+            custody: Some((key("claim"), key("delivery"), key("E376"))),
+        };
+        req.expected = 2;
+        req.action = Action::Wait {
+            registration: wait.clone(),
+            clock: "runtime".into(),
+            now: 90,
+        };
+        assert_eq!(
+            drive(&mut db, name, &req, &report).phase,
+            Phase::Waiting(Box::new(wait.clone()))
+        );
+        req.expected = 3;
+        req.holder.generation = 2;
+        let next = Wait {
+            generation: 2,
+            ..wait.clone()
+        };
+        req.action = Action::Rebind {
+            original: Box::new(wait),
+            next: next.clone(),
+            receipt: key("E377"),
+            now: 91,
+        };
+        assert_eq!(
+            drive(&mut db, name, &req, &report).phase,
+            Phase::Waiting(Box::new(next.clone()))
+        );
+        req.expected = 4;
+        req.action = Action::End {
+            wait: next.registration,
+            generation: 2,
+            receipt: key("E127"),
+            reason: End::Lost,
+            current_cut: None,
+        };
+        assert_eq!(drive(&mut db, name, &req, &report).phase, Phase::Working);
+        let current = fetch(&mut db, name).unwrap();
+        let control = ProgramControl {
+            revision: current.revision(),
+            owner: "operator".into(),
+            source: "Active".into(),
+            action: "retire".into(),
+            reason: "finish".into(),
+            custody: Some(key("M49")),
+            dispositions: current
+                .scope()
+                .plan
+                .changes
+                .iter()
+                .filter(|c| !c.status.ended)
+                .map(|c| (c.ticket.clone(), journal::key("E048", &c.ticket).unwrap()))
+                .collect(),
+        };
+        let op = control.event().unwrap();
+        ingress::stage(&mut db, &op, ingress::Command::Program(control.clone()));
+        ingress::witness(
+            &mut db,
+            name,
+            &["Case", "Custody", "Operator"],
+            &(&op, &control),
+        );
+        ingress::apply(&mut Journal::recover(&mut db, &current).unwrap(), &op.id).unwrap();
+        let retired = fetch(&mut db, name).unwrap();
+        let pass = recover(&Journal::recover(&mut db, &retired).unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(pass.retired.as_ref(), Some(&op));
+        assert_eq!(pass.revision, 6);
+        req.expected = 6;
+        req.action = Action::Settle {
+            obligations_cut: obligation_cut(&report).unwrap(),
+            dispositions: BTreeMap::new(),
+            staffing: key("M12"),
+            no_resume: key("M24"),
+            retirement: Some(op),
+        };
+        assert_eq!(drive(&mut db, name, &req, &report).phase, Phase::Settled);
+        let settled = fetch(&mut db, name).unwrap();
+        ingress::witness(&mut db, name, &["Seat"], &req.holder);
+        assert_eq!(
+            stop_permitted(&mut db, &settled, "native", &report),
+            Ok(true)
+        );
+        report.inventory.ready.push("new-duty".into());
+        assert_eq!(
+            stop_permitted(&mut db, &settled, "native", &report),
+            Ok(false)
+        );
+    }
     fn create(p: &ProgramDefinition) -> Request {
         Request {
             pass: key("E050"),

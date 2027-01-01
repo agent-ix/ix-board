@@ -80,6 +80,13 @@ pub(crate) fn advance(name: &str, id: &str) -> Result<(), Hold> {
 
 #[implements("FR-055-AC-29", "FR-1572-AC-5")]
 pub(super) fn apply(j: &mut Journal<'_>, id: &str) -> Result<(), Hold> {
+    apply_with(j, id, crate::coordinator::cli::published)
+}
+pub(super) fn apply_with(
+    j: &mut Journal<'_>,
+    id: &str,
+    published: impl FnOnce(&str) -> Option<crate::coordinator::Report>,
+) -> Result<(), Hold> {
     let raw = j
         .pin()?
         .sources
@@ -125,7 +132,7 @@ pub(super) fn apply(j: &mut Journal<'_>, id: &str) -> Result<(), Hold> {
         Command::Case(request) => request
             .execute(j.program.name())
             .map_err(|_| Hold::Unverified("M29/M31 protected original")),
-        Command::Pass(request) => pass::accept(j, op, &request),
+        Command::Pass(request) => pass::accept(j, op, &request, published),
         Command::Approve(grants) => assignment::approve(j, op, grants),
         Command::Assess(a) => capacity::assess(j, op, a),
         Command::Control(request) => control::accept(j, op, request),

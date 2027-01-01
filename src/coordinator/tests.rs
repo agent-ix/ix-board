@@ -2358,3 +2358,39 @@ fn governed_lost_roster_is_sealed_but_foreign_lanes_are_refused() {
     );
     assert!(!report.evidence_complete);
 }
+
+pub(crate) fn published_pass_fixture(scope: &crate::program_review::ProgramScope) -> Report {
+    use super::store::Collection;
+    let dir = tempfile::tempdir().unwrap();
+    let mut owner = Store::open(&dir.path().join("pass.db")).unwrap();
+    let program = Program {
+        coordinator: scope.coordinator.clone().unwrap(),
+        scope: Box::new(scope.clone()),
+        enforce: true,
+    };
+    let name = &scope.program;
+    let Collection::Start(id) = owner
+        .collection(&program, name, "check", std::time::Duration::from_secs(10))
+        .unwrap()
+    else {
+        panic!()
+    };
+    owner.collecting(&id, &program, name).unwrap();
+    let mut cut = scoped_cut(&program, super::now_ms());
+    cut.binding.as_mut().unwrap().session_id = "native".into();
+    cut.lanes = scope
+        .lanes
+        .iter()
+        .map(|l| LaneObservation {
+            lane: l.address.clone(),
+            ..lane(ClassKind::Working, None)
+        })
+        .collect();
+    cut.inventory.membership_read = true;
+    owner.seal(&id, &program, name, &cut).unwrap();
+    let report = owner.observe_attempt(name, &program, cut, &id).unwrap();
+    let published = super::cli::published_at(&owner, name, &program).unwrap();
+    assert_eq!(published.generation, report.generation);
+    assert!(published.findings.is_empty(), "{:?}", published.findings);
+    published
+}

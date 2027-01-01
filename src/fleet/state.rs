@@ -48,7 +48,7 @@ pub struct LaneContext {
 }
 
 /// The final class, evidence and contradictions.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LaneState {
     /// The sole lane class; activity verdicts are not classified separately.

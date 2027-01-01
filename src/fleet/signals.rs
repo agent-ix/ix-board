@@ -71,6 +71,9 @@ pub struct Continuation {
 /// Session, transport, artifact and work signals for a single observation.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Signals {
+    /// Snapshot of the fleet classifier input to the role decision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity_basis: Option<super::state::LaneState>,
     /// Native parent turn lifecycle. An open turn does not establish progress.
     pub turn_open: Option<bool>,
     /// Unreadable or ambiguous queues have no count.
@@ -247,6 +250,7 @@ pub(super) fn attach(report: &mut FleetReport, relay: Option<&RelaySnapshot>, po
             })
         });
         activity.signals = Signals {
+            activity_basis: None,
             turn_open: turn.and_then(|t| t.turn_open.value().copied()),
             relay_input,
             progress,
@@ -334,6 +338,71 @@ fn decision(
     Ok(decision)
 }
 
+fn activity_basis(row: &LaneRow) -> super::state::LaneState {
+    super::state::LaneState {
+        class: row.class,
+        reason: row.reason.clone(),
+        evidence: row.evidence.clone(),
+        contradictions: row.contradictions.clone(),
+    }
+}
+
+#[implements("FR-1570-AC-4", "FR-1571-AC-3", "FR-1571-AC-4")]
+pub(crate) fn governed_unscoped(
+    row: &mut LaneRow,
+    program: &ProgramScope,
+    qualify: impl FnOnce(
+        &str,
+        &super::activity::IdleProof,
+        &str,
+    ) -> Option<crate::plan::authority::coordination::obligation::Label>,
+) -> bool {
+    use crate::plan::authority::coordination::obligation::Label;
+    if !program.protected() || row.scope.is_some() || row.pause.is_some() {
+        return false;
+    }
+    let basis = activity_basis(row);
+    let Some(activity) = row.activity.as_mut() else {
+        return false;
+    };
+    let signals = &mut activity.signals;
+    let verified = basis.class == super::ClassKind::Idle
+        && row.evidence_complete
+        && basis.contradictions.is_empty()
+        && row
+            .session_id
+            .as_deref()
+            .zip(activity.idle.as_ref())
+            .is_some_and(|(session, idle)| {
+                !idle.epoch.trim().is_empty()
+                    && idle
+                        .proven_since_ms
+                        .is_some_and(|since| since > 0 && since <= crate::work_scope::now_ms())
+                    && qualify(session, idle, &row.lane) == Some(Label::Unassigned)
+            });
+    signals.activity_basis = Some(basis);
+    signals.request_only = program
+        .lanes
+        .iter()
+        .any(|lane| lane.address.eq_ignore_ascii_case(&row.lane) && lane.binding.is_some());
+    signals.continuation = Some(if verified {
+        Continuation {
+            native_complete: true,
+            status: Label::Unassigned.as_str().into(),
+            session: row.session_id.clone(),
+            occupied: Some(0),
+            ..Default::default()
+        }
+    } else {
+        Continuation {
+            status: Label::Unknown.as_str().into(),
+            gaps: vec!["unverified assignment or idle custody".into()],
+            ..Default::default()
+        }
+    });
+    true
+}
+
 /// Enrich a program's report with the shared read-only decision. A bounded number of
 /// simultaneous reads share a deadline. No claims, delivery, tracker refreshes or GitHub
 /// requests occur here: PR head records are read as stored, accepted by `freshness`.
@@ -378,30 +447,19 @@ pub fn annotate(
                         ssh_target(&hosts, &row.host),
                         &mut diagnostics,
                     );
-                    let empty = if program.protected()
-                        && row.scope.is_none()
-                        && row.pause.is_none()
-                        && row.class == super::ClassKind::Idle
-                        && row.evidence_complete
+                    if result.is_err()
+                        && governed_unscoped(row, program, |session, idle, lane| {
+                            crate::plan::authority::coordination::obligation::unassigned(
+                                program, lane, session, idle,
+                            )
+                            .ok()
+                        })
                     {
-                        row.session_id
-                            .as_ref()
-                            .zip(row.activity.as_ref().and_then(|a| a.idle.as_ref()))
-                            .filter(|(_, idle)| {
-                                idle.proven_since_ms.is_some_and(|since| {
-                                    since > 0 && since <= crate::work_scope::now_ms()
-                                })
-                            })
-                            .and_then(|(session, idle)| {
-                                crate::plan::authority::coordination::obligation::unassigned(
-                                    program, &row.lane, session, idle,
-                                )
-                                .ok()
-                            })
-                    } else {
-                        None
-                    };
+                        continue;
+                    }
+                    let basis = activity_basis(row);
                     if let Some(activity) = row.activity.as_mut() {
+                        activity.signals.activity_basis = Some(basis);
                         activity.signals.request_only = program.lanes.iter().any(|lane| {
                             lane.address.eq_ignore_ascii_case(&row.lane) && lane.binding.is_some()
                         });
@@ -422,13 +480,6 @@ pub fn annotate(
                                 gaps: r.gaps,
                                 evidence_observed_ms: r.evidence_observed_ms,
                                 missing_pr_records: r.missing_pr_records,
-                            },
-                            Err(_) if empty.is_some() => Continuation {
-                                status: empty.unwrap().as_str().into(),
-                                native_complete: true,
-                                occupied: Some(0),
-                                session: row.session_id.clone(),
-                                ..Default::default()
                             },
                             Err(reason) => Continuation {
                                 worker_reconciliation: diagnostics,
