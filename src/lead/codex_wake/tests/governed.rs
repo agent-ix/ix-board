@@ -14,13 +14,6 @@ enum Lease {
 }
 
 impl Lease {
-    fn registration(&self) -> CodexWakeRegistration {
-        match self {
-            Self::V1(lease) => CodexWakeRegistration::V1(lease.clone()),
-            Self::V2(lease) => CodexWakeRegistration::V2(lease.clone()),
-        }
-    }
-
     fn rebind(
         &self,
         relay: &mut Relay,
@@ -167,15 +160,19 @@ impl StoredFence {
             .unwrap();
     }
 
-    fn try_changed_cuts(&self, raw: &mut redis::Connection, mut assert_refusal: impl FnMut()) {
+    fn try_changed_cuts(
+        &self,
+        raw: &mut redis::Connection,
+        mut assert_refusal: impl FnMut(&mut redis::Connection),
+    ) {
         self.change_journal(raw);
-        assert_refusal();
+        assert_refusal(raw);
         self.restore_journal(raw);
 
         let mut changed = self.assignment.clone();
         *changed.tickets.get_mut(TICKET).unwrap() -= 1;
         self.set_assignment(raw, &changed);
-        assert_refusal();
+        assert_refusal(raw);
         self.set_assignment(raw, &self.assignment);
     }
 }
@@ -248,11 +245,27 @@ pub(super) fn exercise(
         })
         .unwrap()
     };
-    stored.try_changed_cuts(raw, || {
+    let lease_key = format!("{prefix}codex-wake:{lane}");
+    let original: Vec<u8> = redis::cmd("GET").arg(&lease_key).query(raw).unwrap();
+    let expiry: i64 = redis::cmd("PEXPIRETIME")
+        .arg(&lease_key)
+        .query(raw)
+        .unwrap();
+    stored.try_changed_cuts(raw, |raw| {
         assert!(rebind(relay).is_none());
         assert_eq!(
-            relay.read_current_codex_wake(LANE).unwrap(),
-            Some(lease.registration())
+            redis::cmd("GET")
+                .arg(&lease_key)
+                .query::<Vec<u8>>(raw)
+                .unwrap(),
+            original
+        );
+        assert_eq!(
+            redis::cmd("PEXPIRETIME")
+                .arg(&lease_key)
+                .query::<i64>(raw)
+                .unwrap(),
+            expiry
         );
     });
     let rebound = rebind(relay).unwrap();
@@ -266,7 +279,14 @@ pub(super) fn exercise(
             ..lease.clone()
         }),
     };
-    assert_eq!(rebound.registration(), expected);
+    assert_eq!(relay.read_current_codex_wake(LANE).unwrap(), Some(expected));
+    assert_eq!(
+        redis::cmd("PEXPIRETIME")
+            .arg(&lease_key)
+            .query::<i64>(raw)
+            .unwrap(),
+        expiry
+    );
     let now = relay.relay_now_ms().unwrap();
     report.observed_at_ms = now;
     relay
@@ -293,7 +313,7 @@ pub(super) fn exercise(
         .unwrap()
         .with_prefix(scoped);
     let recipient = relay_core::AgentName::for_session(&replacement.machine, &replacement.session);
-    stored.try_changed_cuts(raw, || {
+    stored.try_changed_cuts(raw, |_| {
         assert_eq!(send(relay), RecoveryOutcome::Refused);
         assert!(relay.recovery_spent(LANE).unwrap().is_empty());
         assert_eq!(mailbox.inbox_len(&recipient).unwrap(), 0);
