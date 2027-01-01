@@ -482,8 +482,8 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 #[test]
-#[trace("FR-072-AC-9", "FR-067-AC-12")]
-fn a_final_fix_is_measured_in_the_named_checkout() {
+#[trace("FR-1685-AC-7", "FR-067-AC-12")]
+fn a_named_checkout_and_one_line_final_fix_supply_no_current_review_authority() {
     let dir = tempfile::tempdir().unwrap();
     let commit = |text: &str| {
         std::fs::write(dir.path().join("f"), text).unwrap();
@@ -524,7 +524,14 @@ fn a_final_fix_is_measured_in_the_named_checkout() {
         "--command",
         &line,
     ]);
-    assert_eq!(gate(&named, "", reads()), (0, Vec::new()));
+    let result = gate(&named, "", reads());
+    assert_eq!(result.0, 2);
+    assert!(
+        result
+            .1
+            .iter()
+            .any(|reason| reason.contains("owner readback"))
+    );
     // The working directory does not hold the commits.
     assert_eq!(on_line(&line, reads()).0, 2);
 }

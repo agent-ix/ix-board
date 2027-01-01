@@ -15,6 +15,7 @@ pub mod machine;
 pub mod permission;
 pub mod protected_effect;
 pub mod role_turn;
+pub mod review;
 pub mod scope;
 
 #[cfg(test)]

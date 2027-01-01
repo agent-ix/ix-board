@@ -12,6 +12,8 @@ relationships:
 
 ## Description
 
+Operating applicability is governed by [FR-1685](../machines/review/FR-1685.md) and [FR-1686](../machines/finding/FR-1686.md). Require the exact current qualified owner projections and M70-approved methods. An uninstalled owner adapter returns unavailable. Tracker markers and pack/profile inventory remain historical diagnostics and grant no current review, finding or merge authority.
+
 `ix-board review merge-ready --ticket T --pr <repo>#<n> --head <sha>` SHALL read the ticket's review and lead records and return ready, or not ready with every reason named. It replaces the lead's manual reading of reviewer markers, dispositions and the reviewed head before a merge. It reads only the tracker, with a pack the repository's assurance profiles on GitHub, and for a final-fix record the local repository; it decides nothing about checks or GitHub mergeability. Any ambiguity in the records is not ready.
 
 ## Records read
@@ -40,13 +42,13 @@ A profile that was not read is never taken as no requirement. It is an error whe
 
 A required method matches a record whose `method` is the same text. `spec-review/integrity` does not stand for `spec-review`, nor the reverse.
 
-A declared method, one from the pack or a profile, needs a review record for the head being merged. The head of its review, or of a disposition round recorded after that review, must cover the merge head under the coverage rule. A round checks the whole pull request (dev-team FR-017), so it stands for every review recorded before it. A review by another method does not. A `--method` that is not declared needs a review record of the pull request at any head.
+A diagnostic required method, including one named by `--method`, needs an exact-head record. A later diagnostic disposition round may describe the head it actually examined. A method at an older head is not current coverage. Operating methods and deltas are independently qualified by M70 and M45.
 
 Without a pack the required methods are the `--method` flags alone.
 
 ## Coverage rule
 
-The reviewed head is the `head` of the latest-created `reviewer` or bound `reviewer-dispositions` record of the pull request. A head is covered when it is the reviewed head, or one step from a covered commit `C`: a `rebase` record with `exit=0` leads from `C` to it, or a `final-fix` record leads from `C` to it and `git diff --numstat` between the two adds at most one line and deletes at most one line. A lead record whose `from` or `head` is not a full commit hash is invalid and never reaches git. The diff is measured in `--repo-dir`, by default the working directory. A given `--repo-dir` must be a checkout with a remote of the pull request's repository on GitHub; anything else is an error. A `final-fix` record closes the findings it names only when it is a step of the chain that covers the head being checked.
+Historical records match only the exact head examined. Rebase and final-fix records never extend applicability or dispose of findings. A full current subject or qualified delta and every terminal finding disposition require the M45/M46 owning readback. `--repo-dir` identifies the pull request's repository; line counts grant no operating authority.
 
 ## Exit status
 
@@ -68,8 +70,8 @@ With several records the status speaks for one of them, and others may have been
 |----|----------|--------------|
 | FR-067-AC-1 | With no `reviewer` record for the pull request the result is not ready with `no_review_record`. Each `--method` with no `reviewer` record for the pull request is named as `method_not_reviewed`. A record for the pull request whose marker or data block is incomplete is named as `invalid_record` with its comment id. Records of other pull requests on the ticket are ignored. | Test |
 | FR-067-AC-2 | An artifact whose review has findings and no bound `reviewer-dispositions` record is named as `artifact_without_dispositions`. A clean artifact needs no dispositions record. | Test |
-| FR-067-AC-3 | Every finding of an artifact, from its review and from each bound round's `new_findings`, is judged by its row in the highest bound round that has one. A finding whose latest outcome is `still-open` or missing is named as `finding_open` with that outcome, unless a `final-fix` record on the chain that covers the head names it as `SR-NNN/FND-NNN`. A final-fix record off that chain closes nothing. An earlier `still-open` superseded by a later closing outcome is closed. | Test |
-| FR-067-AC-4 | A head that is not covered from the reviewed head under the coverage rule is named as `head_not_covered` with both heads. A passing rebase record and a one-line final fix extend coverage; a failed rebase check, a two-line fix, a fix whose diff cannot be computed and a broken chain do not. A lead record with an option-shaped or short commit value is `invalid_record` and git is never run with it. | Test |
+| FR-067-AC-3 | Historical diagnostics name a latest `still-open` or missing disposition as `finding_open`. Lead final-fix records close no finding. Operating closure requires the exact independent M46 terminal result. | Test |
+| FR-067-AC-4 | A different historical head is `head_not_covered` with both heads. Rebase and one-line final-fix records never extend coverage. Operating applicability requires current M45/M46 owner readback. | Test |
 | FR-067-AC-5 | The command prints one JSON object with `ready`, the ticket, pull request, head, reviewed head, the artifacts read and `reasons`. Exit statuses follow the exit-status table: 0 ready, 1 not ready, 2 a GitHub target refused before any tracker call, 3 an invalid input, including a ticket the tracker resolves to another identifier, 4 an unreadable tracker or assurance profile. | Test |
 | FR-067-AC-6 | `ix-board review merge-ready --help` names every input, where the required methods come from, the live-record, binding and coverage rules, every reason and the exit-status table. | Test |
 | FR-067-AC-7 | A collision loser is ignored: a pull request whose only reviewer record for a method is a loser is `no_review_record` or `method_not_reviewed` until the review is posted again, and the winner is judged as the artifact. A dispositions record binds to the live review with its repository, SR identifier and pull request; one without `pr` stays unbound while a collision loser carries its repository and SR identifier, so it never closes the winner's findings. A dispositions record naming this pull request that binds to no live review is named as `unbound_dispositions` and closes no finding. | Test |

@@ -250,6 +250,7 @@ pub(super) fn read(
     raw_event: &[u8],
     stop_deadline: Instant,
 ) -> Option<Projection> {
+    crate::review::lifecycle::ports::require_current_owner().ok()?;
     let config = configuration(path)?;
     let mut command = Command::new(&config.launcher);
     command
