@@ -101,6 +101,27 @@ pub(crate) fn command_fixture() -> (
     (db, program, operation.id)
 }
 
+pub(crate) fn closure_command_fixture() -> (
+    crate::program_store::MemoryStore,
+    crate::program_registry::ProgramDefinition,
+    String,
+    String,
+) {
+    let (mut db, scope) = crate::plan::authority::coordination::assignment::tests::issued_fixture();
+    let program =
+        crate::program_registry::fetch(&mut db, &scope.program.subject.issued_id).unwrap();
+    let input = closure::open_fixture(release::tracker_fixture(&scope));
+    let operation = journal::key("Controller", &input).unwrap();
+    ingress::stage_delivery(&mut db, &operation, input.clone());
+    ingress::witness(
+        &mut db,
+        program.name(),
+        &["Case", "Merge", "Repository"],
+        &(&operation, &input),
+    );
+    (db, program, operation.id, scope.case.issued_id)
+}
+
 fn batch_definition(member: &Member, membership: &SubjectRevision) -> batch::Definition {
     // The key pairs remain typed and retain the complete issuer-qualified identity.
     let plan = revision("plan", "p");
@@ -440,8 +461,8 @@ fn landing_owner_route_authenticates_the_current_m04_pin() {
 }
 
 #[test]
-#[trace("FR-1689-AC-1", "FR-1689-AC-4")]
-fn authenticated_landing_rejects_test_command_outside_exact_union() {
+#[trace("FR-1689-AC-1", "FR-1689-AC-3", "FR-1689-AC-4")]
+fn authenticated_landing_compares_exact_union_pin_and_dissolution_accounting() {
     let (mut db, program) = crate::plan::authority::governing::Record::ready_fixture();
     enroll(&mut db, &program);
     let id = program.scope().originals.as_ref().unwrap().governing_id();
@@ -483,6 +504,56 @@ fn authenticated_landing_rejects_test_command_outside_exact_union() {
     assert_eq!(submit(&mut db, true), Err(Hold::Conflict));
     assert_eq!(db.event_lines(p.name()).unwrap(), before);
     assert_eq!(submit(&mut db, false), Ok(revision + 1));
+
+    let move_through_board = |db: &mut crate::program_store::MemoryStore, input: &Input, owners| {
+        let program = crate::program_registry::fetch(db, p.name()).unwrap();
+        let operation = journal::key("Controller", input).unwrap();
+        ingress::stage_delivery(db, &operation, input.clone());
+        ingress::witness(db, p.name(), owners, &(&operation, input));
+        advance(
+            db,
+            &program,
+            Some(program.revision()),
+            &operation.id,
+            &[Machine::Landing],
+            None,
+        )
+    };
+    let [stale_pin, changed, missing_return, accounted] = landing::dissolution_fixture(&input);
+    let guarded = db.event_lines(p.name()).unwrap();
+    assert!(move_through_board(&mut db, &stale_pin, &["Repository", "Custody"]).is_err());
+    assert_eq!(db.event_lines(p.name()).unwrap(), guarded);
+    assert_eq!(
+        move_through_board(&mut db, &changed, &["Repository", "Custody"]),
+        Ok(revision + 2)
+    );
+    let dissolving = db.event_lines(p.name()).unwrap();
+    assert_eq!(
+        move_through_board(&mut db, &missing_return, &["Batch", "Custody"]),
+        Err(Hold::Unverified("M43 returned members"))
+    );
+    assert_eq!(db.event_lines(p.name()).unwrap(), dissolving);
+    assert_eq!(
+        move_through_board(&mut db, &accounted, &["Batch", "Custody"]),
+        Ok(revision + 3)
+    );
+    assert_eq!(
+        move_through_board(&mut db, &accounted, &["Batch", "Custody"]),
+        Ok(revision + 3)
+    );
+    let emitted = db.event_lines(p.name()).unwrap();
+    for (expected, input) in [("E429", changed), ("E221", accounted)] {
+        let facts = emitted
+            .iter()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|line| line["payload"]["event"] == expected)
+            .collect::<Vec<_>>();
+        assert_eq!(facts.len(), 1, "{expected}");
+        assert_eq!(
+            facts[0]["payload"]["source_input"],
+            serde_json::to_value(&input.occurrence).unwrap()
+        );
+    }
 }
 
 #[test]

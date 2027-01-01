@@ -15,6 +15,7 @@ mod row_conformance;
 #[serde(deny_unknown_fields)]
 pub(super) struct Candidate {
     member: Member,
+    provider: QualifiedRef,
     target: String,
     design: SubjectRevision,
     freeze: OriginalEvidence,
@@ -33,6 +34,7 @@ pub(super) struct GroupPin {
 impl Candidate {
     fn validate(&self) -> Result<(), Refusal> {
         self.member.validate()?;
+        valid(&self.provider)?;
         valid(&self.design)?;
         valid(&self.freeze)?;
         if !target(&self.target) || self.freeze.source.subject.kind != "E041" {
@@ -1043,6 +1045,7 @@ pub(super) fn guard_fixture() {
     use super::tests::{member, original, reference, revision};
     let candidate = Candidate {
         member: member(),
+        provider: reference("provider", "GitHub"),
         target: "refs/heads/main".into(),
         design: revision("design", "d"),
         freeze: original("E041", "freeze"),
@@ -1114,11 +1117,15 @@ pub(super) fn guard_fixture() {
     assert!(!clock.before(600_100));
 }
 
-pub(super) fn provider_arguments(state: &State) -> Option<serde_json::Value> {
+pub(super) fn provider_arguments(state: &State, decision: &Original) -> Option<serde_json::Value> {
+    let authorization = state.authorization.as_ref()?;
+    let cut = journal::digest(&authorization.cut).ok()?;
     Some(serde_json::json!({
         "candidate": state.candidate,
         "attempt": state.attempt.as_ref()?,
-        "authorization": state.authorization.as_ref()?,
+        "intent": authorization.intent,
+        "authorization_clock": authorization.clock,
+        "qualified_guard_snapshot": {"decision": decision, "cut": cut},
     }))
 }
 
@@ -1127,6 +1134,10 @@ pub(super) fn effect_scope(state: &State) -> Option<(&SubjectRevision, u64)> {
         &state.candidate.member.case,
         state.authorization.as_ref()?.clock.expires,
     ))
+}
+
+pub(super) fn provider(state: &State) -> &QualifiedRef {
+    &state.candidate.provider
 }
 
 pub(super) fn settled_attempt(input: &Input, wanted: &QualifiedRef) -> bool {
@@ -1163,7 +1174,7 @@ impl ClockProjection {
 
 #[cfg(test)]
 pub(super) fn opening_fixture() -> super::Input {
-    use super::tests::{member, original, revision};
+    use super::tests::{member, original, reference, revision};
     let freeze = original("E041", "freeze");
     super::Input {
         scope: Scope {
@@ -1176,6 +1187,7 @@ pub(super) fn opening_fixture() -> super::Input {
         occurrence: freeze.clone(),
         data: Data::Merge(Box::new(Input::Freeze(Candidate {
             member: member(),
+            provider: reference("provider", "GitHub"),
             target: "refs/heads/main".into(),
             design: revision("design", "d"),
             freeze,
@@ -1297,7 +1309,16 @@ pub(super) fn protected_fixture(
         "original": admit.occurrence,
         "decision": admit.scope,
         "row": "M47-T016",
-        "arguments": {"candidate": candidate, "attempt": attempt, "authorization": authorization}
+        "arguments": {
+            "candidate": candidate,
+            "attempt": attempt,
+            "intent": authorization.intent,
+            "authorization_clock": authorization.clock,
+            "qualified_guard_snapshot": {
+                "decision": journal::key("Controller", &admit).unwrap(),
+                "cut": journal::digest(&authorization.cut).unwrap(),
+            },
+        }
     });
     ([open, check, authorize, reserve, admit], arguments)
 }

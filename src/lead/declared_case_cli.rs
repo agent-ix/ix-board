@@ -231,16 +231,7 @@ fn close(args: CloseArgs) -> Result<Value, String> {
     if let Some(original) = args.original.as_deref() {
         check_authority()?;
         let mut relay = connect_within(timeout).map_err(|_| "program registry unavailable")?;
-        let revision = crate::plan::authority::delivery::advance(
-            &mut relay,
-            &program,
-            Some(program.revision()),
-            original,
-            &[crate::plan::authority::delivery::Machine::Closure],
-            Some((&case.case_id, &ticket)),
-        )
-        .map_err(|reason| format!("M48 held: {reason:?}"))?;
-        return Ok(json!({"status":"RECORDED","original":original,"revision":revision}));
+        return record_original_closure(&mut relay, &program, original, &case.case_id, &ticket);
     }
     if program.scope().lifecycle.is_some() {
         return Err("M48 requires the authenticated original for this case".into());
@@ -266,6 +257,61 @@ fn close(args: CloseArgs) -> Result<Value, String> {
         "scope_revision":closed.scope_revision, "actor":closed.transition.actor,
         "operation":closed.transition.operation
     }))
+}
+
+#[cfg(target_os = "linux")]
+#[ix_trace_rs::implements("FR-1691-AC-1", "FR-1691-AC-2", "FR-1691-AC-3")]
+fn record_original_closure(
+    store: &mut dyn crate::program_store::ProgramStore,
+    program: &crate::program_registry::ProgramDefinition,
+    original: &str,
+    case: &str,
+    ticket: &str,
+) -> Result<serde_json::Value, String> {
+    let revision = crate::plan::authority::delivery::advance(
+        store,
+        program,
+        Some(program.revision()),
+        original,
+        &[crate::plan::authority::delivery::Machine::Closure],
+        Some((case, ticket)),
+    )
+    .map_err(|reason| format!("M48 held: {reason:?}"))?;
+    Ok(json!({"status":"RECORDED","original":original,"revision":revision}))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod delivery_tests {
+    use super::*;
+
+    #[test]
+    #[ix_trace_rs::trace("FR-1691-AC-1", "FR-1691-AC-3")]
+    fn lead_case_close_records_only_the_matching_case_and_ticket_original() {
+        use crate::program_store::ProgramStore;
+
+        let (mut store, program, original, case) =
+            crate::plan::authority::delivery::tests::closure_command_fixture();
+        let before = store.event_lines(program.name()).unwrap();
+        assert!(record_original_closure(&mut store, &program, &original, "other", &case).is_err());
+        assert!(record_original_closure(&mut store, &program, &original, &case, "T-999").is_err());
+        assert_eq!(store.event_lines(program.name()).unwrap(), before);
+        let response =
+            record_original_closure(&mut store, &program, &original, &case, &case).unwrap();
+        let revision = program.revision() + 1;
+        assert_eq!(
+            response,
+            json!({"status":"RECORDED","original":original,"revision":revision})
+        );
+        let current = crate::program_registry::fetch(&mut store, program.name()).unwrap();
+        assert_eq!(
+            record_original_closure(&mut store, &current, &original, &case, &case),
+            Ok(response)
+        );
+        assert_eq!(
+            store.event_lines(program.name()).unwrap().len(),
+            before.len() + 1
+        );
+    }
 }
 
 #[cfg(target_os = "linux")]

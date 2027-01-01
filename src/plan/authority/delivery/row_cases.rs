@@ -121,6 +121,21 @@ fn exercise(row: &RowCase, mut before: Record, data: Data) {
     assert_eq!(effect.phase, row.to);
     assert_eq!(effect.evidence, [accepted]);
     assert_eq!(effect.input, input);
+    let retained = std::slice::from_ref(&effect);
+    assert_eq!(
+        replay(retained, &input),
+        Ok(Some(&effect)),
+        "{} original replay",
+        row.binding.id
+    );
+    let mut substituted = input.clone();
+    substituted.occurrence.bytes.push(0);
+    assert_eq!(
+        replay(retained, &substituted),
+        Err(Hold::Conflict),
+        "{} rejects changed bytes for an existing occurrence",
+        row.binding.id
+    );
     let actual = effect
         .effects
         .iter()
@@ -146,7 +161,6 @@ fn exercise(row: &RowCase, mut before: Record, data: Data) {
         "{} invocation",
         row.binding.id
     );
-    assert!(effect.same_occurrence(&input));
     assert_eq!(
         transition(Some(&effect), &input, vec![]),
         Err(Refusal::Stale),

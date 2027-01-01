@@ -145,10 +145,13 @@ pub(in crate::plan::authority) fn dispatch(
             _ => None,
         })
         .ok_or(Hold::Refused("no original delivery provider admission"))?;
+    if decision.provider() != Some(&request.identity.provider) {
+        return Err(Hold::Refused("original delivery provider instance"));
+    }
     let argument_bytes =
         serde_json::from_slice::<serde_json::Value>(&request.identity.arguments.bytes)
             .map_err(|_| Hold::Refused("typed delivery provider arguments"))?;
-    if decision.provider_arguments().as_ref() != Some(&argument_bytes) {
+    if decision.provider_arguments(&request.decision).as_ref() != Some(&argument_bytes) {
         return Err(Hold::Refused("original delivery provider arguments"));
     }
     if request.claim.facts.current_case.as_ref() != Some(&request.identity.decision.scope) {
@@ -501,7 +504,11 @@ mod tests {
             intent: attempt.intent.clone(),
             attempt: attempt.attempt.clone(),
             conflict_key: reference("conflict", provider),
-            provider: reference("provider", provider),
+            provider: if provider == "Linear" {
+                reference("workspace", "linear")
+            } else {
+                reference("provider", provider)
+            },
             arguments: original("arguments", provider),
             recovery_lookup: attempt.lookup.clone(),
             model: revision("state_machine", "M31"),
@@ -607,13 +614,58 @@ mod tests {
         LostReply,
     }
 
-    struct BoardPorts {
+    pub(super) struct BoardPorts {
         native: Native,
         fault: Fault,
         entries: AtomicUsize,
         writes: AtomicUsize,
         reads: AtomicUsize,
         projections: AtomicUsize,
+    }
+
+    impl BoardPorts {
+        pub(super) fn healthy(claim: NativeClaimRead) -> Self {
+            Self::new(claim, Fault::None)
+        }
+
+        fn new(claim: NativeClaimRead, fault: Fault) -> Self {
+            Self {
+                native: Native {
+                    durable: Mutex::new(None),
+                    claim,
+                    lose_local_winner: matches!(fault, Fault::BeforeCallback),
+                },
+                fault,
+                entries: AtomicUsize::new(0),
+                writes: AtomicUsize::new(0),
+                reads: AtomicUsize::new(0),
+                projections: AtomicUsize::new(0),
+            }
+        }
+
+        pub(super) fn custody(&self) -> (Option<NativeClaimRead>, usize) {
+            (
+                self.native.durable.lock().unwrap().clone(),
+                self.writes.load(Ordering::Relaxed),
+            )
+        }
+    }
+
+    pub(super) fn bind_arguments(
+        request: &mut Dispatch,
+        claim: &mut NativeClaimRead,
+        arguments: &serde_json::Value,
+    ) {
+        request.identity.arguments.bytes = serde_json::to_vec(arguments).unwrap();
+        claim.binding.arguments = request.identity.arguments.clone();
+        request
+            .claim
+            .facts
+            .admission
+            .as_mut()
+            .unwrap()
+            .binding
+            .arguments = request.identity.arguments.clone();
     }
 
     impl NativeExecutor for BoardPorts {
@@ -742,35 +794,16 @@ mod tests {
                     );
                 }
                 request.decision = journal::key("Controller", admitted).unwrap();
-                request.identity.arguments.bytes = serde_json::to_vec(&arguments).unwrap();
-                native.binding.arguments = request.identity.arguments.clone();
-                request
-                    .claim
-                    .facts
-                    .admission
-                    .as_mut()
-                    .unwrap()
-                    .binding
-                    .arguments = request.identity.arguments.clone();
-                let mut ports = BoardPorts {
-                    native: Native {
-                        durable: Mutex::new(None),
-                        claim: native,
-                        lose_local_winner: matches!(fault, Fault::BeforeCallback),
-                    },
-                    fault,
-                    entries: AtomicUsize::new(0),
-                    writes: AtomicUsize::new(0),
-                    reads: AtomicUsize::new(0),
-                    projections: AtomicUsize::new(0),
-                };
-                let operation = journal::key("Controller", &request).unwrap();
+                bind_arguments(&mut request, &mut native, &arguments);
+                let mut ports = BoardPorts::new(native, fault);
                 let dispatch = |db: &mut crate::program_store::MemoryStore,
+                                request: &Dispatch,
                                 ports: &mut BoardPorts| {
+                    let operation = journal::key("Controller", request).unwrap();
                     let program = fetch(db, &name).unwrap();
                     ingress::stage_delivery_dispatch(db, &operation, request.clone());
-                    ingress::witness(db, &name, &admitted.owners(), &request);
-                    ingress::witness(db, &name, &["Reconciliation"], &request);
+                    ingress::witness(db, &name, &admitted.owners(), request);
+                    ingress::witness(db, &name, &["Reconciliation"], request);
                     if let Data::Merge(data) = &admitted.data {
                         merge::witness_cut(db, data, None);
                     }
@@ -784,7 +817,20 @@ mod tests {
                         ports,
                     )
                 };
-                let first_result = dispatch(&mut db, &mut ports);
+                if matches!(fault, Fault::None) {
+                    let mut foreign = request.clone();
+                    foreign
+                        .identity
+                        .provider
+                        .issued_id
+                        .push_str("-other-instance");
+                    assert_eq!(
+                        dispatch(&mut db, &foreign, &mut ports),
+                        Err(Hold::Refused("original delivery provider instance")),
+                    );
+                    assert_eq!(ports.custody(), (None, 0));
+                }
+                let first_result = dispatch(&mut db, &request, &mut ports);
                 assert_eq!(
                     first_result.is_ok(),
                     matches!(fault, Fault::None),
@@ -796,8 +842,8 @@ mod tests {
                 let writes = usize::from(matches!(fault, Fault::None | Fault::LostReply));
                 assert_eq!(ports.writes.load(Ordering::Relaxed), writes);
                 let before = db.event_lines(&name).unwrap();
-                assert!(dispatch(&mut db, &mut ports).is_err());
-                assert!(dispatch(&mut db, &mut ports).is_err());
+                assert!(dispatch(&mut db, &request, &mut ports).is_err());
+                assert!(dispatch(&mut db, &request, &mut ports).is_err());
                 let after = db.event_lines(&name).unwrap();
                 let lost_callback = matches!(fault, Fault::BeforeCallback);
                 assert_eq!(after.len(), before.len() + usize::from(lost_callback));
@@ -920,6 +966,7 @@ mod tests {
 #[cfg(test)]
 mod permission_tests {
     use super::super::tests::{original, reference, revision};
+    use super::tests::{BoardPorts, bind_arguments};
     use super::*;
     use ix_trace_rs::trace;
 
@@ -931,6 +978,7 @@ mod permission_tests {
         enrolled: bool,
         handoff: Option<OwnerReceipt>,
         handoff_submissions: usize,
+        provider: Option<BoardPorts>,
     }
 
     impl PermissionOwner for Participant {
@@ -1031,10 +1079,29 @@ mod permission_tests {
     impl NativeExecutor for Participant {
         fn with_protected_effect<T>(
             &self,
-            _: &Dispatch,
-            _: impl FnOnce(&NativeClaimRead) -> Result<T, Refusal>,
+            request: &Dispatch,
+            callback: impl FnOnce(&NativeClaimRead) -> Result<T, Refusal>,
         ) -> Result<Outcome<T>, Refusal> {
-            panic!("the predecessor is fenced before the native provider port")
+            assert!(
+                self.disposition.is_none(),
+                "the pending predecessor excludes native entry"
+            );
+            self.provider
+                .as_ref()
+                .unwrap()
+                .with_protected_effect(request, callback)
+        }
+
+        fn now(&self, clock: &QualifiedRef) -> Result<u64, Refusal> {
+            self.provider.as_ref().unwrap().now(clock)
+        }
+
+        fn send(&self, request: &Dispatch, cutoff: u64) -> Result<(), Refusal> {
+            self.provider.as_ref().unwrap().send(request, cutoff)
+        }
+
+        fn project(&self, request: &Dispatch, claim: &NativeClaimRead) -> Result<(), Refusal> {
+            self.provider.as_ref().unwrap().project(request, claim)
         }
     }
 
@@ -1049,6 +1116,7 @@ mod permission_tests {
             enrolled: true,
             handoff: None,
             handoff_submissions: 0,
+            provider: None,
         };
         let expected = Pending::Compare(Box::new(PendSourcePermissionDomain {
             operation: reference("invalidation", "original"),
@@ -1092,11 +1160,12 @@ mod permission_tests {
         use crate::program_registry::fetch;
         use crate::program_store::ProgramStore;
 
-        for populated in [false, true] {
+        for (populated, claim_first) in [(false, false), (true, false), (true, true)] {
             let (mut db, case) = assignment::tests::issued_fixture();
             let name = case.program.subject.issued_id.clone();
-            let (mut dispatch, attempt, _) = super::tests::fixture_for("GitHub", case.clone());
-            let (inputs, _) = merge::protected_fixture(&case, &attempt);
+            let (mut dispatch, attempt, mut claim) =
+                super::tests::fixture_for("GitHub", case.clone());
+            let (inputs, arguments) = merge::protected_fixture(&case, &attempt);
             let first = &inputs[0];
             let admitted = inputs.last().unwrap();
             for input in &inputs {
@@ -1118,6 +1187,7 @@ mod permission_tests {
                 .unwrap();
             }
             dispatch.decision = journal::key("Controller", admitted).unwrap();
+            bind_arguments(&mut dispatch, &mut claim, &arguments);
             let predecessor = dispatch.decision.clone();
             let expected_lookup = attempt.lookup.clone();
             let invalidation = Input {
@@ -1138,6 +1208,7 @@ mod permission_tests {
                 enrolled: true,
                 handoff: None,
                 handoff_submissions: 0,
+                provider: claim_first.then(|| BoardPorts::healthy(claim.clone())),
             };
             let submit = |db: &mut crate::program_store::MemoryStore,
                           input: &Input,
@@ -1161,6 +1232,58 @@ mod permission_tests {
                     port,
                 )
             };
+            let dispatch_operation = journal::key("Controller", &dispatch).unwrap();
+            let dispatch_through_board =
+                |db: &mut crate::program_store::MemoryStore, port: &mut Participant| {
+                    let program = fetch(db, &name).unwrap();
+                    ingress::stage_delivery_dispatch(db, &dispatch_operation, dispatch.clone());
+                    ingress::witness(db, &name, &admitted.owners(), &dispatch);
+                    ingress::witness(db, &name, &["Reconciliation"], &dispatch);
+                    if let Data::Merge(data) = &admitted.data {
+                        merge::witness_cut(db, data, None);
+                    }
+                    advance_with_ports(
+                        db,
+                        &program,
+                        None,
+                        &dispatch_operation.id,
+                        &[Machine::Merge],
+                        None,
+                        port,
+                    )
+                };
+            if claim_first {
+                dispatch_through_board(&mut db, &mut native).unwrap();
+                assert_eq!(
+                    native.provider.as_ref().unwrap().custody(),
+                    (Some(claim.clone()), 1)
+                );
+            } else {
+                let operation = journal::key("Controller", &invalidation).unwrap();
+                let program = fetch(&mut db, &name).unwrap();
+                ingress::stage_delivery(&mut db, &operation, invalidation.clone());
+                ingress::witness(
+                    &mut db,
+                    &name,
+                    &invalidation.owners(),
+                    &(&operation, &invalidation),
+                );
+                assert_eq!(
+                    advance(
+                        &mut db,
+                        &program,
+                        None,
+                        &operation.id,
+                        &[Machine::Merge],
+                        None
+                    ),
+                    Err(Hold::Unverified("native protected effect boundary")),
+                );
+                assert_eq!(
+                    fetch(&mut db, &name).unwrap().revision(),
+                    program.revision()
+                );
+            }
             let before = db.event_lines(&name).unwrap();
             assert_eq!(
                 submit(&mut db, &invalidation, &mut native),
@@ -1173,21 +1296,20 @@ mod permission_tests {
                 submit(&mut db, &competitor, &mut native),
                 Err(Hold::Unverified("original M47 invalidation pending"))
             );
-            let dispatch_operation = journal::key("Controller", &dispatch).unwrap();
-            ingress::stage_delivery_dispatch(&mut db, &dispatch_operation, dispatch);
-            let p = fetch(&mut db, &name).unwrap();
             assert_eq!(
-                advance_with_ports(
-                    &mut db,
-                    &p,
-                    None,
-                    &dispatch_operation.id,
-                    &[Machine::Merge],
-                    None,
-                    &mut native
-                ),
-                Err(Hold::Unverified("original M47 invalidation pending"))
+                dispatch_through_board(&mut db, &mut native),
+                Err(Hold::Unverified(if claim_first {
+                    "reconcile original provider effect"
+                } else {
+                    "original M47 invalidation pending"
+                }))
             );
+            if claim_first {
+                assert_eq!(
+                    native.provider.as_ref().unwrap().custody(),
+                    (Some(claim), 1)
+                );
+            }
             let resumed = submit(&mut db, &invalidation, &mut native).unwrap();
             assert_eq!(submit(&mut db, &invalidation, &mut native), Ok(resumed));
             assert_eq!(native.pends, 1);
@@ -1260,6 +1382,7 @@ mod permission_tests {
             enrolled: false,
             handoff: None,
             handoff_submissions: 0,
+            provider: None,
         };
         assert!(matches!(
             pending_with(&mut participant, &prior, &prior, &operation),

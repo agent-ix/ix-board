@@ -841,6 +841,10 @@ pub(super) fn effect_scope(state: &State) -> Option<(&SubjectRevision, u64)> {
     ))
 }
 
+pub(super) fn provider(state: &State) -> &QualifiedRef {
+    &state.ticket.workspace
+}
+
 #[cfg(test)]
 pub(super) fn opening_fixture() -> super::Input {
     use super::tests::{member, reference};

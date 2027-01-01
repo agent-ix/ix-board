@@ -742,3 +742,67 @@ pub(super) fn combined_test_fixture(open: &super::Input, substituted: bool) -> s
         }))),
     }
 }
+
+#[cfg(test)]
+pub(super) fn dissolution_fixture(open: &super::Input) -> [super::Input; 4] {
+    use super::tests::original;
+
+    let Data::Landing(data) = &open.data else {
+        panic!("M44 fixture");
+    };
+    let Input::Form(definition) = data.as_ref() else {
+        panic!("M44 formation fixture");
+    };
+    let member = &definition.ordered[0];
+    let input = |revision, event, actor: &str, id, data| super::Input {
+        scope: Scope {
+            revision,
+            ..open.scope.clone()
+        },
+        event: format!("ix://agent-ix/ix-board/{event}"),
+        actor: actor.into(),
+        occurrence: original(event, id),
+        data: Data::Landing(Box::new(data)),
+    };
+    let drift = |unchanged: bool| {
+        input(
+            2,
+            "E424",
+            "receipt_reader",
+            if unchanged { "unchanged" } else { "new head" },
+            Input::MemberChanged {
+                member: member.clone(),
+                head: if unchanged {
+                    member.head.clone()
+                } else {
+                    "f".repeat(40)
+                },
+                unused: original("E009", "no original group dispatch"),
+            },
+        )
+    };
+    let account = |qualified| {
+        input(
+            3,
+            "M44-EvidenceReadback",
+            "landing_controller",
+            if qualified {
+                "original member return"
+            } else {
+                "missing member return"
+            },
+            Input::Account {
+                returned: if qualified {
+                    [(
+                        member.case.subject.clone(),
+                        original("M43-ReturnMember", "qualified return"),
+                    )]
+                    .into()
+                } else {
+                    QualifiedMap::default()
+                },
+            },
+        )
+    };
+    [drift(true), drift(false), account(false), account(true)]
+}

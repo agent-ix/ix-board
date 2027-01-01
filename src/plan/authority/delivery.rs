@@ -697,12 +697,8 @@ pub(super) fn prepare(
     records: &[Record],
     input: Input,
 ) -> Result<Option<Record>, Hold> {
-    if let Some(record) = records.iter().find(|record| record.same_occurrence(&input)) {
-        return if record.input == input {
-            Ok(None)
-        } else {
-            Err(Hold::Conflict)
-        };
+    if replay(records, &input)?.is_some() {
+        return Ok(None);
     }
     if journal.phase != "Active"
         && !(matches!(journal.phase, "Paused" | "Completing") && input.settlement())
@@ -743,6 +739,19 @@ pub(super) fn prepare(
     merge::exclusive(records, &input, prior)?;
     let record = transition(prior, &input, evidence).map_err(Refusal::hold)?;
     Ok(Some(record))
+}
+
+fn replay<'a>(records: &'a [Record], input: &Input) -> Result<Option<&'a Record>, Hold> {
+    records
+        .iter()
+        .find(|record| record.same_occurrence(input))
+        .map(|record| {
+            if &record.input != input {
+                return Err(Hold::Conflict);
+            }
+            Ok(record)
+        })
+        .transpose()
 }
 
 /// Collect the exact independently compared owner originals for the next durable movement.
@@ -1079,9 +1088,9 @@ impl Record {
         Ok(None)
     }
 
-    fn provider_arguments(&self) -> Option<serde_json::Value> {
+    fn provider_arguments(&self, decision: &Original) -> Option<serde_json::Value> {
         let arguments = match &self.next {
-            State::Merge(state) => merge::provider_arguments(state),
+            State::Merge(state) => merge::provider_arguments(state, decision),
             State::Closure(state) => closure::provider_arguments(state),
             _ => None,
         }?;
@@ -1091,6 +1100,14 @@ impl Record {
             "row": self.row,
             "arguments": arguments,
         }))
+    }
+
+    fn provider(&self) -> Option<&QualifiedRef> {
+        match &self.next {
+            State::Merge(state) => Some(merge::provider(state)),
+            State::Closure(state) => Some(closure::provider(state)),
+            _ => None,
+        }
     }
 
     fn effect_scope(&self) -> Option<(&SubjectRevision, u64)> {
