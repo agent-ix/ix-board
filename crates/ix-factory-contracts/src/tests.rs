@@ -2,6 +2,9 @@
 // Copyright (C) 2026 Agent-IX
 //! Structural contract tests do not claim native or original-issuer authentication.
 
+mod protocol;
+
+use ix_trace_rs::trace;
 use serde_json::Value;
 
 use crate::{
@@ -90,6 +93,7 @@ fn record() -> OriginalDecisionRecord {
 
 /// Provenance: M29 original-decision port; structural validity confers no owner authority.
 #[test]
+#[trace("FR-1592-AC-6")]
 fn exact_original_round_trip_retains_unknown_and_open_declarations() {
     let original = record();
     let bytes = codec::encode(&original).unwrap();
@@ -124,6 +128,7 @@ fn object_at<'a>(value: &'a mut Value, path: &[String]) -> &'a mut serde_json::M
 
 /// Provenance: shared strict M29 codec; unknown fields refuse at every nested object boundary.
 #[test]
+#[trace("FR-1592-AC-6")]
 fn every_nested_object_refuses_unknown_fields_and_each_member_refuses_wrong_type() {
     let value: Value = serde_json::from_slice(&codec::encode(&record()).unwrap()).unwrap();
     let mut paths = Vec::new();
@@ -154,6 +159,7 @@ fn every_nested_object_refuses_unknown_fields_and_each_member_refuses_wrong_type
 
 /// Provenance: shared strict owner protocol; unsupported is distinct from unreadable.
 #[test]
+#[trace("FR-1592-AC-6")]
 fn version_duplicate_fields_and_malformed_types_refuse_with_typed_codes() {
     assert_eq!(
         codec::decode::<QualifiedRef>(br#"{"version":2,"record":{}}"#)
@@ -181,6 +187,7 @@ fn version_duplicate_fields_and_malformed_types_refuse_with_typed_codes() {
 
 /// Provenance: exact M29 case/causal join, separate E075 adoption and current case revision.
 #[test]
+#[trace("FR-1592-AC-6")]
 fn changed_case_or_causal_reference_is_not_a_valid_original_join() {
     let mut original = record();
     original.scope.case.issuer = "another-owner".into();
@@ -206,6 +213,7 @@ fn changed_case_or_causal_reference_is_not_a_valid_original_join() {
 
 /// Provenance: owner boundary failure catalogue, distinct from seven E159 outcomes.
 #[test]
+#[trace("FR-1592-AC-6")]
 fn all_error_codes_have_exact_round_trip_spellings() {
     for code in ErrorCode::all() {
         assert_eq!(ErrorCode::from_code(code.as_str()), Some(*code));
@@ -261,6 +269,7 @@ fn largest_permission_key() -> SourcePermissionKey {
 
 /// Provenance: SWM-1669 Runtime-owner counterexample, exact admitted pend/readback composition.
 #[test]
+#[trace("FR-1592-AC-7")]
 fn maximum_accepted_pend_and_maximum_receipt_metadata_compose_without_losing_original_bytes() {
     let pend = PendSourcePermission {
         operation: largest_reference(),
@@ -331,6 +340,7 @@ fn maximum_accepted_pend_and_maximum_receipt_metadata_compose_without_losing_ori
 
 /// Provenance: M29 original decision and commit readback must compose both accepted components.
 #[test]
+#[trace("FR-1592-AC-7")]
 fn m29_readback_composes_two_maximum_original_components_and_refuses_beyond_its_bound() {
     use crate::role_turn::{M29ReadResponse, OriginalMoveCommit};
     let mut decision = record();

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Agent-IX
 //! Issuer-qualified references retain the complete kind/issuer/issued-ID tuple.
 
+use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
 use crate::{Validate, error::ContractError, text};
@@ -19,6 +20,7 @@ pub struct QualifiedRef {
 }
 
 impl Validate for QualifiedRef {
+    #[implements("FR-1592-AC-6")]
     fn validate(&self) -> Result<(), ContractError> {
         text(&self.kind)?;
         text(&self.issuer)?;
@@ -37,6 +39,7 @@ pub struct SubjectRevision {
 }
 
 impl Validate for SubjectRevision {
+    #[implements("FR-1592-AC-6")]
     fn validate(&self) -> Result<(), ContractError> {
         self.subject.validate()?;
         text(&self.revision)

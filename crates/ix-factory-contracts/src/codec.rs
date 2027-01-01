@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Agent-IX
 //! One versioned strict representation decoder and deterministic encoder, without authentication.
 
+use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::value::RawValue;
 
@@ -20,6 +21,11 @@ pub const MAX_PERMISSION_METADATA_BYTES: usize = 1024 * 1024;
 /// includes every other field and the envelope; the additional two bytes are conservative.
 pub const MAX_PERMISSION_RESPONSE_BYTES: usize =
     4 * MAX_REQUEST_BYTES + MAX_PERMISSION_METADATA_BYTES + 2;
+/// Group metadata composes <=1MiB domain, <=1MiB complete canonical membership, <=1MiB
+/// operation/fence/native audit metadata, and fixed wrapper overhead. No member is truncated.
+pub const MAX_GROUP_METADATA_BYTES: usize = 3 * MAX_PERMISSION_METADATA_BYTES + 4096;
+/// Original group request byte array plus the separately bounded complete group metadata.
+pub const MAX_GROUP_RESPONSE_BYTES: usize = 4 * MAX_REQUEST_BYTES + MAX_GROUP_METADATA_BYTES + 2;
 /// Two <=1MiB interpreted owner records plus their two <=4MiB original byte arrays and wrapper.
 pub const MAX_M29_RESPONSE_BYTES: usize = 10 * MAX_REQUEST_BYTES + 4096;
 /// Absolute pre-decode bound. Each decoded class also enforces its own narrower limit.
@@ -40,6 +46,7 @@ struct Encoded<'a, T> {
 }
 
 /// Decode representation only. Unknown versions and fields refuse before owner qualification.
+#[implements("FR-1592-AC-6", "FR-1592-AC-7")]
 pub fn decode<T: DeserializeOwned + Validate>(bytes: &[u8]) -> Result<T, ContractError> {
     if bytes.len() > MAX_RECORD_BYTES {
         return Err(ContractError::new(
@@ -69,6 +76,7 @@ pub fn decode<T: DeserializeOwned + Validate>(bytes: &[u8]) -> Result<T, Contrac
 }
 
 /// Encode one structurally valid record deterministically. This does not make it authentic.
+#[implements("FR-1592-AC-6", "FR-1592-AC-7")]
 pub fn encode<T: Serialize + Validate>(record: &T) -> Result<Vec<u8>, ContractError> {
     record.validate()?;
     let bytes = serde_json::to_vec(&Encoded {
@@ -84,6 +92,7 @@ pub fn encode<T: Serialize + Validate>(record: &T) -> Result<Vec<u8>, ContractEr
     Ok(bytes)
 }
 
+#[implements("FR-1592-AC-7")]
 pub(crate) fn envelope_size<T: Serialize>(record: &T) -> Result<usize, ContractError> {
     serde_json::to_vec(&Encoded {
         version: VERSION,

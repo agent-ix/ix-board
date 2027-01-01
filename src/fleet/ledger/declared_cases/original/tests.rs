@@ -6,7 +6,7 @@ use super::*;
 use crate::fleet::ledger::declared_cases::CaseTransition;
 use ix_factory_contracts::{
     identity::{QualifiedRef, SubjectRevision},
-    role_turn::OriginalReason,
+    role_turn::{OriginalReason, ReceiptBinding, ReceiptCardinality, ReceiptRequirement},
     scope::{CaseAuthorityCut, DeclarationBinding, EvidenceCut, OriginalEvidence},
 };
 use ix_trace_rs::trace;
@@ -131,7 +131,16 @@ fn original(case: &CaseRecord) -> OriginalDecisionRecord {
         },
         outcome: SelectionResult::Move {
             transition: revision("declared-transition"),
-            required_receipts: vec![reference("receipt")],
+            required_receipts: vec![ReceiptRequirement {
+                declaration: revision("receipt-requirement"),
+                kind: "test-record".into(),
+                issuer: "test-owner".into(),
+                cardinality: ReceiptCardinality {
+                    minimum: 1,
+                    maximum: 1,
+                },
+                constraints: evidence("receipt-requirement"),
+            }],
             protected: false,
         },
     }
@@ -159,7 +168,10 @@ fn commit(record: &OriginalDecisionRecord) -> OriginalMoveCommit {
         owning_commit: revision("owning-commit"),
         post_revision: "2".into(),
         post_state: "Fixing".into(),
-        receipts: vec![evidence("receipt")],
+        receipts: vec![ReceiptBinding {
+            requirement: revision("receipt-requirement"),
+            receipt: evidence("receipt"),
+        }],
         e161: revision("E161"),
         outbox: reference("outbox"),
         protected_effect: None,
@@ -322,7 +334,7 @@ fn wrong_receipts_protected_join_and_changed_commit_bytes_refuse() {
     let decision = original(&case);
     record_decision(&mut store, &case, &decision).unwrap();
     let mut wrong = commit(&decision);
-    wrong.receipts[0].source.subject.issuer = "foreign-owner".into();
+    wrong.receipts[0].receipt.source.subject.issuer = "foreign-owner".into();
     assert_eq!(
         commit_original_move(&mut store, &case, next_case(&case), &wrong)
             .unwrap_err()
@@ -332,7 +344,7 @@ fn wrong_receipts_protected_join_and_changed_commit_bytes_refuse() {
     let accepted = commit(&decision);
     commit_original_move(&mut store, &case, next_case(&case), &accepted).unwrap();
     let mut changed = accepted.clone();
-    changed.receipts[0].bytes.push(4);
+    changed.receipts[0].receipt.bytes.push(4);
     assert_eq!(
         commit_original_move(&mut store, &case, next_case(&case), &changed)
             .unwrap_err()
@@ -401,4 +413,62 @@ fn version_one_migration_preserves_history_without_inventing_originals() {
         read_original(&migrated, &request).unwrap_err().code,
         ErrorCode::NoRecord
     );
+}
+
+#[test]
+#[trace("FR-1592-AC-3", "FR-1592-AC-4")]
+fn caller_decoded_protected_receipts_cannot_qualify_a_native_claim_or_commit() {
+    let (_directory, mut store, case) = fixture_store();
+    let mut original = original(&case);
+    let SelectionResult::Move { protected, .. } = &mut original.outcome else {
+        panic!("move fixture")
+    };
+    *protected = true;
+    record_decision(&mut store, &case, &original).unwrap();
+    let mut proposed = commit(&original);
+    proposed.protected_effect = Some(ix_factory_contracts::role_turn::ProtectedEffectJoin {
+        commit: evidence("original-protected-commit"),
+        first_e160: original.key.move_attempt.clone(),
+        intent: reference("original-intent"),
+        reservation: evidence("original-reservation"),
+        claim: evidence("caller-decoded-claim"),
+        provider_receipt: evidence("receipt"),
+    });
+    assert_eq!(
+        commit_original_move(&mut store, &case, next_case(&case), &proposed)
+            .unwrap_err()
+            .code,
+        ErrorCode::UnsupportedBoundary
+    );
+    assert_eq!(count(&store, "declared_case_event"), 1);
+    assert_eq!(count(&store, "original_move_commit"), 0);
+    assert_eq!(count(&store, "original_factory_outbox"), 0);
+}
+
+#[test]
+#[trace("FR-1592-AC-3")]
+fn same_instance_cannot_count_twice_for_one_declared_requirement() {
+    let (_directory, mut store, case) = fixture_store();
+    let mut original = original(&case);
+    let SelectionResult::Move {
+        required_receipts, ..
+    } = &mut original.outcome
+    else {
+        panic!("move fixture")
+    };
+    required_receipts[0].cardinality = ReceiptCardinality {
+        minimum: 2,
+        maximum: 2,
+    };
+    record_decision(&mut store, &case, &original).unwrap();
+    let mut proposed = commit(&original);
+    proposed.receipts.push(proposed.receipts[0].clone());
+    assert_eq!(
+        commit_original_move(&mut store, &case, next_case(&case), &proposed)
+            .unwrap_err()
+            .code,
+        ErrorCode::MismatchedPins
+    );
+    assert_eq!(count(&store, "original_move_commit"), 0);
+    assert_eq!(count(&store, "original_factory_outbox"), 0);
 }

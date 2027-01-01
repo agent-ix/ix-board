@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Agent-IX
 //! Immutable declarations, original evidence and exact assignment/native coordinates.
 
+use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -22,6 +23,7 @@ pub struct OriginalEvidence {
 }
 
 impl Validate for OriginalEvidence {
+    #[implements("FR-1592-AC-6")]
     fn validate(&self) -> Result<(), ContractError> {
         self.source.validate()?;
         if self.bytes.is_empty() || self.bytes.len() > 64 * 1024 {
@@ -50,6 +52,7 @@ pub struct DeclarationBinding {
 }
 
 impl Validate for DeclarationBinding {
+    #[implements("FR-1592-AC-6")]
     fn validate(&self) -> Result<(), ContractError> {
         for binding in [
             &self.role,
@@ -97,6 +100,7 @@ pub struct CaseAuthorityCut {
 }
 
 impl Validate for CaseAuthorityCut {
+    #[implements("FR-1592-AC-6")]
     fn validate(&self) -> Result<(), ContractError> {
         self.program.validate()?;
         self.case.validate()?;
@@ -127,6 +131,7 @@ pub struct EvidenceCut {
 }
 
 impl Validate for EvidenceCut {
+    #[implements("FR-1592-AC-6")]
     fn validate(&self) -> Result<(), ContractError> {
         self.identity.validate()?;
         if self.inputs.len() > 256 {

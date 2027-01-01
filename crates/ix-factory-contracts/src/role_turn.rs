@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Agent-IX
 //! Unverified M29 original decision/commit and read-only owner protocol.
 
+use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -31,6 +32,7 @@ pub struct OriginalDecisionKey {
 }
 
 impl Validate for OriginalDecisionKey {
+    #[implements("FR-1592-AC-6")]
     fn validate(&self) -> Result<(), ContractError> {
         for value in [
             &self.authority,
@@ -57,7 +59,82 @@ pub struct OriginalReason {
     pub evidence: Vec<OriginalEvidence>,
 }
 
+/// Finite cardinality supplied by the pinned owner requirement, never a reader default.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReceiptCardinality {
+    /// Required distinct original instances for this predicate.
+    pub minimum: u16,
+    /// Maximum distinct original instances for this predicate.
+    pub maximum: u16,
+}
+
+impl Validate for ReceiptCardinality {
+    #[implements("FR-1592-AC-6")]
+    fn validate(&self) -> Result<(), ContractError> {
+        if self.minimum == 0 || self.maximum < self.minimum || self.maximum > 256 {
+            return Err(ContractError::invalid(
+                "invalid required receipt cardinality",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Pinned receipt predicate known at selection, independently of a future instance's issued ID.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReceiptRequirement {
+    /// Actual original owner requirement declaration; absence is unknown, never synthesized.
+    pub declaration: SubjectRevision,
+    /// Declared semantic receipt fact/kind.
+    pub kind: String,
+    /// Exact declared producing issuer, without a future instance ID.
+    pub issuer: String,
+    /// Explicit finite count from the same declaration.
+    pub cardinality: ReceiptCardinality,
+    /// Original owner-decoded predicate: target/head/resource/policy/outcome and relative
+    /// case/attempt/native joins, including any explicit composite-receipt reuse permission.
+    pub constraints: OriginalEvidence,
+}
+
+impl Validate for ReceiptRequirement {
+    #[implements("FR-1592-AC-6")]
+    fn validate(&self) -> Result<(), ContractError> {
+        self.declaration.validate()?;
+        text(&self.kind)?;
+        text(&self.issuer)?;
+        self.cardinality.validate()?;
+        self.constraints.validate()?;
+        if self.constraints.source != self.declaration {
+            return Err(ContractError::invalid(
+                "receipt constraints have another declaration revision",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Unverified binding of one actual original receipt instance to its pinned requirement.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReceiptBinding {
+    /// Exact requirement declaration and revision satisfied by this instance.
+    pub requirement: SubjectRevision,
+    /// Actual original receipt identity/owner revision/bytes, issued after the real operation.
+    pub receipt: OriginalEvidence,
+}
+
+impl Validate for ReceiptBinding {
+    #[implements("FR-1592-AC-6")]
+    fn validate(&self) -> Result<(), ContractError> {
+        self.requirement.validate()?;
+        self.receipt.validate()
+    }
+}
+
 impl Validate for OriginalReason {
+    #[implements("FR-1592-AC-6")]
     fn validate(&self) -> Result<(), ContractError> {
         text(&self.code)?;
         self.owner.validate()?;
@@ -80,7 +157,7 @@ pub enum SelectionResult {
         /// Pinned owning transition, not a fixed Runtime move name.
         transition: SubjectRevision,
         /// Exact receipt declarations required before recording.
-        required_receipts: Vec<QualifiedRef>,
+        required_receipts: Vec<ReceiptRequirement>,
         /// Whether the original owner requires M31 custody.
         protected: bool,
     },
@@ -117,6 +194,7 @@ pub enum SelectionResult {
 }
 
 impl Validate for SelectionResult {
+    #[implements("FR-1592-AC-6")]
     fn validate(&self) -> Result<(), ContractError> {
         match self {
             Self::Move {
@@ -131,9 +209,17 @@ impl Validate for SelectionResult {
                     ));
                 }
                 let mut unique = std::collections::BTreeSet::new();
+                let mut maximum_instances = 0_u32;
                 for receipt in required_receipts {
                     receipt.validate()?;
-                    if !unique.insert(receipt) {
+                    maximum_instances += u32::from(receipt.cardinality.maximum);
+                    if maximum_instances > 256 {
+                        return Err(ContractError::invalid(
+                            "aggregate required receipt count exceeds its bound",
+                        ));
+                    }
+                    if !unique.insert((&receipt.declaration.subject, &receipt.declaration.revision))
+                    {
                         return Err(ContractError::invalid("duplicate receipt declaration"));
                     }
                 }
@@ -168,6 +254,7 @@ pub struct OriginalDecisionRecord {
 }
 
 impl Validate for OriginalDecisionRecord {
+    #[implements("FR-1592-AC-6")]
     fn validate(&self) -> Result<(), ContractError> {
         self.key.validate()?;
         self.decision.validate()?;
@@ -208,6 +295,7 @@ pub struct ProtectedEffectJoin {
 }
 
 impl Validate for ProtectedEffectJoin {
+    #[implements("FR-1592-AC-6")]
     fn validate(&self) -> Result<(), ContractError> {
         self.commit.validate()?;
         self.first_e160.validate()?;
@@ -235,7 +323,7 @@ pub struct OriginalMoveCommit {
     /// Exact new business state.
     pub post_state: String,
     /// Verified original receipts for this transition.
-    pub receipts: Vec<OriginalEvidence>,
+    pub receipts: Vec<ReceiptBinding>,
     /// Sole original E161 identity and owner revision.
     pub e161: SubjectRevision,
     /// Stable owning E161 outbox identity.
@@ -245,6 +333,7 @@ pub struct OriginalMoveCommit {
 }
 
 impl Validate for OriginalMoveCommit {
+    #[implements("FR-1592-AC-6")]
     fn validate(&self) -> Result<(), ContractError> {
         self.key.validate()?;
         self.decision.validate()?;
@@ -287,6 +376,7 @@ pub struct M29ReadRequest {
 }
 
 impl Validate for M29ReadRequest {
+    #[implements("FR-1592-AC-6")]
     fn validate(&self) -> Result<(), ContractError> {
         self.key.validate()?;
         self.expected_scope.validate()?;
@@ -316,6 +406,7 @@ pub struct M29ReadResponse {
 }
 
 impl Validate for M29ReadResponse {
+    #[implements("FR-1592-AC-6", "FR-1592-AC-7")]
     fn validate(&self) -> Result<(), ContractError> {
         self.decision.validate()?;
         if self.decision_bytes.is_empty()
@@ -356,6 +447,7 @@ impl Validate for M29ReadResponse {
         }
     }
 
+    #[implements("FR-1592-AC-7")]
     fn encoded_limit(&self) -> usize {
         crate::codec::MAX_M29_RESPONSE_BYTES
     }

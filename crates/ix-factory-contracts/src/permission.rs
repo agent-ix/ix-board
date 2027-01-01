@@ -6,6 +6,7 @@
 //! native owner must authenticate the production participant and install its original operation
 //! in the actual permission transaction. No Board transaction can claim that native commit.
 
+use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -43,6 +44,7 @@ pub struct PermissionScope {
 }
 
 impl Validate for PermissionScope {
+    #[implements("FR-1592-AC-6")]
     fn validate(&self) -> Result<(), ContractError> {
         self.native_authority.validate()?;
         self.tenant.validate()?;
@@ -74,6 +76,7 @@ pub struct SourcePermissionKey {
 }
 
 impl Validate for SourcePermissionKey {
+    #[implements("FR-1592-AC-6")]
     fn validate(&self) -> Result<(), ContractError> {
         self.participant.validate()?;
         text(&self.participant_epoch)?;
@@ -104,6 +107,7 @@ pub struct SourcePermissionRegistration {
 }
 
 impl Validate for SourcePermissionRegistration {
+    #[implements("FR-1592-AC-6")]
     fn validate(&self) -> Result<(), ContractError> {
         self.operation.validate()?;
         self.key.validate()?;
@@ -136,6 +140,7 @@ pub enum PermissionValidity {
 }
 
 impl Validate for PermissionValidity {
+    #[implements("FR-1592-AC-6")]
     fn validate(&self) -> Result<(), ContractError> {
         match self {
             Self::NativeCutoff {
@@ -183,6 +188,7 @@ pub struct SourcePermissionMarker {
 }
 
 impl Validate for SourcePermissionMarker {
+    #[implements("FR-1592-AC-6")]
     fn validate(&self) -> Result<(), ContractError> {
         self.key.validate()?;
         self.evidence.validate()?;
@@ -215,6 +221,7 @@ pub struct PendSourcePermission {
 }
 
 impl Validate for PendSourcePermission {
+    #[implements("FR-1592-AC-6")]
     fn validate(&self) -> Result<(), ContractError> {
         self.operation.validate()?;
         self.key.validate()?;
@@ -244,6 +251,7 @@ pub struct OriginalPermissionDisposition {
 }
 
 impl Validate for OriginalPermissionDisposition {
+    #[implements("FR-1592-AC-6", "FR-1592-AC-7")]
     fn validate(&self) -> Result<(), ContractError> {
         self.operation.validate()?;
         if self.request_bytes.is_empty()
@@ -266,6 +274,7 @@ impl Validate for OriginalPermissionDisposition {
         Ok(())
     }
 
+    #[implements("FR-1592-AC-7")]
     fn encoded_limit(&self) -> usize {
         crate::codec::MAX_PERMISSION_RESPONSE_BYTES
     }
@@ -282,8 +291,206 @@ pub struct ReadOriginalPermissionDisposition {
 }
 
 impl Validate for ReadOriginalPermissionDisposition {
+    #[implements("FR-1592-AC-6")]
     fn validate(&self) -> Result<(), ContractError> {
         self.operation.validate()?;
         self.key.validate()
+    }
+}
+
+/// Finite member bound; encoded full metadata must also fit the independent receipt bound.
+pub const MAX_GROUP_MEMBERS: usize = 256;
+
+/// Qualified affected-domain rule for one native permission namespace/tenant.
+/// Source membership is resolved by the actual native owner, never an authoritative caller list.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourcePermissionDomain {
+    /// Actual native permission authority instance.
+    pub native_authority: QualifiedRef,
+    /// One native permission tenant. Independent tenants are not one atomic group.
+    pub tenant: QualifiedRef,
+    /// Exact enrolled original source authority and revision.
+    pub source_authority: SubjectRevision,
+    /// Exact enrolled participant identity.
+    pub participant: QualifiedRef,
+    /// Enrolled participant epoch; replacement cannot evade an original fence.
+    pub participant_epoch: String,
+    /// Qualified affected-domain identity and revision.
+    pub domain: SubjectRevision,
+    /// Actual native-adopted membership-rule declaration and revision.
+    pub membership_rule: SubjectRevision,
+    /// Original source subject/revision being changed.
+    pub source: SubjectRevision,
+    /// Original exact affected source/scope predicate, interpreted by its qualified owner decoder.
+    pub scope: OriginalEvidence,
+}
+
+impl Validate for SourcePermissionDomain {
+    #[implements("FR-1592-AC-6")]
+    fn validate(&self) -> Result<(), ContractError> {
+        self.native_authority.validate()?;
+        self.tenant.validate()?;
+        self.source_authority.validate()?;
+        self.participant.validate()?;
+        text(&self.participant_epoch)?;
+        self.domain.validate()?;
+        self.membership_rule.validate()?;
+        self.source.validate()?;
+        self.scope.validate()
+    }
+}
+
+/// Original group pend request. The native CAS derives the full set and fences future enrollment,
+/// Valid installation, replacement and claims, including when that exact set is empty.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PendSourcePermissionDomain {
+    /// Original issuer-qualified source invalidation operation, reused on every retry.
+    pub operation: QualifiedRef,
+    /// Exact enrolled authority/domain/rule and original affected scope.
+    pub domain: SourcePermissionDomain,
+    /// Original invalidation request identity/revision/bytes.
+    pub invalidation: OriginalEvidence,
+    /// Immutable original causal input.
+    pub causal_input: OriginalEvidence,
+    /// Actual source revision before its first effective invalid/pending boundary.
+    pub previous_owner_revision: String,
+    /// Named owner-defined invalidity reason.
+    pub reason: String,
+}
+
+impl Validate for PendSourcePermissionDomain {
+    #[implements("FR-1592-AC-6")]
+    fn validate(&self) -> Result<(), ContractError> {
+        self.operation.validate()?;
+        self.domain.validate()?;
+        self.invalidation.validate()?;
+        self.causal_input.validate()?;
+        text(&self.previous_owner_revision)?;
+        text(&self.reason)
+    }
+}
+
+/// Canonical full membership order used by both native writer and readback decoder.
+/// Exceeding count or encoded membership capacity is a refusal, never truncation.
+#[implements("FR-1592-AC-6", "FR-1592-AC-7")]
+pub fn canonical_members(
+    members: &[SourcePermissionKey],
+) -> Result<Vec<SourcePermissionKey>, ContractError> {
+    if members.len() > MAX_GROUP_MEMBERS {
+        return Err(ContractError::invalid(
+            "group member count exceeds its bound",
+        ));
+    }
+    let mut total = 0_usize;
+    let mut encoded = Vec::with_capacity(members.len());
+    for member in members {
+        let bytes = crate::codec::encode(member)?;
+        total = total
+            .checked_add(bytes.len())
+            .ok_or_else(|| ContractError::invalid("group membership size overflow"))?;
+        if total > crate::codec::MAX_PERMISSION_METADATA_BYTES {
+            return Err(ContractError::invalid(
+                "complete group membership exceeds its metadata bound",
+            ));
+        }
+        encoded.push((bytes, member.clone()));
+    }
+    encoded.sort_by(|left, right| left.0.cmp(&right.0));
+    if encoded.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+        return Err(ContractError::invalid("duplicate original group member"));
+    }
+    Ok(encoded.into_iter().map(|(_, member)| member).collect())
+}
+
+/// Complete original native group pend result. This is not a caller-replayable invocation permit.
+/// The native owner must pre-encode this entire record before any permission mutation succeeds.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct OriginalGroupPermissionDisposition {
+    /// Same original source invalidation operation as the admitted group request.
+    pub operation: QualifiedRef,
+    /// Exact admitted original request bytes.
+    pub request_bytes: Vec<u8>,
+    /// Same exact original enrolled authority/domain/rule/scope.
+    pub domain: SourcePermissionDomain,
+    /// Complete native-resolved membership, in canonical order. Explicit empty is valid.
+    pub members: Vec<SourcePermissionKey>,
+    /// Original durable enrollment/Valid/replacement fence and native owner bytes.
+    pub fence: OriginalEvidence,
+    /// Actual native Snapshot/CAS identity shared by pend, membership and fence.
+    pub native_commit: SubjectRevision,
+    /// Original native owner audit and immutable bytes.
+    pub audit: OriginalEvidence,
+}
+
+impl Validate for OriginalGroupPermissionDisposition {
+    #[implements("FR-1592-AC-6", "FR-1592-AC-7")]
+    fn validate(&self) -> Result<(), ContractError> {
+        self.operation.validate()?;
+        if self.request_bytes.is_empty()
+            || self.request_bytes.len() > crate::codec::MAX_REQUEST_BYTES
+        {
+            return Err(ContractError::invalid(
+                "original group request bytes exceed their bound",
+            ));
+        }
+        self.domain.validate()?;
+        crate::codec::encode(&self.domain)?;
+        let request: PendSourcePermissionDomain = crate::codec::decode(&self.request_bytes)?;
+        if request.operation != self.operation || request.domain != self.domain {
+            return Err(ContractError::invalid(
+                "group disposition differs from its original request",
+            ));
+        }
+        if canonical_members(&self.members)? != self.members {
+            return Err(ContractError::invalid(
+                "group membership is not in canonical order",
+            ));
+        }
+        for member in &self.members {
+            if member.scope.native_authority != self.domain.native_authority
+                || member.scope.tenant != self.domain.tenant
+            {
+                return Err(ContractError::invalid(
+                    "group member belongs to another native domain",
+                ));
+            }
+        }
+        self.fence.validate()?;
+        self.native_commit.validate()?;
+        self.audit.validate()?;
+        let mut metadata = self.clone();
+        metadata.request_bytes.clear();
+        if crate::codec::envelope_size(&metadata)? > crate::codec::MAX_GROUP_METADATA_BYTES {
+            return Err(ContractError::invalid(
+                "complete group receipt metadata exceeds its bound",
+            ));
+        }
+        Ok(())
+    }
+
+    #[implements("FR-1592-AC-7")]
+    fn encoded_limit(&self) -> usize {
+        crate::codec::MAX_GROUP_RESPONSE_BYTES
+    }
+}
+
+/// Read only that original group pend; a fresh list/current state cannot substitute for its CAS.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReadOriginalGroupPermissionDisposition {
+    /// Exact original group operation.
+    pub operation: QualifiedRef,
+    /// Exact original enrolled domain/rule/scope.
+    pub domain: SourcePermissionDomain,
+}
+
+impl Validate for ReadOriginalGroupPermissionDisposition {
+    #[implements("FR-1592-AC-6")]
+    fn validate(&self) -> Result<(), ContractError> {
+        self.operation.validate()?;
+        self.domain.validate()
     }
 }

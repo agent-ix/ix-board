@@ -18,6 +18,7 @@ pub mod scope;
 mod tests;
 
 use error::ContractError;
+use ix_trace_rs::implements;
 
 /// Structural validation only; implementations must not infer issuer authority.
 pub trait Validate {
@@ -26,11 +27,13 @@ pub trait Validate {
 
     /// Bound of this complete v1 record class. Readbacks compose admitted immutable requests;
     /// increasing their response bound must never increase the accepted request bound.
+    #[implements("FR-1592-AC-7")]
     fn encoded_limit(&self) -> usize {
         codec::MAX_REQUEST_BYTES
     }
 }
 
+#[implements("FR-1592-AC-6")]
 pub(crate) fn text(value: &str) -> Result<(), ContractError> {
     if value.trim().is_empty() || value.len() > 4096 || value.chars().any(char::is_control) {
         return Err(ContractError::invalid(

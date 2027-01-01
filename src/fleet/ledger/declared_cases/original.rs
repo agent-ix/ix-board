@@ -198,14 +198,54 @@ fn verify_commit(
     {
         return Err(mismatch());
     }
-    let supplied: std::collections::BTreeSet<_> = commit
-        .receipts
-        .iter()
-        .map(|receipt| &receipt.source.subject)
-        .collect();
-    let required: std::collections::BTreeSet<_> = required_receipts.iter().collect();
-    if supplied.len() != commit.receipts.len() || supplied != required {
-        return Err(mismatch());
+    let mut counts = std::collections::BTreeMap::new();
+    let mut pairs = std::collections::BTreeSet::new();
+    let mut instances = std::collections::BTreeSet::new();
+    for binding in &commit.receipts {
+        let requirement = required_receipts
+            .iter()
+            .find(|requirement| requirement.declaration == binding.requirement)
+            .ok_or_else(mismatch)?;
+        let identity = &binding.receipt.source.subject;
+        if identity.kind != requirement.kind
+            || identity.issuer != requirement.issuer
+            || !pairs.insert((
+                &binding.requirement.subject,
+                &binding.requirement.revision,
+                identity,
+            ))
+        {
+            return Err(mismatch());
+        }
+        if !instances.insert(identity) {
+            // A pinned owner decoder may permit composite reuse. No such qualified decoder is
+            // installed here yet, so this storage-only entry point cannot establish permission.
+            return Err(ContractError::new(
+                ErrorCode::UnsupportedBoundary,
+                "composite receipt reuse requires the qualified owning predicate decoder",
+            ));
+        }
+        *counts
+            .entry((&binding.requirement.subject, &binding.requirement.revision))
+            .or_insert(0_u16) += 1;
+    }
+    for requirement in required_receipts {
+        let count = counts
+            .get(&(
+                &requirement.declaration.subject,
+                &requirement.declaration.revision,
+            ))
+            .copied()
+            .unwrap_or(0);
+        if !(requirement.cardinality.minimum..=requirement.cardinality.maximum).contains(&count) {
+            return Err(mismatch());
+        }
+    }
+    if *protected {
+        return Err(ContractError::new(
+            ErrorCode::UnsupportedBoundary,
+            "protected commit requires actual qualified native claim and provider receipt adapters",
+        ));
     }
     Ok(())
 }
