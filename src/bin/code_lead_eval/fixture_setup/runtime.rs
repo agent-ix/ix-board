@@ -33,6 +33,10 @@ pub(super) struct RunnerIdentity {
 }
 
 impl RunnerIdentity {
+    pub(super) fn is_pid_namespace_root(&self) -> bool {
+        self.pid == 1
+    }
+
     fn active(pid: u32) -> Result<Self> {
         let start_ticks = start_ticks(pid)?.ok_or("exact fixture runner PID vanished")?;
         Ok(Self {
@@ -148,13 +152,21 @@ pub(super) fn require_supervisor() -> Result<RunnerIdentity> {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn supervise_fixture(root: &Path, mode: &str, launch: &[u8]) -> Result<()> {
+pub(super) fn supervise_fixture(
+    root: &Path,
+    mode: &str,
+    launch: &[u8],
+    fake: Option<&super::fake::Providers>,
+) -> Result<()> {
     use rustix::process::{Pid, child_subreaper, set_child_subreaper};
 
     let previous = child_subreaper()?;
     set_child_subreaper(Some(Pid::INIT))?;
     let mut command = Command::new("/proc/self/exe");
     command.args(["fixture", "worker", mode]);
+    if let Some(providers) = fake {
+        command.env_clear().envs(providers.env(root));
+    }
     let result = supervise_child(root, &mut command, launch, || {
         wait_for_descendants(Duration::from_secs(5))
     });
@@ -163,7 +175,12 @@ pub(super) fn supervise_fixture(root: &Path, mode: &str, launch: &[u8]) -> Resul
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(super) fn supervise_fixture(_: &Path, _: &str, _: &[u8]) -> Result<()> {
+pub(super) fn supervise_fixture(
+    _: &Path,
+    _: &str,
+    _: &[u8],
+    _: Option<&super::fake::Providers>,
+) -> Result<()> {
     Err("exact private fixture supervision requires Linux process proof".into())
 }
 
@@ -330,6 +347,15 @@ impl Process {
 
     pub(crate) fn running(&mut self) -> Result<bool> {
         Ok(self.child.try_wait()?.is_none())
+    }
+
+    pub(super) fn write_private_input(&mut self, bytes: &[u8]) -> Result<()> {
+        self.child
+            .stdin
+            .take()
+            .ok_or("private process input was not piped")?
+            .write_all(bytes)?;
+        Ok(())
     }
 
     pub(crate) fn finish(&mut self) -> Result<()> {

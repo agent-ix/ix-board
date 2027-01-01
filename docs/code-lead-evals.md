@@ -23,6 +23,88 @@ passes. A lane without a currently observed qualifying scenario can report
 retained native hook inventory is available. To inspect C5 alone, add
 `--only C5`.
 
+Add `--b2-series /path/to/series.json` to include the independently retained
+Core, Sandbox, and Process Stop cohort in the AIDLC table. The real-lane row
+requires retained native provider evidence. Use `--json` for the program,
+lane, provider context, and named results as structured output.
+
+## Disposable qualification with fake providers
+
+Use stock Codex and the native Board, Relay, Herdr, and build observer in a
+dedicated Linux container. Start it with Docker's `--network none`, an
+explicit nonzero `--user`, `--cap-drop ALL`, and
+`--security-opt=no-new-privileges`. Load the executables, checkout, and
+fixture inputs into the image or container filesystem. The evaluator checks
+the runtime namespace before accessing the bundle and requires the evaluator
+to run as the container's PID 1 with standard output pipes and no inherited
+data handles. Use the direct entry point below without an init wrapper,
+interactive input, or a terminal allocation. Keep host homes, caches,
+credentials, and service sockets outside the container.
+
+Use a dedicated, owner-private `/mnt/build/s1500` in the container image
+with an empty, owner-private `runs` directory. The fixture bundle lives
+outside `runs` under the same directory. Supply the pinned Board (with the
+approved policy digest and this release's fake-provider route), Relay
+executables, generated role definitions, and the pinned `dev-team` launcher
+tree and `herdr-agent-state.sh` in the bundle. Put stock runtime executables
+such as Codex, Herdr, and ix-build on the bundle's `bin` path or in the
+image's system directories. The fake Linear data must include fresh issues
+and exact case readbacks for each scenario. Use local `fixture plan-tickets`
+and `fixture seal-tickets` for the case declarations. Preseed the fake
+issue and relation UUIDs in the service data, with creation times after the
+declaration opened. Use the same issue UUIDs in the sealed case input. For
+blocked cases, include the independently authored blocker record and its
+in-run tracker comment in the fake provider history.
+
+Add this object, keyed by `fake_providers`, to the usual native launch JSON.
+Each launch also supplies its ordinary exact root, tag, ordered tickets,
+sealed case input, Board and Relay pins, and scenario configuration.
+
+```json
+{
+  "bundle": "/mnt/build/s1500/fake",
+  "service_config": "/mnt/build/s1500/fake/early-stop-services.json",
+  "checks": ["A1", "A2", "B1", "B3"],
+  "observe_seconds": 0
+}
+```
+
+The service file contains a `bind` value such as `127.0.0.1:31001` and a
+`routes` array of exact, ordered request cases. Use
+`POST /linear/graphql` with the operation name and variables,
+`GET /github/repos/OWNER/REPO` and corresponding fake repository paths, and
+`POST /model/v1/responses` with the scenario's expected request fields.
+Each case supplies a response status, content type, and body. The evaluator
+records the service's consumed, remaining, and unexpected request counts.
+
+```sh
+ix-board-lead-eval fixture fake-run /mnt/build/s1500/fake/early-stop.json
+ix-board-lead-eval fixture qualify-fake /mnt/build/s1500/fake/suite.json
+```
+
+Run the second command inside a prepared image with these runtime settings.
+
+```sh
+docker run --rm --network none --user 10001:10001 --cap-drop ALL \
+  --security-opt=no-new-privileges --entrypoint /usr/local/bin/ix-board-lead-eval \
+  IMAGE fixture qualify-fake /mnt/build/s1500/fake/suite.json
+```
+
+`suite.json` has a `runs` array of exactly three entries. Each entry lists
+its ordered `launches` and the approved `b2_provenance` file, relative to
+the manifest directory. Across each entry's scenarios, assign one native
+observation source per checklist item and supply three B2 scenarios, one
+generated from each approved role definition. The suite constructs the
+B2 series from those scenarios' native receipts. It reports each named item
+and refuses missing or failing evidence. Each scenario across the three runs
+needs a fresh root, lane, session, and fake issue identities.
+
+C4 still needs a real build of at least 30 minutes and an independent
+failed build. E2 needs at least 14,400 seconds of native observation,
+including native work and verified waits. Use the fixture's
+`observe_seconds` for the required observation window. The named-lane
+command at the top of this page supplies separate real-lane readback.
+
 ## Adopt a real lane's assigned case
 
 From the authenticated program coordinator's pane, use `fixture adopt-real`

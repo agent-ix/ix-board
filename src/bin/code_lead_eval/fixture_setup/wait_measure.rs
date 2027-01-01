@@ -11,6 +11,7 @@ use std::{
     time::Duration,
 };
 
+use ix_trace_rs::implements;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -571,6 +572,7 @@ pub(crate) fn measure(
     prepared: &PreparedNative<'_>,
     options: &WaitOptions,
     resources: &mut WaitResources,
+    after_measurement: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     let runtime = prepared.runtime;
     let ticket = resources.ticket.clone();
@@ -584,7 +586,7 @@ pub(crate) fn measure(
         samples: options.samples,
         interval_ms: options.interval_ms,
     };
-    measure_inner(prepared, options, &run, resources)
+    measure_inner(prepared, options, &run, resources, after_measurement)
 }
 
 fn measure_inner(
@@ -592,6 +594,7 @@ fn measure_inner(
     options: &WaitOptions,
     run: &WaitRun<'_>,
     resources: &mut WaitResources,
+    after_measurement: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     let runtime = prepared.runtime;
     let fleet_boundary = declared_wait::fleet::verify_quiet_boundary(prepared, || {
@@ -809,7 +812,7 @@ fn measure_inner(
             },
         )
     })();
-    require_fixture_proof([result, watcher.close()])
+    require_fixture_proof([result.and_then(|()| after_measurement()), watcher.close()])
 }
 
 fn wait_for_watcher(run: &WaitRun<'_>, log: &Path) -> Result<(), String> {
@@ -897,19 +900,54 @@ pub(super) fn report_legacy_blocked(prepared: &PreparedNative<'_>) -> Result<(),
     require_fixture_proof(results)
 }
 
-fn table_environment(prepared: &PreparedNative<'_>) -> Result<std::ffi::OsString, String> {
+pub(super) fn table_environment(
+    prepared: &PreparedNative<'_>,
+) -> Result<std::ffi::OsString, String> {
     let runtime = prepared.runtime;
-    let root = runtime.root().join("t/wait-table-bin");
-    fs::create_dir(&root)
-        .map_err(|error| format!("create the private wait evaluator command directory: {error}"))?;
-    for (name, executable) in [
-        ("agent-msg", runtime.relay_path()),
-        ("ix-board", runtime.board_path()),
-    ] {
-        symlink(executable, root.join(name))
-            .map_err(|error| format!("bind wait evaluator {name}: {error}"))?;
-    }
     let original = env::var_os("PATH").ok_or("PATH is not set for the wait evaluator")?;
+    pinned_table_path(
+        runtime.root(),
+        runtime.relay_path(),
+        runtime.board_path(),
+        &original,
+    )
+}
+
+#[implements("FR-057-AC-38")]
+fn pinned_table_path(
+    run: &Path,
+    relay: &Path,
+    board: &Path,
+    original: &std::ffi::OsStr,
+) -> Result<std::ffi::OsString, String> {
+    let root = run.join("t/wait-table-bin");
+    match fs::create_dir(&root) {
+        Ok(()) => (),
+        Err(error)
+            if error.kind() == std::io::ErrorKind::AlreadyExists
+                && fs::symlink_metadata(&root).is_ok_and(|metadata| metadata.is_dir()) =>
+        {
+            ()
+        }
+        Err(error) => {
+            return Err(format!(
+                "create the private wait evaluator command directory: {error}"
+            ));
+        }
+    }
+    for (name, executable) in [("agent-msg", relay), ("ix-board", board)] {
+        let alias = root.join(name);
+        match symlink(executable, &alias) {
+            Ok(()) => (),
+            Err(error)
+                if error.kind() == std::io::ErrorKind::AlreadyExists
+                    && fs::read_link(&alias).is_ok_and(|target| target == executable) =>
+            {
+                ()
+            }
+            Err(error) => return Err(format!("bind wait evaluator {name}: {error}")),
+        }
+    }
     env::join_paths(std::iter::once(root).chain(env::split_paths(&original)))
         .map_err(|error| format!("construct the evaluator-only PATH: {error}"))
 }
@@ -925,6 +963,47 @@ mod tests {
     use ix_trace_rs::trace;
 
     use super::*;
+
+    #[trace("FR-057-AC-38")]
+    #[test]
+    fn fake_scenario_scoring_executes_pins_when_the_image_path_has_no_readers() {
+        let run = tempfile::tempdir().unwrap();
+        fs::create_dir(run.path().join("t")).unwrap();
+        let path = pinned_table_path(
+            run.path(),
+            Path::new("/bin/true"),
+            Path::new("/bin/true"),
+            std::ffi::OsStr::new("/missing"),
+        )
+        .unwrap();
+        for reader in ["agent-msg", "ix-board"] {
+            let status = std::process::Command::new(reader)
+                .env_clear()
+                .env("PATH", &path)
+                .status()
+                .unwrap();
+            assert!(status.success(), "{reader}");
+        }
+        assert_eq!(
+            pinned_table_path(
+                run.path(),
+                Path::new("/bin/true"),
+                Path::new("/bin/true"),
+                std::ffi::OsStr::new("/missing")
+            )
+            .unwrap(),
+            path
+        );
+        assert!(
+            pinned_table_path(
+                run.path(),
+                Path::new("/bin/false"),
+                Path::new("/bin/true"),
+                std::ffi::OsStr::new("/missing")
+            )
+            .is_err()
+        );
+    }
 
     const FRESH_TICKET: &str = "SWM-7401";
 

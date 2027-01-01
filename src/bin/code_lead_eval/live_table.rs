@@ -4,6 +4,7 @@
 use std::{collections::BTreeSet, path::Path, process::ExitCode};
 
 use ix_board::lead::eval_sources;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
@@ -13,6 +14,7 @@ use super::{
     live_lane::{self, LaneObservation, Verdict},
     live_lifecycle, live_wait,
     stop::{self, StopCheck, StopEvidence},
+    stop_cli,
 };
 
 pub(crate) const CHECKS: &[&str] = &[
@@ -22,6 +24,8 @@ pub(crate) const CHECKS: &[&str] = &[
 
 pub(crate) struct WatcherOptions<'a> {
     pub(crate) path: Option<&'a Path>,
+    pub(crate) b2_series: Option<&'a Path>,
+    pub(crate) json: bool,
     pub(crate) samples: usize,
     pub(crate) interval_ms: u64,
     pub(crate) timeout_ms: u64,
@@ -31,12 +35,45 @@ pub(crate) struct WatcherOptions<'a> {
     pub(crate) wake_original: Option<&'a str>,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Row {
+    pub(super) check: String,
+    pub(super) status: String,
+    pub(super) reason: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Table {
+    pub(super) program: String,
+    pub(super) lane: String,
+    pub(super) source: TableSource,
+    pub(super) rows: Vec<Row>,
+}
+
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum TableSource {
+    NamedLane,
+    FakeProviders,
+}
+
 pub(crate) fn run(
     program: &str,
     lane: &str,
     only: &[String],
     options: WatcherOptions<'_>,
 ) -> ExitCode {
+    let table_source = if std::env::var_os("IX_BOARD_EVAL_FAKE_PROVIDERS").is_some() {
+        if let Err(error) = ix_board::fixture_network::verify() {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+        TableSource::FakeProviders
+    } else {
+        TableSource::NamedLane
+    };
     let selected = |check: &str| only.is_empty() || only.iter().any(|name| name == check);
     let source = (options.path.is_none()
         && ["A3", "C1", "C2", "C3", "C4", "C6", "E1", "E2"]
@@ -124,8 +161,14 @@ pub(crate) fn run(
             Some(live_lifecycle::streamed(history))
         })
         .flatten();
-    println!("Program {program}   Lane {lane}");
-    println!("{:<6} {:<8} EVIDENCE", "CHECK", "RESULT");
+    let mut rows = Vec::new();
+    if !options.json {
+        println!("Program {program}   Lane {lane}");
+        if table_source == TableSource::FakeProviders {
+            println!("Source: fake providers");
+        }
+        println!("{:<6} {:<8} EVIDENCE", "CHECK", "RESULT");
+    }
     let mut pass = true;
     let mut not_applicable = false;
     for &check in CHECKS.iter().filter(|check| selected(check)) {
@@ -148,10 +191,21 @@ pub(crate) fn run(
                     .map(|waits| waits[index].clone())
                     .unwrap_or_else(|| Verdict::Fail("wait sources unavailable".into()))
             }
-            "B2" => Verdict::Skip(
-                "B2 requires verified Core, Sandbox and Process refusals in a saved Stop series"
-                    .into(),
-            ),
+            "B2" => match options.b2_series {
+                Some(_) if table_source == TableSource::FakeProviders => Verdict::Fail(
+                    "fake B2 is scored only by its disposable three-role suite".into(),
+                ),
+                Some(path) => match stop_cli::b2_for_live(program, path) {
+                    Ok(()) => Verdict::Pass(
+                        "three verified Core, Sandbox and Process disposable refusals".into(),
+                    ),
+                    Err(reason) => Verdict::Fail(reason),
+                },
+                None => Verdict::Skip(
+                    "B2 requires verified Core, Sandbox and Process refusals in a saved Stop series"
+                        .into(),
+                ),
+            },
             "B4" => b4
                 .clone()
                 .unwrap_or_else(|| Verdict::Fail("current lead check is unavailable".into())),
@@ -180,13 +234,33 @@ pub(crate) fn run(
                 _ => Verdict::Fail("native Stop history is unavailable".into()),
             },
         };
-        println!(
-            "{check:<6} {:<8} {}",
-            verdict.status(),
-            verdict.reason().replace(['\r', '\n'], " ")
-        );
+        if options.json {
+            rows.push(Row {
+                check: check.into(),
+                status: verdict.status().into(),
+                reason: verdict.reason().into(),
+            });
+        } else {
+            println!(
+                "{check:<6} {:<8} {}",
+                verdict.status(),
+                verdict.reason().replace(['\r', '\n'], " ")
+            );
+        }
         pass &= matches!(verdict, Verdict::Pass(_) | Verdict::NotApplicable(_));
         not_applicable |= matches!(verdict, Verdict::NotApplicable(_));
+    }
+    if options.json {
+        let table = Table {
+            program: program.into(),
+            lane: lane.into(),
+            source: table_source,
+            rows,
+        };
+        if let Err(error) = serde_json::to_writer(std::io::stdout().lock(), &table) {
+            eprintln!("could not write code-lead table: {error}");
+            return ExitCode::FAILURE;
+        }
     }
     if pass && not_applicable {
         ExitCode::from(3)

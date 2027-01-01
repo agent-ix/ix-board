@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::{
     super::live::hook_trust::VerifiedHookTrust,
     BlockedObservation, LEAD_MODEL, Launch, MeasuredFixture, Opener, REPO, Result, Scenario,
-    WRITABLE_FIXTURE_PURPOSE, coord, d2, directory, e1, evidence, fleet,
+    WRITABLE_FIXTURE_PURPOSE, coord, d2, directory, e1, evidence, fake, fleet,
     preflight::{self, Precondition, PreflightChecks},
     review,
     runtime::{self, Process},
@@ -56,6 +56,7 @@ pub(in crate::code_lead_eval) struct NativeRun {
     relay: PathBuf,
     relay_watcher: PathBuf,
     env: Vec<(&'static str, String)>,
+    fake: Option<fake::Providers>,
 }
 
 pub(in crate::code_lead_eval) struct PreparedNative<'a> {
@@ -357,6 +358,9 @@ impl NativeRun {
 
     pub(in crate::code_lead_eval) fn command(&self, binary: impl AsRef<Path>) -> Command {
         let mut command = Command::new(binary.as_ref());
+        if self.fake.is_some() {
+            command.env_clear();
+        }
         command
             .current_dir(&self.checkout)
             .env_remove("BASH_ENV")
@@ -941,6 +945,9 @@ impl NativeRun {
         if tables.contains_key("model_provider") || tables.contains_key("model_providers") {
             return Err("role must use the stock Codex provider".into());
         }
+        if let Some(providers) = &self.fake {
+            providers.configure_model(tables, home)?;
+        }
         fs::write(&path, toml::to_string(&config)?)?;
         Ok(())
     }
@@ -1067,20 +1074,33 @@ impl Drop for Herdr {
 }
 
 pub(super) fn start(file: &str, mode: &str) -> Result<()> {
+    if mode == fake::MODE {
+        ix_board::fixture_network::verify_supervisor()?;
+    }
     supervise(&fs::read(file)?, mode)
 }
 
 pub(super) fn supervise(input: &[u8], mode: &str) -> Result<()> {
+    if mode == fake::MODE {
+        ix_board::fixture_network::verify_supervisor()?;
+    }
     let launch: Launch = serde_json::from_slice(input)?;
+    let fake = fake::Providers::admit(mode, launch.fake_providers.as_ref())?;
     let root = runtime::canonical_run_root(&launch.root)?;
-    runtime::supervise_fixture(&root, mode, input)
+    runtime::supervise_fixture(&root, mode, input, fake.as_ref())
 }
 
 pub(super) fn worker(mode: &str) -> Result<()> {
+    if mode == fake::MODE {
+        ix_board::fixture_network::verify_start()?;
+    }
     let supervisor = runtime::require_supervisor()?;
+    if mode == fake::MODE && !supervisor.is_pid_namespace_root() {
+        return Err("fake fixture worker needs the exact PID-1 supervisor".into());
+    }
     if !matches!(
         mode,
-        "run" | "dry" | "preflight" | "fleet-preflight" | "writable-readback"
+        "run" | "dry" | "preflight" | "fleet-preflight" | "writable-readback" | fake::MODE
     ) {
         return Err("unknown supervised fixture mode".into());
     }
@@ -1117,6 +1137,7 @@ fn start_launch(
     mode: &str,
     supervisor: &runtime::RunnerIdentity,
 ) -> Result<()> {
+    let fake = fake::Providers::admit(mode, launch.fake_providers.as_ref())?;
     let execution = Execution::select(mode, &launch)?;
     let writable_readback = execution == Execution::WritableReadback;
     execution.verify_fixture_shape(&launch)?;
@@ -1125,10 +1146,7 @@ fn start_launch(
     } else {
         launch.fleet_dry_only = execution == Execution::Dry;
     }
-    let user_home = PathBuf::from(env::var_os("HOME").ok_or("HOME unavailable")?).canonicalize()?;
-    let program_state = user_home
-        .join(".local/state/dev-team/AIDLC")
-        .canonicalize()?;
+    let user_home = PathBuf::from(env::var_os("HOME").ok_or("HOME unavailable")?);
     let allowed = runtime::mounted_runs()?;
     let parent = launch
         .root
@@ -1210,7 +1228,6 @@ fn start_launch(
     {
         return Err("fixture checkout origin or exact HEAD differs from the approved input".into());
     }
-    let pins = program_state.join("swm-1389/a3-merged-pins");
     let resolve_pin = |path: &Path| {
         path.canonicalize().map_err(|error| {
             setup_error(
@@ -1220,7 +1237,14 @@ fn start_launch(
         })
     };
     let board_source = resolve_pin(&launch.board)?;
-    let launcher_repo = resolve_pin(&pins.join("dev-team-18320800"))?;
+    let launcher_repo = if let Some(providers) = &fake {
+        resolve_pin(&providers.bundle.join("dev-team"))?
+    } else {
+        resolve_pin(
+            &user_home
+                .join(".local/state/dev-team/AIDLC/swm-1389/a3-merged-pins/dev-team-18320800"),
+        )?
+    };
     let launcher_source = launcher_repo
         .join("scripts/codex-role-lane")
         .canonicalize()
@@ -1249,11 +1273,14 @@ fn start_launch(
             "approval is pinned to stock Codex 0.180.0",
         ));
     }
-    let auth_home = user_home
-        .join(".codex")
-        .canonicalize()
-        .map_err(|error| setup_error(Precondition::PrivateCodexHome, error))?;
-    let helper_source = resolve_pin(&auth_home.join("herdr-agent-state.sh"))?;
+    let helper_dir = match &fake {
+        Some(providers) => providers.bundle.clone(),
+        None => user_home
+            .join(".codex")
+            .canonicalize()
+            .map_err(|error| setup_error(Precondition::PrivateCodexHome, error))?,
+    };
+    let helper_source = resolve_pin(&helper_dir.join("herdr-agent-state.sh"))?;
     let helper_sha256 = evidence::file_digest(&helper_source)
         .map_err(|error| setup_error(Precondition::ExecutablePins, error))?;
     fs::DirBuilder::new().mode(0o700).create(&root)?;
@@ -1276,6 +1303,10 @@ fn start_launch(
         checkout
     };
     let executable = runtime::stage(Path::new("/proc/self/exe"), &root)?;
+    let auth_home = match &fake {
+        Some(providers) => providers.prepare(&root, &executable)?,
+        None => helper_dir,
+    };
     let mut lead_grants = ["board_stop", "herdr_session", "relay", "child_dispatch"]
         .map(str::to_owned)
         .to_vec();
@@ -1392,27 +1423,29 @@ fn start_launch(
         b"[terminal]\ndefault_shell = '/bin/bash'\nshell_mode = 'non_login'\n",
     )?;
     evidence::write_once(&root.join("relay.toml"), b"")?;
-    let tracker_source = user_home
-        .join(".cache/ix-board/linear.sqlite3")
-        .canonicalize()
-        .map_err(|error| setup_error(Precondition::TrackerGate, error))?;
-    if !tracker_source.is_file()
-        || env::var_os("IX_BOARD_CACHE_PATH").is_some_and(|path| {
-            Path::new(&path).canonicalize().ok().as_deref() != Some(tracker_source.as_path())
-        })
-    {
-        return Err(setup_error(
-            Precondition::TrackerGate,
-            "expected the verified active shared Board cache and tracker quota ledger",
-        ));
-    }
     let tracker = root.join("t/linear.sqlite3");
-    preflight::private_tracker_snapshot(&tracker_source, &tracker)
-        .map_err(|error| setup_error(Precondition::TrackerGate, error))?;
-    evidence::write_json(
-        &root.join("tracker-cache-source.json"),
-        &json!({"read_only_source":tracker_source,"private_cache":tracker}),
-    )?;
+    if fake.is_none() {
+        let tracker_source = user_home
+            .join(".cache/ix-board/linear.sqlite3")
+            .canonicalize()
+            .map_err(|error| setup_error(Precondition::TrackerGate, error))?;
+        if !tracker_source.is_file()
+            || env::var_os("IX_BOARD_CACHE_PATH").is_some_and(|path| {
+                Path::new(&path).canonicalize().ok().as_deref() != Some(tracker_source.as_path())
+            })
+        {
+            return Err(setup_error(
+                Precondition::TrackerGate,
+                "expected the verified active shared Board cache and tracker quota ledger",
+            ));
+        }
+        preflight::private_tracker_snapshot(&tracker_source, &tracker)
+            .map_err(|error| setup_error(Precondition::TrackerGate, error))?;
+        evidence::write_json(
+            &root.join("tracker-cache-source.json"),
+            &json!({"read_only_source":tracker_source,"private_cache":tracker}),
+        )?;
+    }
     let tag = launch.tag;
     let (workspace, program) = fixture_identity(
         &tag,
@@ -1449,6 +1482,7 @@ fn start_launch(
         auth_home,
         relay,
         relay_watcher,
+        fake,
         env: vec![
             (
                 "IX_RELAY_URL",
@@ -1482,6 +1516,27 @@ fn start_launch(
             ),
             (runtime::RUN_MARKER, root.display().to_string()),
         ],
+    };
+    let mut fake_service = match &run.fake {
+        Some(providers) => {
+            run.env.extend(providers.env(&root));
+            let mut provider = Process::spawn(
+                &root,
+                "fake-providers",
+                run.command("/proc/self/exe")
+                    .args(["fixture", "fake-services"])
+                    .arg(&providers.service_config)
+                    .stdin(Stdio::piped()),
+            )?;
+            let identity = providers.establish(&root, &mut provider)?;
+            fake::prepare_cache().map_err(|error| setup_error(Precondition::TrackerGate, error))?;
+            evidence::write_json(
+                &root.join("tracker-cache-source.json"),
+                &json!({"source":"fake_linear","private_cache":tracker}),
+            )?;
+            Some((provider, identity))
+        }
+        None => None,
     };
     evidence::write_json(
         &root.join("scope-identity.json"),
@@ -1541,7 +1596,12 @@ fn start_launch(
         );
         runtime::combine(stopped.map_err(Into::into), recorded)
     });
-    runtime::combine(result, wait_cleanup)
+    let result = runtime::combine(result, wait_cleanup);
+    let provider_result = match (&run.fake, fake_service.as_mut()) {
+        (Some(providers), Some((process, identity))) => providers.finish(&root, process, identity),
+        _ => Ok(()),
+    };
+    runtime::combine(result, provider_result)
 }
 
 fn fixture_identity(
@@ -1819,6 +1879,7 @@ impl NativeRun {
         let rollout = transfer.rollout;
         let original = original_proof.original.as_str();
         let dry = self.fleet_dry_only || self.wait.as_ref().is_some_and(|options| options.dry);
+        let opened = std::time::Instant::now();
         let e1 = (self.e1_evidence && !dry)
             .then(|| {
                 e1::Collector::prepare(
@@ -1862,6 +1923,7 @@ impl NativeRun {
                         &prepared,
                         options,
                         resources.ok_or("dry wait needs its verified fixture resources")?,
+                        || Ok(()),
                     )
                     .map_err(Into::into);
                 }
@@ -1874,6 +1936,10 @@ impl NativeRun {
                         &prepared,
                         options,
                         resources.ok_or("measured wait needs its verified fixture resources")?,
+                        || {
+                            self.fake_table(&prepared, opened)
+                                .map_err(|error| error.to_string())
+                        },
                     )
                     .map_err(Into::into);
                 }
@@ -1903,6 +1969,10 @@ impl NativeRun {
                         });
                 }
                 if self.legacy_blocked_observation.is_some() {
+                    if self.fake.is_some() {
+                        observed?;
+                        return self.fake_table(&prepared, opened);
+                    }
                     let tables = wait_measure::report_legacy_blocked(&prepared);
                     return match (observed, tables) {
                         (Err(primary), Err(tables)) => {
@@ -1912,9 +1982,127 @@ impl NativeRun {
                         (Ok(()), result) => result.map_err(Into::into),
                     };
                 }
-                observed
+                observed?;
+                self.fake_table(&prepared, opened)
             },
         )
+    }
+
+    #[implements("FR-057-AC-38")]
+    fn fake_table(&self, prepared: &PreparedNative<'_>, opened: std::time::Instant) -> Result<()> {
+        let Some(providers) = &self.fake else {
+            return Ok(());
+        };
+        let verify = || -> Result<()> {
+            let work = self.native_work(&self.lane)?;
+            if work["binding"]["session"] != prepared.session
+                || work["binding"]["address"] != self.lane
+                || work["scope"]["set_at_ms"] != prepared.scope_timestamp
+            {
+                return Err(
+                    "fake-provider scenario changed its native session or Fleet assignment".into(),
+                );
+            }
+            Ok(())
+        };
+        let duration = Duration::from_secs(providers.observe_seconds);
+        while let Some(remaining) = duration.checked_sub(opened.elapsed()) {
+            verify()?;
+            std::thread::sleep(remaining.min(Duration::from_secs(30)));
+        }
+        verify()?;
+        use crate::code_lead_eval::live_table::{Table, TableSource};
+        let mut retained = Vec::new();
+        let mut remaining = Vec::new();
+        for check in &providers.checks {
+            if let Some(row) =
+                fake::retained_wait_row(&self.root, &self.program, &self.lane, check)?
+            {
+                retained.push(row);
+            } else {
+                remaining.push(check.as_str());
+            }
+        }
+        let mut table = if remaining.is_empty() {
+            Table {
+                program: self.program.clone(),
+                lane: self.lane.clone(),
+                source: TableSource::FakeProviders,
+                rows: Vec::new(),
+            }
+        } else {
+            let mut command = self.command(&self.executable);
+            command
+                .env("PATH", wait_measure::table_environment(prepared)?)
+                .args([
+                    "run",
+                    "--json",
+                    "--program",
+                    &self.program,
+                    "--lane",
+                    &self.lane,
+                    "--only",
+                    &remaining.join(","),
+                ]);
+            let watcher = self.root.join("board-watcher.jsonl");
+            if watcher.is_file() {
+                command.arg("--watcher-log").arg(watcher);
+            }
+            let output = command.output()?;
+            evidence::write_once(&self.root.join("fake-checklist.stderr"), &output.stderr)?;
+            serde_json::from_slice(&output.stdout)?
+        };
+        table.rows.extend(retained);
+        verify()?;
+        let expected: std::collections::BTreeSet<_> =
+            providers.checks.iter().map(String::as_str).collect();
+        let observed: std::collections::BTreeSet<_> =
+            table.rows.iter().map(|row| row.check.as_str()).collect();
+        if table.source != TableSource::FakeProviders
+            || table.program != self.program
+            || table.lane != self.lane
+            || observed != expected
+            || table.rows.len() != expected.len()
+        {
+            return Err(
+                "fake-provider table changed its exact scenario scope or check selection".into(),
+            );
+        }
+        let scenario = fake::ScenarioReport {
+            session: prepared.session.into(),
+            original: prepared.original.into(),
+            scope_at_ms: prepared.scope_timestamp,
+            tickets: self.tickets.clone(),
+            b2_candidate: self.measured_fixture == Some(MeasuredFixture::B2),
+            table,
+        };
+        if scenario.b2_candidate {
+            let identity =
+                evidence::read_json(&self.root.join("fleet-consumed-scope-authority.json"))?;
+            evidence::write_json(&self.root.join("fake-b2-work.json"), &identity["work"])?;
+            for (from, to) in [
+                ("adopt-declared-check.json", "fake-b2-check.json"),
+                ("post-turn-events.json", "fake-b2-events.json"),
+            ] {
+                let capture = evidence::read_json(&self.root.join(from))?;
+                if capture["exit"] != 0 {
+                    return Err(format!("B2 native capture failed: {from}").into());
+                }
+                let original: Value =
+                    serde_json::from_str(evidence::exact_text(&capture, "stdout")?)?;
+                evidence::write_json(&self.root.join(to), &original)?;
+            }
+        }
+        evidence::write_json(
+            &self.root.join("fake-checklist.json"),
+            &serde_json::to_value(&scenario)?,
+        )?;
+        if scenario.table.rows.iter().any(|row| row.status != "PASS") {
+            return Err(
+                "fake-provider native scenario has a failed or unobserved checklist item".into(),
+            );
+        }
+        Ok(())
     }
 
     fn confirm_fleet_delivery(
@@ -3124,7 +3312,7 @@ impl Execution {
             "preflight" => Ok(Self::Preflight),
             "fleet-preflight" => Ok(Self::Held),
             "dry" => Ok(Self::Dry),
-            "run" => Ok(Self::Measured),
+            "run" | fake::MODE => Ok(Self::Measured),
             "writable-readback" => Ok(Self::WritableReadback),
             _ => Err("unknown supervised fixture mode".into()),
         }

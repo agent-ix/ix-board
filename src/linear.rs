@@ -257,6 +257,7 @@ pub struct LinearGraphQlSource {
     retro_eval_budget: Option<std::sync::Arc<LinearRequestBudget>>,
     observation_budget: Option<std::sync::Arc<ObservationBudget>>,
     acting: bool,
+    fake_provider: bool,
 }
 
 #[derive(Default)]
@@ -531,11 +532,7 @@ impl LinearGraphQlSource {
             ))
         };
         Ok(Self {
-            client: Client::builder()
-                .timeout(REQUEST_TIMEOUT)
-                .redirect(reqwest::redirect::Policy::none())
-                .retry(reqwest::retry::never())
-                .build()?,
+            client: Self::client_builder().build()?,
             api_key,
             endpoint,
             cache_namespace,
@@ -545,7 +542,35 @@ impl LinearGraphQlSource {
             retro_eval_budget: LinearRequestScope::current(),
             observation_budget: BudgetScope::current(),
             acting: false,
+            fake_provider: false,
         })
+    }
+
+    fn client_builder() -> reqwest::blocking::ClientBuilder {
+        Client::builder()
+            .timeout(REQUEST_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+    }
+
+    #[implements("FR-057-AC-38")]
+    fn fake_provider(cache: Option<&std::path::Path>) -> Result<Option<Self>, Error> {
+        let Some(address) = std::env::var_os("IX_BOARD_EVAL_FAKE_PROVIDERS") else {
+            return Ok(None);
+        };
+        crate::fixture_network::verify().map_err(|_| Error::InvalidConfiguration)?;
+        let address =
+            crate::fixture_network::address(address.to_str().ok_or(Error::InvalidConfiguration)?)
+                .map_err(|_| Error::InvalidConfiguration)?;
+        let private_cache = crate::default_cache_path()?;
+        let mut source = Self::with_secret_and_cache(
+            SecretValue::new("fake-linear-key"),
+            format!("http://{address}/linear/graphql"),
+            Some(cache.unwrap_or(&private_cache)),
+        )?;
+        source.client = Self::client_builder().no_proxy().build()?;
+        source.fake_provider = true;
+        Ok(Some(source))
     }
 
     /// A client for an action the run decided on: its reads are the action's checks and proofs,
@@ -572,6 +597,9 @@ impl LinearGraphQlSource {
 
     /// Resolves LINEAR_API_KEY, the saved OS credential, then the configured Linear CLI.
     pub fn from_env() -> Result<Self, Error> {
+        if let Some(source) = Self::fake_provider(None)? {
+            return Ok(source);
+        }
         Self::from_credential_store(
             &SecretStore::system(),
             std::env::var_os("LINEAR_API_KEY"),
@@ -582,6 +610,9 @@ impl LinearGraphQlSource {
 
     /// Resolve the usual credential while using only the caller's explicit cache path.
     pub fn from_env_in_cache(cache: &std::path::Path) -> Result<Self, Error> {
+        if let Some(source) = Self::fake_provider(Some(cache))? {
+            return Ok(source);
+        }
         let (value, _) = resolve_credentials(
             &SecretStore::system(),
             std::env::var_os("LINEAR_API_KEY"),
@@ -630,6 +661,9 @@ impl LinearGraphQlSource {
     /// Reports which configured credential source is available without exposing its value.
     #[implements("FR-050-AC-2")]
     pub fn credential_source() -> Result<Option<String>, Error> {
+        if Self::fake_provider(None)?.is_some() {
+            return Ok(Some("fixture-only".into()));
+        }
         resolve_credentials_checked(
             &SecretStore::system(),
             std::env::var_os("LINEAR_API_KEY"),
@@ -1823,8 +1857,30 @@ impl LinearGraphQlSource {
             .request_caller
             .clone()
             .unwrap_or_else(crate::quota::RequestCaller::from_process);
-        let body =
-            serde_json::to_vec(&GraphQlRequest { query, variables }).map_err(Error::CacheEncode)?;
+        let body = if self.fake_provider {
+            let operation_name = query
+                .split(|character: char| character.is_whitespace() || character == '(')
+                .filter(|part| !part.is_empty())
+                .nth(1)
+                .ok_or(Error::InvalidConfiguration)?;
+            let variables = serde_json::to_value(variables).map_err(Error::CacheEncode)?;
+            serde_json::to_vec(&GraphQlRequest {
+                query,
+                variables: if variables.is_null() {
+                    serde_json::json!({})
+                } else {
+                    variables
+                },
+                operation_name: Some(operation_name),
+            })
+        } else {
+            serde_json::to_vec(&GraphQlRequest {
+                query,
+                variables,
+                operation_name: None,
+            })
+        }
+        .map_err(Error::CacheEncode)?;
         let attempt = crate::source::attempt::Proposal::linear(
             &self.cache_namespace,
             &body,
@@ -2605,6 +2661,8 @@ fn collect_blocked_by(raw_issues: &[RawIssue]) -> BTreeMap<String, BTreeSet<Stri
 struct GraphQlRequest<'a, V> {
     query: &'a str,
     variables: V,
+    #[serde(rename = "operationName", skip_serializing_if = "Option::is_none")]
+    operation_name: Option<&'a str>,
 }
 
 #[derive(Serialize)]
