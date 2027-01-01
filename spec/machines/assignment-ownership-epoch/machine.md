@@ -34,6 +34,8 @@ relationships:
     target: ix://agent-ix/ix-runtime/E333
   - type: consumes
     target: ix://agent-ix/ix-board/M12-AdoptionRequested
+  - type: raises
+    target: ix://agent-ix/ix-board/M12-AdoptionCompareRefused
   - type: consumes
     target: ix://agent-ix/ix-board/E039
   - type: consumes
@@ -270,6 +272,13 @@ operating_contract:
       actor: board
       permitted_effects: []
       emitted_events: [ix://agent-ix/ix-board/E075]
+    - id: M12-T15Refused
+      operation: m12_t15_refused
+      guard_mode: clause
+      event: ix://agent-ix/ix-board/M12-AdoptionRequested
+      actor: board
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/M12-AdoptionCompareRefused]
     - id: M12-T17
       operation: m12_t17
       guard_mode: clause
@@ -714,6 +723,13 @@ operating_contract:
         - fact: ix://agent-ix/ix-runtime/E067
           authority: ix://agent-ix/ix-runtime/M26
         - fact: ix://agent-ix/ix-board/AssignmentIssuanceBasis
+          authority: ix://agent-ix/ix-board/FR-1572
+      on_unknown: wait-for-evidence
+    - clause: AdoptionCaseMismatch
+      evidence:
+        - fact: ix://agent-ix/ix-board/AssignmentIssuanceBasis
+          authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/M12-AdoptionRequested
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
     - clause: MemberActivationCurrent
@@ -1533,6 +1549,12 @@ Read back the issued non-Relay binding and independently prove the exact bound E
 
 Pre: AdoptionNativeCurrent
 
+### m12_t15_refused
+
+Qualify the exact offered successor and all applicable adoption evidence before comparing the attempted case revision to the current read from the case owner. A qualified mismatch under the Board commit fence records M12-AdoptionCompareRefused once. Committed and Delivered retain their state and custody. A stale write rereads and classifies the current evidence.
+
+Pre: AdoptionCaseMismatch
+
 ### m12_t17
 
 M12-T17 records the qualified M12-MemberActivationQualified boundary for Adopted to Active.  See the owning specification for input and effect details.
@@ -1901,6 +1923,8 @@ The authoritative assignment record retains the exact eligibility readback for e
 | Delivered | Delivered | m12_t14d | ExactNativeAcknowledgement | |
 | Delivered | Adopted | m12_t15r | AdoptionRelayCurrent | |
 | Committed | Adopted | m12_t15n | AdoptionNativeCurrent | |
+| Delivered | Delivered | m12_t15_refused | AdoptionCaseMismatch | |
+| Committed | Committed | m12_t15_refused | AdoptionCaseMismatch | |
 | Adopted | Active | m12_t17 | MemberActivationCurrent | |
 | Active | Active | m12_t21 | MemberActivationCurrent | |
 | Active | Active | m12_t22 | ReturnedMemberClose | |

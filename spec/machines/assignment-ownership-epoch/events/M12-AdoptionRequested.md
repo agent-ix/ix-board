@@ -13,11 +13,14 @@ This local candidate input supports FR-1572. It has no numbered catalogue alloca
 
 ## Properties
 
+For an offered successor, the adoption request binds one exact case member and attempted revision to its issuance. A ticket attempt names the historical E039 successor revision. A standalone attempt names the issued subject revision. M12 reads the case-owner revision independently under the commit fence. Its qualified refusal preserves both revisions.
+
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
 | occurred_at | Timestamp | 1..1 | |
 | assignment_ref | String | 1..1 | |
 | case_revision | String | 1..1 | |
+| case_member | JsonObject | 0..1 | Required for an offered successor |
 | recipient_generation | String | 1..1 | |
 | delivery_route | String | 1..1 | |
 | message_ref | String | 0..1 | |
@@ -29,5 +32,5 @@ This local candidate input supports FR-1572. It has no numbered catalogue alloca
 ## Schema
 
 ```json
-{"type":"object","required":["occurred_at","assignment_ref","case_revision","recipient_generation","assignment_revision","acknowledgement_ref","native_turn_ref","delivery_route"],"properties":{"occurred_at":{"type":"string","format":"date-time"},"assignment_ref":{"type":"string","minLength":1},"case_revision":{"type":"string","minLength":1},"recipient_generation":{"type":"string","minLength":1},"message_ref":{"type":"string","minLength":1},"assignment_revision":{"type":"string","minLength":1},"consumption_ref":{"type":"string","minLength":1},"acknowledgement_ref":{"type":"string","minLength":1},"native_turn_ref":{"type":"string","minLength":1},"delivery_route":{"type":"string","enum":["native_binding","relay_routed"]}},"additionalProperties":false,"oneOf":[{"properties":{"delivery_route":{"const":"relay_routed"}},"required":["message_ref","consumption_ref"]},{"properties":{"delivery_route":{"const":"native_binding"}},"not":{"anyOf":[{"required":["message_ref"]},{"required":["consumption_ref"]}]}}]}
+{"type":"object","required":["occurred_at","assignment_ref","case_revision","recipient_generation","assignment_revision","acknowledgement_ref","native_turn_ref","delivery_route"],"properties":{"occurred_at":{"type":"string","format":"date-time"},"assignment_ref":{"type":"string","minLength":1},"case_revision":{"type":"string","minLength":1},"case_member":{"type":"object"},"recipient_generation":{"type":"string","minLength":1},"message_ref":{"type":"string","minLength":1},"assignment_revision":{"type":"string","minLength":1},"consumption_ref":{"type":"string","minLength":1},"acknowledgement_ref":{"type":"string","minLength":1},"native_turn_ref":{"type":"string","minLength":1},"delivery_route":{"type":"string","enum":["native_binding","relay_routed"]}},"additionalProperties":false,"oneOf":[{"properties":{"delivery_route":{"const":"relay_routed"}},"required":["message_ref","consumption_ref"]},{"properties":{"delivery_route":{"const":"native_binding"}},"not":{"anyOf":[{"required":["message_ref"]},{"required":["consumption_ref"]}]}}]}
 ```
