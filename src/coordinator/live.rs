@@ -2298,6 +2298,16 @@ mod rollout_tests {
             assert!(faults.is_empty());
             assert_eq!(lanes[0].class, class);
             assert!(lanes[0].unavailable.is_none());
+            let mut observed = lanes[0].clone();
+            observed.assignments = Some(vec![]);
+            let published = crate::coordinator::tests::published_activity(&scope, Some(observed));
+            let persisted = published.lanes.iter().find(|l| l.lane == lane).unwrap();
+            assert_eq!(persisted.class, class);
+            assert_eq!(persisted.signals, lanes[0].signals);
+            assert!(persisted.unavailable.is_none());
+            if class != ClassKind::Idle {
+                assert_eq!(published.result, crate::coordinator::ResultKind::Waiting);
+            }
             assert_eq!(
                 lanes[0].signals.as_ref(),
                 report.rows[0].activity.as_ref().map(|a| &a.signals)

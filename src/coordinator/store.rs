@@ -305,10 +305,16 @@ impl Store {
                     .faults
                     .insert(format!("idle_epoch:{}", lane.lane), reason);
             }
-            if !matches!(
+            let known_incident = matches!(
                 lane.class,
-                ClassKind::Working | ClassKind::Waiting | ClassKind::Idle
-            ) {
+                ClassKind::Dead | ClassKind::Blocked | ClassKind::Loop | ClassKind::Stuck
+            );
+            if !(entry.scope.protected() && known_incident)
+                && !matches!(
+                    lane.class,
+                    ClassKind::Working | ClassKind::Waiting | ClassKind::Idle
+                )
+            {
                 let reason = investigation_reason(lane.class, fleet_reason.as_deref());
                 lane.unavailable = Some(reason.clone());
                 observation
@@ -717,7 +723,13 @@ impl Store {
                         lane.pause.is_some()
                             || matches!(
                                 lane.class,
-                                ClassKind::Working | ClassKind::Waiting | ClassKind::Unknown
+                                ClassKind::Working
+                                    | ClassKind::Waiting
+                                    | ClassKind::Unknown
+                                    | ClassKind::Dead
+                                    | ClassKind::Blocked
+                                    | ClassKind::Loop
+                                    | ClassKind::Stuck
                             )
                     })
             },

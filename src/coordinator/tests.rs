@@ -2360,6 +2360,13 @@ fn governed_lost_roster_is_sealed_but_foreign_lanes_are_refused() {
 }
 
 pub(crate) fn published_pass_fixture(scope: &crate::program_review::ProgramScope) -> Report {
+    published_activity(scope, None)
+}
+
+pub(crate) fn published_activity(
+    scope: &crate::program_review::ProgramScope,
+    observed: Option<LaneObservation>,
+) -> Report {
     use super::store::Collection;
     let dir = tempfile::tempdir().unwrap();
     let mut owner = Store::open(&dir.path().join("pass.db")).unwrap();
@@ -2383,9 +2390,14 @@ pub(crate) fn published_pass_fixture(scope: &crate::program_review::ProgramScope
         .iter()
         .map(|l| LaneObservation {
             lane: l.address.clone(),
-            ..lane(ClassKind::Working, None)
+            ..lane(ClassKind::Idle, None)
         })
         .collect();
+    cut.assignment = scope.assignment;
+    if let Some(row) = observed {
+        let index = cut.lanes.iter().position(|l| l.lane == row.lane).unwrap();
+        cut.lanes[index] = row;
+    }
     cut.inventory.membership_read = true;
     owner.seal(&id, &program, name, &cut).unwrap();
     let report = owner.observe_attempt(name, &program, cut, &id).unwrap();

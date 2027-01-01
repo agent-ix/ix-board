@@ -136,7 +136,8 @@ impl Store {
             .iter()
             .map(|lane| lane.lane.to_lowercase())
             .collect();
-        if !observed.is_subset(&expected)
+        if (!entry.scope.protected() && (expected.is_empty() || observed != expected))
+            || !observed.is_subset(&expected)
             || cut.lanes.len() != observed.len()
             || entry.scope.lanes.len() != expected.len()
             || cut.scope_revision != entry.scope.report_revision()

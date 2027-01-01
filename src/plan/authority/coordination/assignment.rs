@@ -141,6 +141,8 @@ pub(super) struct Move {
     transferred: BTreeSet<String>,
     offered: Option<(Original, String)>,
     event: Option<Original>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    uncertain: Option<Original>,
 }
 
 fn moves(rows: &[journal::Record]) -> impl DoubleEndedIterator<Item = &Move> {
@@ -421,6 +423,7 @@ impl Move {
             transferred: BTreeSet::new(),
             offered: None,
             event: None,
+            uncertain: None,
         }
         .save(j, &op, event)
     }
@@ -446,7 +449,10 @@ impl Move {
     }
     #[implements("FR-1572-AC-1", "FR-1572-AC-3")]
     fn issue(mut self, j: &mut Journal<'_>) -> Result<Self, Hold> {
-        if self.phase != Phase::Reserved || current(&j.rows, &self.proposal.id) != Some(&self) {
+        if self.phase != Phase::Reserved
+            || self.uncertain.is_some()
+            || current(&j.rows, &self.proposal.id) != Some(&self)
+        {
             return Err(Hold::Stale);
         }
         self.proposal.validate(j)?;
@@ -951,7 +957,15 @@ pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Re
                     "Custody"
                 }
                 Disposition::Deny | Disposition::Fence(_) => "Operator",
-                Disposition::Replace(_) => "Dispatch",
+                Disposition::Replace(_) => {
+                    ingress::require(j, "Seat", &subject)?;
+                    "Dispatch"
+                }
+                Disposition::Uncertain(_) => "Resource",
+                Disposition::Elapsed(_) => {
+                    ingress::require(j, "Resource", &subject)?;
+                    "Custody"
+                }
                 Disposition::Offer(_) => "Relay",
                 Disposition::Transfer { successor, .. } => {
                     for authority in [
@@ -1122,6 +1136,7 @@ impl Move {
             transferred: BTreeSet::new(),
             offered: None,
             event: proposal.projection("E073")?,
+            uncertain: None,
         };
         self.active.retain(|id| !self.fenced.contains(id));
         self.transferred.append(&mut self.fenced);
@@ -1170,7 +1185,7 @@ impl Move {
             {
                 return Err(Hold::Unverified("M31 transfer custody"));
             }
-            Disposition::Release | Disposition::Withdraw
+            Disposition::Release | Disposition::Withdraw | Disposition::Elapsed(_)
                 if protection::busy(&j.rows, &self.proposal.id, None) =>
             {
                 return Err(Hold::Unverified("M31 release custody"));
@@ -1186,6 +1201,23 @@ impl Move {
         match action {
             Disposition::Deny if self.phase == Phase::Proposed && op.issuer == "Board" => {
                 self.phase = Phase::Refused
+            }
+            Disposition::Uncertain(reservation)
+                if op.issuer == "E008"
+                    && self.phase == Phase::Reserved
+                    && self.proposal.reservation == reservation
+                    && self.uncertain.is_none() =>
+            {
+                self.uncertain = Some(op.clone());
+            }
+            Disposition::Elapsed(reservation)
+                if op.issuer == "M49"
+                    && self.phase == Phase::Reserved
+                    && self.proposal.reservation == reservation
+                    && self.issue.is_none() =>
+            {
+                self.phase = Phase::Cancelled;
+                emit = Some(journal::key("E078", op)?);
             }
             Disposition::Activate(case)
                 if matches!(self.phase, Phase::Adopted | Phase::Active)
@@ -1243,7 +1275,7 @@ impl Move {
                 self.fenced.extend(cases);
             }
             Disposition::Replace(generation)
-                if op.issuer == "M26"
+                if matches!(op.issuer.as_str(), "M26" | "E116")
                     && self
                         .adopted
                         .as_ref()
@@ -1263,6 +1295,10 @@ impl Move {
                     && no_successor.issuer == "M49"
                     && no_successor.valid() =>
             {
+                emit = Some(journal::key(
+                    "E341",
+                    &(op, &self.proposal.id, &self.fenced, &no_successor),
+                )?);
                 self.phase = self.previous.take().ok_or(Hold::Conflict)?;
                 self.fenced.clear();
                 self.offered = None;
@@ -1306,6 +1342,8 @@ impl Move {
 #[serde(deny_unknown_fields)]
 enum Disposition {
     Deny,
+    Uncertain(Original),
+    Elapsed(Original),
     Activate(String),
     Return(String, Original),
     Fence(BTreeSet<String>),
@@ -1964,36 +2002,7 @@ pub(crate) mod tests {
             let action = if outcome == "rollback" {
                 Disposition::Rollback(key("M49"))
             } else {
-                let mut target = prior.proposal.clone();
-                target.id = journal::key("M12", &"target").unwrap();
-                target.lane = "host:work:second".into();
-                target.control = control::enabled(&mut j, &target.lane).unwrap();
-                target.capacity.lane = target.lane.clone();
-                target.capacity.control = target.control;
-                target.slots = ["host:work:second:1".into()].into();
-                target.reservation = journal::key("M13", &"other-slot").unwrap();
-                target
-                    .members
-                    .retain(|m| successors.contains_key(&m.case.subject.issued_id));
-                for member in &mut target.members {
-                    member.epoch = successors[&member.case.subject.issued_id];
-                    let (case, claim) = member.change.as_mut().unwrap();
-                    *case = prior.assigned(&j, &case.ticket).unwrap();
-                    member.case.revision = case.revision.to_string();
-                    claim.lane = target.lane.clone();
-                    claim.grant.lanes = [target.lane.clone()].into();
-                    claim.grant.approval = journal::key("M05", &"successor-grant").unwrap();
-                    claim.reservation = journal::key("M12", &(&target.id, &claim.ticket)).unwrap();
-                }
-                target.capacity.kind = digest(&(
-                    &target.role,
-                    target
-                        .members
-                        .iter()
-                        .map(|m| &m.declarations.task_kind)
-                        .collect::<Vec<_>>(),
-                ))
-                .unwrap();
+                let target = transfer_target(&mut j, &prior, outcome != "partial");
                 Disposition::Transfer {
                     settled: key("M49"),
                     successor: Box::new(target),
@@ -2042,8 +2051,445 @@ pub(crate) mod tests {
         }
     }
 
+    fn set_kind(p: &mut Proposal) {
+        p.capacity.kind = digest(&(
+            &p.role,
+            p.members
+                .iter()
+                .map(|m| &m.declarations.task_kind)
+                .collect::<Vec<_>>(),
+        ))
+        .unwrap();
+    }
+
+    fn transfer_target(j: &mut Journal<'_>, source: &Move, whole: bool) -> Proposal {
+        let mut target = source.proposal.clone();
+        target.id = journal::key("M12", &"target").unwrap();
+        target.lane = "host:work:second".into();
+        target.control = control::enabled(j, &target.lane).unwrap();
+        target.capacity.lane = target.lane.clone();
+        target.capacity.control = target.control;
+        target.slots = ["host:work:second:1".into()].into();
+        target.reservation = journal::key("M13", &"other-slot").unwrap();
+        if !whole {
+            target.members.truncate(1);
+        }
+        for member in &mut target.members {
+            member.epoch += 1;
+            if let Some((case, claim)) = &mut member.change {
+                *case = source.assigned(j, &case.ticket).unwrap();
+                member.case.revision = case.revision.to_string();
+                claim.lane = target.lane.clone();
+                claim.grant.lanes = [target.lane.clone()].into();
+                claim.grant.approval = journal::key("M05", &"successor-grant").unwrap();
+                claim.reservation = journal::key("M12", &(&target.id, &claim.ticket)).unwrap();
+            }
+        }
+        set_kind(&mut target);
+        target
+    }
+
+    fn receipt(m: &Move, event: &str) -> Receipt {
+        Receipt {
+            message: key("message"),
+            proof: key(event),
+            generation: native(m).generation,
+            assignment: m.proposal.id.clone(),
+            order: m.order,
+            epochs: m.proposal.epochs(),
+        }
+    }
+
+    fn reach(j: &mut Journal<'_>, proposal: Proposal, state: &str) -> Move {
+        let m = Move::propose(j, proposal).unwrap();
+        if state == "Proposed" {
+            return m;
+        }
+        let m = m.reserve(j).unwrap();
+        if state == "Reserved" {
+            return m;
+        }
+        let mut m = m.issue(j).unwrap();
+        m.deliver_changes(j).unwrap();
+        if state == "Committed" {
+            return m;
+        }
+        if m.proposal.route == Route::Relay {
+            for (event, phase) in [
+                ("E094", "DispatchPending"),
+                ("E098", "Delivered"),
+                ("E101", "Consumed"),
+            ] {
+                let r = receipt(&m, event);
+                m = m.relay(j, r).unwrap();
+                if state == phase {
+                    return m;
+                }
+            }
+        }
+        let n = native(&m);
+        m = m
+            .acknowledge(j, n.clone(), &n.dispatch)
+            .unwrap()
+            .adopt(j, &n)
+            .unwrap();
+        if state == "Adopted" {
+            return m;
+        }
+        assert_eq!(state, "Active");
+        let id = m.proposal.members[0].case.subject.issued_id.clone();
+        m.update(j, &key("E040"), Disposition::Activate(id))
+            .unwrap()
+    }
+
+    /// Drive the transition named by the pinned table against a fresh owner
+    /// journal. Phase names are expectations, never written into the fixture.
+    fn witness_row(from: &str, to: &str, trigger: &str) {
+        let (mut db, p) = governing::Record::ready_fixture();
+        enroll(&mut db, &p);
+        let mut j = Journal::open(&mut db, &p).unwrap();
+        let id = trigger.strip_prefix("m12_t").unwrap();
+        let step = &id[..2];
+        let projection = !id.ends_with("_no_projection") && step != "28";
+        let mut proposal = setup(
+            &mut j,
+            if id == "15n" {
+                Route::Native
+            } else {
+                Route::Relay
+            },
+        );
+        if !projection {
+            for (i, m) in proposal.members.iter_mut().enumerate() {
+                m.case = version(&format!("standalone-{i}"));
+                m.declarations.case_kind = version("incident");
+                m.change = None;
+            }
+        }
+        let mut delta = proposal.clone();
+        if step == "19" {
+            proposal.members.truncate(1);
+            delta.members.remove(0);
+            delta.slots = ["host:work:lane:2".into()].into();
+            delta.reservation = journal::key("M13", &"append").unwrap();
+            set_kind(&mut proposal);
+            set_kind(&mut delta);
+        }
+        let start = match (from, step) {
+            ("TransferPending", "24" | "27") => to,
+            ("TransferPending", _) => "Committed",
+            _ => from,
+        };
+        let mut m = reach(&mut j, proposal, start);
+        let first = m.proposal.members[0].case.subject.issued_id.clone();
+        if from == "TransferPending" {
+            let ids = m
+                .proposal
+                .members
+                .iter()
+                .take(if step == "24" { 1 } else { 2 })
+                .map(|m| m.case.subject.issued_id.clone())
+                .collect();
+            m = m
+                .update(&mut j, &key("E076"), Disposition::Fence(ids))
+                .unwrap();
+        }
+        if matches!(step, "30" | "32") {
+            for member in m.proposal.members.clone() {
+                let name = member.case.subject.issued_id;
+                if !m.active.contains(&name) {
+                    m = m
+                        .update(
+                            &mut j,
+                            &journal::key("E040", &name).unwrap(),
+                            Disposition::Activate(name.clone()),
+                        )
+                        .unwrap();
+                }
+                m = m
+                    .update(
+                        &mut j,
+                        &journal::key("M49", &name).unwrap(),
+                        Disposition::Return(name, key("settled")),
+                    )
+                    .unwrap();
+            }
+        }
+        assert_eq!(format!("{:?}", m.phase), from, "{trigger}");
+        let before = spends(&j.rows).count();
+        let prior = m.clone();
+        let n = native(&m);
+        let mut event = None;
+        let mut additional = 0;
+        let next = match step {
+            "02" => {
+                event = projection.then_some("E072");
+                m.reserve(&mut j).unwrap()
+            }
+            "03" => m.update(&mut j, &key("Board"), Disposition::Deny).unwrap(),
+            "05" => {
+                event = projection.then_some("E073");
+                additional = if projection { 2 } else { 0 };
+                m.issue(&mut j).unwrap()
+            }
+            "06" => {
+                let reservation = m.proposal.reservation.clone();
+                assert!(
+                    m.clone()
+                        .update(&mut j, &key("E008"), Disposition::Uncertain(key("foreign")))
+                        .is_err()
+                );
+                let next = m
+                    .update(&mut j, &key("E008"), Disposition::Uncertain(reservation))
+                    .unwrap();
+                assert_eq!(next.uncertain, Some(key("E008")));
+                assert!(next.clone().issue(&mut j).is_err());
+                next
+            }
+            "07" | "29" | "30" => {
+                event = Some("E078");
+                let d = if id == "07e" {
+                    Disposition::Elapsed(m.proposal.reservation.clone())
+                } else {
+                    Disposition::Withdraw
+                };
+                m.update(&mut j, &key("M49"), d).unwrap()
+            }
+            "08" | "09" | "10" | "11" | "12" | "13" => {
+                let kind = match step {
+                    "08" => "E094",
+                    "09" => "E095",
+                    "10" => "E098",
+                    "11" => "E101",
+                    "12" => "E107",
+                    _ => "E342",
+                };
+                let mut r = receipt(&m, kind);
+                if step == "12" {
+                    r.generation = reference("replacement");
+                }
+                let mut wrong = r.clone();
+                wrong.order += 1;
+                assert!(m.clone().relay(&mut j, wrong).is_err());
+                let next = m.relay(&mut j, r.clone()).unwrap();
+                match step {
+                    "08" | "12" => {
+                        assert_eq!(next.message, Some(r));
+                        assert!(next.delivery.is_none() && next.consumption.is_none());
+                    }
+                    "10" => assert_eq!(next.delivery, Some(r)),
+                    "11" => assert_eq!(next.consumption, Some(r)),
+                    "09" | "13" => assert!(
+                        next.message.is_none()
+                            && next.delivery.is_none()
+                            && next.consumption.is_none()
+                    ),
+                    _ => unreachable!(),
+                }
+                next
+            }
+            "14" if id == "14h" => {
+                let target = transfer_target(&mut j, &m, true);
+                let expected = digest(&target).unwrap();
+                let next = m
+                    .update(&mut j, &key("E105"), Disposition::Offer(Box::new(target)))
+                    .unwrap();
+                assert_eq!(next.offered, Some((key("E105"), expected)));
+                assert!(next.uptake.is_none());
+                next
+            }
+            "14" => {
+                let next = m.acknowledge(&mut j, n.clone(), &n.dispatch).unwrap();
+                assert_eq!(next.uptake, Some(n));
+                assert!(next.adopted.is_none());
+                next
+            }
+            "15" => {
+                event = Some("E075");
+                assert!(m.clone().adopt(&mut j, &n).is_err());
+                let mut m = m.acknowledge(&mut j, n.clone(), &n.dispatch).unwrap();
+                if id == "15r" {
+                    let consume = receipt(&m, "E101");
+                    m = m.relay(&mut j, consume).unwrap();
+                }
+                let next = m.adopt(&mut j, &n).unwrap();
+                assert_eq!(next.adopted.as_ref().unwrap().native, n);
+                next
+            }
+            "17" | "21" => {
+                let member = m.proposal.members[usize::from(step == "21")]
+                    .case
+                    .subject
+                    .issued_id
+                    .clone();
+                let next = m
+                    .update(
+                        &mut j,
+                        &journal::key("E040", &member).unwrap(),
+                        Disposition::Activate(member.clone()),
+                    )
+                    .unwrap();
+                assert!(next.active.contains(&member));
+                assert_eq!(next.active.len(), prior.active.len() + 1);
+                next
+            }
+            "19" => {
+                event = projection.then_some("E074");
+                additional = usize::from(projection);
+                let op = journal::key("M12-T19", &(m.order, &delta)).unwrap();
+                let next = m.append(&mut j, &op, delta).unwrap();
+                assert_eq!(next.order, prior.order + 1);
+                assert_eq!(next.issue, prior.issue);
+                assert_eq!(next.appends.len(), 1);
+                assert!(next.adopted.is_none() && next.uptake.is_none());
+                next
+            }
+            "22" => {
+                let next = m
+                    .update(
+                        &mut j,
+                        &key("M49"),
+                        Disposition::Return(first.clone(), key("settled")),
+                    )
+                    .unwrap();
+                assert!(next.returned.contains(&first) && !next.active.contains(&first));
+                next
+            }
+            "23" => {
+                let next = m
+                    .update(
+                        &mut j,
+                        &key("E076"),
+                        Disposition::Fence([first.clone()].into()),
+                    )
+                    .unwrap();
+                assert_eq!(next.previous, Some(prior.phase));
+                assert_eq!(next.fenced, [first].into());
+                next
+            }
+            "24" | "25" | "28" => {
+                event = Some("E077");
+                let target = transfer_target(&mut j, &m, step != "24");
+                additional = if projection { target.members.len() } else { 0 };
+                let next = if step == "28" {
+                    let a = capacity::Assessment {
+                        revision: 1,
+                        sample: target.capacity.clone(),
+                    };
+                    let op = journal::key("E081", &a).unwrap();
+                    let read = j.program.clone();
+                    drop(j);
+                    ingress::witness(&mut db, p.name(), &["Resource"], &(&op, &a));
+                    ingress::witness(&mut db, p.name(), &["Custody"], &a.sample);
+                    j = Journal::open(&mut db, &read).unwrap();
+                    capacity::assess(&mut j, &op, a).unwrap();
+                    let read = j.program.clone();
+                    drop(j);
+                    let op = key("E106");
+                    let request = Request {
+                        assignment: m.proposal.id.clone(),
+                        revision: m.revision,
+                        input: Input::Supersede(
+                            receipt(&m, "E106"),
+                            Box::new(target.clone()),
+                            key("M49"),
+                        ),
+                    };
+                    ingress::stage(
+                        &mut db,
+                        &op,
+                        ingress::Command::Assignment(Box::new(request.clone())),
+                    );
+                    ingress::witness(&mut db, p.name(), &["Relay"], &(&op, &request));
+                    assert!(
+                        ingress::apply(&mut Journal::open(&mut db, &read).unwrap(), &op.id)
+                            .is_err()
+                    );
+                    ingress::witness(
+                        &mut db,
+                        p.name(),
+                        &[
+                            "Custody",
+                            "Seat",
+                            "Resource",
+                            "Case",
+                            "Declaration",
+                            "Planner",
+                        ],
+                        &(&op, &request),
+                    );
+                    j = Journal::open(&mut db, &read).unwrap();
+                    ingress::apply(&mut j, &op.id).unwrap();
+                    current(&j.rows, &m.proposal.id).unwrap().clone()
+                } else {
+                    m.update(
+                        &mut j,
+                        &key("M21"),
+                        Disposition::Transfer {
+                            successor: Box::new(target.clone()),
+                            settled: key("M49"),
+                            offer: None,
+                        },
+                    )
+                    .unwrap()
+                };
+                let successor = current(&j.rows, &target.id).unwrap();
+                assert_eq!(successor.proposal, target);
+                assert_eq!(successor.phase, Phase::Committed);
+                assert_eq!(successor.event, target.projection("E073").unwrap());
+                assert_eq!(next.transferred.len(), target.members.len());
+                next
+            }
+            "27" => {
+                event = Some("E341");
+                let next = m
+                    .update(&mut j, &key("M21"), Disposition::Rollback(key("M49")))
+                    .unwrap();
+                assert!(next.fenced.is_empty() && next.previous.is_none());
+                assert_eq!(next.issue, prior.issue);
+                next
+            }
+            "32" => m.update(&mut j, &key("M49"), Disposition::Release).unwrap(),
+            "34" => {
+                let next = m
+                    .update(
+                        &mut j,
+                        &key("E116"),
+                        Disposition::Replace(reference("replacement")),
+                    )
+                    .unwrap();
+                assert_eq!(next.adopted, prior.adopted);
+                assert_eq!(next.fenced.len(), prior.proposal.members.len());
+                next
+            }
+            _ => panic!("missing production transition for {trigger}"),
+        };
+        assert_eq!(format!("{:?}", next.phase), to, "{trigger}");
+        assert_eq!(
+            next.event.as_ref().map(|o| o.issuer.as_str()),
+            event,
+            "{trigger}"
+        );
+        assert_eq!(next.revision, prior.revision + 1, "{trigger}");
+        assert_eq!(spends(&j.rows).count(), before + additional, "{trigger}");
+        assert_eq!(
+            current(&j.rows, &prior.proposal.id),
+            Some(&next),
+            "{trigger}"
+        );
+        if next.phase.terminal() {
+            assert!(next.claims().unwrap().is_empty());
+        }
+    }
+
     #[test]
-    #[trace("FR-1572-AC-4")]
+    #[trace(
+        "FR-1572-AC-1",
+        "FR-1572-AC-2",
+        "FR-1572-AC-3",
+        "FR-1572-AC-4",
+        "FR-1572-AC-5"
+    )]
     fn every_accepted_state_is_reachable_and_has_an_exit_or_is_terminal() {
         const MACHINE: &str = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -2085,6 +2531,7 @@ pub(crate) mod tests {
             let row: Vec<_> = line.split('|').map(str::trim).collect();
             assert!(states.contains(&row[1]) && states.contains(&row[2]));
             assert!(triggers.insert(row[3]));
+            witness_row(row[1], row[2], row[3]);
             assert!(!row[4].is_empty());
             if row[1] != row[2] {
                 exits.insert(row[1]);
@@ -2427,6 +2874,7 @@ pub(super) fn settlement(request: &Request) -> bool {
             Disposition::Return(..)
                 | Disposition::Release
                 | Disposition::Withdraw
+                | Disposition::Elapsed(_)
                 | Disposition::Rollback(_)
         )
     )
