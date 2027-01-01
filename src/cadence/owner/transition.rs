@@ -58,15 +58,6 @@ fn matching(
         .as_ref()
         .is_some_and(|v| &v.id == run && &v.claim == claim)
 }
-#[implements("FR-1693-AC-1")]
-fn qualified_run(c: &Command, q: &Qualified, r: &JobRecord) -> Result<(), Refusal> {
-    q.native(c, Capability::Work)?;
-    let run = r.run.as_ref().ok_or(Refusal::UnknownEvidence)?;
-    if run.worker != c.actor {
-        return Err(Refusal::Unauthorized);
-    }
-    Ok(())
-}
 #[implements("FR-1693-AC-3")]
 fn retry(r: &JobRecord) -> bool {
     r.run
@@ -158,10 +149,10 @@ pub(super) fn select(
         JobAction::EvaluateDue | JobAction::SuccessorDue => {
             let e = q.fact(|f| if let Fact::Due(v) = f { Some(v) } else { None })?;
             if matches!(e, DueEvaluation::Unknown { .. }) {
-                q.native(c, Capability::NativeHandle)?;
+                q.authority(c, Capability::NativeHandle)?;
                 return result(c, q, 5, Some(r), Some(Refusal::UnknownEvidence), &["E464"]);
             }
-            q.native(c, Capability::Schedule)?;
+            q.authority(c, Capability::Schedule)?;
             let DueEvaluation::Window {
                 due: d,
                 previous_receipt,
@@ -226,7 +217,7 @@ pub(super) fn select(
             Ok(decision)
         }
         JobAction::RecoverDue => {
-            q.native(c, Capability::NativeHandle)?;
+            q.authority(c, Capability::NativeHandle)?;
             let DueEvaluation::Original {
                 due: d,
                 publication,
@@ -259,7 +250,7 @@ pub(super) fn select(
             Ok(decision)
         }
         JobAction::RetryDue => {
-            q.native(c, Capability::Schedule)?;
+            q.authority(c, Capability::Schedule)?;
             if r.state != State::Deferred || !r.enabled || live(&r) {
                 return Err(Refusal::WrongPhase);
             }
@@ -291,7 +282,7 @@ pub(super) fn select(
             result(c, q, 9, Some(r), None, &[])
         }
         JobAction::Claim { run } => {
-            q.native(c, Capability::Schedule)?;
+            q.authority(c, Capability::Schedule)?;
             if live(&r) {
                 return result(c, q, 7, Some(r), Some(Refusal::AlreadyClaimed), &[]);
             }
@@ -339,7 +330,7 @@ pub(super) fn select(
             result(c, q, row, Some(r), None, &["E245"])
         }
         JobAction::Defer => {
-            q.native(c, Capability::Schedule)?;
+            q.authority(c, Capability::Schedule)?;
             if r.state != State::Due || !r.enabled {
                 return Err(Refusal::WrongPhase);
             }
@@ -361,7 +352,7 @@ pub(super) fn select(
             result(c, q, 8, Some(r), None, &["E460"])
         }
         JobAction::Overdue => {
-            q.native(c, Capability::Schedule)?;
+            q.authority(c, Capability::Schedule)?;
             let clock = q.fact(|f| {
                 if let Fact::Clock(v) = f {
                     Some(v)
@@ -388,7 +379,7 @@ pub(super) fn select(
             result(c, q, row, Some(r), None, &["E248"])
         }
         JobAction::Start { run, claim } => {
-            qualified_run(c, q, &r)?;
+            q.authority(c, Capability::NativeHandle)?;
             if !matching(&r, run, claim) {
                 return result(c, q, 21, Some(r), Some(Refusal::StaleRun), &[]);
             }
@@ -406,7 +397,7 @@ pub(super) fn select(
             result(c, q, 13, Some(r), None, &["E246"])
         }
         JobAction::Finish { completion } => {
-            q.native(c, Capability::NativeHandle)?;
+            q.authority(c, Capability::NativeHandle)?;
             if r.completions.contains(completion) {
                 let worker_replay = r.state == State::Running
                     && r.run.as_ref().is_some_and(|run| run.worker == c.actor);
@@ -419,7 +410,6 @@ pub(super) fn select(
                     &[],
                 );
             }
-            qualified_run(c, q, &r)?;
             if !matching(&r, &completion.run, &completion.claim) {
                 return result(c, q, 21, Some(r), Some(Refusal::StaleRun), &[]);
             }
@@ -461,7 +451,7 @@ pub(super) fn select(
             result(c, q, row, Some(r), None, &["E247"])
         }
         JobAction::Lost => {
-            q.native(c, Capability::Supervise)?;
+            q.authority(c, Capability::Supervise)?;
             if !live(&r) {
                 return Err(Refusal::WrongPhase);
             }
@@ -500,7 +490,7 @@ pub(super) fn select(
             result(c, q, row, Some(r), None, &["E462"])
         }
         JobAction::Control { enabled } => {
-            if q.authority(c, Capability::ControlJob).is_err() || c.actor != r.declaration.owner {
+            if q.authority(c, Capability::ControlJob).is_err() {
                 return result(c, q, 25, Some(r), Some(Refusal::Unauthorized), &[]);
             }
             let row = if *enabled {
@@ -525,7 +515,7 @@ pub(super) fn select(
             result(c, q, row, Some(r), None, &["E461"])
         }
         JobAction::ProjectCompletion => {
-            q.native(c, Capability::Schedule)?;
+            q.authority(c, Capability::Schedule)?;
             let failed = match r.state {
                 State::Succeeded => false,
                 State::Failed => true,

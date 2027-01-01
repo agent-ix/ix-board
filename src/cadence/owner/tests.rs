@@ -1266,6 +1266,8 @@ fn operating_m74_all_typed_edges_keep_exact_candidate_and_effect_custody() {
 struct Sources {
     inputs: BTreeMap<QualifiedRef, Command>,
     cuts: BTreeMap<QualifiedRef, Readback>,
+    captured: BTreeMap<QualifiedRef, (Command, Readback)>,
+    recoveries: BTreeMap<QualifiedRef, Recovery>,
     domain: Option<SourcePermissionDomain>,
     registered: Option<OriginalPermissionDisposition>,
     pending: Option<OriginalGroupPermissionDisposition>,
@@ -1285,6 +1287,7 @@ impl Sources {
                 bytes: serde_json::to_vec(&(&cut.subject, cut.revision, &o.fact)).unwrap(),
             };
         }
+        self.captured.insert(c.id.clone(), (c.clone(), cut.clone()));
         self.cuts.insert(c.id.clone(), cut);
     }
 }
@@ -1334,6 +1337,27 @@ impl ports::Owners for Sources {
         } else {
             Ok(())
         }
+    }
+    fn recover(
+        &mut self,
+        r: &Recovery,
+        c: &Command,
+        cut: &Readback,
+    ) -> Result<OriginalEvidence, ContractError> {
+        if self.recoveries.get(&r.id) != Some(r)
+            || self.captured.get(&c.id) != Some(&(c.clone(), cut.clone()))
+            || r.operation != c.id
+            || r.subject != c.subject
+        {
+            return Err(failure(
+                ErrorCode::Unauthorized,
+                "current handling or captured original source write is unqualified",
+            ));
+        }
+        Ok(OriginalEvidence {
+            source: rev("current-native-handling-authorization"),
+            bytes: serde_json::to_vec(r).unwrap(),
+        })
     }
     fn domain(
         &mut self,
@@ -1913,6 +1937,138 @@ fn operating_source_fence_keeps_uncertain_native_pend_and_blocks_other_writer_an
 }
 
 #[test]
+#[trace("FR-1693-AC-3", "FR-1693-AC-4", "FR-1695-AC-4", "FR-1628-AC-3")]
+fn operating_original_pend_recovers_with_current_handler_after_originating_grant_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("owner.sqlite3");
+    let mut s = store::Store::open(&path).unwrap();
+    let mut p = Sources::default();
+    let declare = named(
+        command(
+            Action::Cadence(j::Action::Declare { declaration: job() }),
+            "job",
+        ),
+        "declare-before-grant-end",
+        0,
+    );
+    apply(&mut s, &mut p, &declare, vec![Fact::Job(job())]);
+    let registration = registration(&declare.subject);
+    p.domain = Some(domain(&registration));
+    s.enroll(&registration, &mut p).unwrap();
+
+    let denied = named(
+        command(
+            Action::Cadence(j::Action::Control { enabled: false }),
+            "job",
+        ),
+        "unprivileged-source-write",
+        1,
+    );
+    p.allow(&denied, vec![]);
+    let cut = p.cuts.get_mut(&denied.id).unwrap();
+    let observation = &mut cut.observations[0];
+    let Fact::Authority(authority) = &mut observation.fact else {
+        panic!("missing authority")
+    };
+    authority.capabilities.remove(&Capability::ControlJob);
+    observation.original.bytes =
+        serde_json::to_vec(&(&cut.subject, cut.revision, &observation.fact)).unwrap();
+    let refusal = s.execute(&denied, &mut p).unwrap();
+    assert_eq!(refusal.refusal, Some(Refusal::Unauthorized));
+    assert_eq!(
+        refusal.revision, 1,
+        "refusal cannot advance the protected source revision"
+    );
+    assert_eq!(
+        p.pend_calls, 0,
+        "unprivileged input cannot invalidate native permissions"
+    );
+
+    let control = named(
+        command(
+            Action::Cadence(j::Action::Control { enabled: false }),
+            "job",
+        ),
+        "original-admitted-source-write",
+        1,
+    );
+    p.allow(&control, vec![]);
+    let cut = p.cuts.get_mut(&control.id).unwrap();
+    let observation = &mut cut.observations[0];
+    let Fact::Authority(authority) = &mut observation.fact else {
+        panic!("missing authority")
+    };
+    let mut current = case_scope();
+    current.grant = rev("originating-workflow-grant");
+    authority.basis = AuthorityBasis::Workflow {
+        current: Box::new(current),
+    };
+    observation.original.bytes =
+        serde_json::to_vec(&(&cut.subject, cut.revision, &observation.fact)).unwrap();
+    p.captured
+        .insert(control.id.clone(), (control.clone(), cut.clone()));
+    p.lose_pend = true;
+    assert_eq!(
+        s.execute(&control, &mut p).unwrap_err().code,
+        ErrorCode::Unavailable
+    );
+    let native_original = p.pending.clone().unwrap();
+    assert_eq!(p.pend_calls, 1);
+    p.inputs.remove(&control.id);
+    p.cuts.remove(&control.id);
+    assert_eq!(
+        s.execute(&control, &mut p).unwrap_err().code,
+        ErrorCode::Unauthorized
+    );
+    let recovery = Recovery {
+        id: id("current-native-recovery"),
+        operation: control.id.clone(),
+        subject: control.subject.clone(),
+        handler: id("current-native-handler"),
+        original: original("current-native-recovery-occurrence"),
+    };
+    assert_eq!(
+        s.recover_original(&recovery, &mut p).unwrap_err().code,
+        ErrorCode::Unauthorized
+    );
+    p.recoveries.insert(recovery.id.clone(), recovery.clone());
+    drop(s);
+    let mut s = store::Store::open(&path).unwrap();
+    let done = s.recover_original(&recovery, &mut p).unwrap();
+    assert_eq!(done.row, "M57-T23");
+    assert_eq!(done.revision, 2);
+    let Some(Record::Cadence(after)) = &done.next else {
+        panic!("wrong owner")
+    };
+    assert!(!after.enabled);
+    assert_eq!(after.state, j::State::Disabled);
+    assert_eq!(p.pending.as_ref(), Some(&native_original));
+    assert_eq!(
+        p.pend_calls, 1,
+        "recovery must only read the original native operation"
+    );
+    assert!(done.publications.is_empty());
+    assert!(s.outbox().unwrap().is_empty());
+    assert_eq!(
+        s.recover_original(&recovery, &mut ports::Closed).unwrap(),
+        done
+    );
+    assert_eq!(s.execute(&control, &mut ports::Closed).unwrap(), done);
+    let authorization: Vec<u8> = s
+        .connection
+        .query_row("SELECT authorization FROM operating_recovery", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let authorization: OriginalEvidence = serde_json::from_slice(&authorization).unwrap();
+    assert_eq!(
+        authorization.source,
+        rev("current-native-handling-authorization")
+    );
+    assert_eq!(authorization.bytes, serde_json::to_vec(&recovery).unwrap());
+}
+
+#[test]
 #[trace(
     "FR-1628-AC-1",
     "FR-1628-AC-2",
@@ -2152,30 +2308,27 @@ fn operating_release_public_route_requires_assessment_original_claim_provider_an
 #[test]
 #[trace("FR-1628-AC-2", "FR-1628-AC-3", "FR-1628-AC-4", "FR-1628-AC-7")]
 fn operating_release_guards_hold_on_missing_current_assessment_wrong_timer_or_unproved_absence() {
-    let mut r = release(r::State::Authorized);
+    let mut r = release(r::State::Accepted);
     r.dispatch = None;
-    let c = command(Action::Release(r::Action::ObserveClaim), "release");
-    let q = qualified(
-        &c,
-        vec![
-            Fact::ReleaseAuthority(authorization()),
-            Fact::ReleaseClaim(dispatch()),
-        ],
-    );
+    let c = command(Action::Release(r::Action::Authorize), "release");
+    let q = qualified(&c, vec![Fact::ReleaseAuthority(authorization())]);
     assert_eq!(
         crate::release::select(&c, Some(&r), &q),
         Err(Refusal::UnknownEvidence),
         "stored earlier acceptance cannot substitute for current owner readback"
     );
-    let q = qualified(
-        &c,
-        vec![
-            Fact::ReleaseAuthority(authorization()),
-            Fact::ReleaseClaim(dispatch()),
-            Fact::Assessment(assessment()),
-        ],
-    );
+    r.state = r::State::Authorized;
+    let mut c = command(Action::Release(r::Action::ObserveClaim), "release");
+    c.actor = id("current-native-handler");
+    let mut q = qualified(&c, vec![Fact::ReleaseClaim(dispatch())]);
+    if let Fact::Authority(a) = &mut q.cut.observations[0].fact {
+        a.capabilities = BTreeSet::from([Capability::NativeHandle]);
+    }
     let d = crate::release::select(&c, Some(&r), &q).unwrap();
+    assert!(
+        d.effects.is_empty(),
+        "retaining the original spent claim grants no new provider action"
+    );
     let Some(Record::Release(publishing)) = d.next else {
         panic!("wrong machine")
     };
@@ -2251,4 +2404,82 @@ fn operating_owner_refuses_foreign_schema_without_installing_or_rewriting_tables
             .code,
         ErrorCode::UnsupportedVersion
     );
+}
+
+#[test]
+#[trace("FR-1693-AC-1", "FR-1693-AC-3", "FR-1693-AC-5")]
+fn operating_approved_workflow_bindings_use_the_existing_case_cut_without_native_identity_aliases()
+{
+    let mut s = store::Store::from_connection(Connection::open_in_memory().unwrap()).unwrap();
+    let mut p = Sources::default();
+    let declaration = named(
+        command(
+            Action::Cadence(j::Action::Declare { declaration: job() }),
+            "job",
+        ),
+        "workflow-declaration",
+        0,
+    );
+    p.allow(&declaration, vec![Fact::Job(job())]);
+    let cut = p.cuts.get_mut(&declaration.id).unwrap();
+    let observation = &mut cut.observations[0];
+    let Fact::Authority(authority) = &mut observation.fact else {
+        panic!("missing authority")
+    };
+    let mut current = case_scope();
+    current.declarations.role = rev("independently-approved-new-role");
+    authority.basis = AuthorityBasis::Workflow {
+        current: Box::new(current),
+    };
+    observation.original.bytes =
+        serde_json::to_vec(&(&cut.subject, cut.revision, &observation.fact)).unwrap();
+    let d = s.execute(&declaration, &mut p).unwrap();
+    assert_eq!(d.row, "M57-T01");
+    let due_command = named(
+        command(Action::Cadence(j::Action::EvaluateDue), "job"),
+        "workflow-scheduler",
+        d.revision,
+    );
+    p.allow(
+        &due_command,
+        vec![Fact::Due(j::DueEvaluation::Window {
+            due: due(),
+            previous_receipt: None,
+            observed: 100,
+        })],
+    );
+    let cut = p.cuts.get_mut(&due_command.id).unwrap();
+    let observation = &mut cut.observations[0];
+    let Fact::Authority(authority) = &mut observation.fact else {
+        panic!("missing authority")
+    };
+    authority.basis = AuthorityBasis::Workflow {
+        current: Box::new(case_scope()),
+    };
+    observation.original.bytes =
+        serde_json::to_vec(&(&cut.subject, cut.revision, &observation.fact)).unwrap();
+    let d = s.execute(&due_command, &mut p).unwrap();
+    assert_eq!(d.row, "M57-T04");
+    assert_eq!(d.publications.len(), 1);
+    let mut r = job_record(j::State::Running);
+    r.enabled = false;
+    let mut completion_command = command(
+        Action::Cadence(j::Action::Finish {
+            completion: completion(),
+        }),
+        "job",
+    );
+    completion_command.actor = id("current-native-completion-handler");
+    let mut q = qualified(&completion_command, vec![Fact::Completion(completion())]);
+    let Fact::Authority(authority) = &mut q.cut.observations[0].fact else {
+        panic!("missing authority")
+    };
+    authority.capabilities = BTreeSet::from([Capability::NativeHandle]);
+    let d = transition::select(&completion_command, Some(&r), &q).unwrap();
+    assert_eq!(d.row, "M57-T15");
+    let Some(Record::Cadence(after)) = d.next else {
+        panic!("wrong owner")
+    };
+    assert!(!after.enabled);
+    assert_eq!(after.run, Some(run()));
 }

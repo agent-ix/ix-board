@@ -162,6 +162,9 @@ pub enum Error {
     /// Cadence configuration, ledger or job operation failed.
     #[error("cadence failed: {0}")]
     Cadence(String),
+    /// Protected operating owner refused or could not qualify an original input.
+    #[error(transparent)]
+    Operating(ix_factory_contracts::error::ContractError),
     /// A referenced ancestor was absent from the complete snapshot. Reads no longer
     /// return this: they report [`ReferenceWarning::UnavailableParent`].
     #[error("ticket {identifier} has an unavailable parent {parent:?}")]

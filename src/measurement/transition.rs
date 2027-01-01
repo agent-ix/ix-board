@@ -45,7 +45,7 @@ fn valid(d: &Declaration) -> bool {
 }
 #[implements("FR-1695-AC-1")]
 fn claim(c: &Command, q: &Qualified, r: &Record) -> Result<Claim, Refusal> {
-    q.native(c, Capability::Collect)?;
+    q.authority(c, Capability::Collect)?;
     let v = q.fact(|f| {
         if let Fact::MeasurementClaim(v) = f {
             Some(v)
@@ -137,31 +137,31 @@ pub(crate) fn select(
         );
     }
     let mut r = old.cloned().ok_or(Refusal::WrongPhase)?;
-    if let Action::Start { event } = action {
-        if matches!(event, Event::E246 | Event::E245) {
-            let actual = q.fact(|f| {
-                if let Fact::MeasurementClaim(v) = f {
-                    Some(v)
-                } else {
-                    None
-                }
-            })?;
-            if r.claim.as_ref().is_some_and(|original| original != actual) {
-                q.native(c, Capability::Collect)?;
-                return result(
-                    c,
-                    q,
-                    22,
-                    Some(r),
-                    Some(Refusal::AlreadyClaimed),
-                    &[],
-                    vec![],
-                );
+    if let Action::Start { event } = action
+        && matches!(event, Event::E246 | Event::E245)
+    {
+        let actual = q.fact(|f| {
+            if let Fact::MeasurementClaim(v) = f {
+                Some(v)
+            } else {
+                None
             }
+        })?;
+        if r.claim.as_ref().is_some_and(|original| original != actual) {
+            q.authority(c, Capability::Collect)?;
+            return result(
+                c,
+                q,
+                22,
+                Some(r),
+                Some(Refusal::AlreadyClaimed),
+                &[],
+                vec![],
+            );
         }
     }
     if matches!(r.state, State::Failed | State::Expired) {
-        q.native(c, Capability::NativeHandle)?;
+        q.authority(c, Capability::NativeHandle)?;
         return result(c, q, 23, Some(r), Some(Refusal::Terminal), &[], vec![]);
     }
     match action {
@@ -200,7 +200,7 @@ pub(crate) fn select(
             result(c, q, row, Some(r), None, &[], vec![])
         }
         Action::Collect { event, sample } => {
-            q.native(c, Capability::Collect)?;
+            q.authority(c, Capability::Collect)?;
             if !matches!(event, Event::E260 | Event::E080 | Event::E254 | Event::E256)
                 || r.state != State::Collecting
             {
@@ -263,7 +263,7 @@ pub(crate) fn select(
             )
         }
         Action::Seal { event } => {
-            q.native(c, Capability::Collect)?;
+            q.authority(c, Capability::Collect)?;
             if !matches!(event, Event::E482 | Event::E083) || r.state != State::Collecting {
                 return Err(Refusal::WrongPhase);
             }
@@ -298,14 +298,14 @@ pub(crate) fn select(
             result(c, q, row, Some(r), None, &[], vec![])
         }
         Action::Overdue => {
-            q.native(c, Capability::Schedule)?;
+            q.authority(c, Capability::Schedule)?;
             if !matches!(r.state, State::Scheduled | State::Collecting) {
                 return Err(Refusal::WrongPhase);
             }
             result(c, q, 11, Some(r), None, &[], vec![])
         }
         Action::Publish { attempt } => {
-            q.native(c, Capability::PublishMeasurement)?;
+            q.authority(c, Capability::PublishMeasurement)?;
             if !matches!(r.state, State::Complete | State::Partial) || r.attempt.is_some() {
                 return Err(Refusal::UnsettledCustody);
             }
@@ -345,7 +345,7 @@ pub(crate) fn select(
             )
         }
         Action::ObservePublication => {
-            q.native(c, Capability::PublishMeasurement)?;
+            q.authority(c, Capability::PublishMeasurement)?;
             if r.state != State::Publishing {
                 return Err(Refusal::WrongPhase);
             }
@@ -395,7 +395,7 @@ pub(crate) fn select(
             result(c, q, 14, Some(r), None, &[], vec![])
         }
         Action::PublicationFailed { outcome } => {
-            q.native(c, Capability::PublishMeasurement)?;
+            q.authority(c, Capability::PublishMeasurement)?;
             if r.state != State::Publishing {
                 return Err(Refusal::WrongPhase);
             }
@@ -416,7 +416,7 @@ pub(crate) fn select(
             result(c, q, row, Some(r), None, &[], effects)
         }
         Action::Expire => {
-            q.native(c, Capability::MeasurementClock)?;
+            q.authority(c, Capability::MeasurementClock)?;
             let clock = q.fact(|f| {
                 if let Fact::Clock(v) = f {
                     Some(v)
@@ -450,7 +450,7 @@ pub(crate) fn select(
                 Event::E244 | Event::E245 => Capability::Schedule,
                 _ => return Err(Refusal::WrongScope),
             };
-            q.native(c, cap)?;
+            q.authority(c, cap)?;
             r.annotations.push(c.original.clone());
             result(c, q, 20, Some(r), None, &[], vec![])
         }

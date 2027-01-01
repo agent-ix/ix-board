@@ -80,13 +80,6 @@ impl Qualified {
         }
         Ok(a)
     }
-    pub(crate) fn native(&self, c: &Command, cap: Capability) -> Result<&Authority, Refusal> {
-        let a = self.authority(c, cap)?;
-        if !matches!(a.basis, AuthorityBasis::Native { .. }) {
-            return Err(Refusal::Unauthorized);
-        }
-        Ok(a)
-    }
     pub(crate) fn evidence(&self) -> Vec<ix_factory_contracts::scope::OriginalEvidence> {
         self.cut
             .observations

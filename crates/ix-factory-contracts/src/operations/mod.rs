@@ -51,13 +51,8 @@ pub enum Capability {
 pub enum AuthorityBasis {
     /// Exact workflow definition, case and native generation.
     Workflow {
-        role: SubjectRevision,
-        task: SubjectRevision,
-        case: SubjectRevision,
-        assignment: SubjectRevision,
-        epoch: String,
-        generation: QualifiedRef,
-        grant: OriginalEvidence,
+        /// Existing shared M12/M28 authority cut, including all independent definition pins.
+        current: Box<crate::scope::CaseAuthorityCut>,
     },
     /// Autonomous native producer declaration and exact positive no-assignment proof.
     Native {
@@ -126,7 +121,7 @@ pub struct Command {
     pub subject: QualifiedRef,
     /// Expected current owner revision, zero before creation.
     pub revision: u64,
-    /// Authenticated original event producer.
+    /// Authenticated current input/handling principal; original producers retain their own bytes.
     pub actor: QualifiedRef,
     /// Compiled accepted artifact digest.
     pub model: String,
@@ -134,6 +129,22 @@ pub struct Command {
     pub original: OriginalEvidence,
     /// Operation and its unverified input data.
     pub action: Action,
+}
+
+/// Current native handling request for one already captured source-write operation.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Recovery {
+    /// Stable current handling occurrence.
+    pub id: QualifiedRef,
+    /// Original source operation; never allocate an alternate native pend.
+    pub operation: QualifiedRef,
+    /// Exact original owner subject.
+    pub subject: QualifiedRef,
+    /// Actual current native handling principal, distinct from the originating workflow actor.
+    pub handler: QualifiedRef,
+    /// Authenticated original handling request, containing no credential material.
+    pub original: OriginalEvidence,
 }
 
 /// One owner-authenticated observation. Every variant has a distinct source contract.

@@ -8,7 +8,8 @@ use std::collections::HashSet;
 
 /// Actual authenticated owner boundary. No caller-supplied flag qualifies a fact.
 pub trait Owners {
-    /// Authenticate original command issuer/event and exact logical payload.
+    /// Authenticate the original canonical issuer/event/payload and current handling principal.
+    /// Workflow consumption never makes that workflow principal the native fact's issuer.
     fn input(&mut self, command: &Command) -> Result<(), ContractError>;
     /// Read the exact original typed source cut.
     fn read(&mut self, command: &Command) -> Result<Readback, ContractError>;
@@ -20,6 +21,14 @@ pub trait Owners {
     ) -> Result<(), ContractError>;
     /// Recompare actual source revisions at the protected local commit boundary.
     fn revalidate(&mut self, command: &Command, cut: &Readback) -> Result<(), ContractError>;
+    /// Authenticate current native handling and the immutable captured original cut.
+    /// Return the handling authorization audit, never credentials or a renewed old workflow grant.
+    fn recover(
+        &mut self,
+        request: &Recovery,
+        command: &Command,
+        cut: &Readback,
+    ) -> Result<ix_factory_contracts::scope::OriginalEvidence, ContractError>;
     /// Resolve actual native affected domain; None is positive verified non-enrollment.
     fn domain(
         &mut self,
@@ -59,6 +68,14 @@ impl Owners for Closed {
         Err(unavailable())
     }
     fn revalidate(&mut self, _: &Command, _: &Readback) -> Result<(), ContractError> {
+        Err(unavailable())
+    }
+    fn recover(
+        &mut self,
+        _: &Recovery,
+        _: &Command,
+        _: &Readback,
+    ) -> Result<ix_factory_contracts::scope::OriginalEvidence, ContractError> {
         Err(unavailable())
     }
     fn domain(
@@ -141,23 +158,13 @@ pub(super) fn qualify(c: &Command, p: &mut impl Owners) -> Result<Qualified, Con
                     declaration.validate()?;
                     no_assignment.validate()?;
                 }
-                AuthorityBasis::Workflow {
-                    role,
-                    task,
-                    case,
-                    assignment,
-                    epoch,
-                    generation,
-                    grant,
-                } => {
-                    role.validate()?;
-                    task.validate()?;
-                    case.validate()?;
-                    assignment.validate()?;
-                    generation.validate()?;
-                    grant.validate()?;
-                    if epoch.trim().is_empty() {
-                        return Err(failure(ErrorCode::InvalidInput, "assignment epoch missing"));
+                AuthorityBasis::Workflow { current } => {
+                    current.validate()?;
+                    if current.holder != a.principal {
+                        return Err(failure(
+                            ErrorCode::Unauthorized,
+                            "current authority holder differs",
+                        ));
                     }
                 }
             }

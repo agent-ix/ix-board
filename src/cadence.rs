@@ -637,6 +637,7 @@ fn job_args(job: &Job) -> Vec<String> {
     args
 }
 
+#[cfg(test)]
 fn unix_time_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

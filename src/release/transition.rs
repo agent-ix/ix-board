@@ -188,6 +188,21 @@ fn dispatch(r: &Record, d: &Dispatch) -> Result<(), Refusal> {
     }) {
         return Err(Refusal::Unauthorized);
     }
+    let permission = d
+        .claim
+        .permission
+        .as_ref()
+        .ok_or(Refusal::UnknownEvidence)?;
+    permission.validate().map_err(|_| Refusal::WrongScope)?;
+    if permission.scope.holder != d.executor
+        || permission.scope.case != d.binding.case
+        || permission.scope.pre_revision != d.binding.pre_revision
+        || permission.scope.assignment_epoch != d.binding.assignment_epoch
+        || permission.scope.native_generation != d.binding.native_generation
+        || permission.selected_transition != d.binding.selected_transition
+    {
+        return Err(Refusal::WrongScope);
+    }
     let first = r
         .candidate
         .entries
@@ -344,7 +359,7 @@ pub(crate) fn select(
     let mut r = old.cloned().ok_or(Refusal::WrongPhase)?;
     if matches!(r.state, State::Confirmed | State::Withdrawn) && !matches!(action, Action::ReadDuty)
     {
-        q.native(c, Capability::NativeHandle)?;
+        q.authority(c, Capability::NativeHandle)?;
         return result(c, q, 29, Some(r), Some(Refusal::Terminal), &[], vec![]);
     }
     match action {
@@ -388,7 +403,7 @@ pub(crate) fn select(
             result(c, q, 5, Some(r), None, &[], vec![])
         }
         Action::ObserveSource => {
-            q.native(c, Capability::NativeHandle)?;
+            q.authority(c, Capability::NativeHandle)?;
             if !matches!(r.state, State::Open | State::GatheringEvidence) {
                 return Err(Refusal::WrongPhase);
             }
@@ -480,7 +495,7 @@ pub(crate) fn select(
             result(c, q, row, Some(r), None, &[], effects)
         }
         Action::RequestOrder => {
-            q.native(c, Capability::NativeHandle)?;
+            q.authority(c, Capability::NativeHandle)?;
             if !matches!(r.state, State::Accepted | State::Held) {
                 return Err(Refusal::WrongPhase);
             }
@@ -535,19 +550,14 @@ pub(crate) fn select(
             )
         }
         Action::ObserveClaim => {
-            q.native(c, Capability::PublishRelease)?;
+            q.authority(c, Capability::NativeHandle)?;
             if !matches!(r.state, State::Authorized | State::Publishing) {
                 return Err(Refusal::WrongPhase);
             }
-            let a = q.fact(|f| {
-                if let Fact::ReleaseAuthority(v) = f {
-                    Some(v)
-                } else {
-                    None
-                }
-            })?;
-            authority(&r, a)?;
-            current_assessment(&r, q)?;
+            authority(
+                &r,
+                r.authorization.as_ref().ok_or(Refusal::UnknownEvidence)?,
+            )?;
             let d = q.fact(|f| {
                 if let Fact::ReleaseClaim(v) = f {
                     Some(v)
@@ -564,7 +574,7 @@ pub(crate) fn select(
             result(c, q, 12, Some(r), None, &[], vec![])
         }
         Action::ObserveDispatch => {
-            q.native(c, Capability::NativeHandle)?;
+            q.authority(c, Capability::NativeHandle)?;
             let d = q.fact(|f| {
                 if let Fact::ReleaseClaim(v) = f {
                     Some(v)
@@ -588,7 +598,7 @@ pub(crate) fn select(
             )
         }
         Action::ObservePublication | Action::ObservePins => {
-            q.authority(c, Capability::PublishRelease)?;
+            q.authority(c, Capability::NativeHandle)?;
             if !matches!(r.state, State::Publishing | State::Held) {
                 return Err(Refusal::WrongPhase);
             }
@@ -636,22 +646,10 @@ pub(crate) fn select(
                 14
             };
             let effects = next_effect(&r);
-            result(
-                c,
-                q,
-                row,
-                Some(r),
-                None,
-                if matches!(action, Action::ObservePins) {
-                    &[]
-                } else {
-                    &[]
-                },
-                effects,
-            )
+            result(c, q, row, Some(r), None, &[], effects)
         }
         Action::Uncertain => {
-            q.native(c, Capability::NativeHandle)?;
+            q.authority(c, Capability::NativeHandle)?;
             if !matches!(r.state, State::Authorized | State::Publishing | State::Held) {
                 return Err(Refusal::WrongPhase);
             }
@@ -691,7 +689,7 @@ pub(crate) fn select(
             )
         }
         Action::Reconcile => {
-            q.native(c, Capability::NativeHandle)?;
+            q.authority(c, Capability::NativeHandle)?;
             if !matches!(r.state, State::Authorized | State::Publishing | State::Held) {
                 return Err(Refusal::WrongPhase);
             }
@@ -734,7 +732,7 @@ pub(crate) fn select(
             }
         }
         Action::Refused => {
-            q.native(c, Capability::NativeHandle)?;
+            q.authority(c, Capability::NativeHandle)?;
             if !matches!(r.state, State::Authorized | State::Publishing) {
                 return Err(Refusal::WrongPhase);
             }
@@ -757,7 +755,7 @@ pub(crate) fn select(
             result(c, q, row, Some(r), None, &[], vec![])
         }
         Action::Confirm => {
-            q.native(c, Capability::ObserveRelease)?;
+            q.authority(c, Capability::NativeHandle)?;
             if r.state != State::Published {
                 return Err(Refusal::WrongPhase);
             }
@@ -768,10 +766,7 @@ pub(crate) fn select(
                     None
                 }
             })?;
-            if c.actor != p.observer
-                || r.candidate.authors.contains(&p.observer)
-                || p.observer == r.candidate.executor
-            {
+            if r.candidate.authors.contains(&p.observer) || p.observer == r.candidate.executor {
                 return Err(Refusal::NotIndependent);
             }
             if !r
@@ -874,7 +869,7 @@ pub(crate) fn select(
             )
         }
         Action::ObservePlugin => {
-            q.native(c, Capability::NativeHandle)?;
+            q.authority(c, Capability::NativeHandle)?;
             if !matches!(r.state, State::Publishing | State::Published) {
                 return Err(Refusal::WrongPhase);
             }
@@ -882,7 +877,7 @@ pub(crate) fn select(
             result(c, q, 27, Some(r), None, &[], vec![])
         }
         Action::ReadDuty => {
-            q.native(c, Capability::NativeHandle)?;
+            q.authority(c, Capability::NativeHandle)?;
             let duty = q.fact(|f| if let Fact::Duty(v) = f { Some(v) } else { None })?;
             if duty.request != r.duty_request
                 || duty

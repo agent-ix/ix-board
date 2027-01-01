@@ -89,6 +89,8 @@ impl Store {
         CREATE TABLE IF NOT EXISTS operating_outbox(id BLOB PRIMARY KEY,payload BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS operating_fence(subject BLOB PRIMARY KEY,operation BLOB NOT NULL,request BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS operating_pending(id BLOB PRIMARY KEY,request BLOB NOT NULL,receipt BLOB);
+        CREATE TABLE IF NOT EXISTS operating_prepared(id BLOB PRIMARY KEY,request BLOB NOT NULL,cut BLOB NOT NULL,result BLOB NOT NULL);
+        CREATE TABLE IF NOT EXISTS operating_recovery(id BLOB PRIMARY KEY,request BLOB NOT NULL,result BLOB NOT NULL,authorization BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS operating_enrollment(id BLOB PRIMARY KEY,request BLOB NOT NULL,receipt BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS operating_release_index(repository BLOB PRIMARY KEY,subject BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS operating_finished_project(project BLOB PRIMARY KEY,subject BLOB NOT NULL);").map_err(db)?;
@@ -380,7 +382,14 @@ impl Store {
     ) -> Result<Decision, ContractError> {
         let result = self.execute_inner(c, owners);
         if result.is_err() {
-            let uncertain:bool=self.connection.query_row("SELECT EXISTS(SELECT 1 FROM operating_pending WHERE id=?1 AND receipt IS NULL)",[bytes(&c.id)?],|row|row.get(0)).map_err(db)?;
+            let uncertain: bool = self
+                .connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM operating_pending WHERE id=?1)",
+                    [bytes(&c.id)?],
+                    |row| row.get(0),
+                )
+                .map_err(db)?;
             if !uncertain {
                 self.connection.execute("DELETE FROM operating_fence WHERE subject=?1 AND operation=?2 AND request=?3",params![bytes(&c.subject)?,bytes(&c.id)?,bytes(c)?]).map_err(db)?;
             }
@@ -422,10 +431,54 @@ impl Store {
                 return Err(refused(e));
             }
         };
+        if d.next.as_ref() == old.as_ref().map(|(_, record)| record) {
+            d.revision = c.revision;
+        }
+        owners.revalidate(c, &q.cut)?;
+        let prepared: Option<(Vec<u8>, Vec<u8>)> = self
+            .connection
+            .query_row(
+                "SELECT request,result FROM operating_prepared WHERE id=?1",
+                [bytes(&c.id)?],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(db)?;
+        if let Some((request, result)) = prepared {
+            let original: Decision = decode(&result)?;
+            if request != bytes(c)? {
+                return Err(refused(Refusal::Conflict));
+            }
+            if original.row != d.row
+                || original.revision != d.revision
+                || original.next != d.next
+                || original.refusal != d.refusal
+                || original.publications != d.publications
+                || original.effects != d.effects
+            {
+                return Err(refused(Refusal::UnsettledCustody));
+            }
+            d = original;
+        } else {
+            self.connection
+                .execute(
+                    "INSERT INTO operating_prepared VALUES(?1,?2,?3,?4)",
+                    params![bytes(&c.id)?, bytes(c)?, bytes(&q.cut)?, bytes(&d)?],
+                )
+                .map_err(db)?;
+        }
         if old.is_some() && d.revision != c.revision {
             self.pend(c, owners)?
         }
-        owners.revalidate(c, &q.cut)?;
+        self.commit(c, d, None)
+    }
+    fn commit(
+        &mut self,
+        c: &Command,
+        mut d: Decision,
+        recovery: Option<(&Recovery, &OriginalEvidence)>,
+    ) -> Result<Decision, ContractError> {
+        let old = self.read(&c.subject)?;
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -440,6 +493,17 @@ impl Store {
             .map_err(db)?;
         if actual.unwrap_or(0) != c.revision {
             return Err(refused(Refusal::StaleRevision));
+        }
+        let fence: Option<Vec<u8>> = tx
+            .query_row(
+                "SELECT request FROM operating_fence WHERE subject=?1 AND operation=?2",
+                params![bytes(&c.subject)?, bytes(&c.id)?],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db)?;
+        if fence.as_deref() != Some(bytes(c)?.as_slice()) {
+            return Err(refused(Refusal::UnsettledCustody));
         }
         if let Some(Record::Release(r)) = &d.next {
             {
@@ -548,7 +612,137 @@ impl Store {
             params![bytes(&c.subject)?, bytes(&c.id)?],
         )
         .map_err(db)?;
+        if let Some((request, authorization)) = recovery {
+            tx.execute(
+                "INSERT INTO operating_recovery VALUES(?1,?2,?3,?4)",
+                params![
+                    bytes(&request.id)?,
+                    bytes(request)?,
+                    bytes(&d)?,
+                    bytes(authorization)?
+                ],
+            )
+            .map_err(db)?;
+        }
         tx.commit().map_err(db)?;
         Ok(d)
+    }
+    /// Finish only a captured original source write under qualified current handling authority.
+    /// Native readback and all resulting facts retain the original operation and issuance proof.
+    #[implements("FR-1693-AC-4", "FR-1695-AC-4", "FR-1628-AC-3", "FR-1628-AC-6")]
+    pub fn recover_original(
+        &mut self,
+        r: &Recovery,
+        owners: &mut impl Owners,
+    ) -> Result<Decision, ContractError> {
+        r.id.validate()?;
+        r.operation.validate()?;
+        r.subject.validate()?;
+        r.handler.validate()?;
+        r.original.validate()?;
+        let recorded: Option<(Vec<u8>, Vec<u8>)> = self
+            .connection
+            .query_row(
+                "SELECT request,result FROM operating_recovery WHERE id=?1",
+                [bytes(&r.id)?],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(db)?;
+        if let Some((request, result)) = recorded {
+            if request != bytes(r)? {
+                return Err(refused(Refusal::Conflict));
+            }
+            return decode(&result);
+        }
+        let prepared: Option<(Vec<u8>, Vec<u8>, Vec<u8>)> = self
+            .connection
+            .query_row(
+                "SELECT request,cut,result FROM operating_prepared WHERE id=?1",
+                [bytes(&r.operation)?],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(db)?;
+        let (request, cut, result) = prepared.ok_or_else(|| {
+            failure(
+                ErrorCode::NoRecord,
+                "original prepared source operation is unavailable",
+            )
+        })?;
+        let c: Command = decode(&request)?;
+        let cut: Readback = decode(&cut)?;
+        let d: Decision = decode(&result)?;
+        if c.id != r.operation
+            || c.subject != r.subject
+            || cut.command != c.id
+            || cut.subject != c.subject
+            || cut.revision != c.revision
+        {
+            return Err(refused(Refusal::WrongScope));
+        }
+        let authorization = owners.recover(r, &c, &cut)?;
+        authorization.validate()?;
+        if let Some(original) = self.replay(&c)? {
+            self.connection
+                .execute(
+                    "INSERT INTO operating_recovery VALUES(?1,?2,?3,?4)",
+                    params![
+                        bytes(&r.id)?,
+                        bytes(r)?,
+                        bytes(&original)?,
+                        bytes(&authorization)?
+                    ],
+                )
+                .map_err(db)?;
+            return Ok(original);
+        }
+        self.fence(&c.subject, &c.id, &request)?;
+        let pending: Option<Vec<u8>> = self
+            .connection
+            .query_row(
+                "SELECT request FROM operating_pending WHERE id=?1",
+                [bytes(&c.id)?],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db)?;
+        let pending = pending.ok_or_else(|| {
+            failure(
+                ErrorCode::NoRecord,
+                "original native pend capture is unavailable",
+            )
+        })?;
+        let pending: PendSourcePermissionDomain = codec::decode(&pending)?;
+        if pending.operation != c.id
+            || pending.domain.source
+                != (SubjectRevision {
+                    subject: c.subject.clone(),
+                    revision: c.revision.to_string(),
+                })
+            || pending.causal_input != c.original
+            || pending.invalidation.bytes != request
+        {
+            return Err(refused(Refusal::WrongScope));
+        }
+        let query = ReadOriginalGroupPermissionDisposition {
+            operation: pending.operation.clone(),
+            domain: pending.domain.clone(),
+        };
+        let original = owners.original_pend(&query)?;
+        original.validate()?;
+        if original.operation != pending.operation
+            || original.domain != pending.domain
+            || original.request_bytes != codec::encode(&pending)?
+        {
+            return Err(refused(Refusal::WrongScope));
+        }
+        self.connection
+            .execute(
+                "UPDATE operating_pending SET receipt=?2 WHERE id=?1",
+                params![bytes(&c.id)?, codec::encode(&original)?],
+            )
+            .map_err(db)?;
+        self.commit(&c, d, Some((r, &authorization)))
     }
 }

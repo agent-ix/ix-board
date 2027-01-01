@@ -1125,8 +1125,20 @@ fn main() -> std::process::ExitCode {
 
 /// The exit outcome of a command that failed with `error`.
 #[implements("FR-055-AC-16")]
+#[implements("FR-1693-AC-5", "FR-1695-AC-5", "FR-1628-AC-6")]
 fn error_outcome(error: &Error) -> Outcome {
     match error {
+        Error::Operating(error) => match error.code {
+            ix_factory_contracts::error::ErrorCode::InvalidInput => Outcome::Invalid,
+            ix_factory_contracts::error::ErrorCode::Unauthorized
+            | ix_factory_contracts::error::ErrorCode::MismatchedPins
+            | ix_factory_contracts::error::ErrorCode::ConflictingOriginals => Outcome::Refused,
+            ix_factory_contracts::error::ErrorCode::NoRecord
+            | ix_factory_contracts::error::ErrorCode::Unavailable
+            | ix_factory_contracts::error::ErrorCode::Unreadable
+            | ix_factory_contracts::error::ErrorCode::UnsupportedVersion
+            | ix_factory_contracts::error::ErrorCode::UnsupportedBoundary => Outcome::Partial,
+        },
         Error::NoProgram { .. } | Error::Fleet(ix_board::fleet::FleetError::NoProgram { .. }) => {
             Outcome::Refused
         }
@@ -1198,6 +1210,7 @@ fn encode_output_json(output: &Output) -> Result<String, String> {
 
 #[implements("FR-049-AC-1", "FR-034-AC-17")]
 #[implements("FR-035-AC-5", "FR-035-AC-14")]
+#[implements("FR-1693-AC-5", "FR-1695-AC-5", "FR-1628-AC-6")]
 fn output_outcome(output: &Output) -> Outcome {
     match output {
         Output::Cached { result, .. } => output_outcome(result),
@@ -1220,6 +1233,13 @@ fn output_outcome(output: &Output) -> Outcome {
         Output::CadenceDue(report) if report.exit_code() == 1 => Outcome::Partial,
         Output::CadenceDue(report) if report.exit_code() == 2 => Outcome::Refused,
         Output::CadenceRun(report) if !report.succeeded => Outcome::Internal,
+        Output::Operating(decision)
+            if decision.refusal
+                == Some(ix_factory_contracts::operations::Refusal::UnknownEvidence) =>
+        {
+            Outcome::Partial
+        }
+        Output::Operating(decision) if decision.refusal.is_some() => Outcome::Refused,
         Output::FleetSaturation(report) if !report.complete => Outcome::Partial,
         Output::Agents(report) => match report.coverage() {
             ix_board::agents::Coverage::Complete => Outcome::Ok,
@@ -1363,7 +1383,7 @@ fn run(command: Command) -> Result<Output, Error> {
         Command::Cadence { command } => run_cadence(command),
         Command::Operate { input, store } => ix_board::operations_cli::installed(&input, &store)
             .map(|decision| Output::Operating(Box::new(decision)))
-            .map_err(|error| Error::Cadence(error.to_string())),
+            .map_err(Error::Operating),
         Command::Fleet {
             command: FleetCommand::Saturation { command, program },
         } => run_fleet_saturation(
