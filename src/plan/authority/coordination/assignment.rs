@@ -730,7 +730,10 @@ impl Move {
                 },
                 revision: self.order.to_string(),
             },
-            bytes: serde_json::to_vec(&body).map_err(|_| Hold::Conflict)?,
+            // The owner record already retains every field in body. E075
+            // addresses those exact bytes. Copying the full issue again as
+            // a JSON byte array can exceed the journal limit on transfer.
+            bytes: serde_json::to_vec(&(&op, native, &successors)).map_err(|_| Hold::Conflict)?,
         };
         receipt.validate().map_err(|_| Hold::Conflict)?;
         self.adopted = Some(Adoption {
@@ -2337,7 +2340,25 @@ pub(crate) mod tests {
             "15" => {
                 event = Some("E075");
                 let next = m.adopt(&mut j, &n).unwrap();
-                assert_eq!(next.adopted.as_ref().unwrap().native, n);
+                let adoption = next.adopted.as_ref().unwrap();
+                assert_eq!(adoption.native, n);
+                let original = journal::key(
+                    "E075",
+                    &(
+                        next.issue.as_ref().unwrap(),
+                        &next.appends,
+                        &n,
+                        &next.delivery,
+                        &next.consumption,
+                        &adoption.successors,
+                    ),
+                )
+                .unwrap();
+                assert_eq!(adoption.receipt.source.subject.issued_id, original.id);
+                assert_eq!(
+                    adoption.receipt.bytes,
+                    serde_json::to_vec(&(&original, &n, &adoption.successors)).unwrap()
+                );
                 next
             }
             "17" | "21" => {
@@ -2555,6 +2576,7 @@ pub(crate) mod tests {
             let row: Vec<_> = line.split('|').map(str::trim).collect();
             assert!(states.contains(&row[1]) && states.contains(&row[2]));
             assert!(triggers.insert(row[3]));
+            eprintln!("checking {}", row[3]);
             witness_row(row[1], row[2], row[3]);
             assert!(!row[4].is_empty());
             if row[1] != row[2] {
