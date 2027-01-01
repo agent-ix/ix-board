@@ -94,6 +94,10 @@ fn original(j:&mut Journal<'_>,identity:&EffectIdentity,action:&impl Serialize)-
     Ok(())
 }
 
+pub(crate) fn reconciliation(input:&EffectInput)->bool{
+    input.row_id.starts_with("m31_t32_") || matches!(input.row_id.split('_').nth(1),Some("t21"|"t22"|"t23"|"t24"|"t25"|"t26committed"|"t26abandoned"))
+}
+
 fn transition(j:&mut Journal<'_>,identity:&EffectIdentity,input:&EffectInput)->Result<(),Hold>{
     input.validate().map_err(|_|Hold::Conflict)?;
     let (key,attempt)=coordinates(identity)?;

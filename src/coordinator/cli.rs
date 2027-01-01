@@ -92,7 +92,7 @@ pub(crate) fn published(program: &str) -> Option<Report> {
     let store = Store::open(&config.state_path).ok()?;
     let report = store.read_current(&entry.coordinator, &name).ok()??;
     (report.scope_revision == entry.scope.report_revision()
-        && has_current_evidence(&report, super::now_ms())
+        && (0..=super::CACHE_MAX_AGE_MS).contains(&super::now_ms().saturating_sub(report.observed_ms))
         && store.is_published(&report).ok()?)
     .then_some(report)
 }

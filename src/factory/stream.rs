@@ -387,7 +387,7 @@ impl RelayStream {
         let keys = self.coordination_keys(name);
         let values: Vec<Option<String>> = self
             .connection()
-            .and_then(|mut conn| conn.get(&keys[..]))
+            .and_then(|mut conn| conn.mget(&keys[..]))
             .map_err(|error| error.to_string())?;
         Self::owner_snapshot(values).ok_or_else(|| "missing enrollment or custody index".to_owned())
     }
@@ -709,7 +709,7 @@ impl RelayStream {
         let mut conn = self.connection().map_err(|error| error.to_string())?;
         let result = redis::transaction(&mut conn, &watched, |conn, pipe| {
             if let Some(write) = fence {
-                let snapshot = Self::owner_snapshot(conn.get(&protected[..])?);
+                let snapshot = Self::owner_snapshot(conn.mget(&protected[..])?);
                 if snapshot.as_ref() != Some(write.snapshot)
                     || conn.lrange::<_, Vec<String>>(&keys[0], 0, -1)? != write.prefix
                 {

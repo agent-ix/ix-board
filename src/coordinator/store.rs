@@ -16,7 +16,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Binding, ConditionKind, Finding, GuardError, Observation, Program, Report, ResultKind,
+    Binding, ConditionKind, Finding, GuardError, Observation, Program, Report,
 };
 use super::{
     CACHE_MAX_AGE_MS, COOLDOWN_MS, IDLE_AFTER_MS, MAX_GAP_MS, REMINDER_LIMIT, SCHEMA_VERSION,
@@ -1363,7 +1363,7 @@ mod generation_race_tests {
             observed_ms: 2_000,
             evidence_complete: false,
             assignment: Default::default(),
-            result: ResultKind::Unknown,
+            result: crate::coordinator::ResultKind::Unknown,
             binding: None,
             lanes: Vec::new(),
             findings: Vec::new(),

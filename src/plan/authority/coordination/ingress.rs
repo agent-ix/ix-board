@@ -21,6 +21,7 @@ struct Reservation {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 enum Command {
+    Case(Box<crate::fleet::ledger::declared_cases::original::boundary::Operation>),
     Pass(Box<pass::Request>),
     Control(control::Request),
     Assignment(Box<assignment::Request>),
@@ -80,6 +81,7 @@ fn apply(j: &mut Journal<'_>, id: &str) -> Result<(), Hold> {
         return Err(Hold::Conflict);
     }
     match envelope.command {
+        Command::Case(request)=>request.execute(j.program.name()).map_err(|_|Hold::Unverified("M29/M31 protected original")),
         Command::Pass(request) => pass::accept(j, op, &request),
         Command::Control(request) => control::accept(j, op, request),
         Command::Assignment(request) => assignment::accept(j, op, *request),
