@@ -620,6 +620,22 @@ impl<'a> State<'a> {
             .filter_map(|need| self.need(need))
             .map(|(need, certain)| (Held::Need(need), certain))
             .collect();
+        if !delivery.ticket_delivery.is_empty() && !super::anchored(self.plan) {
+            held.push((
+                Held::Dependency {
+                    id: "ticket_delivery".into(),
+                    tickets: vec![],
+                    missing: vec![Gap {
+                        piece: "ticket_delivery".into(),
+                        cause: Cause::ReasonUnknown {
+                            ticket: ticket.into(),
+                        },
+                    }],
+                    owner: "M04 complete ticket delivery declarations",
+                },
+                BTreeSet::new(),
+            ));
+        }
         for edge in delivery
             .dependency_edges
             .iter()

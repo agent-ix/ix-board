@@ -1019,7 +1019,6 @@ mod bounded_collection_tests {
     use ix_trace_rs::trace;
     use std::sync::Barrier;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Duration;
 
     #[cfg(unix)]
     #[test]

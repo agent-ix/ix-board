@@ -16,6 +16,7 @@ use super::{
     Content, Deliverable, Delivers, Delivery, Level, Mark, Milestone, Need, On, Opens, ReasonKind,
     State, Target, state::Piece,
 };
+use crate::factory::model::delivery::{DeliveryKey as Key, TicketDelivery};
 use crate::plan::{
     PlanError,
     document::{Kind, Plan, Status},
@@ -32,7 +33,7 @@ pub(crate) enum Command {
         /// The document: lists of deliverables, delivers, needs, milestones and targets, and
         /// under remove the keys to take out.
         file: PathBuf,
-        /// Confirm every reader supports delivery.typed-why and delivery.dependency-edges before recording typed dependencies.
+        /// Confirm every reader supports delivery.typed-why, delivery.dependency-edges and delivery.ticket-delivery before recording typed dependencies.
         #[arg(long)]
         allow_incompatible_readers: bool,
     },
@@ -105,21 +106,10 @@ fn output_id(text: &str) -> Result<OutputId, String> {
     }
 }
 
-/// The key of what a ticket delivers or needs.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
-#[serde(deny_unknown_fields)]
-struct Key {
-    ticket: String,
-    deliverable: String,
-    #[serde(default)]
-    part: Option<String>,
-    #[serde(default)]
-    level: Level,
-}
-
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Removals {
+    ticket_delivery: Vec<String>,
     dependency_edges: Vec<String>,
     reason_kinds: Vec<KindKey>,
     deliverables: Vec<String>,
@@ -133,6 +123,7 @@ struct Removals {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Input {
+    ticket_delivery: Vec<TicketDelivery>,
     dependency_edges: Vec<super::DependencyEdge>,
     reason_kinds: Vec<ReasonKind>,
     deliverables: Vec<Deliverable>,
@@ -149,6 +140,14 @@ struct Input {
 struct KindKey {
     id: String,
     revision: u64,
+}
+
+impl Keyed for TicketDelivery {
+    type Key = String;
+    const WORD: &'static str = "ticket delivery";
+    fn key(&self) -> String {
+        self.ticket.clone()
+    }
 }
 
 impl Keyed for super::DependencyEdge {
@@ -206,6 +205,39 @@ macro_rules! by_ticket {
     )*};
 }
 by_ticket!(Delivers => "delivers entry", Need => "need");
+
+fn declaration(delivery: &Delivery, ticket: &str) -> TicketDelivery {
+    let mut row = TicketDelivery {
+        ticket: ticket.to_owned(),
+        delivers: delivery
+            .delivers
+            .iter()
+            .filter(|d| d.ticket == ticket)
+            .map(Keyed::key)
+            .collect(),
+        needs: delivery
+            .needs
+            .iter()
+            .filter(|d| d.ticket == ticket)
+            .map(Keyed::key)
+            .collect(),
+    };
+    row.delivers.sort();
+    row.needs.sort();
+    row
+}
+
+/// The presence of rows alone never proves that the owner declared both sets.
+pub(crate) fn anchored(plan: &Plan) -> bool {
+    let d = &plan.delivery;
+    d.ticket_delivery.len() == plan.changes.len()
+        && plan.changes.iter().all(|change| {
+            let expected = declaration(d, &change.ticket);
+            d.ticket_delivery.contains(&expected)
+        })
+        && d.delivers.iter().all(|r| plan.change(&r.ticket).is_some())
+        && d.needs.iter().all(|r| plan.change(&r.ticket).is_some())
+}
 
 /// Takes out the keys of `remove` and puts in `given`, each in place of the one with its key.
 fn merge<T: Keyed + Clone>(
@@ -270,6 +302,11 @@ fn check_name(what: &str, name: &str) -> Result<(), PlanError> {
 #[implements("FR-097-AC-6")]
 fn check(plan: &Plan) -> Result<(), PlanError> {
     let delivery = &plan.delivery;
+    if !delivery.ticket_delivery.is_empty() && !anchored(plan) {
+        return Err(PlanError::refused(
+            "ticket_delivery must declare each planned ticket and its exact delivers and needs",
+        ));
+    }
     let ticket = |what: &str, id: &str| {
         plan.change(id).map(|_| ()).ok_or_else(|| {
             PlanError::refused(format!(
@@ -521,6 +558,8 @@ impl Command {
             } => {
                 let input = read(file)?;
                 if !input.needs.is_empty()
+                    || !input.ticket_delivery.is_empty()
+                    || !input.remove.ticket_delivery.is_empty()
                     || !input.reason_kinds.is_empty()
                     || !input.dependency_edges.is_empty()
                     || !input.remove.dependency_edges.is_empty()
@@ -528,7 +567,7 @@ impl Command {
                 {
                     check_readers(*allow_incompatible_readers)?;
                 }
-                put(editor, &input)
+                put(editor, &input, None)
             }
             Self::Deliver {
                 ticket,
@@ -552,7 +591,7 @@ impl Command {
                 } else {
                     input.delivers.push(entry);
                 }
-                put(editor, &input)
+                put(editor, &input, Some(upper(ticket)))
             }
             Self::Need {
                 ticket,
@@ -584,7 +623,7 @@ impl Command {
                 } else {
                     input.needs.push(entry);
                 }
-                put(editor, &input)
+                put(editor, &input, Some(upper(ticket)))
             }
             Self::Mark {
                 piece,
@@ -608,13 +647,13 @@ impl Command {
 fn check_readers(confirmed: bool) -> Result<(), PlanError> {
     if !confirmed {
         return Err(PlanError::refused(
-            "confirm delivery.typed-why and delivery.dependency-edges on all readers before using --allow-incompatible-readers",
+            "confirm delivery.typed-why, delivery.dependency-edges and delivery.ticket-delivery on all readers before using --allow-incompatible-readers",
         ));
     }
     Ok(())
 }
 
-fn put(editor: &mut Editor<'_>, input: &Input) -> Result<(), PlanError> {
+fn put(editor: &mut Editor<'_>, input: &Input, update: Option<String>) -> Result<(), PlanError> {
     if input
         .needs
         .iter()
@@ -651,6 +690,31 @@ fn put(editor: &mut Editor<'_>, input: &Input) -> Result<(), PlanError> {
     )?;
     merge(&mut next.delivers, &input.delivers, &input.remove.delivers)?;
     merge(&mut next.needs, &input.needs, &input.remove.needs)?;
+    merge(
+        &mut next.ticket_delivery,
+        &input.ticket_delivery,
+        &input.remove.ticket_delivery,
+    )?;
+    if let Some(ticket) = update
+        && let Some(index) = next
+            .ticket_delivery
+            .iter()
+            .position(|row| row.ticket == ticket)
+    {
+        next.ticket_delivery[index] = declaration(next, &ticket);
+    }
+    if !before.ticket_delivery.is_empty()
+        && next.ticket_delivery.is_empty()
+        && !editor.plan.changes.is_empty()
+    {
+        return Err(PlanError::refused(
+            "cannot remove ticket_delivery from a planned ticket",
+        ));
+    }
+    for row in &mut next.ticket_delivery {
+        row.delivers.sort();
+        row.needs.sort();
+    }
     merge(
         &mut next.milestones,
         &input.milestones,
@@ -863,6 +927,7 @@ fn works_on(plan: &Plan, ticket: &str, lane: &str) -> bool {
 fn finish(editor: &mut Editor<'_>, before: &Delivery) -> Result<(), PlanError> {
     let next = &mut editor.plan.delivery;
     next.dependency_edges.sort_by(|a, b| a.id.cmp(&b.id));
+    next.ticket_delivery.sort_by(|a, b| a.ticket.cmp(&b.ticket));
     next.reason_kinds
         .sort_by(|a, b| (&a.id, a.revision).cmp(&(&b.id, b.revision)));
     next.deliverables.sort_by(|a, b| a.name.cmp(&b.name));
@@ -942,8 +1007,26 @@ fn differences(before: &Delivery, after: &Delivery) -> Vec<Edit> {
     diff!(dependency_edges, one, id, DependencyEdge);
     diff!(reason_kinds, all, id, ReasonKinds);
     diff!(deliverables, one, name, Deliverable);
-    diff!(delivers, all, ticket, Delivers);
-    diff!(needs, all, ticket, Needs);
+    if before.ticket_delivery.is_empty() && after.ticket_delivery.is_empty() {
+        diff!(delivers, all, ticket, Delivers);
+        diff!(needs, all, ticket, Needs);
+    } else {
+        for ticket in keys(&before.ticket_delivery, &after.ticket_delivery, |row| {
+            &row.ticket
+        }) {
+            let record = |d: &Delivery| HandoffRecord::TicketDelivery {
+                key: ticket.clone(),
+                value: one(&d.ticket_delivery, ticket, |r| &r.ticket),
+                delivers: all(&d.delivers, ticket, |r| &r.ticket),
+                needs: all(&d.needs, ticket, |r| &r.ticket),
+            };
+            let old = record(before);
+            let new = record(after);
+            if old != new {
+                edits.push((old, new));
+            }
+        }
+    }
     diff!(milestones, one, name, Milestone);
     diff!(targets, one, name, Target);
     diff!(marks, all, deliverable, Marks);
@@ -995,6 +1078,20 @@ pub(crate) fn settle(earlier: &Plan, editor: &mut Editor<'_>) -> Result<(), Plan
         .collect();
     let batches = &editor.plan.batches;
     let mut next = before.clone();
+    if !before.ticket_delivery.is_empty() {
+        for change in &editor.plan.changes {
+            if earlier.change(&change.ticket).is_none()
+                && !next
+                    .ticket_delivery
+                    .iter()
+                    .any(|r| r.ticket == change.ticket)
+            {
+                next.ticket_delivery
+                    .push(declaration(&next, &change.ticket));
+            }
+        }
+        next.ticket_delivery.sort_by(|a, b| a.ticket.cmp(&b.ticket));
+    }
     for milestone in &mut next.milestones {
         let mut opens: Vec<Opens> = Vec::new();
         for entry in &milestone.opens {

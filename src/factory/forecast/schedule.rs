@@ -198,6 +198,13 @@ pub(super) fn predecessors_with(
     id: &str,
     evidence: &Evidence,
 ) -> Result<Vec<(String, Constraint)>, Finish> {
+    if !plan.delivery.ticket_delivery.is_empty() && !crate::plan::delivery::anchored(plan) {
+        return Err(missing(
+            format!("{id} lacks verified ticket delivery declarations"),
+            0,
+            1,
+        ));
+    }
     for edge in plan
         .delivery
         .dependency_edges

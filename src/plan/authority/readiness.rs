@@ -217,9 +217,6 @@ fn route(
     owner: &mut impl Owner,
     controller: bool,
 ) -> Result<Decision<Receipt>, Hold> {
-    if !edges::valid(plan, edge) {
-        return Err(Hold::Unverified("M04 typed dependency endpoints"));
-    }
     let request = owner.resolve(plan, edge)?;
     if request.edge != *edge {
         return Err(Hold::Conflict);
@@ -230,6 +227,11 @@ fn route(
     }
     if !controller {
         return Err(Hold::Unverified("M04 original readiness decision"));
+    }
+    if !edges::valid(plan, edge) || !crate::plan::delivery::anchored(plan) {
+        return Err(Hold::Unverified(
+            "M04 typed dependency endpoints and ticket declarations",
+        ));
     }
     let cut = owner.current(&request)?;
     if cut.request != request {

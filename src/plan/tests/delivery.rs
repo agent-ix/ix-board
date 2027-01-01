@@ -1664,3 +1664,61 @@ fn dependency_edges_require_reader_confirmation_and_omit_empty_sets() {
     assert!(refused.message.contains("delivery.dependency-edges"));
     assert_eq!(serde_json::to_value(&desk.plan).unwrap(), document);
 }
+
+#[test]
+#[trace("FR-097-AC-1", "FR-097-AC-9", "FR-097-AC-13")]
+fn ticket_delivery_declares_empty_sets_and_replays_one_ticket_atomically() {
+    let mut desk = planned();
+    let old = desk.plan.clone();
+    let mut declarations = tickets(1..=6).into_iter().map(|ticket| {
+        let rows:Vec<_> = desk.plan.delivery.delivers.iter().filter(|r|r.ticket==ticket)
+            .map(|r|json!({"ticket":ticket,"deliverable":r.deliverable,"part":r.part,"level":r.level})).collect();
+        json!({"ticket":ticket,"delivers":rows,"needs":[]})
+    }).collect::<Vec<_>>();
+    assert!(
+        desk.give(&json!({"ticket_delivery": &declarations[..5]}))
+            .is_err()
+    );
+    declarations[5].as_object_mut().unwrap().remove("needs");
+    assert!(
+        desk.give(&json!({"ticket_delivery": declarations}))
+            .is_err()
+    );
+    declarations[5]["needs"] = json!([]);
+    assert_eq!(desk.plan.delivery, old.delivery);
+    let events = desk.give(&json!({"ticket_delivery":declarations})).unwrap();
+    assert_eq!(events.len(), 6);
+    assert!(crate::plan::delivery::anchored(&desk.plan));
+    let mut replay = old;
+    for event in &events {
+        crate::plan::handoff::apply_activity(&mut replay, event, true);
+    }
+    assert_eq!(replay.delivery, desk.plan.delivery);
+    assert!(
+        desk.give(&json!({"remove":{"ticket_delivery":["EX-6"]}}))
+            .is_err()
+    );
+    assert!(
+        desk.give(&json!({"remove":{"delivers":[{"ticket":"EX-3","deliverable":"guide"}]}}))
+            .is_err()
+    );
+    let edit = desk
+        .settled(|e| {
+            Deliver::Deliver {
+                ticket: "EX-3".into(),
+                piece: "guide".into(),
+                level: Level::default(),
+                output: None,
+                remove: true,
+            }
+            .apply(e)
+        })
+        .unwrap();
+    assert_eq!(edit.len(), 1);
+    assert!(desk.plan.delivery.ticket_delivery[2].delivers.is_empty());
+    let mut reverse = desk.plan.clone();
+    crate::plan::handoff::apply_activity(&mut reverse, &edit[0], false);
+    assert_eq!(reverse.delivery, replay.delivery);
+    desk.plan.delivery.ticket_delivery.pop();
+    assert!(!desk.queue(LANE).contains(&"EX-6".into()));
+}

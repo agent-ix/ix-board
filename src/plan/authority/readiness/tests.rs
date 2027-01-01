@@ -54,6 +54,15 @@ fn fixture() -> (Plan, Fixture) {
         "waiting_task":{"kind":"change","id":ticket,"revision":3},
         "why":{"kind":"decision","kind_revision":1,"subject":{"decision":"d","disposition":"approved"}}})).unwrap();
     plan.delivery.dependency_edges.push(edge.clone());
+    plan.delivery.ticket_delivery = plan
+        .changes
+        .iter()
+        .map(|change| crate::plan::delivery::TicketDelivery {
+            ticket: change.ticket.clone(),
+            delivers: vec![],
+            needs: vec![],
+        })
+        .collect();
     let key = Key {
         cause: id("E020"),
         program: "p".into(),
@@ -106,10 +115,20 @@ fn fixture() -> (Plan, Fixture) {
 fn readiness_reuses_original_case_revision_and_trigger_without_republishing() {
     let (plan, mut owner) = fixture();
     let edge = &plan.delivery.dependency_edges[0];
+    let mut missing = plan.clone();
+    missing.delivery.ticket_delivery.clear();
+    assert!(matches!(
+        route(&missing, edge, &mut owner, true),
+        Err(Hold::Unverified(_))
+    ));
     let Decision::Commit(original) = route(&plan, edge, &mut owner, true).unwrap() else {
         panic!()
     };
     assert_eq!(original.outbox, Some(id("E329")));
+    assert_eq!(
+        route(&missing, edge, &mut owner, true),
+        Ok(Decision::Replay(original.clone()))
+    );
     owner.cut.phase = Phase::Other;
     owner.cut.rules = Rules::Unknown;
     owner.cut.design = None;

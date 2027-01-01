@@ -22,6 +22,7 @@ pub const PROGRAM_READER_CAPABILITIES: &[&str] = &[
     "batch.planning",
     "delivery.typed-why",
     "delivery.dependency-edges",
+    "delivery.ticket-delivery",
 ];
 
 /// How a program's lanes get work (FR-019-AC-10).
