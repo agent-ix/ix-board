@@ -6,14 +6,14 @@ use super::*;
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Ticket {
-    workspace: QualifiedRef,
-    issue: QualifiedRef,
-    identifier: String,
-    case: SubjectRevision,
+    pub(super) workspace: QualifiedRef,
+    pub(super) issue: QualifiedRef,
+    pub(super) identifier: String,
+    pub(super) case: SubjectRevision,
 }
 
 impl Ticket {
-    fn validate(&self) -> Result<(), Refusal> {
+    pub(super) fn validate(&self) -> Result<(), Refusal> {
         valid(&self.workspace)?;
         valid(&self.issue)?;
         valid(&self.case)?;
@@ -750,19 +750,12 @@ pub(super) fn premature_fixture() {
     );
 }
 
-pub(super) fn matches_closed(
-    state: &State,
-    member: &ix_factory_contracts::scope::CaseAuthorityCut,
-    ticket: &QualifiedRef,
-    tracker: &OriginalEvidence,
-) -> bool {
-    state.closed.as_ref().is_some_and(|closed| {
-        &closed.original == tracker
-            && &closed.ticket.issue == ticket
-            && closed.ticket.case.subject == member.case
-            && closed.ticket.case.revision == member.pre_revision
-            && state.delivered.is_some()
-    })
+pub(super) fn matches_closed(state: &State, ticket: &Ticket, tracker: &OriginalEvidence) -> bool {
+    state.delivered.is_some()
+        && state
+            .closed
+            .as_ref()
+            .is_some_and(|closed| &closed.original == tracker && &closed.ticket == ticket)
 }
 
 pub(super) fn provider_arguments(state: &State) -> Option<serde_json::Value> {
@@ -779,13 +772,23 @@ pub(super) fn provider_arguments(state: &State) -> Option<serde_json::Value> {
 
 #[cfg(test)]
 pub(super) fn opening_fixture() -> super::Input {
-    use super::tests::{member, original, reference};
+    use super::tests::{member, reference};
     let candidate = member();
     let ticket = Ticket {
         workspace: reference("workspace", "linear"),
         issue: reference("issue", "01000000-0000-0000-0000-000000000001"),
         identifier: "SWM-1".into(),
         case: candidate.case.clone(),
+    };
+    open_fixture(ticket)
+}
+
+#[cfg(test)]
+pub(super) fn open_fixture(ticket: Ticket) -> super::Input {
+    use super::tests::{member, original};
+    let candidate = Member {
+        case: ticket.case.clone(),
+        ..member()
     };
     let source = original("E201", "observed");
     let receipt = MergeReceipt {
@@ -828,4 +831,52 @@ pub(super) fn opening_fixture() -> super::Input {
             )),
         })),
     }
+}
+
+#[cfg(test)]
+pub(super) fn finalization_fixture(ticket: Ticket) -> [super::Input; 4] {
+    use super::tests::original;
+
+    let opened = open_fixture(ticket.clone());
+    let received = CloseReceipt {
+        original: original("E205", "retained premature receipt"),
+        tracker_revision: SubjectRevision {
+            subject: ticket.issue.clone(),
+            revision: "completed".into(),
+        },
+        ticket,
+        attempt: None,
+    };
+    let command = |revision, actor: &str, occurrence: OriginalEvidence, data| super::Input {
+        scope: Scope {
+            revision,
+            ..opened.scope.clone()
+        },
+        event: format!("ix://agent-ix/ix-board/{}", occurrence.source.subject.kind),
+        actor: actor.into(),
+        occurrence,
+        data: Data::Closure(Box::new(data)),
+    };
+    let early = command(
+        1,
+        "linear",
+        received.original.clone(),
+        Input::EarlyClosed(received.clone()),
+    );
+    let evaluated = command(
+        2,
+        "board",
+        original("M48-EvaluateDelivery", "prove delivery"),
+        Input::Evaluate {
+            proofs: QualifiedMap::default(),
+            arm: None,
+        },
+    );
+    let closed = command(
+        3,
+        "board",
+        original("M48-EvaluateDelivery", "settle original receipt"),
+        Input::AcceptEarly(received),
+    );
+    [opened, early, evaluated, closed]
 }

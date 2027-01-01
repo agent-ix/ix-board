@@ -25,8 +25,8 @@ pub(super) fn apply_delivery(
     let Some(mut next) = delivery::prepare(journal, operation, &prior, input)? else {
         return Ok(());
     };
-    if let Some(cut) = delivery::release::adopt_member(next.input()) {
-        assignment::qualify(&journal.rows, cut, true)?;
+    if let Some((cut, tracker)) = delivery::release::adopt_member(next.input()) {
+        assignment::qualify_release_profile(journal, cut, tracker)?;
     }
     let retained: Vec<_> = originals(journal).collect();
     delivery::verify_current_closure(next.input(), &retained)?;

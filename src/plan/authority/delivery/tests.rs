@@ -329,11 +329,12 @@ fn release_owner_route_reads_the_original_active_m12_epoch() {
         crate::plan::authority::coordination::assignment::tests::issued_fixture();
     let program =
         crate::program_registry::fetch(&mut db, &member.program.subject.issued_id).unwrap();
-    drive(db, program, release::opening_fixture(member));
+    let tracker = release::tracker_fixture(&member);
+    drive(db, program, release::opening_fixture(member, Some(tracker)));
 }
 
 #[test]
-#[trace("FR-1692-AC-2", "FR-1572-AC-3")]
+#[trace("FR-1691-AC-4", "FR-1692-AC-1", "FR-1692-AC-2", "FR-1572-AC-3")]
 fn one_m12_member_closes_with_m49_in_the_same_compare_and_replays_once() {
     release::joint_commit_fixture();
 }

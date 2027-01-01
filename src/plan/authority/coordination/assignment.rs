@@ -6362,6 +6362,32 @@ pub(super) fn approval_already_settled(rows: &[journal::Record], approval: &Qual
     })
 }
 
+/// Read the exact member's release profile from the retained issuance.
+#[implements("FR-1692-AC-1")]
+pub(super) fn qualify_release_profile(
+    journal: &Journal<'_>,
+    cut: &CaseAuthorityCut,
+    tracker: Option<&str>,
+) -> Result<(), Hold> {
+    let movement = qualify(&journal.rows, cut, true)?;
+    let member = movement
+        .issue
+        .iter()
+        .chain(&movement.appends)
+        .flat_map(|issue| &issue.proposal.members)
+        .find(|member| member.case.subject == cut.case)
+        .ok_or(Hold::Unverified("M12 issued release profile"))?;
+    if member
+        .change
+        .as_ref()
+        .map(|(change, _)| change.ticket.as_str())
+        != tracker
+    {
+        return Err(Hold::Unverified("M12 issued release profile"));
+    }
+    Ok(())
+}
+
 /// Prepare only this epoch's transition for the joint M49 and M12 owner commit.
 #[implements("FR-1692-AC-2", "FR-1572-AC-3")]
 pub(super) fn prepare_release(journal: &Journal<'_>, cut: &CaseAuthorityCut) -> Result<Move, Hold> {

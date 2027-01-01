@@ -9,7 +9,7 @@ use super::*;
 #[serde(deny_unknown_fields)]
 pub(super) struct Settlement {
     member: CaseAuthorityCut,
-    tracker: Option<QualifiedRef>,
+    tracker: Option<closure::Ticket>,
     children: BTreeSet<QualifiedRef>,
     resources: BTreeSet<QualifiedRef>,
     effects: BTreeSet<QualifiedRef>,
@@ -41,6 +41,7 @@ pub(super) struct Capacity {
 pub(super) struct State {
     scope: Settlement,
     outcome: Option<OriginalEvidence>,
+    protected_closed: Option<OriginalEvidence>,
     child_settlement: Option<Inventory>,
     resource_settlement: Option<Inventory>,
     cleanup: Option<OriginalEvidence>,
@@ -131,7 +132,12 @@ pub(super) fn found(command: &super::Input, data: &Input) -> Result<Step, Refusa
         return Err(Refusal::Scope);
     }
     if let Some(tracker) = &scope.tracker {
-        valid(tracker)?;
+        tracker.validate()?;
+        if tracker.case.subject != scope.member.case
+            || tracker.case.revision != scope.member.pre_revision
+        {
+            return Err(Refusal::Scope);
+        }
     }
     scope
         .children
@@ -144,6 +150,7 @@ pub(super) fn found(command: &super::Input, data: &Input) -> Result<Step, Refusa
         next: super::State::Release(Box::new(State {
             scope: scope.clone(),
             outcome: None,
+            protected_closed: None,
             child_settlement: None,
             resource_settlement: None,
             cleanup: None,
@@ -200,10 +207,18 @@ pub(in crate::plan::authority) fn release_member(record: &Record) -> Option<&Cas
     }
 }
 
-pub(in crate::plan::authority) fn adopt_member(input: &super::Input) -> Option<&CaseAuthorityCut> {
+pub(in crate::plan::authority) fn adopt_member(
+    input: &super::Input,
+) -> Option<(&CaseAuthorityCut, Option<&str>)> {
     match &input.data {
         Data::Release(data) => match data.as_ref() {
-            Input::Adopt(scope) => Some(&scope.member),
+            Input::Adopt(scope) => Some((
+                &scope.member,
+                scope
+                    .tracker
+                    .as_ref()
+                    .map(|ticket| ticket.identifier.as_str()),
+            )),
             _ => None,
         },
         _ => None,
@@ -245,6 +260,7 @@ pub(super) fn apply(
                 return Ok(None);
             }
             next.outcome = Some(original.clone());
+            next.protected_closed = tracker_closed.clone();
             entered_step = true;
         }
         ("m49_t04", Input::Transferred { member, fence })
@@ -424,8 +440,11 @@ pub(super) fn apply(
         (
             "m49_t20_1" | "m49_t20_2" | "m49_t20_3" | "m49_t20_4" | "m49_t20_5",
             Input::Reopen(ticket),
-        ) if state.scope.tracker.as_ref() == Some(ticket) && state.release.is_none() => {
+        ) if state.scope.tracker.as_ref().map(|tracker| &tracker.issue) == Some(ticket)
+            && state.release.is_none() =>
+        {
             next.outcome = None;
+            next.protected_closed = None;
             next.clock = None;
             effects.push(publish("M49-SettlementAbandoned", subject));
         }
@@ -536,7 +555,7 @@ pub(super) fn tracker_basis<'a>(
     input: &'a Input,
 ) -> Option<(
     &'a CaseAuthorityCut,
-    &'a QualifiedRef,
+    &'a closure::Ticket,
     &'a OriginalEvidence,
     &'a OriginalEvidence,
 )> {
@@ -546,6 +565,12 @@ pub(super) fn tracker_basis<'a>(
             original,
             tracker_closed: Some(closed),
         } => Some((member, state.scope.tracker.as_ref()?, original, closed)),
+        Input::Commit { member, .. } => Some((
+            member,
+            state.scope.tracker.as_ref()?,
+            state.outcome.as_ref()?,
+            state.protected_closed.as_ref()?,
+        )),
         _ => None,
     }
 }
@@ -573,7 +598,7 @@ pub(super) fn reopen_after_release(
     if state.release.is_none() {
         return Ok(None);
     }
-    if state.scope.tracker.as_ref() != Some(ticket)
+    if state.scope.tracker.as_ref().map(|tracker| &tracker.issue) != Some(ticket)
         || command.event != "ix://agent-ix/ix-board/E426"
         || !matches!(command.actor.as_str(), "linear" | "board")
     {
@@ -586,7 +611,24 @@ pub(super) fn reopen_after_release(
 }
 
 #[cfg(test)]
-pub(super) fn opening_fixture(member: CaseAuthorityCut) -> super::Input {
+pub(super) fn tracker_fixture(member: &CaseAuthorityCut) -> closure::Ticket {
+    use super::tests::reference;
+    closure::Ticket {
+        workspace: reference("workspace", "linear"),
+        issue: reference("issue", "01000000-0000-0000-0000-000000000001"),
+        identifier: member.case.issued_id.clone(),
+        case: SubjectRevision {
+            subject: member.case.clone(),
+            revision: member.pre_revision.clone(),
+        },
+    }
+}
+
+#[cfg(test)]
+pub(super) fn opening_fixture(
+    member: CaseAuthorityCut,
+    tracker: Option<closure::Ticket>,
+) -> super::Input {
     super::Input {
         scope: Scope {
             machine: Machine::Release,
@@ -601,7 +643,7 @@ pub(super) fn opening_fixture(member: CaseAuthorityCut) -> super::Input {
         occurrence: member.adoption.clone(),
         data: Data::Release(Box::new(Input::Adopt(Settlement {
             member,
-            tracker: None,
+            tracker,
             children: BTreeSet::new(),
             resources: BTreeSet::new(),
             effects: BTreeSet::new(),
@@ -630,21 +672,60 @@ pub(super) fn joint_commit_fixture() {
             program,
             Some(program.revision()),
             &operation.id,
-            &[Machine::Release],
+            &[input.scope_machine()],
             None,
         )
     }
 
     let (mut db, member) = assignment::tests::issued_fixture();
     let base = fetch(&mut db, &member.program.subject.issued_id).unwrap();
-    let adopted = opening_fixture(member.clone());
+    let tracker = tracker_fixture(&member);
+    let generic = opening_fixture(member.clone(), None);
+    assert_eq!(
+        drive(&mut db, &base, &generic),
+        Err(Hold::Unverified("M12 issued release profile"))
+    );
+    let adopted = opening_fixture(member.clone(), Some(tracker.clone()));
     drive(&mut db, &base, &adopted).unwrap();
-    let original_outcome = original("case_outcome", "terminal");
+    let [opened, early, evaluated, closed] = closure::finalization_fixture(tracker);
+    let original_outcome = early.occurrence.clone();
+    let evaluation = "M49-EvaluateRelease";
+    let outcome = super::Input {
+        scope: Scope {
+            revision: 1,
+            ..adopted.scope.clone()
+        },
+        event: format!("ix://agent-ix/ix-board/{evaluation}"),
+        actor: "board".into(),
+        occurrence: original(evaluation, "read back outcome"),
+        data: Data::Release(Box::new(Input::CaseOutcome {
+            member: member.clone(),
+            original: original_outcome.clone(),
+            tracker_closed: Some(original("M48-ClosureFinalized", "made-up publication")),
+        })),
+    };
+    let program = fetch(&mut db, base.name()).unwrap();
+    assert_eq!(
+        drive(&mut db, &program, &outcome),
+        Err(Hold::Unverified("M48 current tracker disposition"))
+    );
+    for input in [opened, early, evaluated, closed] {
+        let program = fetch(&mut db, base.name()).unwrap();
+        drive(&mut db, &program, &input).unwrap();
+    }
+    let publication = db
+        .event_lines(base.name())
+        .unwrap()
+        .into_iter()
+        .map(|line| serde_json::from_str::<serde_json::Value>(&line).unwrap())
+        .find(|value| value["payload"]["event"] == "M48-ClosureFinalized")
+        .expect("Board M48 finalization publication");
+    let id = publication["id"].as_str().unwrap();
     let steps = [
         Input::CaseOutcome {
             member: member.clone(),
             original: original_outcome.clone(),
-            tracker_closed: None,
+            tracker_closed: Some(original("M48-ClosureFinalized", id)),
         },
         Input::Start {
             original: original_outcome,
@@ -664,7 +745,6 @@ pub(super) fn joint_commit_fixture() {
             arm: None,
         },
     ];
-    let evaluation = "M49-EvaluateRelease";
     for (index, data) in steps.into_iter().enumerate() {
         let revision = u64::try_from(index).unwrap() + 1;
         let input = super::Input {
@@ -719,7 +799,7 @@ pub(super) fn joint_commit_fixture() {
         (members, [member.case.issued_id.clone()].into())
     );
     let after = db.event_lines(base.name()).unwrap();
-    assert_eq!(after.len(), before.len() + 2);
+    assert_eq!(after.len(), before.len() + 3);
     let current = fetch(&mut db, base.name()).unwrap();
     assert_eq!(drive(&mut db, &current, &commit), Ok(revision));
     assert_eq!(db.event_lines(base.name()).unwrap(), after);

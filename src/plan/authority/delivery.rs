@@ -793,7 +793,7 @@ pub(super) fn verify_current_closure(
     else {
         return Err(Hold::Unverified("M48 current tracker disposition"));
     };
-    if record.phase != "Closed" || !closure::matches_closed(closure, member, ticket, tracker) {
+    if record.phase != "Closed" || !closure::matches_closed(closure, ticket, tracker) {
         return Err(Hold::Unverified("M48 current tracker disposition"));
     }
     let exact = record.publications(operation)?.iter().any(|publication| {
