@@ -67,6 +67,7 @@ pub(super) struct Receipt {
     pub(super) parent: Parent,
     pub(super) call: Call,
     pub(super) operation: Operation,
+    // The first protected record time. For a terminal PRE denial this is the denial time.
     pub(super) reserved_at_ms: i64,
     pub(super) result: Option<Observation>,
     #[serde(default)]
@@ -82,6 +83,20 @@ pub(super) struct Receipt {
 pub(super) struct Observation {
     pub(super) outcome: Outcome,
     pub(super) observed_at_ms: i64,
+}
+
+impl Receipt {
+    pub(super) fn original_outcome(&self) -> Option<&Observation> {
+        self.provider_outcome.as_ref()
+    }
+
+    pub(super) fn terminal_pre_refusal(&self) -> bool {
+        self.provider_outcome.is_none()
+            && self
+                .result
+                .as_ref()
+                .is_some_and(|result| result.outcome == Outcome::Rejected)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -257,6 +272,18 @@ impl Journal {
         self.fold_occupancy()
     }
 
+    /// Find an exact previously committed spawn only for a pending CLOSE denial.
+    #[implements("FR-057-AC-33")]
+    pub(super) fn pending_close_denial_anchor(&self, child: &str) -> Result<Option<Call>, Error> {
+        if self.conflicting || !self.calls.iter().any(|receipt| receipt.result.is_none()) {
+            return Err(Error::Conflict);
+        }
+        Ok(self
+            .fold_occupancy()?
+            .get(child)
+            .map(|receipt| receipt.call.clone()))
+    }
+
     pub(super) fn invalidate(&mut self) {
         if !self.conflicting {
             self.conflicting = true;
@@ -320,7 +347,9 @@ impl Journal {
             && self
                 .calls
                 .iter()
-                .filter(|r| matches!(r.operation, Operation::Spawn { .. }))
+                .filter(|r| {
+                    !r.terminal_pre_refusal() && matches!(r.operation, Operation::Spawn { .. })
+                })
                 .count()
                 >= MAX_BINDINGS
         {
@@ -343,8 +372,90 @@ impl Journal {
         Ok(())
     }
 
+    /// Remember a current PRE denied by a different pending operation without admitting it.
+    #[implements("FR-057-AC-33")]
+    pub(super) fn retain_pending_refusal(
+        &mut self,
+        parent: Parent,
+        call: Call,
+        operation: Operation,
+        generation: u64,
+        now: i64,
+    ) -> Result<(), Error> {
+        self.check_parent(&parent, &call)?;
+        if self.conflicting
+            || generation == 0
+            || self.find(&call).is_some()
+            || !self.calls.iter().any(|receipt| receipt.result.is_none())
+        {
+            return Err(Error::Conflict);
+        }
+        if self.calls.len() >= MAX_CALLS {
+            return Err(Error::Capacity);
+        }
+        self.calls.push(Receipt {
+            parent,
+            call,
+            operation,
+            reserved_at_ms: now,
+            result: Some(Observation {
+                outcome: Outcome::Rejected,
+                observed_at_ms: now,
+            }),
+            process_generation: Some(generation),
+            provider_outcome: None,
+            recovered: false,
+        });
+        self.revision += 2;
+        Ok(())
+    }
+
     pub(super) fn find(&self, call: &Call) -> Option<&Receipt> {
         self.calls.iter().find(|receipt| receipt.call == *call)
+    }
+
+    #[implements("FR-057-AC-33", "FR-057-AC-36")]
+    pub(super) fn verify_pending_replay(
+        &self,
+        parent: &Parent,
+        call: &Call,
+        operation: &Operation,
+        generation: u64,
+    ) -> Result<(), Error> {
+        let original = self.find(call).ok_or(Error::Conflict)?;
+        if self.conflicting
+            || original.parent != *parent
+            || original.operation != *operation
+            || original.process_generation != Some(generation)
+            || generation == 0
+        {
+            return Err(Error::Conflict);
+        }
+        if original.result.is_some() || original.original_outcome().is_some() {
+            return Err(Error::Replay);
+        }
+        Ok(())
+    }
+
+    #[implements("FR-057-AC-33")]
+    pub(super) fn verify_refused_replay(
+        &self,
+        parent: &Parent,
+        call: &Call,
+        operation: &Operation,
+        generation: u64,
+    ) -> Result<(), Error> {
+        let original = self.find(call).ok_or(Error::Conflict)?;
+        if self.conflicting
+            || !original.terminal_pre_refusal()
+            || original.parent != *parent
+            || original.operation != *operation
+            || original.process_generation != Some(generation)
+            || generation == 0
+        {
+            return Err(Error::Conflict);
+        }
+        Ok(())
     }
 
     pub(super) fn bind_original_generation(
@@ -489,6 +600,55 @@ pub(super) mod tests {
     use crate::lead::{declared_child::Kind, epochs::AssignmentRevision};
 
     const CHILD: &str = "01a2b3c4-d5e6-47f8-9012-3456789abcd0";
+
+    #[test]
+    #[trace("FR-057-AC-33", "FR-057-AC-36")]
+    fn pre_replay_requires_the_original_pending_reservation_without_outcome() {
+        let (mut journal, parent, call, operation) = fixture();
+        assert!(
+            journal
+                .verify_pending_replay(&parent, &call, &operation, 7)
+                .is_err()
+        );
+        journal
+            .reserve(parent.clone(), call.clone(), operation.clone(), 2)
+            .unwrap();
+        journal.bind_original_generation(&call, 7).unwrap();
+        assert_eq!(
+            journal.verify_pending_replay(&parent, &call, &operation, 7),
+            Ok(())
+        );
+        assert!(
+            journal
+                .verify_pending_replay(&parent, &call, &operation, 8)
+                .is_err()
+        );
+        journal
+            .record_provider_outcome(
+                &parent,
+                &call,
+                &operation,
+                7,
+                Observation {
+                    outcome: Outcome::Spawned {
+                        child: CHILD.into(),
+                    },
+                    observed_at_ms: 3,
+                },
+            )
+            .unwrap();
+        assert!(
+            journal
+                .verify_pending_replay(&parent, &call, &operation, 7)
+                .is_err()
+        );
+        assert_eq!(journal.settle_provider_outcome(&call, false), Ok(true));
+        assert!(
+            journal
+                .verify_pending_replay(&parent, &call, &operation, 7)
+                .is_err()
+        );
+    }
 
     pub(in crate::lead::declared_child) fn fixture() -> (Journal, Parent, Call, Operation) {
         let parent = Parent {

@@ -51,7 +51,7 @@ fn scoped_stop_refusals_name_the_actual_due_ticket() {
                 role: Some(Role::CodeLead),
             };
             assert!(stop.managed_code_lead());
-            let answer = stop.worker(Instant::now() + Duration::from_secs(7));
+            let answer = stop.worker(Instant::now() + Duration::from_secs(7), None);
             println!("{MARKER}{answer}");
         }
         Ok("native-parent") => native_parent_fixture(false),

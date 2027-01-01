@@ -109,6 +109,8 @@ pub(crate) struct TicketFacts {
     pub(crate) review: Option<ReviewProof>,
     pub(crate) reviewer_turns: Option<Vec<ReviewerTurnProof>>,
     pub(crate) blockers: BTreeMap<String, String>,
+    #[serde(skip)]
+    pub(crate) tracker_requires_creator: bool,
     pub(crate) builds: BTreeSet<String>,
     pub(crate) builds_available: bool,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
@@ -460,9 +462,12 @@ fn bounded(text: &str, limit: usize) -> String {
 }
 
 pub(crate) fn connect() -> Result<(String, redis::Connection), &'static str> {
+    connect_for(Duration::from_millis(350))
+}
+
+pub(crate) fn connect_for(limit: Duration) -> Result<(String, redis::Connection), &'static str> {
     let settings = relay_core::config::load_core(Default::default())
         .map_err(|_| "relay settings unavailable")?;
-    let limit = Duration::from_millis(350);
     let client =
         redis::Client::open(settings.url.value.as_str()).map_err(|_| "relay unavailable")?;
     let connection = client
@@ -486,6 +491,33 @@ pub(crate) struct StopRecord {
 #[cfg(test)]
 pub(crate) fn record_wait_fixture(context: &Context<'_>, event: Value) {
     append(context, vec![event]).expect("test Stop must commit in the protected journal");
+}
+
+#[cfg(test)]
+pub(crate) fn append_ordinary_stop_fixture_on(
+    connection: &mut redis::Connection,
+    prefix: &str,
+    context: &Context<'_>,
+    events: Vec<Value>,
+) -> Result<(), &'static str> {
+    append_connected(
+        "board:halt:events:v1",
+        context,
+        events,
+        prefix,
+        connection,
+        false,
+    )
+    .map(|_| ())
+}
+
+#[cfg(test)]
+pub(crate) fn read_wait_fixture_on(
+    connection: &mut redis::Connection,
+    prefix: &str,
+    context: &Context<'_>,
+) -> Result<Option<StopRecord>, &'static str> {
+    wait_journal::read(connection, prefix, context)
 }
 
 /// Read the latest main Stop even when the build outlives the audit history window.
@@ -888,7 +920,7 @@ impl Input {
         )
     }
 
-    #[implements("FR-054-AC-26", "FR-057-AC-18")]
+    #[implements("FR-054-AC-26", "FR-057-AC-18", "FR-057-AC-35")]
     fn verify(
         &self,
         context: &Context<'_>,
@@ -998,13 +1030,21 @@ impl Input {
                 ))?
             }
             Disposition::Blocked { blocker, evidence } => {
+                let id = blocker.to_ascii_uppercase();
+                let creator_unavailable = facts_for_ticket.tracker_requires_creator
+                    && evidence == &format!("linear:{id}");
                 let current =
-                    facts_for_ticket.blockers.get(&blocker.to_ascii_uppercase()) == Some(evidence);
+                    !creator_unavailable && facts_for_ticket.blockers.get(&id) == Some(evidence);
                 *source_evidence = Some(SourceEvidence::Blocker {
                     ticket: bounded(blocker, 128),
                     reference: bounded(evidence, 128),
                     current,
                 });
+                if creator_unavailable {
+                    return Err(EvidenceFailure::Unknown(
+                        "blocker_creation_authority_unavailable",
+                    ));
+                }
                 return current.then_some(()).ok_or(EvidenceFailure::Refused(
                     "no verified current blocker matches the declared blocker and evidence",
                 ));
@@ -1359,8 +1399,16 @@ impl Input {
 
 /// Record the supervisor's rejection when its worker did not return an outcome.
 #[implements("FR-057-AC-18")]
-pub(crate) fn supervisor_refusal(context: &Context<'_>, reason: &'static str) {
-    let _ = append(
+pub(crate) fn supervisor_refusal(
+    context: &Context<'_>,
+    reason: &'static str,
+    deadline: std::time::Instant,
+) {
+    let Ok((prefix, mut conn)) = crate::lead::attempt::connect_bounded(deadline) else {
+        return;
+    };
+    let _ = append_connected(
+        "board:halt:events:v1",
         context,
         vec![json!({
             "decision_point":"stop_legitimacy","facts":null,
@@ -1369,6 +1417,9 @@ pub(crate) fn supervisor_refusal(context: &Context<'_>, reason: &'static str) {
             "decider":{"id":"ix_board_stop","tier":"deterministic","version":env!("CARGO_PKG_VERSION")},
             "outcome":"blocked","later_outcome":null
         })],
+        &prefix,
+        &mut conn,
+        false,
     );
 }
 

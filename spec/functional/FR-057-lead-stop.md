@@ -53,6 +53,11 @@ An empty start queue carries no claim that the lead has completed its duties.
 | FR-057-AC-30 | For a registered Codex code lead with declared child dispatch, authenticate stock SessionStart before requiring assignment. Establish a bounded, versioned native journal for a fresh thread only while the initial assignment is verified absent in the same commit. Same-thread resume preserves the original journal and pending operations. Named startup refusals return failure. Derive occupancy and child inventory from the same complete journal revision. A paired spawn occupies a slot immediately, but binding still requires FR-057-AC-24. An exact paired close releases only that slot. Refuse resume and send input at PreToolUse without reserving them. Keep admitted calls pending through assignment and process changes until exact provider readback settles the original operation under the current assignment and journal fence. Report missing, pending, conflicting and unsupported evidence distinctly. Include the observed unsupported version. | Native callback, projection and transaction tests |
 | FR-057-AC-31 | Compare the exact journal revision and assignment in the same protected operation that reserves or completes a native child operation or commits an accepted declared Stop. Keep exact case, request and lease verification for a build wait. Adoption and assignment recording share one immutable protected first-writer record per program and ticket. Fence adoption publication on the observed journal and assignment. Preserve the original timestamp and provenance, exact retry and atomic multi-ticket assignment. Both writers and dependent readers recover a lost SQLite projection by restoring the original current row and first history record together without replacing later history. A competing assignment cannot replace the first record or grant its authority under a new assignment. | Native Stop races, case publication, projection and recovery tests |
 | FR-057-AC-32 | An opt-in OpenShell Codex lead Stop returns `waiting-on-coordinator` only after the protected assignment and declaration checks and an authenticated synchronous callback. Only the launcher pinned by root-controlled configuration outside the writable workspace receives the original bounded Stop bytes within the existing Stop deadline. The case-scoped signer attests the exact configured case, ticket, repository, lead, generations, revision and candidate. The signed callback binds the current placement and fence, native session, turn, original hook occurrence, input digest and current request to the protected controller's live observation. Configured placement or fence constraints also match exactly. Missing, malformed, late, stale, mismatched or unauthenticated evidence keeps the turn open, including an occurrence claimed without protected observation. The callback is mandatory on every eligible assignment-file Stop in this mode. | Assignment Stop, protected callback and refusal tests |
+| FR-057-AC-33 | The supervisor assigns a separate ID to each Stop invocation and passes it privately to the worker. Attach a delivered result or timeout only after verified intake committed its candidate. For native child operations, match PreToolUse and PostToolUse by the verified parent, assignment and native call. Exact callback replay reads the original phase. PreToolUse may return permission on replay only when the protected journal and current assignment confirm the exact live pending admission with no outcome in the same watched check. Unverified ingress and unmatched callbacks cannot attach to an attempt. | Native correlation, watchdog and ingress tests |
+| FR-057-AC-34 | A verified acting lane can record an immutable first-person claim that it added one tracker blocker. Bind the claim to the verified program and lane, the claimed relation UUID and the exact directed issue UUIDs. Label it as a caller claim for audit. Return the original on exact replay and refuse a conflicting rewrite. An authorized lookup by exact program, lane and relation returns the stored claim. Recording and reading a claim have no provider effect. | Claim scope, immutability and readback tests |
+| FR-057-AC-35 | A code-lead blocked Stop that relies on tracker evidence holds without definite creation evidence for the exact current unresolved relation, or when such evidence identifies the stopping lane as creator. An audit claim cannot qualify creation evidence or authorize a Stop or case transition. The guard continues to use the existing rules for operator pauses, protected assignment-file blockers and non-code-lead roles. Claim recording, lookup and Stop make no tracker requests. | Tracker refusal and independent blocker tests |
+| FR-057-AC-36 | The existing watched child journal owns the original admission and outcome. Project each committed receipt into the attempt audit once. Exact readback does not repeat a ledger transition. Audit unavailability or overflow preserves the established native response, authorized child operation, and wait-index behavior. Stop audit uses the remaining original hook deadline. | Watched transaction, replay and bounded audit tests |
+| FR-057-AC-37 | An authorized exact read by program, lane and attempt ID returns the immutable decision phases after restart and recent audit-stream rotation. Each decision retains the actual rule and revision when selected, the typed result and the resolution. For an identifiable attempt with unavailable decision evidence, retain `cannot_decide` and the missing fact. Recent monitoring carries the same attempt ID and identifies candidate and delivered results. | Scoped readback and journal tests |
 
 Board retains one immutable typed outcome receipt from authenticated original
 PostToolUse for FR-057-AC-30. Match the original PID and native start generation,
@@ -149,6 +154,60 @@ lookup. If no verified blocker matches the declared evidence, state that
 fact in the refusal and audit.
 
 A provider-verified current-head reviewer disposition may close an older review when the controller explicitly links its prior assignment and verifies the full disposition history before committing the current receipt. A protected `record_with_findings` outcome can complete the assigned reviewer turn while delivery remains held. The managed launcher mediates Ready and Readback under one bounded deadline.
+
+## Declared lead attempt readback
+
+The supervisor assigns a Stop invocation ID and passes it privately to the
+worker. Verified worker intake publishes a candidate. The supervisor checks
+that committed candidate before attaching a response or watchdog timeout.
+An unscoped watchdog diagnostic carries no attempt authority. The native Stop
+envelope has no stable delivery ID, so another invocation gets a fresh ID. Preserve
+the already fenced same-turn original for the awaiting-assignment rule and
+the existing accepted-Stop wake indexes.
+
+For a native child operation, use the existing verified parent, assignment,
+thread, turn and call identity. The protected journal remains the source of
+the original admission and provider outcome. Project committed receipts
+without granting a new effect. An exact pending PreToolUse replay still
+requires the original protected fence and absence of an outcome. A refused
+PreToolUse keeps its refusal, and an unmatched callback reports a diagnostic.
+When the protected journal records a PRE refusal because another operation
+is pending, the refusal is terminal for that exact original call. It occupies
+no child slot and has no provider outcome. A later callback cannot turn it
+into an admission after the other operation settles.
+Readback returns the stored phases or names an unknown attempt or unavailable
+store. Readback does not evaluate a rule or apply an effect.
+
+Retain the verified subject, actual rule and revision when selected, result
+and resolution. When required decision evidence is missing, record the fact
+with `cannot_decide`. Retain recent monitoring alongside the exact attempt
+log. A candidate establishes neither delivery nor a new authority to act.
+
+## Tracker blocker claims
+
+Board records the acting lane's statement that it added a tracker blocker.
+Verify the caller against the named program and lane and take the claimant
+identity from that verification. Record the supplied relation UUID and the
+directed blocker and blocked issue UUIDs as claims about the tracker. The
+first record for that program, lane and relation is immutable. An exact
+replay returns that record. Conflicting endpoints for the same claim key
+leave the original intact.
+
+An exact lookup is available to the claiming lane and its verified program
+coordinator. Return the original record labeled as a first-person audit
+claim, or report that the claim or its store is unavailable. Recording and
+lookup are local audit operations. They neither create nor change a tracker
+relation and do not affect Stop or case decisions.
+
+An audit claim establishes who made the statement. A tracker-backed
+code-lead blocked Stop holds without definite creation evidence bound to
+the exact current unresolved relation under FR-057-AC-16. A recreated
+relation has its own UUID, even if the endpoints match. A claim, an actor
+name, a history timestamp or a shared provider account cannot establish
+definite creation. This claim mechanism supplies no creation evidence.
+Existing operator pauses, the protected assignment-file path in
+FR-057-AC-19 and FR-057-AC-20, and non-code-lead roles continue to use their
+existing guards.
 
 ## Dependencies
 

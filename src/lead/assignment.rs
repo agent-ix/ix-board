@@ -230,20 +230,26 @@ pub(super) fn response(
     event: Option<&Event>,
     harness: AssignmentHarness,
     role_result: Option<TurnResult>,
+    stop: Option<&super::attempt::Stop>,
     hosted: Option<hosted_stop::Stop<'_>>,
 ) -> Value {
     if event.is_some_and(|event| event.hook_event_name != "Stop" || event.agent_id.is_some()) {
         return json!({});
     }
     let assignment = read(&target.lane, path);
-    scoped_response(
+    let mut audit_intake_verified = hosted.is_none();
+    let response = scoped_response(
         target,
         assignment.as_ref(),
         event,
         harness,
         role_result,
         |assignment, event| match hosted {
-            Some(stop) => stop.verify(assignment, event, harness),
+            Some(stop) => {
+                let result = stop.verify(assignment, event, harness);
+                audit_intake_verified = result.is_ok();
+                result
+            }
             None => Ok(()),
         },
         |input, context, refusal| {
@@ -254,7 +260,54 @@ pub(super) fn response(
                 let _ = input.check(context, facts, Some(reason));
             }
         },
-    )
+    );
+    if audit_intake_verified
+        && let (Some(stop), Some(event), Some(assignment)) = (stop, event, assignment.as_ref())
+        && event.main_stop()
+        && (response["systemMessage"].is_string()
+            || event
+                .halt
+                .last_assistant_message()
+                .is_some_and(|message| transcript::records_message(event, message, harness)))
+    {
+        stop.verify(&event.session_id);
+        let context = Context {
+            program: &target.program,
+            lane: &target.lane,
+            session: &event.session_id,
+            child: None,
+        };
+        let answer = if response["decision"] == "block" {
+            "refuse"
+        } else {
+            "allow"
+        };
+        stop.candidate(
+            &context,
+            json!({"decision_point":"lead_stop_candidate","answer":answer,
+                "ticket":assignment.ticket,"resolution":response}),
+        );
+    }
+    response
+}
+
+/// Verify the protected sandbox and current native message for an early ROLE_STATE audit.
+pub(super) fn verified_stop(
+    target: &Target,
+    path: &Path,
+    event: &Event,
+    harness: AssignmentHarness,
+) -> bool {
+    read(&target.lane, path).is_some() && verified_message(event, harness)
+}
+
+fn verified_message(event: &Event, harness: AssignmentHarness) -> bool {
+    event.main_stop()
+        && relay_core::scope::is_uuid(&event.session_id)
+        && event
+            .halt
+            .last_assistant_message()
+            .is_some_and(|message| transcript::records_message(event, message, harness))
 }
 
 #[implements("FR-057-AC-19", "FR-057-AC-20", "FR-057-AC-21", "FR-057-AC-32")]
@@ -520,6 +573,7 @@ mod tests {
                     AssignmentHarness::Codex,
                     None,
                     None,
+                    None,
                 ),
                 json!({}),
             );
@@ -666,6 +720,27 @@ mod tests {
                 "content":[{"type":"output_text","text":message}],
             }),
         )
+    }
+
+    #[test]
+    #[cfg(unix)]
+    #[trace("FR-057-AC-37", "FR-057-AC-33")]
+    fn role_refusal_audit_intake_requires_the_persisted_native_message() -> std::io::Result<()> {
+        let fixture = tempfile::NamedTempFile::new()?;
+        let invalid_declaration = "ROLE_STATE invalid";
+        let rollout = record("session_meta", json!({"id":NATIVE_SESSION}))
+            + &start_turn(TURN)
+            + &assistant_output(TURN, invalid_declaration, Some("final_answer"));
+        std::fs::write(fixture.path(), rollout)?;
+        assert!(verified_message(
+            &codex_stop(invalid_declaration, json!(fixture.path()), true),
+            AssignmentHarness::Codex
+        ));
+        assert!(!verified_message(
+            &codex_stop("ROLE_STATE substituted", json!(fixture.path()), true),
+            AssignmentHarness::Codex
+        ));
+        Ok(())
     }
 
     #[test]

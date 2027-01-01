@@ -97,6 +97,7 @@ fn ordinary_stop_uses_the_exact_cached_review_without_replacing_protected_author
         deadline: std::time::Instant::now(),
         raw_event: &raw_event,
         managed_code_lead: false,
+        stop_attempt: None,
     };
     let context = crate::halt::Context {
         program: "QSL",

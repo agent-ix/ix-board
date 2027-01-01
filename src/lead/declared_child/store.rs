@@ -67,6 +67,26 @@ impl Cut {
         write(conn, &key, &next)?;
         Ok(())
     }
+
+    /// Confirm an exact original pending operation without changing its protected journal.
+    #[implements("FR-057-AC-33", "FR-057-AC-36")]
+    pub(super) fn confirm(
+        &self,
+        conn: &mut redis::Connection,
+        prefix: &str,
+        parent: &Parent,
+        verify_native: impl FnOnce() -> Result<(), &'static str>,
+    ) -> Result<(), String> {
+        self.watch(conn, prefix, parent)?;
+        verify_native()?;
+        redis::pipe()
+            .atomic()
+            .cmd("PING")
+            .ignore()
+            .query::<Option<()>>(conn)
+            .map_err(|_| UNAVAILABLE)?
+            .ok_or_else(|| CONFLICT.into())
+    }
 }
 
 pub(crate) fn journal_key(prefix: &str, program: &str, binding: &Binding) -> String {
