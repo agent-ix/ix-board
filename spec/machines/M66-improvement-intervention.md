@@ -22,8 +22,6 @@ relationships:
     target: ix://agent-ix/ix-board/M66-internal
   - type: raises
     target: ix://agent-ix/dev-team/E003
-  - type: raises
-    target: ix://agent-ix/ix-board/E274
 operating_contract: {
   "owner": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
   "subject": "ix://agent-ix/ix-board/M66-subject",
@@ -67,6 +65,10 @@ operating_contract: {
     },
     {
       "id": "actor_10",
+      "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY"
+    },
+    {
+      "id": "judgement_request_controller",
       "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY"
     }
   ],
@@ -315,9 +317,7 @@ operating_contract: {
       "permitted_effects": [
         "ix://agent-ix/ix-board/M66-effects"
       ],
-      "emitted_events": [
-        "ix://agent-ix/ix-board/E274"
-      ]
+      "emitted_events": []
     },
     {
       "id": "M66_T17_E488_actor_7_25",
@@ -328,9 +328,7 @@ operating_contract: {
       "permitted_effects": [
         "ix://agent-ix/ix-board/M66-effects"
       ],
-      "emitted_events": [
-        "ix://agent-ix/ix-board/E274"
-      ]
+      "emitted_events": []
     },
     {
       "id": "M66_T18_E488_actor_8_26",
@@ -654,6 +652,28 @@ operating_contract: {
       "guard_mode": "clause",
       "event": "ix://agent-ix/ix-board/E228",
       "actor": "actor_10",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T17_issue_judgement_applied",
+      "operation": "M66_T17_issue_judgement_applied",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M66-internal",
+      "actor": "judgement_request_controller",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T17_issue_judgement_measuring",
+      "operation": "M66_T17_issue_judgement_measuring",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M66-internal",
+      "actor": "judgement_request_controller",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M66-effects"
       ],
@@ -1254,6 +1274,36 @@ operating_contract: {
         }
       ],
       "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T17_issue_judgement_applied",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-judgement-request",
+          "authority": "ix://agent-ix/ix-board/M66"
+        },
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T17_issue_judgement_measuring",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-judgement-request",
+          "authority": "ix://agent-ix/ix-board/M66"
+        },
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
     }
   ],
   "clocks": [
@@ -1323,7 +1373,7 @@ stateDiagram-v2
 | M66-T14 | Measuring | E270, helped or did not help | Assessment owner | G66-7 false or unknown | Measuring | Refuse: a verdict needs the minimum coverage. Inconclusive is the legal exit | none |
 | M66-T15 | Applied, Measuring | E270, any verdict | Assessment owner | G66-6 false (window still open) | same | Refuse, except withdrawn | none |
 | M66-T16 | Applied, Measuring | E270, withdrawn | Assessment owner | G66-8 | Withdrawn | Record the reason (change reverted, superseded, baseline invalid); local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240 | none |
-| M66-T17 | Applied, Measuring | E488 `improvement.window_elapsed` | Board analysis clock | none | same | No move. Opens the duty to judge on the assessment owner (M68 instance; M14 if it goes overdue) | E274 |
+| M66-T17 | Applied, Measuring | E488 `improvement.window_elapsed` | Board analysis clock | exact original application/window/clock cause and current revision | same | Capture one original M66-judgement-request intent through M55 append/checkpoint; no duty or fresh request authority from E488. Explicit qualified issue continuation projects the original M68 request | none |
 | M66-T18 | Proposed | E488 or E269 | Authenticated original event producer | none | Proposed | Refuse; nothing is applied | none |
 | M66-T19 | any | any event already processed | Authenticated original event producer | duplicate | same | None | none |
 | M66-T20 | Helped, DidNotHelp, Inconclusive, Withdrawn | E268, E269, E270, E488 | Authenticated original event producer | none | same | Refuse the move; keep E269 as late evidence | none |
@@ -1356,7 +1406,7 @@ stateDiagram-v2
 
 1. Applied implies a recorded baseline.
 2. Helped and DidNotHelp require the minimum coverage; too few samples can only end Inconclusive or Withdrawn.
-3. No intervention stays Applied or Measuring without an owner of the duty to judge it after its window closes.
+3. After the measurement window closes, retain the exact original local judgement intent and responsible owner. An admitted timed duty requires independently qualified M68 request policy/grants; missing deadline stays named local pending and does not manufacture a duty.
 4. A rule changes only on a proposal that carries its figures (kb `Coordinator obligations`); the decision to keep or revert the change is the owner's (M23), not this machine's.
 
 ## Existing code
@@ -1388,7 +1438,7 @@ D105 declares minimum-coverage and measurement-window parameters per exact measu
 
 ## Input and output closure
 
-Catalogue events named in rows: E003, E228, E240, E267, E268, E269, E270, E274, E488. Incoming events are the Event cells; outgoing events are the Emitted cells, never implicit effects. Internal completions named in the rows are local controller inputs, not new public event kinds. Unknown schema/model/kind is refused. [EVIDENCE-EVENTS](../contracts/EVIDENCE-EVENTS.md) defines local payload variants. Neighbor kinds retain T3's producer/payload authority and cannot fabricate receipts.
+Catalogue events named in rows: E003, E228, E240, E267, E268, E269, E270, E488. Incoming events are the Event cells; outgoing events are the Emitted cells, never implicit effects. Internal completions named in the rows are local controller inputs, not new public event kinds. Unknown schema/model/kind is refused. [EVIDENCE-EVENTS](../contracts/EVIDENCE-EVENTS.md) defines local payload variants. Neighbor kinds retain T3's producer/payload authority and cannot fabricate receipts.
 
 Actors are the Actor cells. “Any” permits a refusal, exact duplicate receipt or inert late evidence only. It grants no new effect authority.
 
@@ -1443,6 +1493,9 @@ M50 transports source work; M51 owns cache generations; M52/M53 own admission/ac
 | minimum_samples | Integer | 0..1 | min: 0 |
 | after_coverage | JsonObject | 0..1 |  |
 | judgement_owner | String | 0..1 |  |
+| judgement_request_intent | JsonObject | 0..1 | |
+| judgement_request_command_class | String | 0..1 | |
+| judgement_request_issuance_qualified | Boolean | 0..1 | |
 | judgement_authority_current | Boolean | 1..1 | |
 | eligible_M66_T01 | Boolean | 1..1 | |
 | eligible_M66_T02 | Boolean | 1..1 | |
@@ -1645,6 +1698,8 @@ self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action
 
 ### Qualified_M66_T17_E488_actor_7_24
 
+The original E488 must join the immutable application/window/clock and current M66 revision before capturing the once-only local intent in M66-judgement-request. It grants no fresh M68 request authority or E274.
+
 Binding M66_T17_E488_actor_7_24 additionally requires the exact authenticated actor/event and source row M66_T17. eligible_M66_T17 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
@@ -1652,6 +1707,8 @@ self.selected_authority_slot = "actor_7" and (self.authority_phase = "new_action
 ```
 
 ### Qualified_M66_T17_E488_actor_7_25
+
+The same exact original-window local-intent rule applies to this Measuring self-loop; changing samples/wrappers does not change its core key.
 
 Binding M66_T17_E488_actor_7_25 additionally requires the exact authenticated actor/event and source row M66_T17. eligible_M66_T17 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
@@ -1907,6 +1964,23 @@ Binding M66_T23_E228_actor_10_56 additionally requires the exact authenticated a
 self.selected_authority_slot = "actor_10" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M66_T23 = true and self.current_state = "Measuring" and self.resolved_target = "Measuring" and self.expected_revision = self.subject_revision
 ```
 
+
+### Qualified_M66_T17_issue_judgement_applied
+
+M66-internal completion_row is M66-T17-issue-judgement-request. Independently qualify the exact existing unissued intent, immutable core key, complete M68 terms/current scoped request grant and M55 journal acknowledgement under M66-judgement-request. This is a new current controller action, never T19 duplicate authority. Unknown deadline/policy/source keeps the local intent unissued.
+
+```filament
+self.selected_authority_slot = "judgement_request_controller" and self.authority_phase = "new_action" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.judgement_request_command_class = "issue_unissued" and self.judgement_request_issuance_qualified = true and self.current_state = "Applied" and self.resolved_target = "Applied" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T17_issue_judgement_measuring
+
+The same complete original-intent/immutable-request qualification applies in Measuring; issued or possibly issued intents cannot select this class.
+
+```filament
+self.selected_authority_slot = "judgement_request_controller" and self.authority_phase = "new_action" and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.judgement_request_command_class = "issue_unissued" and self.judgement_request_issuance_qualified = true and self.current_state = "Measuring" and self.resolved_target = "Measuring" and self.expected_revision = self.subject_revision
+```
+
 ## Operations
 
 ### M66_T01_E267_actor_1_0
@@ -2037,13 +2111,13 @@ Pre: Qualified_M66_T16_E270_actor_5_23
 
 ### M66_T17_E488_actor_7_24
 
-Source row M66-T17; event E488; actor Board analysis clock. Full guard: none. Effects: No move. Opens the duty to judge on the assessment owner (M68 instance; M14 if it goes overdue). Emission: E274. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M66-T17; event E488; actor Board analysis clock. Full guard: exact original intervention/application/window/clock and current expected revision. Effects: capture one original judgement-request intent through M55 append/checkpoint, with no M68 admission or E274 from this clock fact. See M66-judgement-request and the explicit guarded issue/read continuations. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M66_T17_E488_actor_7_24
 
 ### M66_T17_E488_actor_7_25
 
-Source row M66-T17; event E488; actor Board analysis clock. Full guard: none. Effects: No move. Opens the duty to judge on the assessment owner (M68 instance; M14 if it goes overdue). Emission: E274. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M66-T17; event E488; actor Board analysis clock. Full guard: exact original intervention/application/window/clock and current expected revision. Effects: capture one original judgement-request intent through M55 append/checkpoint, with no M68 admission or E274 from this clock fact. See M66-judgement-request and the explicit guarded issue/read continuations. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M66_T17_E488_actor_7_25
 
@@ -2233,6 +2307,19 @@ Source row M66-T23; event E228; actor Assessment recovery. Full guard: worker in
 
 Pre: Qualified_M66_T23_E228_actor_10_56
 
+
+### M66_T17_issue_judgement_applied
+
+Same-state T17 continuation for exact M66-internal M66-T17-issue-judgement-request. Freeze complete terms and one original request/outbox under permanent core-key uniqueness, current authority/revision and M55 journal compare, then project only that request into M68-one-shot-duty. The measurement clock/owner label is no grant; M68 independently admits/assigns/accepts/settles and alone may issue E274. Original issued/pending requests are recovered by key, never resent.
+
+Pre: Qualified_M66_T17_issue_judgement_applied
+
+### M66_T17_issue_judgement_measuring
+
+Same-state T17 continuation for exact M66-internal M66-T17-issue-judgement-request. Freeze complete terms and one original request/outbox under permanent core-key uniqueness, current authority/revision and M55 journal compare, then project only that request into M68-one-shot-duty. The measurement clock/owner label is no grant; M68 independently admits/assigns/accepts/settles and alone may issue E274. Original issued/pending requests are recovered by key, never resent.
+
+Pre: Qualified_M66_T17_issue_judgement_measuring
+
 ## States
 
 | State | Description |
@@ -2272,6 +2359,8 @@ Pre: Qualified_M66_T23_E228_actor_10_56
 | Measuring | Withdrawn | M66_T16_E270_actor_5_23 | Qualified_M66_T16_E270_actor_5_23 | |
 | Applied | Applied | M66_T17_E488_actor_7_24 | Qualified_M66_T17_E488_actor_7_24 | |
 | Measuring | Measuring | M66_T17_E488_actor_7_25 | Qualified_M66_T17_E488_actor_7_25 | |
+| Applied | Applied | M66_T17_issue_judgement_applied | Qualified_M66_T17_issue_judgement_applied | |
+| Measuring | Measuring | M66_T17_issue_judgement_measuring | Qualified_M66_T17_issue_judgement_measuring | |
 | Proposed | Proposed | M66_T18_E488_actor_8_26 | Qualified_M66_T18_E488_actor_8_26 | |
 | Proposed | Proposed | M66_T18_E269_actor_8_27 | Qualified_M66_T18_E269_actor_8_27 | |
 | Proposed | Proposed | M66_T19_M66_internal_actor_8_28 | Qualified_M66_T19_M66_internal_actor_8_28 | |
@@ -2350,3 +2439,9 @@ D105 declares minimum_samples/coverage and measurement_window separately for eac
 ## Declared judgement authority
 
 judgement_authority_current is a verified projection of G66-9 for the exact intervention and figures, using the actual independent owner record and row-specific judgement grant. A new approved role with this compatible capability may use the existing judgement slot; a title, proposal grant, application grant or self-asserted verdict cannot. New verdicts require current grant/revision/scope; recorded-fact recovery retains its original judgement/authority without renewing a revoked workflow grant and cannot issue a new verdict. Keeping/reverting a rule remains M23; independent review and E240 issuance remain with their original owners.
+
+## Original judgement request continuations
+
+[M66-judgement-request](../contracts/M66-judgement-request.md) defines the stable original intent, separate unissued/issued terms, qualified M68 projection and custody. Only the two explicit issue continuations can upgrade an unissued intent when policy arrives. The exact no-effect recovery command is M66-internal completion_row M66-T19-original-judgement-read, selected through the existing T19 same-state binding for the current phase (including terminal). It must resolve the already processed original E488/intent and current native recorded-fact read authority, and only returns the original M68 owner/key/terms/admission/instance/settlement. T19 remains no-effect: it cannot freeze terms, send, create a duty or acquire new request authority. An unreadable index stays pending; a terminal outcome after possible issuance preserves original custody and uses M68's owning settlement route. No new state or From/To pair is introduced.
+
+The focused [original judgement and cause-class checks](../formal/Evidence-M66-T32-fix-checks.md) exercise both source states, independent M68 assignment/settlement, original recovery and five adverse mutation histories. They are bounded specification evidence, not installed-provider qualification.

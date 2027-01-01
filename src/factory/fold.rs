@@ -333,6 +333,142 @@ impl Item {
     }
 }
 
+/// Interpret only evidence visible at the caller's event and knowledge cut.
+/// An unlinked prospective publication is inert even if its wire shape is valid.
+#[derive(Default)]
+pub(super) struct RepoHistory<'a> {
+    pub(super) intervals: Vec<(&'a Event, Option<Timestamp>)>,
+    pub(super) accepted: BTreeSet<&'a EventId>,
+    pub(super) unresolved: bool,
+}
+
+impl<'a> RepoHistory<'a> {
+    #[implements("FR-088-AC-6", "FR-088-AC-32")]
+    pub(super) fn read(events: impl IntoIterator<Item = &'a Event>) -> Self {
+        let mut selected: Vec<_> = events
+            .into_iter()
+            .filter(|e| {
+                matches!(&e.payload,
+            Payload::LogSourceGap(g) if g.source==Source::Repo)
+                    || matches!(&e.payload, Payload::LogRepoDisposition(_))
+                    || matches!(&e.payload,Payload::LogSourceResumed(r) if r.source==Source::Repo)
+            })
+            .collect();
+        selected.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
+        let mut history = Self::default();
+        let mut actions = Vec::new();
+        let mut first = 0;
+        for event in selected {
+            match &event.payload {
+                Payload::LogSourceGap(_) => {
+                    history.intervals.push((event, None));
+                    history.unresolved = true;
+                }
+                Payload::LogRepoDisposition(_) => actions.push(event),
+                Payload::LogSourceResumed(r) => {
+                    let open = &mut history.intervals[first..];
+                    if let Some(boundary) = &r.prospective
+                        && !linked_baseline(event, boundary, &r.receipts, open, &actions)
+                    {
+                        history.unresolved = true;
+                        continue;
+                    }
+                    for (marker, end) in open {
+                        let at = event.event_time.unwrap_or(event.observed_time);
+                        *end = Some(match (&marker.payload, &r.prospective) {
+                            (Payload::LogSourceGap(g), Some(b)) if g.repo.is_none() => b.start,
+                            _ => at,
+                        });
+                    }
+                    history.accepted.insert(&event.id);
+                    history.unresolved = false;
+                    first = history.intervals.len();
+                    actions.clear();
+                }
+                _ => {}
+            }
+        }
+        history
+    }
+
+    pub(super) fn open(&self) -> impl Iterator<Item = &'a Event> + '_ {
+        self.intervals
+            .iter()
+            .filter_map(|(e, end)| end.is_none().then_some(*e))
+    }
+}
+
+fn linked_baseline(
+    publication: &Event,
+    b: &super::event::RepoBaseline,
+    receipts: &[String],
+    open: &[(&Event, Option<Timestamp>)],
+    actions: &[&Event],
+) -> bool {
+    if !matches!(publication.subject, Subject::Program(_))
+        || b.instance.trim().is_empty()
+        || b.seal.trim().is_empty()
+        || b.cut.trim().is_empty()
+        || b.taken > b.start
+        || b.start > b.through
+        || publication
+            .event_time
+            .is_none_or(|at| at < b.through || at > publication.observed_time)
+        || actions.is_empty()
+        || b.dispositions.len() != actions.len()
+    {
+        return false;
+    }
+    let mut originals = BTreeMap::new();
+    let mut scoped = 0;
+    for (event, _) in open {
+        let Payload::LogSourceGap(gap) = &event.payload else {
+            return false;
+        };
+        if event.subject != publication.subject || event.observed_time > publication.observed_time {
+            return false;
+        }
+        if let Some(scope) = &gap.repo {
+            if scope.repositories.is_empty() {
+                return false;
+            }
+            scoped += scope.repositories.len();
+        } else if originals.insert(&event.id, *event).is_some() {
+            return false;
+        }
+    }
+    if scoped != receipts.len()
+        || receipts.iter().any(|r| r.trim().is_empty())
+        || receipts.iter().collect::<BTreeSet<_>>().len() != scoped
+    {
+        return false;
+    }
+    let mut references = BTreeSet::new();
+    for event in actions {
+        let Payload::LogRepoDisposition(action) = &event.payload else {
+            return false;
+        };
+        let Some(original) = originals.remove(&action.marker) else {
+            return false;
+        };
+        if event.subject != publication.subject
+            || action.instance != b.instance
+            || event.event_time != Some(action.at)
+            || original.event_time.is_none_or(|at| at >= action.at)
+            || original.observed_time >= action.at
+            || action.at > event.observed_time
+            || event.observed_time >= b.taken
+            || [&action.actor, &action.grant, &action.reason]
+                .iter()
+                .any(|s| s.trim().is_empty())
+            || !references.insert(&event.id)
+        {
+            return false;
+        }
+    }
+    originals.is_empty() && references.into_iter().eq(&b.dispositions)
+}
+
 struct Gap {
     source: Source,
     from: Timestamp,
@@ -565,10 +701,19 @@ impl<'a, 'cache> Fold<'a, 'cache> {
     }
 
     fn collect_gaps(&mut self, ordered: &[&Event]) {
+        for (event, until) in RepoHistory::read(ordered.iter().copied()).intervals {
+            if let Payload::LogSourceGap(gap) = &event.payload {
+                self.gaps.push(Gap {
+                    source: Source::Repo,
+                    from: gap.since,
+                    until,
+                });
+            }
+        }
         for event in ordered {
             let at = event.event_time.unwrap_or(event.observed_time);
             match &event.payload {
-                Payload::LogSourceGap(gap) => {
+                Payload::LogSourceGap(gap) if gap.source != Source::Repo => {
                     if !self
                         .gaps
                         .iter()
@@ -581,7 +726,7 @@ impl<'a, 'cache> Fold<'a, 'cache> {
                         });
                     }
                 }
-                Payload::LogSourceResumed(resumed) => {
+                Payload::LogSourceResumed(resumed) if resumed.source != Source::Repo => {
                     if let Some(open) = self
                         .gaps
                         .iter_mut()

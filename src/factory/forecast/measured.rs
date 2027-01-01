@@ -532,7 +532,7 @@ mod tests {
                     subjects: subjects(),
                     class: None,
                     units: 1,
-                    memory_bytes: 0,
+                    memory_bytes: Some(0),
                     queue_position: 0,
                 }),
             ),
@@ -793,12 +793,15 @@ mod tests {
         events.extend(build("gap", [100, 100, 180], true));
         let program = || Subject::Program(ProgramId::new("p").unwrap());
         let gap = SourceGap {
+            repo: None,
             source: Source::Build,
             since: at(120),
             code: crate::factory::error::FactoryErrorCode::Store,
         };
         events.push(fact("gap", 130, program(), Payload::LogSourceGap(gap)));
         let back = SourceResumed {
+            prospective: None,
+            receipts: Vec::new(),
             source: Source::Build,
         };
         events.push(fact(
@@ -812,9 +815,14 @@ mod tests {
         for (id, minutes, back) in [("gap2", 300, false), ("back2", 290, true)] {
             let source = Source::Build;
             let payload = if back {
-                Payload::LogSourceResumed(SourceResumed { source })
+                Payload::LogSourceResumed(SourceResumed {
+                    prospective: None,
+                    source,
+                    receipts: Vec::new(),
+                })
             } else {
                 Payload::LogSourceGap(SourceGap {
+                    repo: None,
                     source,
                     since: at(minutes),
                     code: crate::factory::error::FactoryErrorCode::Store,

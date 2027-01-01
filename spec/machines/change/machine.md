@@ -973,6 +973,9 @@ operating_contract:
         - fact: ix://agent-ix/ix-board/E041
           authority: ix://agent-ix/ix-board/M06-code-lead-through-board
           freshness_rule: ix://agent-ix/ix-board/M06-T13-evidence
+        - fact: ix://agent-ix/ix-build/E165
+          authority: ix://agent-ix/ix-build/M36
+          freshness_rule: ix://agent-ix/ix-board/M06-T13-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard15Branch1
       evidence:
@@ -1044,6 +1047,9 @@ operating_contract:
       evidence:
         - fact: ix://agent-ix/ix-board/E043
           authority: ix://agent-ix/ix-board/M06-code-lead-through-board
+          freshness_rule: ix://agent-ix/ix-board/M06-T23-evidence
+        - fact: ix://agent-ix/ix-build/E165
+          authority: ix://agent-ix/ix-build/M36
           freshness_rule: ix://agent-ix/ix-board/M06-T23-evidence
       on_unknown: wait-for-evidence
     - clause: M06Guard24
@@ -1950,7 +1956,7 @@ self.m06_t23_verified = true
 
 ### M06Guard24
 
-G06-epoch, head unchanged, G06-findings-terminal (every finding Rejected, Deferred or AcceptedNoChange by the reviewer).
+G06-epoch, head unchanged, G06-findings-terminal (every finding Rejected, Deferred or AcceptedNoChange by the reviewer). This route records no new test-success credit and cannot replace G06-tests or M47's fresh test qualification.
 
 ```filament
 self.m06_t24_verified = true
@@ -2646,7 +2652,7 @@ Pre: M06Guard12Branch2
 
 ### m06_t13
 
-M06-T13 consumes E041 and conditionally records InReview under the declared Board authority.
+M06-T13 consumes E041 and conditionally records InReview under the declared Board authority. G06-tests independently qualifies the original successful policy-required M36 results and outputs for this exact candidate before freeze; terminal receipt presence alone is insufficient.
 
 Pre: M06Guard13
 
@@ -2718,13 +2724,13 @@ Pre: M06Guard22
 
 ### m06_t23
 
-M06-T23 consumes E043 and conditionally records InReview under the declared Board authority.
+M06-T23 consumes E043 and conditionally records InReview under the declared Board authority. The changed-head refreeze uses the same G06-tests qualification as T13 for the new exact candidate; old-head results supply no credit.
 
 Pre: M06Guard23
 
 ### m06_t24
 
-M06-T24 consumes E043 and conditionally records InReview under the declared Board authority.
+M06-T24 consumes E043 and conditionally records InReview under the declared Board authority. The candidate head is unchanged and every finding has its required terminal reviewer disposition. Preserve existing test facts without awarding new success or manufacturing a push; M47 still requires fresh exact test qualification before a protected merge.
 
 Pre: M06Guard24
 
@@ -3441,7 +3447,7 @@ A verified impossible alternative is a diagnostic outcome. An unknown prerequisi
 | G06-epoch | The event's assignment epoch equals the case's | Event envelope | refuse `stale_epoch` |
 | G06-binding | An independently verified E184 exact worktree binding or the same protected E163 accepted nonterminal request receipt for this case revision and epoch. Provider observation must show queued, admitted or running. E164 alone cannot qualify the request | M35, ix-build queue and protected Board receipt | unknown |
 | G06-candidate | A pull request exists, is not a draft, and the named head is its current head | GitHub reading | no move |
-| G06-tests | Required test receipts exist for that head on the prescribed environment | ix-build results (M36) | no move |
+| G06-tests | Every test required by the declared policy independently qualifies under the successful-original-result rule below for the exact candidate/head and prescribed environment | ix-build results (M36) | no move; named false or unknown test/output evidence |
 | G06-review-head | The review record names the case's frozen head | M45 record | refuse |
 | G06-findings-answered | Every open finding has a proposed disposition | M46 | false |
 | G06-findings-terminal | Every finding is in a terminal M46 state, set by the reviewer | M46 | no move |
@@ -3460,7 +3466,11 @@ A verified impossible alternative is a diagnostic outcome. An unknown prerequisi
 | G06-start-authority | The approved current design, exact assignment-bound grant receipt and current protected start operation are verified. Revoked authority cannot establish a new start. | M02, M03, M05, M12, M21, case controller and pinned provider | unknown |
 
 
+G06-tests has one successful-original-result rule for both T13 freeze and T23 changed-head refreeze. Independently read the governing policy and its complete applicable test/output requirements for the exact candidate/head and prescribed environment. For every required test, retrieve the original authenticated M36 terminal result and each required output; verify successful outcome and the original request, source, operation and applicable placement/attempt identities. A failed run, cancellation even with exit zero, unknown outcome, foreign attempt or placement, wrong head/environment, missing required output or a receipt that merely exists earns no passing credit. A missing policy or unknown requirement applicability holds. An independently verified policy requiring no tests is the only empty-set success. M35 T10/T11 continue recording all terminal outcomes as facts; recording them does not qualify G06-tests. T24 retains the unchanged candidate and existing facts, adds no success credit and cannot bypass M47's current test guard. This rule adds no diagnostic InReview route.
+
 The source descriptions of false or refusal apply only when the named authority verifies the negative. A missing fact remains unknown and returns its expected source and owner. Current subject revision, actor binding, event producer and receipt identity apply to all conditions.
+
+The focused [review-entry outcome proof](../../formal/Evidence-M47-review-entry-checks.md) covers both G06-tests uses, cancellation with exit zero, original binding/output failures, known-empty versus missing policy and unchanged-head/no-new-credit T24. It supplies bounded specification evidence only.
 
 ## Clock ownership
 

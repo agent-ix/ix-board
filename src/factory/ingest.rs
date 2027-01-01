@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::error::{FactoryError, FactoryErrorCode};
 use super::event::{
     Admitted, BuildOutcome, BuildSubject, BuildSubjectKind, Ended, EventId, NewEvent, Payload,
-    Queued, SourceGap, SourceResumed, Started,
+    Queued, RepoGap, SourceGap, SourceResumed, Started,
 };
 use super::log::{Appended, FactoryLog, Refused};
 use super::model::{
@@ -42,9 +42,20 @@ const BUILD_EVENT_FORMAT: &str = "build-event/1";
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Unreadable(pub String);
 
+/// Why the positives from this read cannot establish coverage on their own.
+#[derive(Clone, Debug)]
+pub enum ReadGap {
+    /// A requested operation failed. Its interval must remain open.
+    Interrupted(String),
+    /// All snapshot requests returned, but independent history evidence is required.
+    Snapshot(String),
+}
+
 /// What an adapter read.
 #[derive(Clone, Debug, Default)]
 pub struct Facts {
+    /// Read-specific reason for incomplete coverage alongside verified facts.
+    pub gap: Option<ReadGap>,
     /// The facts, each with the time the source gave it.
     pub facts: Vec<NewEvent>,
     /// Lines of the source that were refused.
@@ -55,6 +66,11 @@ pub struct Facts {
 pub trait Adapter {
     /// The source it reads.
     fn source(&self) -> Source;
+
+    /// Original Repo request, available even when resolving the ticket scope failed.
+    fn repo_request(&self, _since: Option<Timestamp>, _through: Timestamp) -> Option<RepoGap> {
+        None
+    }
 
     /// Whether this adapter was explicitly named and must be readable for a source to resume.
     fn required(&self) -> bool {
@@ -153,7 +169,7 @@ impl BuildLine {
                 subjects: self.subjects.clone(),
                 class: self.class.clone(),
                 units: self.units.ok_or_else(|| missing("units"))?,
-                memory_bytes: self.memory_bytes.ok_or_else(|| missing("memory_bytes"))?,
+                memory_bytes: self.memory_bytes,
                 queue_position: self
                     .queue_position
                     .ok_or_else(|| missing("queue_position"))?,
@@ -339,7 +355,13 @@ const BUILD_LINE_FIELDS: [&str; 17] = [
 /// # Errors
 ///
 /// [`FactoryErrorCode::Store`] when the log cannot be read or written.
-#[implements("FR-088-AC-2", "FR-088-AC-6", "FR-088-AC-11")]
+#[implements(
+    "FR-088-AC-2",
+    "FR-088-AC-6",
+    "FR-088-AC-11",
+    "FR-088-AC-28",
+    "FR-088-AC-31"
+)]
 pub fn ingest(
     log: &mut FactoryLog<'_>,
     program: &ProgramId,
@@ -352,13 +374,34 @@ pub fn ingest(
     let mut readable = Vec::new();
     let mut unread = Vec::new();
     let mut required_unread = Vec::new();
+    let mut repo_request = None;
+    let mut repo_refused = false;
+    let mut snapshot = false;
+    let mut interrupted = false;
     for adapter in adapters {
         let source = adapter.source();
+        if source == Source::Repo {
+            repo_request = adapter.repo_request(since, now);
+        }
         match adapter.read(since) {
             Ok(read) => {
+                if source == Source::Repo {
+                    repo_refused |= !read.refused.is_empty();
+                }
                 report.refused.extend(read.refused);
                 facts.extend(read.facts);
-                if let Some(reason) = adapter.gap() {
+                let reason = match &read.gap {
+                    Some(ReadGap::Interrupted(reason)) => {
+                        interrupted |= source == Source::Repo;
+                        Some(reason.as_str())
+                    }
+                    Some(ReadGap::Snapshot(reason)) => {
+                        snapshot |= source == Source::Repo;
+                        Some(reason.as_str())
+                    }
+                    None => adapter.gap(),
+                };
+                if let Some(reason) = reason {
                     eprintln!("factory ingest: {source} was partially read: {reason}");
                     unread.push(source);
                     required_unread.push(source);
@@ -367,6 +410,7 @@ pub fn ingest(
                 }
             }
             Err(Unreadable(reason)) => {
+                interrupted |= source == Source::Repo;
                 eprintln!("factory ingest: {source} was not read: {reason}");
                 unread.push(source);
                 if adapter.required() && !required_unread.contains(&source) {
@@ -385,9 +429,33 @@ pub fn ingest(
             }
             unique
         });
+    // History for a snapshot can only come from the independent scoped producer.
+    if snapshot
+        && !interrupted
+        && repo_request
+            .as_ref()
+            .is_some_and(|request| log.covers_snapshot(request, now))
+    {
+        report.unread.retain(|source| *source != Source::Repo);
+        readable.push(Source::Repo);
+    }
+    let mut unresolved = false;
     let written = log.append_derived(&facts, now, |held| {
-        source_changes(held, program, now, &report.unread, &readable)
+        // A bounded observation supplies no authenticated interval-repair receipt.
+        // Recheck on every retry, including a gap opened by a competing writer.
+        unresolved = readable.contains(&Source::Repo) && gap_open(held, Source::Repo);
+        source_changes(
+            held,
+            program,
+            now,
+            &report.unread,
+            &readable,
+            repo_request.as_ref(),
+        )
     })?;
+    if unresolved && !report.unread.contains(&Source::Repo) {
+        report.unread.push(Source::Repo);
+    }
     let Appended {
         appended,
         duplicates,
@@ -398,20 +466,43 @@ pub fn ingest(
     report.duplicates = duplicates;
     report.conflicts = conflicts;
     report.refused.extend(refused);
+    if readable.contains(&Source::Repo)
+        && report.unread.contains(&Source::Repo)
+        && !repo_refused
+        && !report
+            .conflicts
+            .iter()
+            .any(|id| id.as_str().starts_with("repo:"))
+        && let Some(request) = repo_request.as_ref()
+        && log.settle_repo(request, now)?
+    {
+        report.appended += 1;
+        report.unread.retain(|source| *source != Source::Repo);
+    }
     Ok(report)
 }
 
 /// Mark only the source transitions since the last committed read.
+#[implements("FR-088-AC-6", "FR-088-AC-31")]
 pub(super) fn source_changes(
     held: &[super::event::Event],
     program: &ProgramId,
     now: Timestamp,
     unreadable: &[Source],
     readable: &[Source],
+    repo_request: Option<&RepoGap>,
 ) -> Result<Vec<NewEvent>, FactoryError> {
     let mut extra = Vec::new();
     for &source in unreadable {
-        if !gap_open(held, source) {
+        let repo = repo_request.filter(|_| source == Source::Repo);
+        let additional_scope = repo.is_some_and(|request| {
+            !super::fold::RepoHistory::read(held).open().any(|event| matches!(&event.payload,
+                Payload::LogSourceGap(SourceGap { source: Source::Repo, repo: Some(original), .. })
+                if event.subject == Subject::Program(program.clone())
+                    && original == request
+            ))
+        });
+        if !gap_open(held, source) || additional_scope {
             extra.push(log_event(
                 program,
                 now,
@@ -419,20 +510,25 @@ pub(super) fn source_changes(
                 "source_gap",
                 Payload::LogSourceGap(SourceGap {
                     source,
-                    since: now,
+                    since: repo.map_or(now, |request| request.through),
                     code: FactoryErrorCode::SourceUnreadable,
+                    repo: repo.cloned(),
                 }),
             )?);
         }
     }
     for &source in readable {
-        if gap_open(held, source) {
+        if source != Source::Repo && gap_open(held, source) {
             extra.push(log_event(
                 program,
                 now,
                 source,
                 "source_resumed",
-                Payload::LogSourceResumed(SourceResumed { source }),
+                Payload::LogSourceResumed(SourceResumed {
+                    prospective: None,
+                    source,
+                    receipts: Vec::new(),
+                }),
             )?);
         }
     }
@@ -442,6 +538,9 @@ pub(super) fn source_changes(
 /// Use replay order. A slower host can append a resume dated before the gap.
 #[implements("FR-088-AC-6")]
 pub(crate) fn gap_open(events: &[super::event::Event], source: Source) -> bool {
+    if source == Source::Repo {
+        return super::fold::RepoHistory::read(events).unresolved;
+    }
     events
         .iter()
         .filter(|event| match &event.payload {
@@ -453,7 +552,7 @@ pub(crate) fn gap_open(events: &[super::event::Event], source: Source) -> bool {
         .is_some_and(|event| matches!(event.payload, Payload::LogSourceGap(_)))
 }
 
-fn log_event(
+pub(super) fn log_event(
     program: &ProgramId,
     now: Timestamp,
     source: Source,

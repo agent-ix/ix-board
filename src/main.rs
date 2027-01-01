@@ -31,6 +31,8 @@ use ix_cli_kit::streams::{
     ColorChoice, Diagnostics, DiagnosticsFormat, emit_diagnostic, emit_result, emit_warning,
 };
 use ix_trace_rs::implements;
+#[cfg(all(test, target_os = "linux"))]
+use ix_trace_rs::trace;
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::io::Read;
@@ -58,6 +60,34 @@ struct Cli {
 
     #[command(subcommand)]
     command: Command,
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[trace("FR-075-AC-34")]
+#[test]
+fn handoff_private_provider_is_retired_and_review_provider_remains() {
+    let args = [
+        "ix-board",
+        "plan",
+        "handoff",
+        "protected-provider",
+        "--config",
+        "local.json",
+    ];
+    assert!(matches!(
+        Cli::try_parse_from(args),
+        Err(error) if error.kind() == clap::error::ErrorKind::InvalidSubcommand
+    ));
+    assert!(
+        Cli::try_parse_from([
+            "ix-board",
+            "review",
+            "protected-provider",
+            "--config",
+            "local.json"
+        ])
+        .is_ok()
+    );
 }
 
 #[derive(Subcommand, Debug)]

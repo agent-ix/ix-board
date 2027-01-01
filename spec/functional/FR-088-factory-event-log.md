@@ -57,7 +57,7 @@ An event with a field the format does not name, a kind it does not know, a paylo
 | `lane` | `assigned`, `turn_ended`, `went_quiet` |
 | `controller` | `merge_observed`, `close_observed` |
 | `factory` | `forecast_issued`, `operation_forecast_issued` (version 2), `forecast_voided`, `intervention_applied`, `intervention_outcome` (verdict), `round_recorded` |
-| `log` | `source_gap`, `source_resumed`, `source_conflict` |
+| `log` | `source_gap`, `source_resumed`, `source_conflict`, `repo_disposition` |
 
 ### Ingest
 
@@ -77,10 +77,21 @@ An event with a field the format does not name, a kind it does not know, a paylo
 
 
 A source's facts are read by an adapter that ix-board owns and that defines no state of its own. `--since` makes an adapter read a source's history as well as its new facts. A fact the source gives a time for is appended with that time and `exact`, so a rebuilt past is not a guess.
+A stamped `reviewer` marker with a valid repository, SR id and run, and the exact fields `method=design-note pr=none head=none`, participates in the existing SR ownership and numbering rules. It supplies no pull-request review or disposition evidence. The adapter emits neither a fact nor a refusal for this design note.
 
 The `id` is `<source>:<source_id>`. A source that gives its records an id (a build's `event_id`, a token record's `series`, `born` and end, a review's record id) gives it. For one that does not, the adapter forms it from the subject, the kind and the fact's own discriminator, so that two different facts differ and one fact read twice does not: `repo:<repository>#<number>:pushed:<head>`, `repo:<repository>#<number>:draft_changed:<draft>:<updated_at>`, `repo:<repository>#<number>:checks_changed:<head>:<state>:<completed_at>`, `repo:<repository>#<number>:pull_merged:<merge_commit>`, `tracker:<ticket>:ticket_state_changed:<state>:<at>`, `tracker:<ticket>:blocker_added:<blocker>:<at>`, `plan:<program>:<revision>:<sequence>` for a plan command (the revision its write produces), and for the factory's own events `factory:<forecast_id>:issued`, `factory:<forecast_id>:voided:<item>`, `factory:<intervention_id>:applied`, `factory:<intervention_id>:outcome:<round>` (the round that judged it, so a `not_yet_measurable` judged again by a later round is a new event) and `factory:<round_id>:round_recorded`. A change of the same record is a new fact, so it has a new `id`, and is not a `source_conflict`.
 
-A fact whose `id` is in the log with the same payload is dropped and counted as a duplicate. The same `id` with another payload is not appended over the first: a `source_conflict` event names both, the first stays, and the reading is reported. A source that cannot be read gives a `source_gap` event (the source, since when, the code) once, and a `source_resumed` event when it is read again.
+A fact whose `id` is in the log with the same payload is dropped and counted as a duplicate. The same `id` with another payload is not appended over the first: a `source_conflict` event names both, the first stays, and the reading is reported. An unread source other than Repo gives one `source_gap` event (source, since when, code) and one `source_resumed` on recovery.
+
+**Partial Repo reads.** Admit independently verified observations alongside one gap per original unresolved Repo cut. Retry the controller’s fixed interval without opening it twice. Keep each newly unproved interval separate. Report Repo unread and name the missing scope, interval and facets, marking unknown coordinates explicitly. Preserve the original fact IDs, event times and time quality, including backfill and late observations. A successful read of a smaller scope cannot recover the program-wide Repo source. The controller applies the [GitHub coverage profile](../machines/M54-incremental-source-cursor.md#github-repo-coverage) and [journal recovery rules](../machines/M55-event-ingestion-and-replay.md#partial-repo-batches) before emitting a resume. Existing valid gap and resume events retain their replay semantics.
+
+Publish one program-wide Repo `source_resumed` marker in replay order after all open gaps. Atomically recheck the scope revision, cut, stream, checkpoint and every open gap including concurrent additions. Each scoped gap requires authenticated recovery and complete dispositions for its own original interval. On contention reread and revalidate. An unscoped legacy gap blocks current coverage unless the prospective rule below is satisfied. The aggregate marker confers no scoped recovery authority.
+
+Only for a legacy Repo gap lacking both original scope and repair receipt, an authorized operator may record a prospective disposition in the protected owner record. Bind the exact original marker ID and program incarnation to the authenticated actor, action time and nonempty reason. Verify the original authority and durable record on replay. No automatic action, inferred scope, CLI assertion or unknown evidence qualifies. Never edit, retire or resume the original marker. Its historical interval remains incomplete forever.
+
+The disposition grants no freshness. Require a new independently sealed M54 cut begun and observed strictly after the disposition, with M55 admission and owner checks. Atomically compare every exact disposition, its referenced marker, the new cut and all concurrent gaps under the publication gate above. Project current freshness only from the new proven coverage boundary. Retain that boundary and the disposition references for replay. Any missing, stale or ambiguous input withholds freshness. Historical queries overlapping the unproved interval always report incomplete.
+
+Record one append-only `log.repo_disposition` per legacy marker and program incarnation. Record the protected grant reference with the action. An exact retry returns the original record. A conflicting retry is refused. Ordinary ingestion must refuse this kind and any attempt to publish Repo recovery. Carry prospective evidence only on the single aggregate Repo `source_resumed` as an optional section with the exact disposition IDs, incarnation, new cut identity, start, observed coverage bound and seal reference. Omit it on older records. Preserve all scoped receipt references. Apply the boundary only when publication is visible at both the event and knowledge cuts.
 
 ### Replay
 
@@ -159,7 +170,7 @@ The forecast issuance kind names the archive contract for that record. Both issu
 | FR-088-AC-3 | `event_time` and `observed_time` are both kept; `observed_time` is set by the log, and a source cannot set it. | Test |
 | FR-088-AC-4 | The same log gives the same replay bytes; `--at` and `--known-at` give the state at that time as known at that time. | Test |
 | FR-088-AC-5 | A late event is appended, changes the replay, and is listed with its delay. | Test |
-| FR-088-AC-6 | A source that could not be read gives one `source_gap` and one `source_resumed`; a stay that overlaps the gap is `incomplete` and counted in no duration. | Test |
+| FR-088-AC-6 | Each unresolved Repo cut gives one `source_gap`. Only complete recovery of all scoped Repo cuts and satisfaction of AC-32 for each unscoped legacy gap gives one program-wide `source_resumed`. Other sources give one gap per interruption and one resume on recovery. A stay that overlaps the gap is `incomplete` and counted in no duration. | Test |
 | FR-088-AC-7 | A move is made only when a move of the lifecycle from the state names the event's kind and its guard holds; otherwise the state stays and the reason is listed. | Test |
 | FR-088-AC-8 | A merge seen while the change is Planned makes the one `late_discovery` move the pack declares, marked `observed_after`, with no intermediate move and no approval; with no such declaration the item stays and the disagreement is listed. | Test |
 | FR-088-AC-9 | A push at another head clears the tested and reviewed facts of the change and the batch before any later merge move is judged. | Test |
@@ -180,6 +191,12 @@ The forecast issuance kind names the archive contract for that record. Both issu
 | FR-088-AC-24 | With the relay down, ingest, `factory log`, `factory replay`, `plan next`, `plan show` and every plan command exit 4 with `FE_STORE` and change or show nothing partial; ingest appends nothing and the next ingest appends what it missed. | Test |
 | FR-088-AC-25 | Replay evaluates typed handoffs at the revision and observation cut for each operation, including late discovery. A reported effect whose mandatory handoff is unmet is visible as a disagreement and never advances plan state. A later replacement or withdrawal does not change the decision at an earlier cut. | Test |
 | FR-088-AC-26 | Typed handoff journal records and their legacy equivalents replay to the same declarations and evidence at a common cut. A premature provider effect is retained as an observation with the exact withheld move. | Test |
+| FR-088-AC-27 | With a valid design note, a pull-request review and a malformed review marker in one source, ingest emits the dated pull-request review and reports the malformed marker. The design note adds no event, refusal, or source gap. | Test |
+| FR-088-AC-28 | Exhaust the shared GitHub deadline after a verified pull. Keep its facts once at their original IDs and dates alongside a named Repo gap. No read gets a fresh deadline. | Test |
+| FR-088-AC-29 | Moving pages, a closed unmerged pull, and late status or push data at unchanged PR update time cannot be skipped by continuation. Retain verified facts and keep unproved facets open across wakes. | Test |
+| FR-088-AC-30 | After a lost reply, verify every admitted record at its exact position and canonical bytes. Short, mismatched or uncertain readback advances no checkpoint. Replaying a conflict preserves its original disposition and adds no copy. | Test |
+| FR-088-AC-31 | Restart and competing writers cannot advance past a missing original owner disposition or reuse a stale cut. Emit exactly one Repo resume after proving every original scoped gap across repositories, including gaps added during repair, subject to AC-32. | Test |
+| FR-088-AC-32 | An authorized recorded disposition naming one unscoped legacy Repo marker, actor, time and reason permits prospective freshness only from a new sealed post-action cut after atomic M54/M55 verification. Refuse missing authority, wrong marker, prior or simultaneous cuts, concurrent unproved gaps and substitution for scoped repair. Replay preserves the marker and permanent historical incompleteness. | Test |
 
 ## Dependencies
 

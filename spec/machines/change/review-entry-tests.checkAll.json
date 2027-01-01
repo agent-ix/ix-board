@@ -1,0 +1,19 @@
+{
+  "format": "native-run/1",
+  "request": {
+    "models": [],
+    "program": {
+      "source": {
+        "file": "review-entry-tests.fsl",
+        "authority": "agent-ix",
+        "identity": "agent-ix/ix-board/M06/review-entry-tests",
+        "document": "M06",
+        "formal_revision": 1
+      }
+    },
+    "call": {
+      "function": "checkAll",
+      "arguments": []
+    }
+  }
+}

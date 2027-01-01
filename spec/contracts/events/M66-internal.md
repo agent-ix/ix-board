@@ -25,6 +25,8 @@ The optional occurred_at Timestamp projects only the original producer occurrenc
 
 ## Invariants
 
+For judgement requests, completion_row M66-T17-issue-judgement-request selects only M66_T17_issue_judgement_applied or M66_T17_issue_judgement_measuring under an independently qualified current native request capability. original_event/evidence resolve the existing unissued intent, original E488/application/window/purpose and complete actual M68 terms/policy/authority at the expected revision. Once issued or possibly sent, it cannot select fresh issuance. completion_row M66-T19-original-judgement-read selects the existing T19 same-state recorded-fact continuation for the current phase, with the processed original E488/intent and current native read authority; it only reads the original M68 key and cannot freeze terms, create a duty or resend. Missing/unknown original index is pending, never absence. These local discriminators add no public event or peer codec; see [M66-judgement-request](../M66-judgement-request.md).
+
 Original occurrence, original observed_at and issuer-qualified event identity are immutable through retry, delivery and replay. Missing/unknown occurrence cannot establish duration and cannot be replaced by observation or reception time. The 0..1 occurrence field is a conditional normalized projection, not permission to omit a known supported occurrence or to invent an unknown wire encoding. A forwarded original_event retains its own occurrence, observation and identity. A genuinely derived controller input has its own evidenced original occurrence and causal link; construction or reception time is never used to fill unknown time on the forwarded fact.
 
 ## Schema

@@ -1155,7 +1155,7 @@ fn build_queued(id: &str, at: i64, request: &str, subjects: Vec<BuildSubject>) -
             subjects,
             class: None,
             units: 1,
-            memory_bytes: 1,
+            memory_bytes: Some(1),
             queue_position: 0,
         }),
     )
@@ -1531,7 +1531,7 @@ fn a_late_event_changes_the_replay_and_is_listed_with_its_delay() {
     assert_eq!(state(&without, FoldKind::Change, "T-1"), "Planned");
 }
 
-#[trace("FR-088-AC-6")]
+#[trace("FR-088-AC-6", "FR-088-AC-27")]
 #[test]
 fn a_review_marker_without_run_leaves_one_gap_and_keeps_other_reviews() {
     use super::ingest::ReviewRecords;
@@ -1547,6 +1547,11 @@ fn a_review_marker_without_run_leaves_one_gap_and_keeps_other_reviews() {
             {
                 comments[1].body = comments[1].body.replacen(field, "", 1);
             }
+            comments.push(crate::MarkerComment {
+                id: None,
+                created_at: Some("1970-01-01T00:00:01Z".into()),
+                body: "<!-- reviewer repo=example-org/example-repo id=SR-099 method=design-note pr=none head=none model=test run=design-1 -->\n\nDesign notes are prose.".into(),
+            });
             let nodes = comments
                 .into_iter()
                 .enumerate()
@@ -1582,10 +1587,46 @@ fn a_review_marker_without_run_leaves_one_gap_and_keeps_other_reviews() {
         resumed.appended, 2,
         "the repaired disposition and one resume"
     );
-    let malformed = read(Some(" round=1")).read(None).unwrap();
-    assert_eq!(malformed.refused.len(), 1);
-    assert_eq!(malformed.refused[0].error, FactoryErrorCode::Payload);
+    let malformed = read(Some(" round=1"));
+    let mut mixed_store = crate::program_store::MemoryStore::default();
+    let mut mixed_log = FactoryLog::new(&mut mixed_store, &program);
+    let ingest_mixed = |log: &mut FactoryLog<'_>, now| {
+        let mixed = ingest(log, &program, &[&malformed], Some(secs(2)), secs(now)).unwrap();
+        assert!(mixed.unread.is_empty());
+        assert_eq!(mixed.refused.len(), 1);
+        assert_eq!(mixed.refused[0].error, FactoryErrorCode::Payload);
+        assert!(mixed.refused[0].message.contains("SWM-1180-1"));
+        (mixed.appended, mixed.duplicates)
+    };
+    assert_eq!(ingest_mixed(&mut mixed_log, 130), (3, 0));
+    let accepted = mixed_log.read().unwrap();
+    let first = &accepted[0];
+    assert_eq!(first.id.as_str(), "review:SWM-1180-0");
+    assert!(matches!(first.payload, Payload::ReviewRecorded(_)));
+    assert_eq!(
+        first.event_time,
+        Some(Timestamp::parse("2026-01-01T00:01:00Z").unwrap())
+    );
+    assert_eq!(first.time_quality, super::model::TimeQuality::Exact);
+    assert!(
+        accepted
+            .iter()
+            .all(|event| !event.id.as_str().ends_with("-2"))
+    );
+    let lines = |events: &[Event]| {
+        events
+            .iter()
+            .map(|event| event.line().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ingest_mixed(&mut mixed_log, 140), (0, 3));
+    assert_eq!(lines(&mixed_log.read().unwrap()), lines(&accepted));
     let events = log.read().unwrap();
+    assert!(
+        events
+            .iter()
+            .all(|event| !event.id.as_str().ends_with("-2"))
+    );
     assert_eq!(
         events
             .iter()
@@ -1968,6 +2009,7 @@ impl Adapter for Fixed {
 
     fn read(&self, since: Option<Timestamp>) -> Result<Facts, Unreadable> {
         Ok(Facts {
+            gap: None,
             facts: self
                 .0
                 .iter()
@@ -2316,6 +2358,72 @@ fn build_line(request: &str, at_ms: i64) -> String {
     )
 }
 
+#[trace("FR-088-AC-1", "FR-088-AC-2", "FR-088-AC-3")]
+#[test]
+fn queued_build_memory_may_be_absent_without_losing_the_fact() {
+    // Derived from the pre-change BuildLine projection and Wire field order at 1ec24edd.
+    const LEGACY_NUMERIC_QUEUED: &str = concat!(
+        r#"{"format":"factory-event/1","id":"build:s:numeric:queued","source":"build","kind":"queued","#,
+        r#""subject":{"kind":"build","id":{"store_id":"s","request_id":"numeric"}},"#,
+        r#""related":[{"kind":"change","id":"T-1"}],"event_time":"1970-01-01T00:00:01.000Z","#,
+        r#""time_quality":"exact","observed_time":"1970-01-01T00:00:10.000Z","#,
+        r#""payload":{"subjects":[{"kind":"ticket","id":"T-1","head":"h1"}],"class":null,"#,
+        r#""units":1,"memory_bytes":2,"queue_position":0}}"#,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let log = log_in(dir.path());
+    let program = ProgramId::new("p").unwrap();
+    let numeric = build_line("numeric", 1_000);
+    let omitted = build_line("omitted", 1_000).replace(r#","memory_bytes":2"#, "");
+    let ended = omitted
+        .replace(":queued", ":ended")
+        .replace(r#""phase":"queued""#, r#""phase":"ended""#)
+        .replace(
+            r#""at_ms":1000"#,
+            r#""at_ms":2000,"outcome":"succeeded","ran":false"#,
+        );
+    let unknown =
+        build_line("invalid", 3_000).replace(r#""memory_bytes":2"#, r#""unrecognized":2"#);
+    let adapter = build_file(dir.path(), &[numeric, omitted, ended, unknown]);
+    let adapters: [&dyn Adapter; 1] = [&adapter];
+    let report = run_ingest(&log, &program, &adapters, None, secs(10)).unwrap();
+    assert!(report.unread.is_empty());
+    assert_eq!(report.appended, 3);
+    assert_eq!(report.refused.len(), 1);
+    assert_eq!(report.refused[0].line, 4);
+    assert_eq!(report.refused[0].error, FactoryErrorCode::UnknownField);
+    let report = run_ingest(&log, &program, &adapters, None, secs(11)).unwrap();
+    assert_eq!((report.appended, report.duplicates), (0, 3));
+
+    let events = log.read().unwrap();
+    let legacy = Event::parse(LEGACY_NUMERIC_QUEUED).unwrap();
+    assert_eq!(legacy.line().unwrap(), LEGACY_NUMERIC_QUEUED);
+    assert_eq!(events[0], legacy);
+    let line = events[0].line().unwrap();
+    assert_eq!(line, LEGACY_NUMERIC_QUEUED);
+    let omitted_line = events[1].line().unwrap();
+    assert_eq!(
+        omitted_line.replace("omitted", "numeric").replace(
+            r#""queue_position":0"#,
+            r#""memory_bytes":2,"queue_position":0"#,
+        ),
+        line
+    );
+    assert_eq!(events[1].id.as_str(), "build:s:omitted:queued");
+    assert_eq!(events[1].event_time, Some(secs(1)));
+    assert_eq!(events[1].observed_time, secs(10));
+    let refs = events.iter().collect::<Vec<_>>();
+    let builds = super::view::builds::builds(&Plan::default(), &refs);
+    let missing = builds
+        .requests
+        .iter()
+        .find(|b| b.request.request_id.as_str() == "omitted")
+        .unwrap();
+    assert_eq!(missing.memory_bytes, None);
+    assert_eq!(missing.units, Some(1));
+    assert_eq!(missing.ended, Some(secs(2)));
+}
+
 #[trace("FR-088-AC-1")]
 #[test]
 fn a_time_that_cannot_be_written_is_refused_with_its_line_and_the_log_stays_readable() {
@@ -2576,7 +2684,8 @@ fn simultaneous_ingests_recompute_the_gap_and_resume_after_another_host_writes()
                                 } else {
                                     (&[][..], &source[..])
                                 };
-                                let changes = source_changes(held, program, now, unread, read)?;
+                                let changes =
+                                    source_changes(held, program, now, unread, read, None)?;
                                 // Both hosts have decided on a marker from the same snapshot.
                                 if first {
                                     first = false;
@@ -2613,6 +2722,143 @@ mod view_tests {
     mod landing_base;
 
     #[test]
+    #[trace("FR-088-AC-32")]
+    fn prospective_repo_replay_preserves_historical_event_and_knowledge_cuts() {
+        use crate::factory::event::{RepoBaseline, RepoDisposition, SourceResumed};
+        let p = Subject::Program(ProgramId::new("p").unwrap());
+        let gap = event(
+            "repo:source_gap:1000",
+            1,
+            p.clone(),
+            Payload::LogSourceGap(SourceGap {
+                repo: None,
+                source: Source::Repo,
+                since: secs(1),
+                code: FactoryErrorCode::SourceUnreadable,
+            }),
+        );
+        let disposition = event(
+            "operator",
+            2,
+            p.clone(),
+            Payload::LogRepoDisposition(RepoDisposition {
+                marker: gap.id.clone(),
+                actor: "operator".into(),
+                grant: "grant".into(),
+                instance: "instance".into(),
+                at: secs(2),
+                reason: "missing scope".into(),
+            }),
+        );
+        let mut publication = event(
+            "repo:source_resumed:5000",
+            5,
+            p,
+            Payload::LogSourceResumed(SourceResumed {
+                source: Source::Repo,
+                receipts: vec![],
+                prospective: Some(RepoBaseline {
+                    instance: "instance".into(),
+                    cut: "fresh".into(),
+                    taken: secs(3),
+                    start: secs(3),
+                    through: secs(4),
+                    seal: "sealed".into(),
+                    dispositions: vec![disposition.id.clone()],
+                }),
+            }),
+        );
+        publication.observed_time = secs(6);
+        let events = [gap, disposition, publication];
+        let verify_missing = |log: &[Event]| {
+            let report = view(&world(), log, Cut::default(), &[]);
+            let health = &data(&report.coverage).sources[&Source::Repo];
+            assert_eq!(health.gaps.len(), 1);
+            assert!(health.latest.is_none());
+            assert!(crate::factory::ingest::gap_open(log, Source::Repo));
+        };
+        verify_missing(&[events[0].clone(), events[2].clone()]);
+        let mut wrong = events.clone();
+        let Payload::LogRepoDisposition(action) = &mut wrong[1].fact.payload else {
+            unreachable!()
+        };
+        action.marker = events[2].id.clone();
+        verify_missing(&wrong);
+        let mut delayed = events.clone();
+        delayed[1].observed_time = secs(9);
+        let selected = view(
+            &world(),
+            &delayed,
+            Cut {
+                known_at: Some(secs(7)),
+                at: Some(secs(7)),
+            },
+            &[],
+        );
+        assert_eq!(
+            data(&selected.coverage).sources[&Source::Repo].gaps.len(),
+            1
+        );
+        verify_missing(&delayed);
+        let mut mixed = events.to_vec();
+        mixed[2].fact.event_time = Some(secs(9));
+        mixed[2].observed_time = secs(9);
+        let Payload::LogSourceResumed(publication) = &mut mixed[2].fact.payload else {
+            unreachable!()
+        };
+        publication.receipts.push("scoped".into());
+        let boundary = publication.prospective.as_mut().unwrap();
+        boundary.start = secs(6);
+        boundary.through = secs(8);
+        mixed.insert(
+            2,
+            event(
+                "scoped",
+                7,
+                events[0].subject.clone(),
+                Payload::LogSourceGap(SourceGap {
+                    repo: Some(crate::factory::event::RepoGap {
+                        revision: 1,
+                        repositories: vec![crate::factory::model::Repository::new("a/b").unwrap()],
+                        since: Some(secs(3)),
+                        through: secs(7),
+                    }),
+                    source: Source::Repo,
+                    since: secs(7),
+                    code: FactoryErrorCode::SourceUnreadable,
+                }),
+            ),
+        );
+        let history = crate::factory::fold::RepoHistory::read(&mixed);
+        assert_eq!(
+            history.intervals,
+            vec![(&mixed[0], Some(secs(6))), (&mixed[2], Some(secs(9)))]
+        );
+        assert!(!history.unresolved);
+        let world = world();
+        for (at, known, missing) in [
+            (2, 7, true),
+            (4, 7, true),
+            (7, 5, true),
+            (5, 6, false),
+            (7, 7, false),
+        ] {
+            let report = view(
+                &world,
+                &events,
+                Cut {
+                    at: Some(secs(at)),
+                    known_at: Some(secs(known)),
+                },
+                &[],
+            );
+            let health = &data(&report.coverage).sources[&Source::Repo];
+            assert_eq!(health.gaps.len(), usize::from(missing));
+            assert_eq!(health.latest, (!missing).then_some(secs(4)));
+        }
+    }
+
+    #[test]
     #[trace("FR-090-AC-2", "FR-090-AC-5", "FR-090-AC-7")]
     fn a_lane_gap_only_holds_assigned_work_and_a_lane_conflict_names_its_owner() {
         use crate::factory::event::{LaneAssigned, SourceResumed};
@@ -2626,6 +2872,7 @@ mod view_tests {
             10,
             Subject::Program(ProgramId::new("p").unwrap()),
             Payload::LogSourceGap(SourceGap {
+                repo: None,
                 source: Source::Lane,
                 since: secs(2),
                 code: FactoryErrorCode::SourceUnreadable,
@@ -2665,6 +2912,8 @@ mod view_tests {
             12,
             Subject::Program(ProgramId::new("p").unwrap()),
             Payload::LogSourceResumed(SourceResumed {
+                prospective: None,
+                receipts: Vec::new(),
                 source: Source::Lane,
             }),
         ));
@@ -2713,6 +2962,7 @@ mod view_tests {
             5,
             Subject::Program(ProgramId::new("p").unwrap()),
             Payload::LogSourceGap(SourceGap {
+                repo: None,
                 source: Source::Lane,
                 since: secs(5),
                 code: FactoryErrorCode::SourceUnreadable,
@@ -3371,6 +3621,7 @@ mod view_tests {
             10,
             Subject::Program(ProgramId::new("p").unwrap()),
             Payload::LogSourceGap(SourceGap {
+                repo: None,
                 source: Source::Build,
                 since: secs(2),
                 code: FactoryErrorCode::SourceUnreadable,
@@ -3413,6 +3664,8 @@ mod view_tests {
             11,
             Subject::Program(ProgramId::new("p").unwrap()),
             Payload::LogSourceResumed(SourceResumed {
+                prospective: None,
+                receipts: Vec::new(),
                 source: Source::Build,
             }),
         ));

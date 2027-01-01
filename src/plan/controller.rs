@@ -12,7 +12,7 @@ use super::{
     PlanError,
     document::{Event, Kind},
     edit::Editor,
-    handoff::{Bindings, Effect, Operation, OperationSubject, Scope},
+    handoff::{Bindings, Operation, is_tracker_close},
     queue::{container, members},
 };
 use crate::{
@@ -55,7 +55,7 @@ pub(crate) fn close_deadline(authorization: &Event) -> i64 {
 
 /// Resolve the same governed change close that the plan controller would authorize.
 #[cfg(target_os = "linux")]
-pub(crate) fn protected_close_operation(
+pub(crate) fn governed_close_operation(
     plan: &super::document::Plan,
     rules: &super::rules::Rules,
     ticket: &str,
@@ -589,88 +589,71 @@ impl Editor<'_> {
         Ok(())
     }
 
+    #[implements("FR-075-AC-33")]
     fn close_binding(
-        &mut self,
+        &self,
         ticket: &str,
         pack: &crate::flow::pack::Pack,
         pending_operation: Option<&str>,
     ) -> Result<Option<Operation>, String> {
-        let uses = self
+        let mut uses = self
             .plan
             .handoffs
             .uses
             .iter()
             .filter(|usage| usage.operation.change == ticket && usage.operation.subject.is_change())
-            .collect::<Vec<_>>();
-        let binding_revision = self
-            .plan
-            .handoffs
-            .path(ticket)
-            .and_then(|path| path.change_binding_revision.as_ref());
-        // Older plans identify their proof-bearing close by the exact operation
-        // stored on the use. The pack's close observation identifies that operation
-        // even when the companion export supplies no replacement binding.
-        let close_trigger = crate::factory::model::EventKind::TrackerTicketClosed.trigger();
-        let proof_close = uses.iter().find(|usage| {
-            pack.operations
-                .get(&usage.operation.operation)
-                .is_some_and(|operation| {
-                    operation
-                        .on
-                        .iter()
-                        .any(|trigger| trigger.event() == close_trigger)
-                })
-                && self
-                    .plan
-                    .handoffs
-                    .output(&usage.input)
-                    .is_some_and(|declaration| {
-                        matches!(declaration.output.scope, Scope::WitnessedProof { .. })
-                    })
-        });
-        if pending_operation.is_none()
-            && (uses.is_empty() || (binding_revision.is_none() && proof_close.is_none()))
-        {
+            .peekable();
+        if pending_operation.is_none() && uses.peek().is_none() {
             return Ok(None);
         }
-        let model = Bindings::load(
-            self.rules()
-                .of(Kind::Change)
-                .map_err(|error| error.to_string())?,
-        )?;
+        let path = self.plan.handoffs.path(ticket);
+        let binding_revision = path.and_then(|path| path.change_binding_revision.as_ref());
+        let mut close = None;
+        for usage in uses {
+            if !is_tracker_close(pack, &usage.operation)? {
+                continue;
+            }
+            if close.is_some_and(|operation| operation != &usage.operation) {
+                return Err("the plan names more than one tracker-close operation".into());
+            }
+            if self.plan.handoffs.output(&usage.input).is_none() {
+                return Err("a named close input has no declaration".into());
+            }
+            close = Some(&usage.operation);
+        }
+        if pending_operation.is_none() && close.is_none() && binding_revision.is_none() {
+            return Ok(None);
+        }
+        let kind = self
+            .rules()
+            .of(Kind::Change)
+            .map_err(|error| error.to_string())?;
+        let model = Bindings::load(kind)?;
         if binding_revision.is_some_and(|revision| revision != &model.revision) {
             return Err("the governing close export changed".into());
         }
-        let unavailable = "the required close input lacks an exact allowed binding";
-        for entry in model.for_effect(Effect::Close, OperationSubject::Change) {
-            let operation = entry.operation(ticket);
-            if pending_operation.is_some_and(|pending| pending != operation.operation)
-                || proof_close.is_some_and(|usage| usage.operation != operation)
-            {
-                continue;
-            }
-            let mut named = uses
-                .iter()
-                .filter(|usage| usage.operation == operation)
-                .peekable();
-            if named.peek().is_none() {
-                continue;
-            }
-            return if named.all(|usage| {
-                self.plan
-                    .handoffs
-                    .output(&usage.input)
-                    .is_some_and(|declaration| entry.accepts(&declaration.output.scope))
-            }) {
-                Ok(Some(operation))
+        let Some(operation) = close else {
+            return if pending_operation.is_some() {
+                Err("the recorded close has no exact named plan operation".into())
             } else {
-                Err(unavailable.into())
+                Ok(None)
             };
+        };
+        if pending_operation.is_some_and(|pending| pending != operation.operation)
+            || !path.is_some_and(|path| {
+                path.lifecycle == kind.lifecycle.fingerprint()
+                    && path.operations.contains(operation)
+            })
+            || kind
+                .lifecycle
+                .moves(&operation.from, &operation.operation)
+                .filter(|step| step.to == operation.to)
+                .count()
+                != 1
+        {
+            return Err("the required close input lacks an exact plan operation".into());
         }
-        if pending_operation.is_some() || proof_close.is_some() {
-            return Err(unavailable.into());
-        }
-        Ok(None)
+        Ok(Some(operation.clone()))
     }
 
     fn latest_close_activity(&self, ticket: &str) -> Option<Event> {
@@ -733,7 +716,7 @@ impl Editor<'_> {
                 self.skip(
                     ticket,
                     "close ticket",
-                    "witnessed acceptance requires a reference-only pull request",
+                    "named close inputs require a reference-only pull request",
                 );
                 return;
             }

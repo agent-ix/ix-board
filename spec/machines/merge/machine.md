@@ -753,7 +753,9 @@ operating_contract:
         - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/quoin/M70
         - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
-          authority: ix://agent-ix/quoin/M76
+          authority: ix://agent-ix/dev-team/M76
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
+          authority: ix://agent-ix/ix-runtime/M27
       on_unknown: wait-for-evidence
     - clause: GateT003
       evidence:
@@ -806,7 +808,9 @@ operating_contract:
         - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/quoin/M70
         - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
-          authority: ix://agent-ix/quoin/M76
+          authority: ix://agent-ix/dev-team/M76
+        - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
+          authority: ix://agent-ix/ix-runtime/M27
         - fact: ix://agent-ix/ix-board/M47-ConditionalMergeEffect
           authority: ix://agent-ix/ix-board/M31
       on_unknown: wait-for-evidence
@@ -2148,7 +2152,7 @@ Source M47-T07. Actor `effect_store`. The required fact is established only with
 
 Pre: GateT016
 
-Source M47-T09. Actor `provider_adapter`. The required fact is established only with same original reservation, exact pins, current scoped Assignment/generation and refreshed authorization, unexpired, M31 first allocation. Admit one conditional provider invocation for original attempt.
+Source M47-T09. Actor `provider_adapter`. The required fact is established only with same original reservation, exact pins, unexpired authority and the qualified current cut defined once by M47-MergeGuardEvidence. Resolve the protected E199 decision and its owner revision/fence map through the original M31 admission; M31 T10 must win its currentness comparison and first one-use claim before any call. Missing or changed evidence holds with zero fresh calls. Admit one conditional provider invocation for the original attempt only.
 
 ### m47_t017
 
@@ -2758,18 +2762,15 @@ Actor `result_reconciler`. Same allocated E199/M31 attempt with evidence incompl
 
 M06 E041/E043 admit Candidate only after exact current authenticated freeze and independent GitHub readback. E043 resolves the candidate through current case data. The immutable identity pins repository, PR/head, target, case/design revision and, for a landing group, tested base and immutable membership. An older pending effect cannot be displaced. Protected E197 requires the current declared request capability and exact candidate. Recheck the frozen evidence and source revisions at authorization and immediately before invocation.
 
-All required guards must establish these facts together:
-
-- An exact applicable Resolved M45 independent review or exact approved delta with its original record. Reviewer independence from author and lead is backed by qualified Assignment/generation evidence. M46 independently settles all applicable blocking findings. For a batch require M43's exact pinned member set and dispositions for each member/head. A wire anchor alone grants nothing.
-- D-125 requires M70 Accepted for that subject/head and governing revision and accepted evidence for every required method. A matching Failed M76 qualification denies it. Generic E282/E283 and method presence must be joined to the exact plan, methods and authoritative M76 result. Require applicable exact M36 scoped successful tests. M42 custody, M43 batch evidence and M44 group tests are qualified only when their exact scope covers the pin.
-- M04 verifies blockers and holds. GitHub verifies repository, PR/current head, intended target and mergeability. Read current scoped merge authority and declared capability, plus exact M12 Assignment/epoch and current Runtime generation for the actor. Applicable tests are declared policy values. No additional CI condition is assumed.
-- M31 confirms there is no unresolved competing same-PR effect. Require exact guard snapshot revision, usable deadline and approved provider boundary. Unknown or false evidence does not authorize.
+All required guards use the single [M47-MergeGuardEvidence](M47-MergeGuardEvidence.md) definition, including the independently policy/M70-derived complete method set, exact original successful tests and outputs, attributable owner revisions/fences, reviewer authority and current qualification. D-125 requires that complete exact accepted evidence; generic E282/E283, duty completion, Inconclusive results or submitted pass presence confer no credit. M42 custody, M43 batch evidence and M44 group tests qualify only for the exact pin. No additional CI condition is assumed.
 
 The protected Board decision creates its canonical E198 or E422 once, before projection. Its original receipts carry exact guard evidence. False and unknown guard findings are distinguished. E422 requires an existing named duty and qualified owner; unknown evidence belongs to its owning source and grants no lead duty. When no qualified owner exists, retain the guarded Checking hold and missing evidence instead of manufacturing one. E197–E199 and E422/E423/E424 are original protected local records, consumed after durable issue. A foreign owner event remains original when routed. M04 E030 and Quoin E282/E283 remain evidence. An authorized M47-MergeSourceReadback of original E001 or E045 is the local recheck trigger. M06 cancellation and Runtime fence/interruption also enter through that scoped readback after verified original source retrieval. The guard independently reads the exact original approved M04 or Quoin evidence and its current revision, subject and authority. These source observations grant no merge authority or new direct consumer binding.
 
 ### Reservation, dispatch and invalidation
 
-M31 owns exclusion and custody. An exact E004 reserves a current unspent E198 for one declared merge capability and active Assignment/epoch/generation. E199 admits an original conditional pinned operation only with present, refreshed guard evidence and M31 first allocation. The allocated attempt and idempotency key are reused on replay. It does not establish dispatch or merge. Original E005 is provider dispatch evidence and cannot invoke the provider again. If E005 is lost after E199 was admitted, Reserved can settle from exact authenticated original allocated-attempt E201, final E200, or qualified E009. Missing E005 never proves no dispatch. Known original custody with unconfirmed or conflicting provider finality goes to CommitUnknown under the same attempt. The outside-intent E201 arm requires independent proof that no original allocated or in-flight effect caused the observed merge, and is therefore disjoint. An unpinned or stale request sends nothing. Fencing releases only independently verified undispatched custody and a still-fresh intent. Otherwise retain the original possibly dispatched attempt.
+M31 owns exclusion and custody. An exact E004 reserves a current unspent E198 for one declared merge capability and active Assignment/epoch/generation. E199 admits an original conditional pinned operation only with the qualified current M47-MergeGuardEvidence cut and M31 first allocation. The protected E199 owner record retains the exact decision/cut referenced by `qualified_guard_snapshot`; M31's admission, claim request and spend receipt resolve that same original record as defined in its protected operating records. Independently re-read the required owners at admission and compare the qualified revisions/fences at T10, serialized with relevant invalidation. A withdrawal, reopened blocking finding, applicable Failed M76, revoked reviewer-use grant, stale tested tree, changed policy/plan/method membership, unreadable owner or unsupported fence comparison holds with a named missing/false/unknown member and zero fresh calls. A changed readback needs a separately qualified current decision for the unused intent; E198 or an old snapshot cannot bypass this comparison.
+
+The allocated attempt and idempotency key are reused on replay. E199 does not establish dispatch or merge. Original E005 is provider dispatch evidence and cannot invoke the provider again. If E005 is lost after E199 was admitted, Reserved can settle from exact authenticated original allocated-attempt E201, final E200, or qualified E009. Missing E005 never proves no dispatch. Known original custody with unconfirmed or conflicting provider finality goes to CommitUnknown under the same attempt. The outside-intent E201 arm requires independent proof that no original allocated or in-flight effect caused the observed merge, and is therefore disjoint. An unpinned or stale request sends nothing. Fencing releases only independently verified undispatched custody and a still-fresh intent. Otherwise retain the original possibly dispatched attempt; later invalidation cannot undo a completed call or permit retry.
 
 D-010 preserves single-change authorization on a base-only move with unchanged PR head. Recheck the applicable target, conflict and authority guards from current evidence. Exact PR head change invalidates an undispatched candidate. A landing-group tested-base change lapses unused authorization, requires M44 reform/retest and preserves the old evidence. E424 requires both distinct actual candidate heads; a group base-only invalidation with no new candidate head uses original M44 readback and E423 when an intent exists, and never fabricates a head. The E187 source event uses the actual moved ref and its current/prior heads. Any prior or possible dispatch is reconciled against the original attempt, regardless of later ref movement, clock expiry, cancellation or generation loss.
 
@@ -2785,7 +2786,7 @@ D-009 and M47-MergeClockPolicy define the original M47 issuer clock and 10-minut
 
 Keep Board review merge-ready guards and Runtime pin, generation and uncertainty contracts. Adapt the existing conditional provider merge to one protected M31 intent and original provider readback. Drop outside-direct and final-fix/rebase merge authority. D-009, D-010 and D-125 above govern, no new event wire fields. M06 owns case/freeze; M31 custody; M36 scoped tests; M42 receipt provenance; M43 batch and GitHub observation; M44 tested group; M45 review; M46 findings; M48 delivery. E211, E007, E008 remain owned by their declared issuers. SWM-1613's bounded proof covers exact pin and authority, one dispatch, expiry, uncertain and final refusal, exact provider result identity and base-only policy.
 
-M47-ConditionalMergeEffect is the sole external write permission in this machine. Its `m47_t016` operation admits only the original M31-allocated conditional provider write and its exact attempt key. It permits no blind replay.
+M47-ConditionalMergeEffect is the sole external write permission in this machine. Its `m47_t016` operation admits only the original M31-allocated conditional provider write and its exact attempt key. It permits no blind replay. The focused [current-cut proof](../../formal/Evidence-M47-review-entry-checks.md) retains authorization/admission cuts, both invalidation/claim orders and concrete stale-snapshot, membership and replay mutants; it does not qualify installed owner fences.
 
 M47-T01 qualified ingress, T02–T26 typed transitions including typed E200, T27–T29 common classification.
 

@@ -60,16 +60,12 @@ fn with_member_pack(temp: &tempfile::TempDir) -> Rules {
     );
     write(
         "lifecycle-execution.json",
-        json!({
-            "format":"lifecycle-execution/1","lifecycles":{"EXAMPLE-MEMBER":{"operations":{
-                "design":{"bindings":[]},"code":{"bindings":[]}
-            }}}
-        }),
+        json!({"format":"lifecycle-execution/1","lifecycles":{}}),
     );
     let bindings = steps.map(|(from, operation, to)| json!({
         "subject":"batch_member","lifecycle":"EXAMPLE-MEMBER",
         "from":from,"operation":operation,"to":to,"before":"dispatch","evidence":["agreed_interface"],
-        "checks":[{"authority":"board","entrypoint":"batch_admission"},{"authority":"protected_runtime","entrypoint":"case_reservation"}]
+        "checks":[{"authority":"board","entrypoint":"batch_admission"}]
     }));
     std::fs::write(
         root.join("lifecycle-handoffs.json"),

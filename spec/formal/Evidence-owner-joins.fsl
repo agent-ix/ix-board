@@ -1,0 +1,152 @@
+// SR-626: advisory E500, independent E105/offer, and local M31 T08 refusal.
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+enum Classification { Real, Fold, Duplicate, Cancel }
+enum Disposition { NewRecord, Replay, Conflict, Unqualified, Historical }
+enum Lifecycle { Proposed, Accepted }
+record Advice {
+ recordKey:String; requestId:String; requestRevision:Int[1,2]; kind:Classification; digest:String;
+ original:Boolean; classifierCurrent:Boolean; searchesPresent:Boolean; coverageComplete:Boolean;
+ sourceCurrent:Boolean; codecQualified:Boolean; recordReadable:Boolean;
+}
+record Intake {
+ stored:Boolean; recordKey:String; requestId:String; requestRevision:Int[1,2]; kind:Classification; digest:String;
+ records:Int[0,2]; outboxes:Int[0,2]; state:Lifecycle; calls:Int[0,1]; disposition:Disposition;
+}
+function advice using v(kind:Classification,fault:Int[0,9]):Advice pure {
+ Advice {recordKey:"classifier-1:classification-1",requestId:if fault = 1 then "foreign-request" else "request-1",
+ requestRevision:if fault = 2 then 2 else 1,kind:kind,digest:if fault = 9 then "conflicting-content" else "original-content",
+ original:fault != 3,classifierCurrent:fault != 4,searchesPresent:fault != 5,coverageComplete:fault != 6,
+ sourceCurrent:fault != 7,codecQualified:fault != 8,recordReadable:fault != 3}
+}
+function emptyIntake using v():Intake pure {
+ Intake {stored:false,recordKey:"",requestId:"",requestRevision:1,kind:Classification::Real,digest:"",
+ records:0,outboxes:0,state:Lifecycle::Proposed,calls:0,disposition:Disposition::Unqualified}
+}
+function advise using v(s:Intake,a:Advice,mut:Int[0,2]):Intake pure {
+ let sameIdentity:Boolean = s.stored and s.recordKey = a.recordKey in
+ let sameContent:Boolean = s.requestId = a.requestId and s.requestRevision = a.requestRevision and s.kind = a.kind and s.digest = a.digest in
+ let ok:Boolean = a.requestId = "request-1" and a.requestRevision = 1 and a.original and a.classifierCurrent
+ and a.searchesPresent and a.coverageComplete and a.sourceCurrent and a.codecQualified in
+ let fresh:Boolean = not s.stored and ok in
+ let repeatNew:Boolean = sameIdentity and sameContent and a.recordReadable and mut = 2 and s.records < 2 in
+ let accepted:Boolean = (fresh or repeatNew) and s.records < 2 and s.outboxes < 2 in
+ Intake {stored:if accepted then true else s.stored,recordKey:if accepted then a.recordKey else s.recordKey,
+ requestId:if accepted then a.requestId else s.requestId,requestRevision:if accepted then a.requestRevision else s.requestRevision,
+ kind:if accepted then a.kind else s.kind,digest:if accepted then a.digest else s.digest,
+ records:if accepted and s.records < 2 then s.records+1 else s.records,outboxes:if accepted and s.outboxes < 2 then s.outboxes+1 else s.outboxes,
+ state:if accepted and mut = 1 and a.kind = Classification::Real then Lifecycle::Accepted else s.state,
+ calls:if accepted and mut = 1 and a.kind = Classification::Real then 1 else s.calls,
+ disposition:if sameIdentity and not a.recordReadable then Disposition::Unqualified
+ else if sameIdentity and not sameContent then Disposition::Conflict
+ else if sameIdentity and not repeatNew then Disposition::Replay
+ else if accepted then Disposition::NewRecord
+ else if a.requestId != "request-1" or a.requestRevision != 1 then Disposition::Historical else Disposition::Unqualified}
+}
+function existingDecision using v(s:Intake,ownDecision:Boolean,providerReadback:Boolean):Lifecycle pure {
+ if ownDecision and providerReadback then Lifecycle::Accepted else s.state
+}
+function checkAdvice using v():Boolean pure {
+ let kinds:Sequence<Classification>[4,4] = sequence[Classification::Real,Classification::Fold,Classification::Duplicate,Classification::Cancel] in
+ let faults:Sequence<Int[0,9]>[8,8] = sequence[1,2,3,4,5,6,7,8] in
+ forall(k in kinds:
+ let originalAdvice:Advice = advice(k,0) in let s:Intake = advise(emptyIntake(),originalAdvice,0) in
+ let replayed:Intake = advise(s,originalAdvice,0) in let conflict:Intake = advise(s,advice(k,9),0) in
+ s.records = 1 and s.outboxes = 1 and s.state = Lifecycle::Proposed and s.calls = 0
+ and replayed.disposition = Disposition::Replay and replayed.records = 1 and replayed.outboxes = 1
+ and conflict.disposition = Disposition::Conflict and conflict.digest = s.digest and conflict.records = 1 and conflict.outboxes = 1
+ and advise(s,advice(k,3),0).disposition = Disposition::Unqualified
+ and existingDecision(s,false,true) = Lifecycle::Proposed and existingDecision(s,true,false) = Lifecycle::Proposed
+ and existingDecision(s,true,true) = Lifecycle::Accepted
+ and forall(f in faults:
+ let bad:Intake = advise(emptyIntake(),advice(k,f),0) in
+ bad.records = 0 and bad.outboxes = 0 and bad.state = Lifecycle::Proposed and bad.calls = 0))
+}
+record OfferProof {
+ handoff:String; boardOffer:String; receipt:String; relayOriginal:Boolean; deliveredAttempt:Boolean;
+ explicitAcceptance:Boolean; retainedDelivered:Boolean; grantMatches:Boolean; recipientCurrent:Boolean;
+ casePlanGeneration:Boolean; controllerMatches:Boolean; relayReadable:Boolean; boardOriginal:Boolean;
+ recipientScopeMatches:Boolean; issuanceBasis:Boolean; boardAcceptedLabel:Boolean;
+}
+record Transfer { retained:Boolean; handoff:String; receipt:String; issuances:Int[0,1]; }
+function offerProof using v(fault:Int[0,13]):OfferProof pure {
+ OfferProof {handoff:"handoff-1",boardOffer:if fault = 1 then "other-offer" else "handoff-1",receipt:"Relay-Acted-original",
+ relayOriginal:fault != 2,deliveredAttempt:fault != 3,explicitAcceptance:fault != 4,retainedDelivered:fault != 5,
+ grantMatches:fault != 6,recipientCurrent:fault != 7,casePlanGeneration:fault != 8,controllerMatches:fault != 9,
+ relayReadable:fault != 10,boardOriginal:fault != 11,recipientScopeMatches:fault != 12,issuanceBasis:fault != 13,
+ boardAcceptedLabel:true}
+}
+function offered using v(p:OfferProof,boardOnly:Boolean):Boolean pure {
+ if boardOnly then p.boardAcceptedLabel else
+ p.handoff = p.boardOffer and p.relayOriginal and p.deliveredAttempt and p.explicitAcceptance and p.retainedDelivered
+ and p.grantMatches and p.recipientCurrent and p.casePlanGeneration and p.controllerMatches and p.relayReadable
+ and p.boardOriginal and p.recipientScopeMatches and p.issuanceBasis
+}
+function emptyTransfer using v():Transfer pure { Transfer {retained:false,handoff:"",receipt:"",issuances:0} }
+function retainOffer using v(s:Transfer,p:OfferProof,boardOnly:Boolean):Transfer pure {
+ if s.retained then s else if offered(p,boardOnly) then Transfer {retained:true,handoff:p.handoff,receipt:p.receipt,issuances:0} else s
+}
+function issueSuccessor using v(s:Transfer,p:OfferProof,custodyQualified:Boolean):Transfer pure {
+ if s.retained and s.issuances = 0 and offered(p,false) and p.handoff = s.handoff and p.receipt = s.receipt and custodyQualified
+ then Transfer {retained:true,handoff:s.handoff,receipt:s.receipt,issuances:1} else s
+}
+function directOrder using v(directAuthority:Boolean,custodyQualified:Boolean,basis:Boolean):Boolean pure {
+ directAuthority and custodyQualified and basis
+}
+function checkOffer using v():Boolean pure {
+ let faults:Sequence<Int[0,13]>[13,13] = sequence[1,2,3,4,5,6,7,8,9,10,11,12,13] in
+ let p:OfferProof = offerProof(0) in let retained:Transfer = retainOffer(emptyTransfer(),p,false) in
+ let issued:Transfer = issueSuccessor(retained,p,true) in
+ let replayed:Transfer = retainOffer(issued,offerProof(10),false) in
+ retained.retained and retained.issuances = 0 and issued.issuances = 1
+ and replayed.issuances = 1 and replayed.handoff = issued.handoff and replayed.receipt = issued.receipt
+ and issueSuccessor(retained,p,false).issuances = 0
+ and issueSuccessor(issued,p,true).issuances = 1
+ and directOrder(true,true,true) and not directOrder(false,true,true)
+ and forall(f in faults: not retainOffer(emptyTransfer(),offerProof(f),false).retained
+ and issueSuccessor(retained,offerProof(f),true).issuances = 0)
+}
+enum Authority { Active, Revoked, Unknown }
+enum ClaimProof { NoClaim, Unreadable }
+record Refusal { localDecisions:Int[0,1]; decision:String; released:Boolean; custodyHeld:Boolean; calls:Int[0,1]; divergences:Int[0,1]; }
+function refuse using v(s:Refusal,a:Authority,noClaim:ClaimProof,inflate:Boolean):Refusal pure {
+ if s.localDecisions = 1 then s
+ else if a != Authority::Active and noClaim = ClaimProof::NoClaim then
+ Refusal {localDecisions:1,decision:if a = Authority::Revoked then "grant_fenced" else "authority_unverified",
+ released:true,custodyHeld:false,calls:0,divergences:if inflate then 1 else 0}
+ else s
+}
+function emptyRefusal using v():Refusal pure {
+ Refusal {localDecisions:0,decision:"",released:false,custodyHeld:true,calls:0,divergences:0}
+}
+function m32Publication using v(authenticated:Boolean,contradiction:Boolean,originalOccurrence:Boolean):Boolean pure {
+ authenticated and contradiction and originalOccurrence
+}
+function checkRefusal using v():Boolean pure {
+ let actors:Sequence<Authority>[2,2] = sequence[Authority::Revoked,Authority::Unknown] in
+ forall(a in actors:
+ let s:Refusal = refuse(emptyRefusal(),a,ClaimProof::NoClaim,false) in
+ let replayed:Refusal = refuse(s,a,ClaimProof::NoClaim,false) in
+ let held:Refusal = refuse(emptyRefusal(),a,ClaimProof::Unreadable,false) in
+ s.localDecisions = 1 and s.released and not s.custodyHeld and s.calls = 0 and s.divergences = 0
+ and s.decision = (if a = Authority::Revoked then "grant_fenced" else "authority_unverified")
+ and replayed.localDecisions = 1 and replayed.decision = s.decision and replayed.calls = 0 and replayed.divergences = 0
+ and held.custodyHeld and not held.released and held.localDecisions = 0 and held.calls = 0 and held.divergences = 0)
+ and m32Publication(true,true,true) and not m32Publication(true,false,true)
+ and not m32Publication(false,true,true) and not m32Publication(true,true,false)
+}
+function checkAll using v():Boolean pure { checkAdvice() and checkOffer() and checkRefusal() }
+function negativeRealAcceptance using v():Boolean pure {
+ let s:Intake = advise(emptyIntake(),advice(Classification::Real,0),1) in
+ s.state = Lifecycle::Proposed and s.calls = 0
+}
+function negativeAdviceReplay using v():Boolean pure {
+ let a:Advice = advice(Classification::Fold,0) in let s:Intake = advise(emptyIntake(),a,0) in
+ let replayed:Intake = advise(s,a,2) in replayed.records = 1 and replayed.outboxes = 1
+}
+function negativeBoardSelfAttestation using v():Boolean pure {
+ not retainOffer(emptyTransfer(),offerProof(10),true).retained
+}
+function negativeUnknownDivergence using v():Boolean pure {
+ refuse(emptyRefusal(),Authority::Unknown,ClaimProof::NoClaim,true).divergences = 0
+}

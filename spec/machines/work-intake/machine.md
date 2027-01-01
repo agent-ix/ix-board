@@ -22,6 +22,8 @@ relationships:
     target: ix://agent-ix/ix-board/E320
   - type: consumes
     target: ix://agent-ix/ix-board/E321
+  - type: raises
+    target: ix://agent-ix/ix-board/E500
 operating_contract:
   owner: ix://agent-ix/ix-board/board-planning
   subject: ix://agent-ix/ix-board/intake-identity
@@ -227,6 +229,8 @@ The operating contract for this machine is pinned to FR-020 at `aba3ce767b18eb26
 ## Responsibility and boundaries
 
 The owner verifies exact subject, revision, event, actor and receipts before selecting and committing a transition. Adjacent responsibilities belong to M02, M03, M04, M06, M14, M16, M17, M31, M50 and M69. Keep producer facts, Board decisions, protected intent, provider readback and durable process moves distinct. The owner records a verified provider effect even when case authority cannot be established. No action is authorized by deduplication, deadline passage, ticket prose, a conflicting observation or a guard lookup failure.
+
+M01 also owns the [original advisory classification record and E500 outbox](M01-IntakeClassification.md) issued by its intake controller for an authenticated Planner/tooling lead. It retains exact original E010/request/revision, classifier authority and ordered bounded-search source/coverage evidence, and publishes/replays one original occurrence. This record is outside the lifecycle transition selector: real/fold/duplicate/cancel advice creates no intake, tracker/plan/M69 record, disposition or transition permission. No direct E500 consumes edge or transition is added. Missing/incomplete searches cannot imply real; unknown identity, scope, coverage, original readback or codec stays unqualified. D-112 leaves M69 starting at Planned. The matching shared-catalogue publication remains unresolved until the peer owner's exact receipt exists.
 
 ## State diagram
 
@@ -579,10 +583,12 @@ one intake identity has at most one ticket. A terminal intake never changes. Fol
 | Existing entry point or mechanism | Design disposition |
 | --- | --- |
 | `src/problem_report.rs` and `spec/functional/FR-068-problem-report.md` | Keep verified file/link and report ledger mechanisms as attributed observations feeding M69 and T01/T07/T10. Route filing through M31 when selected as a protected intake move. |
-| dev-team `ticket-triage`, `feature-request`, `feature-feedback` | Keep human input collection. Replace outcome authorities in guide prose with Board intake and typed source adapters. REAL, FOLD, DUPLICATE and CANCEL map to T10, T09, T07 and T08. |
+| dev-team `ticket-triage`, `feature-request`, `feature-feedback` | Keep human input collection as original advisory evidence. REAL, FOLD, DUPLICATE and CANCEL may inform the separately guarded T10, T09, T07 and T08 decisions; no label authorizes those transitions or their provider effects. |
 | Tracker dedup readback | Existing filing may combine finding and creation in one invocation. The future boundary preserves exact provider facts and removes permission inferred solely from invocation success. |
 
 Changes are specification-only. Deletion candidates require later mapped implementation and conformance checks. Trustee scope, authority and lifecycle rules live with the owning repositories.
+
+The focused [original owner-join evidence](../../formal/Evidence-owner-join-checks.md) exercises advisory issuance, exact replay/conflict, missing/foreign search/request evidence and rejection of real-as-acceptance. It does not qualify an installed producer.
 
 ## Reachability and exit coverage
 

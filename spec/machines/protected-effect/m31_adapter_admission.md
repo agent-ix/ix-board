@@ -12,6 +12,8 @@ Origin of record: Designated provider adapter. The underlying record, not this r
 
 - m31_t07_reserved_1_1 requires ExactE391OriginalE160E004ActiveGrantAndUnusedAdmission.
 
+For a merge, `authorization_ref` resolves the exact original E004 and its intent's original M47 E198/protected E199 decision. `evidence_refs` must resolve that E199 owner decision and the immutable `M47-ConditionalMergeEffect.qualified_guard_snapshot` defined by M47-MergeGuardEvidence, including the independently policy/M70-derived method set and all owner revisions/fences. `authority_ref`/`owner_revision` authenticate this admission's actual owner record; they do not replace the member revision map. Independently qualify the cut at admission and retain the exact original case, intent, reservation, attempt, target and argument join for T10's protected currentness comparison. A missing/foreign/unreadable reference or changed evidence holds with zero fresh calls. This is an owner-record join through existing references, not a new E198/E199 wire shape.
+
 ## Properties
 
 | Field | Type | Multiplicity | Constraints |

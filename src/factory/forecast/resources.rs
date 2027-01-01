@@ -33,7 +33,7 @@ pub(super) type Choices = Vec<Vec<Demand>>;
 #[derive(Clone, Default)]
 struct Build {
     units: u64,
-    memory: u64,
+    memory: Option<u64>,
 }
 
 #[derive(Default)]
@@ -295,7 +295,13 @@ impl Resources {
             .collect();
         let observed = !history.is_empty() && history.len() == targets.len();
         let units = history.iter().map(|d| d.units).max().unwrap_or_default();
-        let memory = history.iter().map(|d| d.memory).max().unwrap_or_default();
+        let memory = observed
+            .then(|| {
+                history
+                    .iter()
+                    .try_fold(0, |max, demand| demand.memory.map(|bytes| max.max(bytes)))
+            })
+            .flatten();
         let mut hosts = self.hosts.clone();
         if hosts.is_empty() {
             hosts.insert("unobserved host".into(), (0, None));
@@ -313,9 +319,9 @@ impl Resources {
             demands.extend(self.demand(
                 Resource::HostMemory,
                 &host,
-                bytes.filter(|_| observed && memory > 0),
+                bytes.filter(|_| memory.is_some_and(|memory| memory > 0)),
                 "capacity sample and target history",
-                memory,
+                memory.unwrap_or_default(),
             ));
             choices.push(demands);
         }
