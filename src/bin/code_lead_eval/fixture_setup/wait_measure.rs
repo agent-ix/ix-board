@@ -811,7 +811,7 @@ fn measure_inner(
             },
         )
     })();
-    require_fixture_proof([result.and_then(after_measurement), watcher.close()])
+    require_fixture_proof([result.and_then(|()| after_measurement()), watcher.close()])
 }
 
 fn wait_for_watcher(run: &WaitRun<'_>, log: &Path) -> Result<(), String> {
