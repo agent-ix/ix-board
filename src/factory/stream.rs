@@ -350,8 +350,8 @@ impl RelayStream {
         ]
     }
 
-    // Deployment alone may write the readers key. Board reads it and
-    // updates custody under the same WATCH as the program and its stream.
+    // The deployment principal alone may write the enrollment proposal.
+    // The owner copies its exact bytes to the installed revision under WATCH.
     fn coordination_keys(&self, program: &str) -> Vec<String> {
         let mut keys = vec![
             format!("{}board:readers:{program}", self.prefix),
@@ -363,6 +363,24 @@ impl RelayStream {
                 .map(|owner| format!("{}board:original:{owner}:{program}", self.prefix)),
         );
         keys
+    }
+
+    pub(crate) fn install_readers(&self, name:&str, revision:u64, verify:impl Fn(Option<&str>,&str)->bool)->Result<(),String>{
+        let proposed=format!("{}board:deployment:{name}",self.prefix);
+        let readers=format!("{}board:readers:{name}",self.prefix);
+        let doc=format!("{}program:{name}",self.prefix);
+        let mut conn=self.connection().map_err(|e|e.to_string())?;
+        let result=redis::transaction(&mut conn,&[&proposed,&readers,&doc],|conn,pipe|{
+            let candidate:Option<String>=conn.get(&proposed)?;
+            let prior:Option<String>=conn.get(&readers)?;
+            let current:Option<u64>=conn.hget(&doc,"revision")?;
+            let Some(raw)=candidate else{return Ok(Some(false));};
+            if current!=Some(revision) || !verify(prior.as_deref(),&raw){return Ok(Some(false));}
+            pipe.set(&readers,raw).ignore();
+            Ok(pipe.query::<Option<()>>(conn)?.map(|()|true))
+        }).map_err(|error|error.to_string())?;
+        if !result{return Err("operator enrollment conflicted".to_owned());}
+        Ok(())
     }
 
     pub(crate) fn coordination_snapshot(&self, name: &str) -> Result<CoordinationSnapshot, String> {

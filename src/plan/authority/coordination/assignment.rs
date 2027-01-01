@@ -732,6 +732,11 @@ impl Move {
         {
             return Err(Hold::Stale);
         }
+        match &action {
+            Disposition::Transfer{..}|Disposition::Rollback(_) if protection::busy(&j.rows,&self.proposal.id,Some(&self.fenced))=>return Err(Hold::Unverified("M31 transfer custody")),
+            Disposition::Release|Disposition::Withdraw if protection::busy(&j.rows,&self.proposal.id,None)=>return Err(Hold::Unverified("M31 release custody")),
+            _=>{}
+        }
         let mut emit = None;
         match action {
             Disposition::Deny if self.phase == Phase::Proposed && op.issuer == "Board" => {
@@ -855,7 +860,7 @@ enum Disposition {
 
 /// Admission by exact original joins precedes the separate current claim.
 /// Historical inspection intentionally survives an M12 fence.
-fn qualify<'a>(
+pub(super) fn qualify<'a>(
     rows: &'a [journal::Record],
     scope: &CaseAuthorityCut,
     fresh: bool,

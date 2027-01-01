@@ -13,6 +13,27 @@ use super::{
 };
 use crate::{program_registry::ProgramDefinition, program_store::CoordinationSnapshot};
 
+pub(crate) fn install_readers(name:&str,operation:&str)->Result<(),Hold>{
+    let mut store=crate::program_registry::connect().map_err(|_|Hold::Unverified("operator enrollment"))?;
+    let p=crate::program_registry::fetch(&mut store,name).map_err(|_|Hold::Stale)?;
+    let active=activation(&p)?;
+    store.install_readers(name,p.revision(),|prior,raw| verify_enrollment(name,&active,operation,prior,raw)).map_err(|_|Hold::Unverified("operator enrollment"))
+}
+
+fn verify_enrollment(name:&str,active:&str,operation:&str,prior:Option<&str>,raw:&str)->bool{
+    let Ok(candidate)=serde_json::from_str::<Deployment>(raw) else{return false;};
+    if candidate.program!=name || candidate.activation!=active || candidate.revision==0
+        || candidate.operator.issuer!="Operator" || candidate.operator.id!=operation || !candidate.operator.valid(){
+        return false;
+    }
+    match prior{
+        None=>candidate.revision==1,
+        Some(old) if old==raw=>true,
+        Some(old)=>serde_json::from_str::<Deployment>(old).is_ok_and(|p|p.program==name
+            && p.operator!=candidate.operator && p.revision.checked_add(1)==Some(candidate.revision)),
+    }
+}
+
 pub(crate) mod assignment;
 pub(crate) mod capacity;
 pub(crate) mod control;
@@ -21,6 +42,7 @@ pub(crate) mod intervention;
 pub(crate) mod obligation;
 pub(crate) mod observation;
 pub(crate) mod pass;
+pub(crate) mod protection;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -60,6 +82,7 @@ pub(crate) struct Record {
 #[serde(deny_unknown_fields)]
 enum Movement {
     Pass(pass::Move),
+    Protection(protection::Protection),
     Control(control::Move),
     Campaign(capacity::Campaign),
     Intervention(Box<intervention::Ledger>),
@@ -164,6 +187,7 @@ impl Record {
         if let Movement::Assignment(move_record) = &self.movement {
             move_record.fence(&mut index, rows)?;
         }
+        if let Movement::Protection(claim)=&self.movement{claim.fence(&mut index,rows)?;}
         if let Movement::Campaign(campaign) = &self.movement {
             campaign.fence(&mut index)?;
         }

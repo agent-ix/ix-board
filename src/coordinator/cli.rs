@@ -23,6 +23,13 @@ const HOOK_INPUT_TIMEOUT: Duration = Duration::from_millis(300);
 /// Shared coordinator commands; the hook dispatches before normal network initialization.
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Install an operator-published reader revision by its original identity.
+    EnrollReaders {
+        #[arg(long)]
+        program:String,
+        #[arg(long)]
+        original:String,
+    },
     /// Apply an independently retained owner operation to the current program.
     Advance {
         #[arg(long)]
@@ -137,6 +144,10 @@ fn program_or_exit(explicit: Option<String>, json: bool) -> Result<String, ExitC
 #[implements("FR-054-AC-1", "FR-054-AC-7", "FR-054-AC-8")]
 pub fn run(command: Command, json: bool) -> ExitCode {
     match command {
+        Command::EnrollReaders {program,original} => match crate::plan::authority::coordination::install_readers(&program,&original){
+            Ok(())=>ExitCode::SUCCESS,
+            Err(hold)=>{eprintln!("enrollment held: {hold:?}");ExitCode::FAILURE}
+        },
         Command::Advance { program, original } => {
             match crate::plan::authority::coordination::ingress::advance(&program, &original) {
                 Ok(()) => ExitCode::SUCCESS,

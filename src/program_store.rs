@@ -427,6 +427,8 @@ fn record(doc: relay_core::program::ProgramDoc) -> ProgramRecord {
 
 /// The relay's program documents, read and written through relay-core.
 pub struct RelayStore {
+    #[cfg(test)]
+    pub(crate) lose_coordination_reply:bool,
     relay: relay_core::Relay,
     stream: RelayStream,
 }
@@ -435,6 +437,10 @@ impl RelayStore {
     #[implements("FR-057-AC-8", "FR-058-AC-1")]
     pub(crate) fn recovery_spent(&mut self, lane: &str) -> Option<Vec<String>> {
         self.relay.recovery_spent(lane).ok()
+    }
+
+    pub(crate) fn install_readers(&self,name:&str,revision:u64,verify:impl Fn(Option<&str>,&str)->bool)->Result<(),StoreError>{
+        self.stream.install_readers(name,revision,verify).map_err(StoreError::Relay)
     }
 
     /// Connects to the relay named by the standard ix-relay settings; `timeout` bounds the
@@ -460,7 +466,7 @@ impl RelayStore {
             .with_prefix(prefix.to_owned());
         let stream = RelayStream::open(url, prefix, timeout)
             .map_err(|error| StoreError::Relay(format!("relay stream: {error}")))?;
-        Ok(Self { relay, stream })
+        Ok(Self { relay, stream, #[cfg(test)] lose_coordination_reply:false })
     }
 }
 
@@ -580,14 +586,17 @@ impl ProgramStore for RelayStore {
         &mut self,
         write: &CoordinationWrite<'_>,
     ) -> Result<ProgramRecord, StoreError> {
-        self.write_batch(
+        let result=self.write_batch(
             write.name,
             Some(write.revision),
             write.body,
             "Board",
             write.batch,
             Some(write),
-        )
+        );
+        #[cfg(test)]
+        if result.is_ok() && std::mem::take(&mut self.lose_coordination_reply){return Err(StoreError::Relay("lost owner reply".into()));}
+        result
     }
 
     fn event_lines(&mut self, program: &str) -> Result<Vec<String>, StoreError> {
