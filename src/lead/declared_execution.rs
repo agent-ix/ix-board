@@ -496,14 +496,11 @@ pub(super) fn declare_child_binding(args: DeclareChildBindingArgs) -> ExitCode {
     }
 }
 
-#[cfg(all(test, feature = "declared-lead-policy"))]
-mod tests {
-    use std::collections::BTreeMap;
-
+#[cfg(test)]
+mod child_hook_tests {
     use ix_trace_rs::trace;
 
-    use super::*;
-    use crate::lead::declared_policy::Facts;
+    use super::unsupported_child_operation;
 
     #[test]
     #[trace("FR-057-AC-30")]
@@ -527,6 +524,14 @@ mod tests {
             None
         );
     }
+}
+
+#[cfg(all(test, feature = "declared-lead-policy"))]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::lead::declared_policy::Facts;
 
     #[test]
     fn unknown_case_is_counted_even_when_an_independent_case_move_wins() {
