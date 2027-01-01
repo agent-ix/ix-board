@@ -104,7 +104,7 @@ struct Adoption {
 struct AdoptionCommit {
     operation: Original,
     case: SubjectRevision,
-    owner: Original,
+    owner: handoff::CaseOwnerProof,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -1370,7 +1370,10 @@ impl Move {
         {
             return Err(Hold::Unverified("M12 exact attempted case revision"));
         }
-        let owner = ingress::require(j, "Case", &(op, read, &member.declarations.task_kind))?;
+        let owner = handoff::CaseOwnerProof {
+            original: read.owner.clone(),
+            fence: ingress::require(j, "Case", &(op, read, &member.declarations.task_kind))?,
+        };
         let observed = read.observed.clone();
         if observed != expected {
             let refusal = handoff::AdoptionRefusal {
@@ -2828,7 +2831,7 @@ pub(crate) mod tests {
                 op,
                 ingress::Command::Handoff(Box::new(handoff::Request::Observe {
                     offer: binding,
-                    observation,
+                    observation: Box::new(observation),
                 })),
             );
             self.run(op)
@@ -3097,6 +3100,13 @@ pub(crate) mod tests {
         let issue = f.stage_issue(&acted);
         let seat = f.db.owner_sources.remove("Seat").unwrap();
         assert_eq!(f.run(&issue), Err(Hold::Unverified("Seat")));
+        let p = f.fetch();
+        let j = Journal::open(&mut f.db, &p).unwrap();
+        let origin = offer_origin(&j.rows, &f.original).unwrap().clone();
+        let mut stale = f.request.recipient.clone();
+        stale.registration.revision = "other-revision".into();
+        ingress::witness(&mut f.db, &f.name, &["Seat"], &(&origin, &stale));
+        assert_eq!(f.run(&issue), Err(Hold::Unverified("Seat")));
         f.db.owner_sources.insert("Seat".into(), seat);
         let p = f.fetch();
         let mut lost_reply_store = ConcurrentOwnerWrite {
@@ -3109,6 +3119,7 @@ pub(crate) mod tests {
         ingress::apply(&mut j, &issue.id).unwrap();
         assert_eq!(lost_reply_store.lost_change_replies, 1);
         f.db = lost_reply_store.store;
+        f.run(&issue).unwrap();
         let issued = f.issued();
         let issued_event = issued
             .issue
@@ -3649,7 +3660,7 @@ pub(crate) mod tests {
             let binding = f.request.offer.clone();
             let rebind = handoff::Request::Observe {
                 offer: binding.clone(),
-                observation: inbound.clone(),
+                observation: Box::new(inbound.clone()),
             };
             ingress::witness(&mut f.db, &f.name, &["Relay"], &(&op, &binding, &inbound));
             ingress::witness(&mut f.db, &f.name, &["Seat"], &(&binding, &next));

@@ -182,7 +182,7 @@ impl Observation {
 pub(super) enum Request {
     Observe {
         offer: Binding,
-        observation: Observation,
+        observation: Box<Observation>,
     },
     Expire {
         offer: Binding,
@@ -457,7 +457,15 @@ pub(super) struct AdoptionRefusal {
     pub(super) adoption: Original,
     pub(super) attempted: SubjectRevision,
     pub(super) observed: SubjectRevision,
-    pub(super) case_owner: Original,
+    pub(super) case_owner: CaseOwnerProof,
+}
+
+/// The original case-owner read and its checked Board compare authority.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CaseOwnerProof {
+    pub(super) original: Original,
+    pub(super) fence: Original,
 }
 
 fn transitions(rows: &[journal::Record]) -> impl DoubleEndedIterator<Item = &Transition> {
