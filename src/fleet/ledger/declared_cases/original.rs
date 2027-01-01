@@ -19,6 +19,8 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 
 use super::{CaseRecord, CaseStore, adopt};
 
+pub(crate) mod boundary;
+
 pub(super) fn initialize(tx: &Transaction<'_>) -> Result<(), rusqlite::Error> {
     tx.execute_batch(
         "CREATE TABLE original_decision (
@@ -121,7 +123,7 @@ fn joins_case(record: &OriginalDecisionRecord, case: &CaseRecord) -> Result<(), 
 
 /// Preserve a newly qualified original decision. Equal retry reads the immutable original bytes.
 /// Caller authentication and original evidence qualification belong to the protected owner adapter.
-pub(crate) fn record_decision(
+fn record_decision(
     store: &mut CaseStore,
     prior: &CaseRecord,
     record: &OriginalDecisionRecord,
@@ -254,7 +256,7 @@ fn verify_commit(
 /// No callback can dispatch a provider while this transaction is held. M06 callers supply the
 /// actual owning next record; this primitive never performs a second M06 transition.
 #[implements("FR-1592-AC-3")]
-pub(crate) fn commit_original_move(
+fn commit_original_move(
     store: &mut CaseStore,
     prior: &CaseRecord,
     mut next: CaseRecord,
@@ -310,7 +312,7 @@ pub(crate) fn commit_original_move(
 /// Read exact original bytes without selection, writes, outbox enqueue or effect invocation.
 /// The production reader must open `CaseStore::reader_for_fleet` and independently qualify current
 /// native read permission and original custody before calling this storage primitive.
-pub(crate) fn read_original(
+fn read_original(
     store: &CaseStore,
     request: &M29ReadRequest,
 ) -> Result<M29ReadResponse, ContractError> {

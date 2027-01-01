@@ -197,6 +197,60 @@ fn count(store: &CaseStore, table: &str) -> i64 {
 }
 
 #[test]
+#[trace("FR-1592-AC-8")]
+fn production_boundary_never_promotes_decoded_assignment_or_declaration_fixtures() {
+    let (_directory, store, case) = fixture_store();
+    let record = original(&case);
+    let proposed = commit(&record);
+    for _ in 0..2 {
+        assert_eq!(
+            boundary::record_decision(&record).unwrap_err().code,
+            ErrorCode::UnsupportedBoundary
+        );
+        assert_eq!(
+            boundary::commit_move(&record, &proposed).unwrap_err().code,
+            ErrorCode::UnsupportedBoundary
+        );
+        assert_eq!(
+            boundary::read_original(&request(&record)).unwrap_err().code,
+            ErrorCode::UnsupportedBoundary
+        );
+    }
+    for table in [
+        "original_decision",
+        "original_move_commit",
+        "original_factory_outbox",
+    ] {
+        assert_eq!(count(&store, table), 0, "closed boundary mutated {table}");
+    }
+    assert_eq!(count(&store, "declared_case_event"), 1);
+    let current: String = store
+        .connection
+        .query_row(
+            "SELECT payload FROM declared_case_current WHERE case_id=?1",
+            params![case.case_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(serde_json::from_str::<CaseRecord>(&current).unwrap(), case);
+}
+
+#[test]
+#[trace("FR-1592-AC-8")]
+fn production_reader_cannot_publish_even_existing_original_storage_fixtures() {
+    let (_directory, mut store, case) = fixture_store();
+    let record = original(&case);
+    record_decision(&mut store, &case, &record).unwrap();
+    assert!(read_original(&store, &request(&record)).is_ok());
+    assert_eq!(
+        boundary::read_original(&request(&record)).unwrap_err().code,
+        ErrorCode::UnsupportedBoundary
+    );
+    assert_eq!(count(&store, "original_decision"), 1);
+    assert_eq!(count(&store, "original_factory_outbox"), 0);
+}
+
+#[test]
 #[trace("FR-1592-AC-3")]
 fn original_commit_current_history_and_outbox_are_one_transaction_and_replay_is_readback() {
     let (directory, mut store, case) = fixture_store();
