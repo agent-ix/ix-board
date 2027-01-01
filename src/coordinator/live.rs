@@ -1253,6 +1253,7 @@ mod tests {
         };
         let scope = ProgramScope {
             originals: None,
+            owner_tip: None,
             lifecycle: None,
             automation: Default::default(),
             factory: Default::default(),

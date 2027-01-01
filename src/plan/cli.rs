@@ -1560,8 +1560,31 @@ pub(super) fn controller_transaction(
     events: &[crate::factory::event::Event],
 ) -> Result<Changed, PlanError> {
     use super::controller::{CLOSE_AUTHORIZED, close_deadline};
+    let advanced;
+    let (program, revision) = if program.scope().lifecycle.is_some()
+        && !program.scope().plan.is_empty()
+        && program
+            .scope()
+            .originals
+            .as_ref()
+            .is_none_or(|index| index.terminal_count() < program.scope().plan.changes.len())
+    {
+        if write.revision.is_some_and(|r| r != program.revision()) {
+            return Err(PlanError::refused("stale controller revision"));
+        }
+        advanced = match super::authority::change::review(store, program)
+            .map_err(|hold| PlanError::refused(format!("M06 held: {hold:?}")))?
+        {
+            Some(next) => next,
+            None => super::authority::governing::controller(store, program)
+                .map_err(|hold| PlanError::refused(format!("M04 held: {hold:?}")))?,
+        };
+        (&advanced, Some(advanced.revision()))
+    } else {
+        (program, write.revision)
+    };
     if let Some((revision, id)) =
-        super::authority::satisfaction::controller(store, program, write.revision)?
+        super::authority::satisfaction::controller(store, program, revision)?
     {
         return Ok(Changed {
             format: "plan-change/1",
@@ -1572,6 +1595,19 @@ pub(super) fn controller_transaction(
             cannot_tell: Vec::new(),
             skipped: Vec::new(),
             requests: Vec::new(),
+            deferred: None,
+        });
+    }
+    if program.scope().lifecycle.is_some() {
+        return Ok(Changed {
+            format: "plan-change/1",
+            program: program.name().into(),
+            revision: program.revision(),
+            satisfaction: None,
+            events: vec![],
+            cannot_tell: vec![],
+            skipped: vec![],
+            requests: vec![],
             deferred: None,
         });
     }

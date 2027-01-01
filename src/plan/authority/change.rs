@@ -7,7 +7,8 @@
 use super::*;
 use std::collections::BTreeSet;
 
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Candidate {
     repository: String,
     head: String,
@@ -24,7 +25,8 @@ impl Candidate {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Merged {
     case: Case,
     candidate: Candidate,
@@ -32,20 +34,23 @@ struct Merged {
     github: Original,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 enum Permission {
     Authorized,
     Denied,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Judgment {
     original: Original,
     execution: Merged,
     permission: Permission,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Review {
     case: Case,
     required: BTreeMap<String, Candidate>,
@@ -54,7 +59,8 @@ struct Review {
     complete: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 enum Route {
     AwaitM47,
     Partial,
@@ -141,7 +147,8 @@ impl Review {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct TestPolicy {
     case: Case,
     candidate: Candidate,
@@ -150,7 +157,8 @@ struct TestPolicy {
     required: BTreeMap<String, BTreeSet<String>>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ResultRecord {
     case: Case,
     candidate: Candidate,
@@ -162,14 +170,16 @@ struct ResultRecord {
     outputs: BTreeMap<String, Original>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 enum Freeze {
     Initial,
     NewHead,
     Unchanged,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 enum Finding {
     Open,
     Answered,
@@ -251,7 +261,8 @@ mod tests;
 /// Exact owner readings used by CommitStart. No value is derived from a
 /// scheduler admission or an activity label. The original case controller
 /// compares these same rows, including the active native generation, on write.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct StartCut {
     case: Case,
     program: Original,
@@ -266,13 +277,15 @@ struct StartCut {
     target: Resume,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 enum Resume {
     Building,
     Fixing,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 enum Binding {
     Worktree {
         case: Case,
@@ -290,7 +303,8 @@ enum Binding {
     },
     AdmissionOnly(Original),
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 enum Phase {
     Queued,
     Admitted,
@@ -328,7 +342,8 @@ impl Binding {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Started {
     e040: Original,
     revision: u64,
@@ -380,3 +395,6 @@ fn start(
         target: wanted.target,
     }))
 }
+
+mod route;
+pub(crate) use route::{Record, build, merge, review};

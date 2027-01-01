@@ -11,11 +11,11 @@ use super::{
 use ix_trace_rs::implements;
 use std::collections::BTreeMap;
 
-#[allow(dead_code)] // The protected owner must supply original M06 and M47 records.
-mod change;
+pub(crate) mod change;
 pub(crate) mod governing;
 pub(crate) mod grant;
 pub(crate) mod intake;
+pub(crate) mod journal;
 pub(crate) mod program;
 pub(crate) mod readiness;
 pub(crate) mod satisfaction;
@@ -85,7 +85,7 @@ pub(super) fn terminal(
 /// logs or observations cannot be deserialized into protected input records.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
-struct Original {
+pub(crate) struct Original {
     issuer: String,
     id: String,
 }
@@ -115,7 +115,7 @@ impl Case {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Hold {
+pub(crate) enum Hold {
     Unverified(&'static str),
     Stale,
     Conflict,

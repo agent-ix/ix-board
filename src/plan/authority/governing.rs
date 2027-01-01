@@ -7,7 +7,8 @@
 use super::*;
 use crate::plan::{delivery, document::Plan};
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Member {
     case: Case,
     layer: u64,
@@ -198,3 +199,8 @@ pub(crate) fn pending(plan: &Plan) -> Option<String> {
 
 #[cfg(test)]
 mod tests;
+
+mod route;
+#[cfg(test)]
+pub(crate) use route::installed;
+pub(crate) use route::{Record, controller};

@@ -194,5 +194,5 @@ mod tests {
     }
 }
 
-mod store;
+pub(super) mod store;
 pub(crate) use store::{Index, Record, controller};

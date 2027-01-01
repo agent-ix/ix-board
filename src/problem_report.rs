@@ -652,7 +652,11 @@ fn report_live(args: ReportArgs) -> Result<ProblemReportOutcome, ProblemError> {
     let program = crate::program_registry::select_configured(args.program.as_deref())
         .map_err(|e| invalid(e.to_string()))?;
     let scope = program.scope();
-    let project = feedback_project(&program)?;
+    let project = if scope.protected() {
+        None
+    } else {
+        Some(feedback_project(&program)?)
+    };
     let settings = crate::settings_value().map_err(|e| invalid(e.to_string()))?;
     let config = crate::fleet::FleetConfig::from_toml(
         settings.as_ref(),
@@ -670,6 +674,13 @@ fn report_live(args: ReportArgs) -> Result<ProblemReportOutcome, ProblemError> {
         symptom: args.symptom,
         reporter: relay.as_ref().ok().and_then(|(_, caller)| caller.clone()),
     };
+    if scope.protected() {
+        report.validate()?;
+        let mut store = crate::program_registry::connect().map_err(|e| invalid(e.to_string()))?;
+        return crate::plan::authority::intake::file(&mut store, &program, &report)
+            .map_err(|e| invalid(format!("M01 held: {e:?}")));
+    }
+    let project = project.ok_or_else(|| invalid("missing feedback project".into()))?;
     let source = crate::LinearGraphQlSource::from_env()
         .map_err(|e| ProblemError::new(ProblemCode::Tracker, e.to_string()))?;
     let outcome = file(

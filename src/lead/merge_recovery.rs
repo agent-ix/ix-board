@@ -32,9 +32,6 @@ pub(super) fn recover(
     if !cases.cases.iter().any(needs_merge_proof) {
         return Ok(None);
     }
-    if program.scope().protected() {
-        return Err("M06 requires the original M47 decision and M48 delivery receipt");
-    }
     let binding = &cut.work.binding;
     if std::env::var("CODEX_THREAD_ID").as_deref() != Ok(binding.session.as_str()) {
         return Ok(None);
@@ -42,6 +39,23 @@ pub(super) fn recover(
     let Ok((caller, true)) = lead_eval::lead_stop_caller(program.name(), binding) else {
         return Ok(None);
     };
+    if program.scope().protected() {
+        let mut relay = connect_within(SOURCE_TIMEOUT).map_err(|_| "M06 program readback")?;
+        let case = cases
+            .cases
+            .iter()
+            .find(|c| needs_merge_proof(c))
+            .ok_or("M06 case unavailable")?;
+        crate::plan::authority::change::merge(
+            &mut relay,
+            program,
+            &case.ticket,
+            &case.case_id,
+            case.revision,
+        )
+        .map_err(|_| "M06 requires E201, M47 permission and M48 delivery readback")?;
+        return Ok(None);
+    }
     let target = Target {
         program: program.name().into(),
         lane: binding.address.clone(),

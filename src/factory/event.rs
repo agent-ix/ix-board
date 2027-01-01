@@ -1233,6 +1233,7 @@ pub struct OwnerRecorded {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) enum OwnerOriginal {
+    Board(Box<crate::plan::authority::journal::Record>),
     Program(crate::program_registry::lifecycle::Receipt),
     Plan(crate::plan::authority::satisfaction::Record),
 }

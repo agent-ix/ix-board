@@ -579,6 +579,8 @@ pub struct MemoryStore {
     #[cfg(test)]
     pub(crate) fail_next_get: bool,
     #[cfg(test)]
+    pub(crate) lose_owner_reply: bool,
+    #[cfg(test)]
     pub(crate) delete_calls: usize,
     pub(crate) repo_fence: Option<RepoFence>,
     pub(crate) repo_action: Option<RepoAction>,
@@ -721,6 +723,10 @@ impl ProgramStore for MemoryStore {
         }
         let record = self.put(name, expected, body, updated_by)?;
         self.stream.append(name, events);
+        #[cfg(test)]
+        if std::mem::take(&mut self.lose_owner_reply) {
+            return Err(StoreError::Relay("reply lost after commit".into()));
+        }
         Ok(record)
     }
 

@@ -80,9 +80,6 @@ fn start(args: StartArgs) -> Result<Value, String> {
     )
     .map_err(|_| UNKNOWN)?;
     let program = program.ok_or(UNKNOWN)?;
-    if program.scope().protected() {
-        return Err("M06 requires the M12 assignment and M36 accepted build request".into());
-    }
     let caller = live::relay_time_and_caller(TIMEOUT)
         .map_err(|_| UNKNOWN)?
         .1
@@ -97,6 +94,16 @@ fn start(args: StartArgs) -> Result<Value, String> {
     if !declared || std::env::var("CODEX_THREAD_ID").as_deref() != Ok(work.binding.session.as_str())
     {
         return Err(CONFLICT.into());
+    }
+    if program.scope().protected() {
+        let mut relay = connect_within(TIMEOUT).map_err(|_| UNKNOWN)?;
+        return crate::plan::authority::change::build(
+            &mut relay,
+            &program,
+            &args.ticket,
+            &(&args.case_id, &args.target.lane, &args.class, &args.command),
+        )
+        .map_err(|e| format!("M06 held: {e:?}"));
     }
     let sample =
         native::observe(&work, false, false, Some(Instant::now() + TIMEOUT)).ok_or(UNKNOWN)?;

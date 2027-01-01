@@ -1,0 +1,258 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+use super::*;
+use crate::program_registry::fetch;
+use ix_trace_rs::trace;
+use std::cell::Cell;
+fn id(issuer: &str, id: &str) -> Original {
+    Original {
+        issuer: issuer.into(),
+        id: id.into(),
+    }
+}
+struct Later {
+    cut: StartCut,
+    governing: Original,
+    accepted: Cell<usize>,
+    review: ReviewCut,
+    operation: Original,
+    permission: Option<Permission>,
+    sent: usize,
+    delivery: Option<Delivery>,
+    readable: bool,
+}
+impl Sources for Later {
+    fn pending_review(&self, _: &ProgramDefinition) -> Result<Option<Original>, Hold> {
+        Ok(Some(self.operation.clone()))
+    }
+    fn approval(&self, decision: &Original) -> Result<Approval, Hold> {
+        Ok(Approval {
+            input: id("M02", "input"),
+            decision: decision.clone(),
+            revision: id("M02", "revision"),
+            case: self.cut.case.clone(),
+        })
+    }
+    fn governing(&self, _: &Case) -> Result<Original, Hold> {
+        Ok(self.governing.clone())
+    }
+    fn acceptance(&self, _: &Original) -> Result<StartCut, Hold> {
+        self.accepted.set(self.accepted.get() + 1);
+        Ok(self.cut.clone())
+    }
+    fn current(&self, _: &Case) -> Result<StartCut, Hold> {
+        Ok(self.cut.clone())
+    }
+    fn review(&self, _: &Original) -> Result<ReviewCut, Hold> {
+        Ok(self.review.clone())
+    }
+    fn policy(&self, _: &Case) -> Result<TestPolicy, Hold> {
+        Ok(self.review.policy.clone())
+    }
+    fn execution(&self, operation: &Original) -> Result<Merged, Hold> {
+        Ok(Merged {
+            case: self.review.policy.case.clone(),
+            candidate: self.review.required[&operation.id].clone(),
+            attempt: id("M31", &operation.id),
+            github: id("GitHub", &operation.id),
+        })
+    }
+    fn authority(&self, fact: &Merged) -> Result<Option<Judgment>, Hold> {
+        Ok(self.permission.map(|permission| Judgment {
+            original: id("M47", &fact.candidate.repository),
+            execution: fact.clone(),
+            permission,
+        }))
+    }
+    fn request(&mut self, key: &Original, review: &Review) -> Result<(), Hold> {
+        self.sent += 1;
+        self.delivery = Some(Delivery {
+            key: key.clone(),
+            case: review.case.clone(),
+            receipt: id("M48", "accepted"),
+        });
+        Err(Hold::Unverified("lost response"))
+    }
+    fn delivery(&self, _: &Original) -> Result<Option<Delivery>, Hold> {
+        Ok(if self.readable {
+            self.delivery.clone()
+        } else {
+            None
+        })
+    }
+}
+
+fn review(case: &Case, head: &str) -> ReviewCut {
+    let candidate = Candidate {
+        repository: "a".into(),
+        head: head.into(),
+        target: "main".into(),
+        pull: 1,
+    };
+    let other = Candidate {
+        repository: "b".into(),
+        head: "b-head".into(),
+        target: "main".into(),
+        pull: 2,
+    };
+    let policy = TestPolicy {
+        case: case.clone(),
+        candidate: candidate.clone(),
+        environment: "lab".into(),
+        revision: id("M36", head),
+        required: [("test".into(), ["out".into()].into())].into(),
+    };
+    let result = ResultRecord {
+        case: case.clone(),
+        candidate: candidate.clone(),
+        environment: "lab".into(),
+        policy: policy.revision.clone(),
+        test: "test".into(),
+        run: id("M36", head),
+        success: true,
+        outputs: [("out".into(), id("M36", &format!("{head}-output")))].into(),
+    };
+    ReviewCut {
+        policy,
+        publication: Publication::Ready(id("GitHub", head)),
+        author: id("Relay", "coder"),
+        reviewer: id("Relay", "reviewer"),
+        findings: Some(vec![Finding::Terminal]),
+        verification: id("M70", head),
+        results: vec![result],
+        required: [("a".into(), candidate), ("b".into(), other)].into(),
+    }
+}
+
+#[test]
+#[trace("FR-057-AC-29", "FR-075-AC-21")]
+fn original_start_refreezes_and_delivers_once_across_lost_replies() {
+    let (mut db, p, assignment, spent_grant, plan) = grant::assigned();
+    let case = Case {
+        program: p.name().into(),
+        ticket: "T-1".into(),
+        epoch: 2,
+        revision: 5,
+    };
+    let op = id("M36", "request");
+    let cut = StartCut {
+        case: case.clone(),
+        program: id("M03", p.name()),
+        plan,
+        eligible: id("M04", "eligible"),
+        assignment,
+        spent_grant,
+        approved_design: id("M02", "approved"),
+        adoption: id("M21", "adopt"),
+        generation: id("Board", "native"),
+        provider: Binding::Accepted {
+            case: case.clone(),
+            source: "git".into(),
+            path: "fixture".into(),
+            request: op.clone(),
+            e163: id("M36", "accepted"),
+            phase: Phase::Running,
+        },
+        target: Resume::Building,
+    };
+    let mut source = Later {
+        cut,
+        governing: id("M02", "retired"),
+        accepted: Cell::new(0),
+        review: review(&case, "h1"),
+        operation: id("M06", "T13"),
+        permission: None,
+        sent: 0,
+        delivery: None,
+        readable: false,
+    };
+    assert_eq!(
+        begin(
+            &mut Journal::open(&mut db, &p).unwrap(),
+            &op,
+            "T-1",
+            &source
+        ),
+        Err(Hold::Stale)
+    );
+    source.governing = id("M02", "revision");
+    db.lose_owner_reply = true;
+    let receipt = begin(
+        &mut Journal::open(&mut db, &p).unwrap(),
+        &op,
+        "T-1",
+        &source,
+    )
+    .unwrap();
+    let p = fetch(&mut db, p.name()).unwrap();
+    source.governing = id("M02", "retired");
+    assert_eq!(
+        begin(
+            &mut Journal::open(&mut db, &p).unwrap(),
+            &op,
+            "T-1",
+            &source
+        )
+        .unwrap(),
+        receipt
+    );
+    assert_eq!(source.accepted.get(), 2);
+    let case = Case {
+        revision: receipt.revision,
+        ..case
+    };
+    source.review = review(&case, "h1");
+    source.review.results[0].success = false;
+    assert!(scheduled(&mut db, &p, &source).is_err());
+    source.review.results[0].success = true;
+    let p = scheduled(&mut db, &p, &source).unwrap().unwrap();
+    source.review = review(&case, "h2");
+    source.operation = id("M06", "T23");
+    let p = scheduled(&mut db, &p, &source).unwrap().unwrap();
+    source.operation = id("M06", "T24");
+    assert!(scheduled(&mut db, &p, &source).is_err());
+    source.review.results.clear();
+    let p = scheduled(&mut db, &p, &source).unwrap().unwrap();
+    let mut j = Journal::open(&mut db, &p).unwrap();
+    let stages: Vec<_> = j
+        .rows
+        .iter()
+        .filter_map(|r| match &r.fact {
+            Fact::Change(Record(Action::Frozen(_, s))) => Some(*s),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        stages,
+        [Freeze::Initial, Freeze::NewHead, Freeze::Unchanged]
+    );
+    let a = id("M06", "a");
+    let b = id("M06", "b");
+    assert_eq!(
+        merge_execution(&mut j, &a, "T-1", &mut source),
+        Ok(Route::AwaitM47)
+    );
+    assert!(j.get(&a, "E201").is_some());
+    source.permission = Some(Permission::Authorized);
+    assert_eq!(
+        merge_execution(&mut j, &a, "T-1", &mut source),
+        Ok(Route::Partial)
+    );
+    assert_eq!(source.sent, 0);
+    assert!(merge_execution(&mut j, &b, "T-1", &mut source).is_err());
+    assert_eq!(source.sent, 1);
+    let p = fetch(&mut db, p.name()).unwrap();
+    let mut j = Journal::open(&mut db, &p).unwrap();
+    source.readable = true;
+    assert_eq!(
+        merge_execution(&mut j, &b, "T-1", &mut source),
+        Ok(Route::RequestDelivery)
+    );
+    assert_eq!(
+        merge_execution(&mut j, &b, "T-1", &mut source),
+        Ok(Route::RequestDelivery)
+    );
+    assert_eq!(j.rows.iter().filter(|r| r.stage == "E201").count(), 2);
+    assert_eq!(j.rows.iter().filter(|r| r.stage == "delivered").count(), 1);
+    assert_eq!(source.sent, 1);
+}

@@ -2303,6 +2303,14 @@ fn run_fleet_assign(
         program,
         covered,
     } = assign_inputs(lane, refs, description, block, program)?;
+    if let Some(result) = ix_board::plan::assign::protected(
+        &program,
+        &writer.name,
+        &request.lane,
+        &request.scope.tickets(),
+    ) {
+        return result.map_err(|why| assign::AssignError::Refused(why).into());
+    }
     let prepared = record_in_plan(&program, &request, &writer.name, plan, covered);
     let (mut recording, mut sent) = ix_board::plan::assign::dispatch_after_plan(prepared, || {
         let mut sink = ix_board::fleet::ledger::AssignSink::resolve(&fleet)

@@ -466,3 +466,131 @@ mod tests {
         assert!(holds.iter().any(|hold|matches!(hold,delivery::Held::Need(need) if need.missing.iter().any(|gap|matches!(&gap.cause,delivery::Cause::Cancelled{ticket} if ticket=="T-1")))));
     }
 }
+
+impl Index {
+    pub(crate) fn governing_id(&self) -> &str {
+        &self.committed
+    }
+    pub(crate) fn finished(&self) -> bool {
+        self.satisfied.is_some()
+    }
+    pub(crate) fn terminal_count(&self) -> usize {
+        self.outcomes.len()
+    }
+    pub(crate) fn has_outcome(&self, ticket: &str, id: &str) -> Result<bool, Hold> {
+        match self.outcomes.get(ticket) {
+            Some(original) if original == id => Ok(true),
+            Some(_) => Err(Hold::Conflict),
+            None => Ok(false),
+        }
+    }
+}
+
+/// Install the governing index only alongside its exact E029 original.
+pub(crate) fn install(
+    scope: &mut crate::program_review::ProgramScope,
+    revision: u64,
+    plan_revision: u64,
+    commit: &Original,
+    members: BTreeMap<String, Case>,
+) -> Result<crate::factory::stream::Candidate, Hold> {
+    let governing = Governing {
+        program: scope.program.clone(),
+        revision: plan_revision,
+        committed: commit.clone(),
+        members,
+    };
+    let delivery_digest = digest(&scope.plan).map_err(|_| Hold::Conflict)?;
+    let fact = Fact::E029 {
+        governing,
+        delivery_digest,
+    };
+    scope.originals = Some(Index {
+        committed: commit.id.clone(),
+        outcomes: BTreeMap::new(),
+        satisfied: None,
+    });
+    super::super::journal::owner_event(
+        &scope.program,
+        revision,
+        "M04",
+        commit.id.strip_prefix("plan:").ok_or(Hold::Conflict)?,
+        OwnerOriginal::Plan(Record(fact)),
+    )
+}
+
+/// A later case owner supplies the entire typed terminal observation, never
+/// just a tracker status. Bind its identity to the exact governing commit.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct TerminalRead {
+    pub(crate) commit: Original,
+    pub(crate) case: Case,
+    pub(crate) plan_revision: u64,
+    pub(crate) disposition: Terminal,
+    pub(crate) receipt: Original,
+    pub(crate) status: Status,
+}
+pub(crate) fn observe(
+    scope: &mut crate::program_review::ProgramScope,
+    revision: u64,
+    read: &TerminalRead,
+) -> Result<crate::factory::stream::Candidate, Hold> {
+    let index = scope.originals.as_mut().ok_or(Hold::Stale)?;
+    if read.commit.issuer != "M04"
+        || read.commit.id != index.committed
+        || index.finished()
+        || !read.status.ended
+        || read.receipt.issuer != "M06"
+        || !read.receipt.id.starts_with("plan:M06:")
+        || !read.case.valid()
+        || read.case.program != scope.program
+        || index.outcomes.values().any(|id| id == &read.receipt.id)
+        || index
+            .outcomes
+            .insert(read.case.ticket.clone(), read.receipt.id.clone())
+            .is_some()
+    {
+        return Err(Hold::Conflict);
+    }
+    let change = scope
+        .plan
+        .changes
+        .iter_mut()
+        .find(|c| c.ticket == read.case.ticket)
+        .ok_or(Hold::Stale)?;
+    if change.status.lifecycle != read.status.lifecycle {
+        return Err(Hold::Conflict);
+    }
+    change.status = read.status.clone();
+    if read.disposition == Terminal::Cancelled {
+        for row in scope
+            .plan
+            .delivery
+            .delivers
+            .iter_mut()
+            .filter(|row| row.ticket == read.case.ticket)
+        {
+            row.dropped = true;
+        }
+    }
+    let fact = Fact::M06 {
+        plan_revision: read.plan_revision,
+        commit: read.commit.clone(),
+        status: read.status.clone(),
+        outcome: Outcome {
+            case: read.case.clone(),
+            terminal: read.disposition,
+            receipt: read.receipt.clone(),
+        },
+    };
+    super::super::journal::owner_event(
+        &scope.program,
+        revision,
+        "M06",
+        read.receipt
+            .id
+            .strip_prefix("plan:")
+            .ok_or(Hold::Conflict)?,
+        OwnerOriginal::Plan(Record(fact)),
+    )
+}

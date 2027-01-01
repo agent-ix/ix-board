@@ -201,6 +201,7 @@ pub fn project(
         // M04 draft publication does not replace the governing roster and scope.
         candidate.plan = Default::default();
         candidate.originals = None;
+        candidate.owner_tip = None;
     } else if last.written_revision != program.revision() {
         return Err("stale lifecycle revision".into());
     }
@@ -430,6 +431,7 @@ mod tests {
     fn scope() -> ProgramScope {
         let mut s = ProgramScope::new("swm");
         s.planner = Some(ACTOR.into());
+        s.feedback_project = Some("feedback".into());
         s.coordinator = Some(roster()[1].clone());
         s.scope = Some(Scope::new(
             vec![ScopeRef {
@@ -447,6 +449,38 @@ mod tests {
         assert!(s.to_body().unwrap().get("lifecycle").is_none());
         super::super::create(&mut db, s, ACTOR).unwrap();
         db
+    }
+    pub(super) fn active() -> (MemoryStore, ProgramDefinition) {
+        let mut s = scope();
+        s.lanes.push(crate::program_review::LaneRef {
+            address: "host:work:lane".into(),
+            slots: None,
+            binding: None,
+        });
+        let mut db = store(&s);
+        let mut r = roster();
+        r.push("host:work:lane".into());
+        apply_as(
+            &mut db,
+            "swm",
+            1,
+            Action::Validate,
+            true,
+            (ACTOR, &r),
+            snapshot,
+        )
+        .unwrap();
+        let p = apply_as(
+            &mut db,
+            "swm",
+            2,
+            Action::Activate,
+            true,
+            (ACTOR, &r),
+            snapshot,
+        )
+        .unwrap();
+        (db, p)
     }
     fn run(db: &mut MemoryStore, r: u64, a: Action) -> Result<ProgramDefinition, String> {
         apply_as(db, "swm", r, a, true, (ACTOR, &roster()), snapshot)
@@ -671,4 +705,9 @@ mod tests {
             .candidate_revision = 3;
         assert!(project(&mut db, &ProgramDefinition::new(5, s)).is_err());
     }
+}
+
+#[cfg(test)]
+pub(crate) fn test_active() -> (crate::program_store::MemoryStore, ProgramDefinition) {
+    tests::active()
 }

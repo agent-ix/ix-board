@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! A single ProgramStore compare seals the original, its program head and any
+//! companion facts. Only the owner codecs can construct these operations.
+use super::*;
+use crate::{
+    factory::{
+        event::{Event, NewEvent, OwnerOriginal, OwnerRecorded, Payload},
+        log::candidate,
+        model::{ProgramId, Subject, Timestamp},
+        stream::{Candidate, EventBatch},
+    },
+    program_registry::{ProgramDefinition, fetch, lifecycle},
+    program_review::ProgramScope,
+    program_store::ProgramStore,
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) enum Fact {
+    Intake(intake::Record),
+    Plan(governing::Record),
+    Grant(grant::Record),
+    Change(change::Record),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Record {
+    previous: Option<String>,
+    pub(super) operation: Original,
+    pub(super) stage: String,
+    pub(super) fact: Fact,
+}
+
+pub(super) fn digest(value: &impl Serialize) -> Result<String, Hold> {
+    let bytes = serde_json::to_vec(value).map_err(|_| Hold::Conflict)?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
+}
+pub(super) fn key(issuer: &str, value: &impl Serialize) -> Result<Original, Hold> {
+    Ok(Original {
+        issuer: issuer.into(),
+        id: digest(value)?,
+    })
+}
+impl Record {
+    fn id(&self, program: &str) -> Result<String, Hold> {
+        Ok(format!(
+            "Board:{}:{}",
+            self.stage,
+            digest(&(program, &self.operation))?
+        ))
+    }
+    fn tip(&self, program: &str, revision: u64) -> Result<String, Hold> {
+        digest(&(program, revision, self))
+    }
+}
+
+pub(super) struct Journal<'a> {
+    store: &'a mut dyn ProgramStore,
+    pub(super) program: ProgramDefinition,
+    pub(super) rows: Vec<Record>,
+    length: usize,
+}
+
+pub(super) fn owner_event(
+    program: &str,
+    revision: u64,
+    issuer: &str,
+    id: &str,
+    original: OwnerOriginal,
+) -> Result<Candidate, Hold> {
+    let now = Timestamp::from_millis(crate::work_scope::now_ms()).map_err(|_| Hold::Stale)?;
+    let subject = Subject::Program(ProgramId::new(program).map_err(|_| Hold::Stale)?);
+    let fact = NewEvent::exact(
+        id,
+        now,
+        subject,
+        Payload::PlanOwnerRecorded(Box::new(OwnerRecorded {
+            revision,
+            issuer: issuer.into(),
+            original,
+        })),
+    )
+    .map_err(|_| Hold::Conflict)?;
+    candidate(&fact, now).map_err(|_| Hold::Conflict)
+}
+impl<'a> Journal<'a> {
+    pub(super) fn open(
+        store: &'a mut dyn ProgramStore,
+        p: &ProgramDefinition,
+    ) -> Result<Self, Hold> {
+        if lifecycle::project(store, p).map_err(|_| Hold::Unverified("M03 original activation"))?
+            != "Active"
+        {
+            return Err(Hold::Refused("active program required"));
+        }
+        let mut journal = Self {
+            store,
+            program: p.clone(),
+            rows: Vec::new(),
+            length: 0,
+        };
+        journal.read()?;
+        Ok(journal)
+    }
+    fn read(&mut self) -> Result<(), Hold> {
+        let name = self.program.name();
+        let lines = self
+            .store
+            .event_lines(name)
+            .map_err(|_| Hold::Unverified("program stream"))?;
+        let mut tip = None;
+        let mut last = 0;
+        let mut ids = std::collections::BTreeSet::new();
+        let mut rows = vec![];
+        for line in &lines {
+            let event = Event::parse(line).map_err(|_| Hold::Conflict)?;
+            let Payload::PlanOwnerRecorded(owner) = &event.payload else {
+                continue;
+            };
+            let OwnerOriginal::Board(record) = &owner.original else {
+                continue;
+            };
+            if owner.issuer != "Board"
+                || event.subject != Subject::Program(ProgramId::new(name).map_err(|_| Hold::Stale)?)
+                || !record.operation.valid()
+                || owner.revision <= last
+                || owner.revision > self.program.revision()
+                || record.previous != tip
+                || event.id.as_str() != format!("plan:{}", record.id(name)?)
+                || !ids.insert(event.id.as_str().to_owned())
+            {
+                return Err(Hold::Conflict);
+            }
+            tip = Some(record.tip(name, owner.revision)?);
+            last = owner.revision;
+            rows.push((**record).clone());
+        }
+        if tip != self.program.scope().owner_tip {
+            return Err(Hold::Unverified("original operation chain"));
+        }
+        self.length = lines.len();
+        self.rows = rows;
+        Ok(())
+    }
+    pub(super) fn get(&self, op: &Original, stage: &str) -> Option<&Fact> {
+        self.rows
+            .iter()
+            .find(|r| r.operation == *op && r.stage == stage)
+            .map(|r| &r.fact)
+    }
+    pub(super) fn append(&mut self, op: &Original, stage: &str, fact: Fact) -> Result<(), Hold> {
+        self.commit(op, stage, fact, |_, _| Ok(vec![]))
+    }
+    pub(super) fn commit(
+        &mut self,
+        op: &Original,
+        stage: &str,
+        fact: Fact,
+        companions: impl FnOnce(&mut ProgramScope, u64) -> Result<Vec<Candidate>, Hold>,
+    ) -> Result<(), Hold> {
+        if !op.valid() {
+            return Err(Hold::Unverified("original operation"));
+        }
+        if let Some(prior) = self.get(op, stage) {
+            return if prior == &fact {
+                Ok(())
+            } else {
+                Err(Hold::Conflict)
+            };
+        }
+        let p = &self.program;
+        let next = p.revision().checked_add(1).ok_or(Hold::Stale)?;
+        let mut scope = p.scope().clone();
+        let record = Record {
+            previous: scope.owner_tip.clone(),
+            operation: op.clone(),
+            stage: stage.into(),
+            fact: fact.clone(),
+        };
+        let mut events = companions(&mut scope, next)?;
+        scope.owner_tip = Some(record.tip(p.name(), next)?);
+        events.push(owner_event(
+            p.name(),
+            next,
+            "Board",
+            &record.id(p.name())?,
+            OwnerOriginal::Board(Box::new(record)),
+        )?);
+        let batch = EventBatch {
+            events,
+            read_len: Some(self.length),
+        };
+        let body = scope.to_body().map_err(|_| Hold::Conflict)?;
+        let write =
+            self.store
+                .put_with_events(p.name(), Some(p.revision()), &body, "Board", &batch);
+        let read =
+            fetch(self.store, p.name()).map_err(|_| Hold::Unverified("owner commit readback"))?;
+        if !program::same(&read, &ProgramDefinition::new(next, scope)) {
+            return Err(if write.is_err() {
+                Hold::Stale
+            } else {
+                Hold::Conflict
+            });
+        }
+        let lines = self
+            .store
+            .event_lines(p.name())
+            .map_err(|_| Hold::Unverified("retained originals"))?;
+        for (i, row) in batch.events.iter().enumerate() {
+            if lines.get(self.length + i) != Some(&row.line) {
+                return Err(Hold::Conflict);
+            }
+        }
+        self.program = read;
+        self.read()?;
+        if self.get(op, stage) != Some(&fact) {
+            return Err(Hold::Conflict);
+        }
+        Ok(())
+    }
+}
+
+/// The live adapter has no authority until a later machine supplies its port.
+pub(crate) struct Unavailable;
+
+#[cfg(test)]
+pub(super) fn active() -> (crate::program_store::MemoryStore, ProgramDefinition) {
+    crate::program_registry::lifecycle::test_active()
+}

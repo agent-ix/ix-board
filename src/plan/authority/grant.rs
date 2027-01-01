@@ -39,12 +39,16 @@ pub(crate) fn permits(program: &ProgramScope, proposed: &Queue, lane: &str) -> b
         && grant.lanes.iter().any(|l| l.eq_ignore_ascii_case(lane))
 }
 
-#[allow(dead_code)] // M12 assignment and M05 spend must share the protected Relay commit.
 mod custody {
+    mod route;
     use super::*;
+    #[cfg(test)]
+    pub(crate) use route::assigned;
+    pub(crate) use route::{Record, assign, spent};
     use std::collections::BTreeSet;
 
-    #[derive(Clone, Debug, Eq, PartialEq)]
+    #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
     struct Grant {
         program: String,
         revision: u64,
@@ -54,14 +58,16 @@ mod custody {
         members: BTreeSet<String>,
         lanes: BTreeSet<String>,
     }
-    #[derive(Clone, Debug, Eq, PartialEq)]
+    #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
     struct Claim {
         grant: Grant,
         ticket: String,
         lane: String,
         reservation: Original,
     }
-    #[derive(Clone, Debug, Eq, PartialEq)]
+    #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
     struct Spend {
         claim: Claim,
         assignment: Original,
@@ -191,3 +197,6 @@ mod custody {
         }
     }
 }
+#[cfg(test)]
+pub(crate) use custody::assigned;
+pub(crate) use custody::{Record, assign, spent};

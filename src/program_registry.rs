@@ -1046,7 +1046,10 @@ pub fn delete(
     // Inspect the pinned raw envelope so a schema error cannot mask custody.
     let result = match (store.get(program), revision) {
         (Ok(Some(record)), Some(expected)) => {
-            if record.body.get("lifecycle").is_some() || record.body.get("originals").is_some() {
+            if record.body.get("lifecycle").is_some()
+                || record.body.get("originals").is_some()
+                || record.body.get("owner_tip").is_some()
+            {
                 return Err(entry(
                     "retirement requires the original M03 custody disposition".into(),
                 ));

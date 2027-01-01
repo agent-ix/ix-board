@@ -37,10 +37,12 @@ impl Search {
     }
 }
 
-#[allow(dead_code)] // Legacy feedback tracking cannot certify M31 or M69 records.
 mod protected {
+    mod route;
     use super::*;
-    #[derive(Clone, Debug, Eq, PartialEq)]
+    pub(crate) use route::{Record, file};
+    #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
     struct Intake {
         requester: Original,
         request: Original,
@@ -49,13 +51,15 @@ mod protected {
         planner: Original,
         payload: String,
     }
-    #[derive(Clone, Debug, Eq, PartialEq)]
+    #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
     enum Existing {
         Matched(Original),
         Absent(Original),
     }
 
-    #[derive(Clone, Debug, Eq, PartialEq)]
+    #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
     struct Acceptance {
         intake: Intake,
         scope: Original,
@@ -65,12 +69,14 @@ mod protected {
         project: Original,
         owner: Original,
     }
-    #[derive(Clone, Debug, Eq, PartialEq)]
+    #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
     struct Filing {
         accepted: Acceptance,
         operation: Original,
     }
-    #[derive(Clone, Debug, Eq, PartialEq)]
+    #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
     struct Filed {
         filing: Filing,
         ticket: String,
@@ -385,3 +391,4 @@ mod protected {
         }
     }
 }
+pub(crate) use protected::{Record, file};

@@ -25,6 +25,7 @@ pub const PROGRAM_READER_CAPABILITIES: &[&str] = &[
     "delivery.ticket-delivery",
     "program.lifecycle",
     "plan.owner-recorded",
+    "program.owner-tip",
 ];
 
 /// How a program's lanes get work (FR-019-AC-10).
@@ -79,6 +80,9 @@ impl FactoryPolicy {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProgramScope {
+    /// Digest of the last committed Board operation in the program stream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) owner_tip: Option<String>,
     /// Pinned journal keys only. The original records live in the owner stream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) originals: Option<crate::plan::authority::satisfaction::Index>,
@@ -258,7 +262,7 @@ impl ProgramScope {
     /// Protected programs cannot use ordinary grants or provider effects.
     #[must_use]
     pub(crate) fn protected(&self) -> bool {
-        self.lifecycle.is_some() || self.originals.is_some()
+        self.lifecycle.is_some() || self.originals.is_some() || self.owner_tip.is_some()
     }
     /// Reads and validates the body of the relay program document `name`.
     ///
@@ -432,6 +436,7 @@ impl ProgramScope {
     pub fn new(program: &str) -> Self {
         Self {
             originals: None,
+            owner_tip: None,
             lifecycle: None,
             automation: Default::default(),
             factory: Default::default(),
