@@ -334,7 +334,7 @@ pub(super) fn drain(
     if j.get(&op, "coordination.v1").is_some() {
         return Ok(());
     }
-    let sample = capacity::latest(&j.rows, lane)
+    let sample = capacity::by_measurement(&j.rows, lane, basis)
         .ok_or(Hold::Unverified("M13 E081"))?
         .clone();
     let now = crate::work_scope::now_ms();

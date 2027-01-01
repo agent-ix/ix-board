@@ -216,6 +216,7 @@ pub(crate) fn subscribed(program: &str, lane: &str, session: &str) -> bool {
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct TickChoice {
+    pub(super) assignment_order: u64,
     pub(super) kind: crate::fleet::tick::ActionKind,
     pub(super) role: String,
     pub(super) address: String,
@@ -281,4 +282,30 @@ pub(crate) fn vacancy_fixture() -> (
     control::enabled(&mut j, "host:work:lane").unwrap();
     let scope = j.program.scope().clone();
     (db, scope)
+}
+
+#[implements("FR-1571-AC-1", "FR-1571-AC-2")]
+pub(super) fn first_due<T>(mut choices: Vec<(u64, T)>) -> Result<T, super::Hold> {
+    choices.sort_by_key(|(order, _)| *order);
+    let mut choices = choices.into_iter();
+    let (order, item) = choices
+        .next()
+        .ok_or(super::Hold::Unverified("M11 due action"))?;
+    if choices.next().is_some_and(|(other, _)| order == other) {
+        return Err(super::Hold::Conflict);
+    }
+    Ok(item)
+}
+
+#[cfg(test)]
+use ix_trace_rs::trace;
+#[cfg(test)]
+#[test]
+#[trace("FR-1571-AC-1", "FR-1571-AC-2")]
+fn first_due_preserves_assignment_order_and_holds_an_ambiguous_case() {
+    assert_eq!(first_due(vec![(9, "later"), (1, "first")]), Ok("first"));
+    assert_eq!(
+        first_due(vec![(1, "left"), (1, "right")]),
+        Err(super::Hold::Conflict)
+    );
 }

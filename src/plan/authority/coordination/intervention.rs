@@ -638,14 +638,11 @@ pub(crate) fn tick_on(
         if !item.duty.permits(action.kind) || payload(&action)? != item.action_digest {
             return Err(Hold::Conflict);
         }
-        candidates.push((item.obligation.clone(), action));
+        candidates.push((choice.assignment_order, (item.obligation.clone(), action)));
     }
     // A tick consumes one reserved case. A later tick must reread the
     // remaining choices against the new program revision and owner pins.
-    let (id, mut action) = candidates
-        .into_iter()
-        .min_by_key(|(id, a)| (a.severity, a.condition_started_at, id.id.clone()))
-        .ok_or(Hold::Unverified("M11 due action"))?;
+    let (id, mut action) = obligation::first_due(candidates)?;
     let payload = payload(&action)?;
     let claim = claim_on(
         &mut j,
@@ -724,6 +721,7 @@ pub(crate) mod tests {
         let mut m = observed();
         m.valid_until = i64::MAX;
         let choice = obligation::TickChoice {
+            assignment_order: 1,
             kind: ActionKind::EscalateDrain,
             role: "lead".into(),
             address: "host:work:lead".into(),

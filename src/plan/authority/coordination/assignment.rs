@@ -1595,20 +1595,22 @@ pub(crate) mod tests {
         let base = setup(&mut j, Route::Native).capacity;
         drop(j);
         for (i, (revision, other, control, status, overload, recovered, accepted)) in [
-            (1, false, 1, Overloaded, true, false, true),
+            (1, false, 1, Available, false, false, true),
+            (2, false, 1, Overloaded, true, false, true),
             (1, true, 1, Available, false, false, true),
-            (2, false, 1, Available, false, false, false),
-            (2, false, 2, Unavailable, false, false, true),
-            (3, false, 3, Available, false, false, false),
-            (3, false, 3, Overloaded, false, false, true),
-            (4, false, 3, Unmeasured, false, true, true),
-            (5, false, 3, Available, false, false, true),
+            (1, true, 1, Available, false, false, true),
+            (3, false, 1, Available, false, false, false),
+            (3, false, 2, Unavailable, false, false, true),
+            (4, false, 3, Available, false, false, false),
+            (4, false, 3, Overloaded, false, false, true),
+            (5, false, 3, Unmeasured, false, true, true),
+            (6, false, 3, Available, false, false, true),
         ]
         .into_iter()
         .enumerate()
         {
-            if matches!(i, 3 | 4) {
-                control::pause_fixture(&mut db, p.name(), &base.lane, control - 1, i == 3);
+            if matches!(i, 5 | 6) {
+                control::pause_fixture(&mut db, p.name(), &base.lane, control - 1, i == 5);
             }
             let mut sample = base.clone();
             sample.control = control;
@@ -1617,8 +1619,9 @@ pub(crate) mod tests {
             sample.overload = Some(overload);
             sample.observed = i as i64 + 1;
             sample.measurement = journal::key("E080", &i).unwrap();
-            if other {
+            if other && i == 2 {
                 sample.kind = "other".into();
+            } else if other {
                 sample.policy = key("other-policy");
             }
             let a = capacity::Assessment { revision, sample };
@@ -1630,6 +1633,14 @@ pub(crate) mod tests {
             let mut j = Journal::recover(&mut db, &current).unwrap();
             let result = ingress::apply(&mut j, &op.id);
             assert_eq!(result.is_ok(), accepted, "assessment {i} {result:?}");
+            if other {
+                let measurement = journal::key("E080", &1).unwrap();
+                let prior = capacity::by_measurement(&j.rows, &base.lane, &measurement.id).unwrap();
+                assert_eq!(prior.status, Overloaded);
+                assert_eq!(prior.kind, base.kind);
+                assert_eq!(prior.policy, base.policy);
+                assert!(capacity::latest(&j.rows, &base.lane).is_none());
+            }
             if accepted {
                 assert_eq!(capacity::exact(&j.rows, &a.sample), Some(&a.sample));
             }
@@ -2215,6 +2226,25 @@ pub(crate) mod tests {
                     .unwrap();
             }
         }
+        if step == "15" {
+            let n = native(&m);
+            assert!(m.clone().adopt(&mut j, &n).is_err());
+            m = m.acknowledge(&mut j, n.clone(), &n.dispatch).unwrap();
+            if id == "15r" {
+                assert!(m.clone().adopt(&mut j, &n).is_err());
+                let consume = receipt(&m, "E101");
+                m = m.relay(&mut j, consume).unwrap();
+            }
+        }
+        if step == "21" {
+            m = m
+                .update(
+                    &mut j,
+                    &key("M49"),
+                    Disposition::Return(first.clone(), key("settled")),
+                )
+                .unwrap();
+        }
         assert_eq!(format!("{:?}", m.phase), from, "{trigger}");
         let before = spends(&j.rows).count();
         let prior = m.clone();
@@ -2306,12 +2336,6 @@ pub(crate) mod tests {
             }
             "15" => {
                 event = Some("E075");
-                assert!(m.clone().adopt(&mut j, &n).is_err());
-                let mut m = m.acknowledge(&mut j, n.clone(), &n.dispatch).unwrap();
-                if id == "15r" {
-                    let consume = receipt(&m, "E101");
-                    m = m.relay(&mut j, consume).unwrap();
-                }
                 let next = m.adopt(&mut j, &n).unwrap();
                 assert_eq!(next.adopted.as_ref().unwrap().native, n);
                 next

@@ -58,12 +58,19 @@ impl Capacity {
         match self.status {
             Status::Unavailable | Status::Draining => return,
             Status::Overloaded => {
-                if recovered && overload == Some(false) {
+                if recovered
+                    && complete
+                    && overload == Some(false)
+                    && self.measurement.issuer == "E080"
+                    && self.inventory.issuer == "E130"
+                    && self.measurement.valid()
+                    && self.inventory.valid()
+                {
                     self.status = Status::Unmeasured;
                 }
                 return;
             }
-            Status::Unmeasured | Status::Full | Status::Available if overload == Some(true) => {
+            Status::Full | Status::Available if overload == Some(true) => {
                 self.status = Status::Overloaded;
                 return;
             }
@@ -473,6 +480,22 @@ pub(super) fn exact<'a>(rows: &'a [journal::Record], sample: &Capacity) -> Optio
         _ => None,
     })
 }
+/// A drain names a measurement, so disambiguate resources by that
+/// original and still require its latest assessment on the same policy.
+pub(super) fn by_measurement<'a>(
+    rows: &'a [journal::Record],
+    lane: &str,
+    id: &str,
+) -> Option<&'a Capacity> {
+    let mut matches = records(rows).filter_map(|(_, r)| match &r.movement {
+        Movement::Assessment(a) if a.sample.lane == lane && a.sample.measurement.id == id => {
+            Some(&a.sample)
+        }
+        _ => None,
+    });
+    let sample = matches.next()?;
+    (matches.next().is_none() && exact(rows, sample) == Some(sample)).then_some(sample)
+}
 fn classify_history(
     s: &Capacity,
     prior: Option<Status>,
@@ -518,7 +541,9 @@ pub(super) fn assess(j: &mut Journal<'_>, op: &Original, a: Assessment) -> Resul
     // resource assessment. Only that resource's own clearance can lift it.
     let underlying = records(&j.rows).rev().find_map(|(_, r)| match &r.movement {
         Movement::Assessment(a)
-            if same_resource(&a.sample, s) && a.sample.overload == Some(true) =>
+            if same_resource(&a.sample, s)
+                && matches!(a.sample.status, Status::Unavailable | Status::Draining)
+                && a.sample.overload == Some(true) =>
         {
             Some(Status::Overloaded)
         }
