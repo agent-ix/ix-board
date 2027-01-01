@@ -5,15 +5,11 @@
 
 mod bindings;
 mod graph;
-#[cfg(target_os = "linux")]
-mod protected;
 mod write;
 
 pub(crate) use bindings::{Bindings, Effect};
 pub(crate) use graph::Graph;
 use ix_trace_rs::implements;
-#[cfg(target_os = "linux")]
-pub(crate) use protected::serve;
 use serde::{Deserialize, Serialize};
 pub(crate) use write::{
     Command, Edit, Value as HandoffRecord, apply_activity, is_activity, journal, topology_events,
@@ -83,6 +79,15 @@ impl std::fmt::Display for Hold {
         }
         Ok(())
     }
+}
+
+pub(super) fn is_tracker_close(pack: &crate::flow::pack::Pack, operation: &Operation) -> bool {
+    let closed = crate::factory::model::EventKind::TrackerTicketClosed.trigger();
+    operation.subject.is_change()
+        && pack
+            .operations
+            .get(&operation.operation)
+            .is_some_and(|rule| rule.on.iter().any(|trigger| trigger.event() == closed))
 }
 
 /// At a given cut, the named operations, their dependencies, and their independent release.
@@ -298,7 +303,7 @@ pub(crate) fn record_admission(plan: &mut Plan, batch: &str, applies: impl Fn(&O
 }
 
 /// The member admissions still ahead of `members` that giving them a lane now would rely on.
-#[implements("FR-055-AC-27", "FR-094-AC-6")]
+#[implements("FR-055-AC-27")]
 pub(crate) fn pending_admissions(
     plan: &Plan,
     rules: &Rules,

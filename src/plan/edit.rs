@@ -596,6 +596,12 @@ impl<'a> Editor<'a> {
         let (_, status) = item(&self.plan, ticket)?;
         let lifecycle = self.rules.lifecycle(Kind::Change, ticket, status)?;
         let step = declared(lifecycle, ticket, status, &op.operation, Some(&op.to))?;
+        if step.from != op.from {
+            return Err(PlanError::new(
+                PlanCode::Handoff,
+                "the change is outside the named close operation's source state",
+            ));
+        }
         self.check_handoff(Kind::Change, ticket, &step.from, &op.operation, &step.to)?;
         self.settle(
             ticket,

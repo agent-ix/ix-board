@@ -191,8 +191,9 @@ fn tick(store: &mut MemoryStore, rules: &Rules) -> crate::plan::cli::Changed {
 
 #[test]
 #[trace("FR-075-AC-33")]
-fn handoff_review_repair_missing_legacy_close_binding() {
+fn handoff_named_result_closes_without_a_close_export_binding() {
     let tracker = Rc::new(Tracker::default());
+    tracker.refs_only.set(true);
     let (_temp, rules, mut plan) = close_fixture(false, &tracker);
     let binding = Bindings::load(rules.of(Kind::Change).unwrap()).unwrap();
     assert_eq!(
@@ -201,17 +202,62 @@ fn handoff_review_repair_missing_legacy_close_binding() {
             .count(),
         0
     );
-    assert!(plan.handoffs.paths[0].change_binding_revision.is_none());
+    plan.handoffs.operation_model = true;
+    let named = Input {
+        paths: plan.handoffs.paths.clone(),
+        outputs: plan
+            .handoffs
+            .outputs
+            .iter()
+            .map(|row| row.output.clone())
+            .collect(),
+        uses: plan.handoffs.uses.clone(),
+        replace_legacy: vec![],
+        waves: None,
+        environments: None,
+        resource_needs: None,
+    };
+    let declared = declarations(&plan, &rules, named, 2).unwrap();
+    apply(&mut plan, declared);
+    assert_eq!(
+        plan.handoffs.paths[0].change_binding_revision.as_deref(),
+        Some(binding.revision.as_str())
+    );
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        crate::plan::controller::governed_close_operation(&plan, &rules, "EX-1").unwrap(),
+        Some(plan.handoffs.uses[0].operation.clone())
+    );
     let mut protected = store_with(plan.clone());
     let held = tick(&mut protected, &rules);
     assert!(
         held.skipped
             .iter()
-            .any(|skip| skip.reason.contains("exact allowed binding"))
+            .any(|skip| skip.reason.contains("Unobserved input outside/receipt"))
     );
     assert_eq!(tracker.calls.get(), 0);
 
-    plan.handoffs.uses[0].operation = plan.handoffs.paths[0].operations[0].clone();
+    let mut evidence = claim(&plan, "receipt");
+    evidence.occurred_at = Some(Timestamp::EPOCH);
+    evidence.source = Some(EvidenceSource::Case {
+        case: crate::factory::model::CaseId::new("case-1").unwrap(),
+        revision: 1,
+        generation: 1,
+        record: "example-receipt".into(),
+    });
+    let accepted = attest(&plan, VERIFIER, evidence, 3).unwrap();
+    apply(&mut plan, accepted);
+
+    let mut malformed = plan.clone();
+    malformed.handoffs.uses[0].operation.from = "Ready".into();
+    let held = tick(&mut store_with(malformed), &rules);
+    assert!(
+        held.skipped
+            .iter()
+            .any(|skip| skip.reason.contains("exact plan operation"))
+    );
+    assert_eq!(tracker.calls.get(), 0);
+
     tick(&mut store_with(plan), &rules);
     assert_eq!(tracker.calls.get(), 1);
 }

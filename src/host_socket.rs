@@ -120,7 +120,7 @@ impl RuntimePeer {
         self.pid > 0 && self.start_ticks != 0 && self.executable_inode != 0
     }
 
-    #[implements("FR-066-AC-12", "FR-094-AC-1")]
+    #[implements("FR-066-AC-12")]
     fn matches(&self, stream: &UnixStream) -> bool {
         let Ok(credentials) = socket_peercred(stream) else {
             return false;
