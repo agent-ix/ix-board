@@ -41,6 +41,9 @@ pub enum Port {
     BoardOriginalRead,
     BoardCompareCommit,
     BoardCommitReadback,
+    BoardJournalAppend,
+    BoardJournalCheckpoint,
+    BoardJournalCursorAdvance,
 }
 
 impl Run {
@@ -61,6 +64,10 @@ impl Run {
             }
             BoardCompareCommit => {
                 self.board_write && (self.profile == BoardOwner || self.leaf == "flow round")
+            }
+            BoardJournalAppend | BoardJournalCheckpoint | BoardJournalCursorAdvance => {
+                self.board_write
+                    && matches!(leaf, "factory forecast" | "factory advance" | "flow round")
             }
             HostAuthStatus => leaf == "host check",
             ControllerMerge => leaf == "plan controller",
@@ -116,7 +123,13 @@ pub(crate) fn board_timeout(port: Port) -> Result<std::time::Duration, String> {
     let remaining = Duration::from_secs(30)
         .saturating_sub(run.started.elapsed())
         .min(Duration::from_secs(10));
-    let (counter, ceiling) = if port == Port::BoardCompareCommit {
+    let (counter, ceiling) = if matches!(
+        port,
+        Port::BoardCompareCommit
+            | Port::BoardJournalAppend
+            | Port::BoardJournalCheckpoint
+            | Port::BoardJournalCursorAdvance
+    ) {
         (&run.board_writes, 1)
     } else {
         (&run.board_reads, 16)

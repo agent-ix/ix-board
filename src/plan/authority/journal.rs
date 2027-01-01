@@ -227,6 +227,21 @@ impl<'a> Journal<'a> {
             .find(|r| r.operation == *op && r.stage == stage)
             .map(|r| &r.fact)
     }
+
+    pub(super) fn position(&self, operation: &Original) -> Result<u64, Hold> {
+        let record = self
+            .rows
+            .iter()
+            .find(|row| &row.operation == operation)
+            .ok_or(Hold::Unverified("retained owner operation"))?;
+        let id = format!("plan:{}", record.id(self.program.name())?);
+        for (position, line) in self.prefix.iter().enumerate() {
+            if Event::parse(line).map_err(|_| Hold::Conflict)?.id.as_str() == id {
+                return u64::try_from(position).map_err(|_| Hold::Stale);
+            }
+        }
+        Err(Hold::Unverified("original owner stream position"))
+    }
     pub(super) fn append(&mut self, op: &Original, stage: &str, fact: Fact) -> Result<(), Hold> {
         self.commit(op, stage, fact, |_, _| Ok(vec![]))
     }
@@ -258,6 +273,10 @@ impl<'a> Journal<'a> {
             Some((snapshot.clone(), snapshot.index))
         } else {
             None
+        };
+        let port = match &fact {
+            Fact::Coordination(record) => record.write_port(),
+            _ => crate::source::operation::Port::BoardCompareCommit,
         };
         let p = &self.program;
         if fence.is_none() && p.scope().owner_tip.is_none() {
@@ -304,6 +323,7 @@ impl<'a> Journal<'a> {
                     snapshot,
                     next_index: index,
                     valid_until: self.valid_until,
+                    port,
                 })
         } else {
             self.store

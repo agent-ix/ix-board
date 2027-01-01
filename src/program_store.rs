@@ -211,6 +211,7 @@ pub struct CoordinationWrite<'a> {
     pub(crate) snapshot: &'a CoordinationSnapshot,
     pub(crate) valid_until: Option<i64>,
     pub(crate) next_index: &'a str,
+    pub(crate) port: crate::source::operation::Port,
 }
 
 /// Program-document storage: the relay in production, an in-memory store in tests.
@@ -451,6 +452,8 @@ pub struct RelayStore {
     relay: relay_core::Relay,
     stream: RelayStream,
     board_program: Option<String>,
+    board_readback: bool,
+    board_deadline: Option<i64>,
 }
 
 impl RelayStore {
@@ -512,6 +515,8 @@ impl RelayStore {
             relay,
             stream,
             board_program: None,
+            board_readback: false,
+            board_deadline: None,
             #[cfg(test)]
             lose_coordination_reply: false,
         })
@@ -523,7 +528,7 @@ impl RelayStore {
     }
 
     fn board_port(
-        &self,
+        &mut self,
         program: &str,
         port: crate::source::operation::Port,
     ) -> Result<(), StoreError> {
@@ -531,7 +536,18 @@ impl RelayStore {
             if program != bound {
                 return Err(StoreError::Changed);
             }
-            crate::source::operation::board_timeout(port).map_err(StoreError::Relay)?;
+            let mut timeout =
+                crate::source::operation::board_timeout(port).map_err(StoreError::Relay)?;
+            if let Some(until) = self.board_deadline {
+                let remaining = u64::try_from(until.saturating_sub(crate::work_scope::now_ms()))
+                    .map_err(|_| StoreError::Changed)?;
+                timeout = timeout.min(Duration::from_millis(remaining));
+                if timeout.is_zero() {
+                    return Err(StoreError::Changed);
+                }
+            }
+            self.stream.set_timeout(timeout);
+            self.relay.set_timeout(timeout).map_err(store_error)?;
         }
         Ok(())
     }
@@ -592,7 +608,13 @@ impl RelayStore {
 impl ProgramStore for RelayStore {
     #[implements("FR-055-AC-19")]
     fn get(&mut self, name: &str) -> Result<Option<ProgramRecord>, StoreError> {
-        self.board_port(name, crate::source::operation::Port::BoardProgramRead)?;
+        use crate::source::operation::Port;
+        let port = if self.board_readback {
+            Port::BoardCommitReadback
+        } else {
+            Port::BoardProgramRead
+        };
+        self.board_port(name, port)?;
         self.relay
             .program_doc(name)
             .map(|doc| doc.map(record))
@@ -626,6 +648,9 @@ impl ProgramStore for RelayStore {
         body: &serde_json::Value,
         updated_by: &str,
     ) -> Result<ProgramRecord, StoreError> {
+        if self.board_program.is_some() {
+            return Err(StoreError::Changed);
+        }
         self.relay
             .put_program_doc(name, expected, body, updated_by)
             .map(record)
@@ -642,12 +667,19 @@ impl ProgramStore for RelayStore {
         batch: &EventBatch,
     ) -> Result<ProgramRecord, StoreError> {
         self.board_port(name, crate::source::operation::Port::BoardCompareCommit)?;
+        self.board_readback = self.board_program.is_some();
         self.write_batch(name, expected, body, updated_by, batch, None)
     }
 
     #[implements("FR-055-AC-28")]
     fn coordination_snapshot(&mut self, name: &str) -> Result<CoordinationSnapshot, StoreError> {
-        self.board_port(name, crate::source::operation::Port::BoardOriginalRead)?;
+        use crate::source::operation::Port;
+        let port = if self.board_readback {
+            Port::BoardCommitReadback
+        } else {
+            Port::BoardOriginalRead
+        };
+        self.board_port(name, port)?;
         self.stream
             .coordination_snapshot(name)
             .map_err(StoreError::Relay)
@@ -658,10 +690,9 @@ impl ProgramStore for RelayStore {
         &mut self,
         write: &CoordinationWrite<'_>,
     ) -> Result<ProgramRecord, StoreError> {
-        self.board_port(
-            write.name,
-            crate::source::operation::Port::BoardCompareCommit,
-        )?;
+        self.board_deadline = write.valid_until;
+        self.board_port(write.name, write.port)?;
+        self.board_readback = self.board_program.is_some();
         let result = self.write_batch(
             write.name,
             Some(write.revision),
@@ -678,7 +709,13 @@ impl ProgramStore for RelayStore {
     }
 
     fn event_lines(&mut self, program: &str) -> Result<Vec<String>, StoreError> {
-        self.board_port(program, crate::source::operation::Port::BoardOriginalRead)?;
+        use crate::source::operation::Port;
+        let port = if self.board_readback {
+            Port::BoardCommitReadback
+        } else {
+            Port::BoardOriginalRead
+        };
+        self.board_port(program, port)?;
         if self.board_program.is_some() {
             return self.stream.board_lines(program).map_err(StoreError::Relay);
         }

@@ -587,7 +587,8 @@ pub(crate) fn publish(name: &str, input: &str) -> Result<(), Hold> {
                 )
                 .is_ok_and(|scope| scope.program == name)
             || matches!(owner, "Planner" | "Case" | "Custody")
-                && super::super::governing::is_admission_order(&publication.subject));
+                && super::super::governing::is_admission_order(&publication.subject)
+            || super::super::intake::publication(owner, name, &publication.subject));
     if publication.payload.is_some() && !scoped_delivery {
         return Err(Hold::Refused("delivery evidence subject"));
     }

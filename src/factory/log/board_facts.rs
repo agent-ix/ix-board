@@ -33,12 +33,12 @@ pub(crate) fn receipt(
 }
 
 impl AppendReceipt {
-    pub(crate) fn compare(
-        &self,
-        fact: &OriginalEvidence,
-        model_revision: &str,
-    ) -> Result<(), Hold> {
-        if &self.fact != fact || self.model_revision != model_revision {
+    pub(crate) fn sequence(&self) -> u64 {
+        self.sequence
+    }
+
+    pub(crate) fn compare(&self, exact: &Self) -> Result<(), Hold> {
+        if self != exact {
             return Err(Hold::Unverified("E240 original fact and model"));
         }
         Ok(())

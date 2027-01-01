@@ -40,8 +40,8 @@ impl Search {
 mod protected {
     mod route;
     use super::*;
-    pub(in crate::plan::authority) use route::planned;
     pub(crate) use route::{Record, file};
+    pub(in crate::plan::authority) use route::{planned, publication};
     #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Intake {
@@ -69,6 +69,8 @@ mod protected {
         criteria: Original,
         project: Original,
         owner: Original,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        qualification: Option<route::Qualification>,
     }
     #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -345,6 +347,7 @@ mod protected {
                 criteria: id("criteria"),
                 project: id("project"),
                 owner: id("owner"),
+                qualification: None,
             };
             let ask = |a: &Acceptance| decide(&current, None, &Input::Accept(a.clone()));
             assert_eq!(ask(&acceptance), Ok(Step::Duplicate(id("old"))));
@@ -395,5 +398,5 @@ mod protected {
         }
     }
 }
-pub(in crate::plan::authority) use protected::planned;
 pub(crate) use protected::{Record, file};
+pub(in crate::plan::authority) use protected::{planned, publication};

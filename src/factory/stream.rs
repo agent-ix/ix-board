@@ -340,6 +340,10 @@ impl RelayStream {
         Ok(conn)
     }
 
+    pub(crate) fn set_timeout(&mut self, timeout: Duration) {
+        self.timeout = timeout;
+    }
+
     fn keys(&self, program: &str) -> [String; 4] {
         let base = format!("{}factory:{program}", self.prefix);
         [

@@ -14,8 +14,15 @@ enum Stage {
     Prepared,
     Appended(crate::factory::log::board_facts::AppendReceipt),
     Committed,
-    Checkpointed,
-    Cursor,
+    Checkpointed(Checkpoint),
+    Cursor(Checkpoint),
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Checkpoint {
+    append: crate::factory::log::board_facts::AppendReceipt,
+    disposition: Original,
 }
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -31,7 +38,7 @@ impl Record {
     fn needs_resume(&self) -> bool {
         matches!(
             self.stage,
-            Stage::Prepared | Stage::Appended(_) | Stage::Checkpointed
+            Stage::Prepared | Stage::Appended(_) | Stage::Checkpointed(_)
         ) || self.stage == Stage::Committed
             && self
                 .decision
@@ -46,6 +53,16 @@ impl Record {
 
     fn id(&self) -> Result<Original, Hold> {
         journal::key("Board-outcome", &(&self.operation, &self.stage))
+    }
+
+    pub(in crate::plan::authority) fn write_port(&self) -> crate::source::operation::Port {
+        use crate::source::operation::Port;
+        match self.stage {
+            Stage::Appended(_) => Port::BoardJournalAppend,
+            Stage::Checkpointed(_) => Port::BoardJournalCheckpoint,
+            Stage::Cursor(_) => Port::BoardJournalCursorAdvance,
+            Stage::Prepared | Stage::Committed => Port::BoardCompareCommit,
+        }
     }
 }
 
@@ -74,7 +91,7 @@ pub(in crate::plan::authority) fn apply(
     if coordination::outcome_records(&journal.rows)
         .rev()
         .find(|record| record.accepts(command.data.machine(), &command.subject.issued_id))
-        .is_some_and(|record| matches!(record.stage, Stage::Prepared | Stage::Appended(_)))
+        .is_some_and(Record::needs_resume)
     {
         return Err(Hold::Unverified("original owner decision pending"));
     }
@@ -88,14 +105,30 @@ pub(in crate::plan::authority) fn apply(
     }
     let authorities = evidence::owner_read(journal, &command)?;
     validate_local(journal, &command)?;
-    if let Data::Feature(event) = &command.data
-        && let feature::Event::Found(planned) | feature::Event::Rework { planned, .. } =
-            event.as_ref()
-        && !crate::plan::authority::intake::planned(journal, planned)?
-    {
-        return Ok(());
-    }
     let decision = decide(state.as_ref(), &command)?;
+    if let Data::Feature(event) = &command.data {
+        use crate::plan::authority::intake;
+        let ready = match (event.as_ref(), state.as_ref()) {
+            (feature::Event::Found(planned), None) => intake::planned(journal, planned, None)?,
+            (
+                feature::Event::Rework {
+                    planned,
+                    prior_verdict,
+                    readback,
+                },
+                Some(State::Feature(previous)),
+            ) => {
+                if !*readback && command.original.source != planned.accepted {
+                    return Err(Hold::Unverified("original rework E012"));
+                }
+                intake::planned(journal, planned, Some((&previous.planned, prior_verdict)))?
+            }
+            _ => true,
+        };
+        if !ready {
+            return Ok(());
+        }
+    }
     let stage = if decision
         .effects
         .iter()
@@ -262,6 +295,27 @@ fn persist(journal: &mut journal::Journal<'_>, record: Record) -> Result<(), Hol
     coordination::append_outcome(journal, &id, record)
 }
 
+fn verify_append(
+    journal: &journal::Journal<'_>,
+    record: &Record,
+    append: &crate::factory::log::board_facts::AppendReceipt,
+) -> Result<(), Hold> {
+    let mut expected = record.clone();
+    expected.stage = Stage::Prepared;
+    let prepared = expected.id()?;
+    expected.stage = Stage::Appended(append.clone());
+    let sequence = journal.position(&expected.id()?)?;
+    if journal.position(&prepared)? >= sequence {
+        return Err(Hold::Conflict);
+    }
+    append.compare(&crate::factory::log::board_facts::receipt(
+        &record.command.original,
+        sequence,
+        &record.command.common_revision,
+        &prepared,
+    )?)
+}
+
 fn return_or_resume(journal: &mut journal::Journal<'_>, mut record: Record) -> Result<(), Hold> {
     record.stage = match &record.stage {
         Stage::Prepared => {
@@ -275,7 +329,7 @@ fn return_or_resume(journal: &mut journal::Journal<'_>, mut record: Record) -> R
             Stage::Appended(receipt)
         }
         Stage::Appended(append) => {
-            append.compare(&record.command.original, &record.command.common_revision)?;
+            verify_append(journal, &record, append)?;
             let (revision, _) = current(
                 &journal.rows,
                 record.command.data.machine(),
@@ -293,22 +347,50 @@ fn return_or_resume(journal: &mut journal::Journal<'_>, mut record: Record) -> R
                 .iter()
                 .any(|effect| matches!(effect, Effect::Append | Effect::Issue(_))) =>
         {
-            Stage::Checkpointed
+            let append = coordination::outcome_records(&journal.rows)
+                .find_map(|prior| match &prior.stage {
+                    Stage::Appended(append)
+                        if prior.operation == record.operation
+                            && prior.command == record.command
+                            && prior.decision == record.decision
+                            && prior.authorities == record.authorities =>
+                    {
+                        Some(append.clone())
+                    }
+                    _ => None,
+                })
+                .ok_or(Hold::Unverified("original M55 E240 before disposition"))?;
+            verify_append(journal, &record, &append)?;
+            let disposition = record.id()?;
+            if journal.position(&disposition)? <= append.sequence() {
+                return Err(Hold::Conflict);
+            }
+            Stage::Checkpointed(Checkpoint {
+                append,
+                disposition,
+            })
         }
-        Stage::Checkpointed => {
+        Stage::Checkpointed(checkpoint) => {
+            verify_append(journal, &record, &checkpoint.append)?;
+            if journal.position(&checkpoint.disposition)? <= checkpoint.append.sequence()
+                || journal.position(&record.id()?)? <= journal.position(&checkpoint.disposition)?
+            {
+                return Err(Hold::Conflict);
+            }
             let pending = coordination::outcome_records(&journal.rows).any(|previous| {
-                matches!(&previous.stage, Stage::Appended(_))
+                matches!(&previous.stage, Stage::Appended(append)
+                    if append.sequence() < checkpoint.append.sequence())
                     && !coordination::outcome_records(&journal.rows).any(|candidate| {
                         candidate.operation == previous.operation
-                            && matches!(&candidate.stage, Stage::Checkpointed | Stage::Cursor)
+                            && matches!(&candidate.stage, Stage::Checkpointed(_) | Stage::Cursor(_))
                     })
             });
             if pending {
                 return Err(Hold::Unverified("contiguous M55 disposition prefix"));
             }
-            Stage::Cursor
+            Stage::Cursor(checkpoint.clone())
         }
-        Stage::Committed | Stage::Cursor => return Ok(()),
+        Stage::Committed | Stage::Cursor(_) => return Ok(()),
     };
     persist(journal, record)
 }
@@ -512,9 +594,7 @@ fn advance_selected(
     selector: Option<&str>,
     mode: Mode,
 ) -> Result<String, Hold> {
-    let mut store = program_registry::connect()
-        .map_err(|_| Hold::Unverified("Board program store"))?
-        .for_board(program);
+    let mut store = connect(program)?;
     let selected = program_registry::fetch(&mut store, program)
         .map_err(|_| Hold::Unverified("original program scope"))?;
     let mut journal = journal::Journal::recover(&mut store, &selected)?;
@@ -559,9 +639,7 @@ fn advance_selected(
 
 /// Read only the duty subjects permitted by the installed role view.
 pub(crate) fn list_duties(program: &str, role: Option<&str>) -> Result<(String, bool), Hold> {
-    let mut store = program_registry::connect()
-        .map_err(|_| Hold::Unverified("Board program store"))?
-        .for_board(program);
+    let mut store = connect(program)?;
     let selected = program_registry::fetch(&mut store, program)
         .map_err(|_| Hold::Unverified("original program scope"))?;
     let mut journal = journal::Journal::recover(&mut store, &selected)?;
@@ -599,14 +677,21 @@ pub(crate) fn list_duties(program: &str, role: Option<&str>) -> Result<(String, 
 
 /// Read one retained outcome without changing its authority or custody.
 pub(crate) fn inspect(program: &str, machine: Machine, selector: &str) -> Result<String, Hold> {
-    let mut store = program_registry::connect()
-        .map_err(|_| Hold::Unverified("Board program store"))?
-        .for_board(program);
+    let mut store = connect(program)?;
     let selected = program_registry::fetch(&mut store, program)
         .map_err(|_| Hold::Unverified("original program scope"))?;
     let mut journal = journal::Journal::recover(&mut store, &selected)?;
     evidence::native_read(&mut journal, &read_scope(program, machine, selector)?)?;
     status(&journal.rows, machine, selector)
+}
+
+fn connect(program: &str) -> Result<crate::program_store::RelayStore, Hold> {
+    use crate::source::operation::{Port, board_timeout};
+    let timeout = board_timeout(Port::BoardProgramRead)
+        .map_err(|_| Hold::Unverified("Board owner operation budget"))?;
+    program_registry::connect_within(timeout)
+        .map(|store| store.for_board(program))
+        .map_err(|_| Hold::Unverified("Board program store"))
 }
 
 fn read_scope(program: &str, machine: Machine, subject: &str) -> Result<ReadScope, Hold> {

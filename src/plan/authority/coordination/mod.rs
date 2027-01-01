@@ -326,6 +326,15 @@ pub(super) fn outcome_records(
     })
 }
 
+impl Record {
+    pub(super) fn write_port(&self) -> crate::source::operation::Port {
+        match &self.movement {
+            Movement::Outcome(record) => record.write_port(),
+            _ => crate::source::operation::Port::BoardCompareCommit,
+        }
+    }
+}
+
 pub(super) fn append_outcome(
     journal: &mut Journal<'_>,
     operation: &Original,

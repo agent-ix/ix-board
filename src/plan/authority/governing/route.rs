@@ -344,6 +344,7 @@ fn advance(
 pub(in crate::plan::authority) fn planned_member(
     journal: &Journal<'_>,
     wanted: &super::super::outcomes::Planned,
+    prior_governing: Option<&ix_factory_contracts::identity::SubjectRevision>,
 ) -> Result<(), Hold> {
     let scope = journal.program.scope();
     let governing = scope
@@ -381,6 +382,15 @@ pub(in crate::plan::authority) fn planned_member(
             || journal::digest(&scope.plan.delivery.dependency_edges)? != record.edges_digest
         {
             return Err(Hold::Conflict);
+        }
+        if let Some(prior) = prior_governing
+            && record.order.successor.as_ref().is_none_or(|successor| {
+                successor.predecessor.id != prior.subject.issued_id
+                    || successor.predecessor.issuer != prior.subject.issuer
+                    || successor.predecessor_revision.to_string() != prior.revision
+            })
+        {
+            return Err(Hold::Unverified("original M04 governing successor"));
         }
         return Ok(());
     }
