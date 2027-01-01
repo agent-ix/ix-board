@@ -32,6 +32,7 @@ pub(crate) mod epochs;
 pub mod eval_sources;
 mod evidence;
 pub use evidence::{Freshness, prefetch_program};
+mod hosted_stop;
 pub mod list;
 #[cfg(target_os = "linux")]
 mod managed_build;
@@ -129,6 +130,9 @@ pub enum Command {
         /// Protected operator assignment for a sandbox main Stop.
         #[arg(long, requires = "require_halt", conflicts_with = "halt_authority")]
         assignment_file: Option<std::path::PathBuf>,
+        /// Root-controlled launcher and authority for a hosted OpenShell Codex lead Stop.
+        #[arg(long, requires = "assignment_file")]
+        hosted_openshell_authority: Option<std::path::PathBuf>,
         /// Native transcript format for protected assignment mode (defaults to codex).
         #[arg(long, value_enum, requires = "assignment_file")]
         assignment_harness: Option<AssignmentHarness>,
@@ -2413,6 +2417,7 @@ struct ScopedStop<'a> {
     target: &'a Target,
     authority: Option<&'a std::path::Path>,
     assignment_file: Option<&'a std::path::Path>,
+    hosted_openshell_authority: Option<&'a std::path::Path>,
     assignment_harness: Option<AssignmentHarness>,
     role: Option<crate::role_state::Role>,
 }
@@ -2427,7 +2432,13 @@ impl ScopedStop<'_> {
         }
     }
 
-    #[implements("FR-057-AC-18", "FR-057-AC-20", "FR-057-AC-21", "FR-057-AC-33")]
+    #[implements(
+        "FR-057-AC-18",
+        "FR-057-AC-20",
+        "FR-057-AC-21",
+        "FR-057-AC-32",
+        "FR-057-AC-33"
+    )]
     fn worker(&self, deadline: std::time::Instant, stop: Option<&attempt::Stop>) -> Value {
         let (raw_event, mut event) = read_stop_event(std::io::stdin(), true)
             .map_or_else(|_| (Vec::new(), None), |(raw, event)| (raw, Some(event)));
@@ -2500,6 +2511,12 @@ impl ScopedStop<'_> {
                 self.assignment_harness.unwrap_or_default(),
                 check.as_ref().and_then(|check| check.result),
                 stop,
+                self.hosted_openshell_authority
+                    .map(|config| hosted_stop::Stop {
+                        config,
+                        raw_event: &raw_event,
+                        deadline,
+                    }),
             )
         } else {
             self.registered_worker(
@@ -2537,7 +2554,7 @@ impl ScopedStop<'_> {
         (enabled, Some(work))
     }
 
-    #[implements("FR-057-AC-32", "FR-057-AC-33")]
+    #[implements("FR-057-AC-37", "FR-057-AC-33")]
     fn verify_role_refusal(
         &self,
         event: &Event,
@@ -2548,7 +2565,8 @@ impl ScopedStop<'_> {
             return false;
         }
         if let Some(path) = self.assignment_file {
-            return deadline > std::time::Instant::now()
+            return self.hosted_openshell_authority.is_none()
+                && deadline > std::time::Instant::now()
                 && assignment::verified_stop(
                     self.target,
                     path,
@@ -2682,7 +2700,7 @@ impl ScopedStop<'_> {
         "FR-057-AC-18",
         "FR-057-AC-20",
         "FR-057-AC-21",
-        "FR-057-AC-32",
+        "FR-057-AC-37",
         "FR-057-AC-33"
     )]
     fn run(&self, worker: bool) -> ExitCode {
@@ -2771,6 +2789,9 @@ impl ScopedStop<'_> {
         if let Some(path) = self.assignment_file {
             command.arg("--assignment-file").arg(path);
         }
+        if let Some(path) = self.hosted_openshell_authority {
+            command.arg("--hosted-openshell-authority").arg(path);
+        }
         if let Some(harness) = self.assignment_harness {
             let name = match harness {
                 AssignmentHarness::Codex => "codex",
@@ -2850,6 +2871,7 @@ pub fn run(command: Command) -> ExitCode {
             require_halt: true,
             halt_authority,
             assignment_file,
+            hosted_openshell_authority,
             assignment_harness,
             role_state,
             halt_worker,
@@ -2858,6 +2880,7 @@ pub fn run(command: Command) -> ExitCode {
                 target: &target,
                 authority: halt_authority.as_deref(),
                 assignment_file: assignment_file.as_deref(),
+                hosted_openshell_authority: hosted_openshell_authority.as_deref(),
                 assignment_harness,
                 role: role_state,
             }

@@ -83,7 +83,7 @@ impl RolloutRevision {
     }
 }
 
-#[implements("FR-057-AC-25", "FR-057-AC-32")]
+#[implements("FR-057-AC-25", "FR-057-AC-37")]
 pub(super) fn response(
     target: &Target,
     event: &Event,
@@ -995,12 +995,13 @@ mod tests {
                 target: &target,
                 authority: None,
                 assignment_file: None,
+                hosted_openshell_authority: None,
                 assignment_harness: None,
                 role: Some(Role::CodeLead),
             };
             assert!(stop.managed_code_lead());
             assert_eq!(
-                stop.worker(Instant::now() + Duration::from_secs(7)),
+                stop.worker(Instant::now() + Duration::from_secs(7), None),
                 refusal("work snapshot unavailable")
             );
             return;

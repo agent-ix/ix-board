@@ -9,7 +9,7 @@ use ix_trace_rs::implements;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{AssignmentHarness, Event, Target};
+use super::{AssignmentHarness, Event, Target, hosted_stop};
 use crate::fleet::github::parse_pull_request_url;
 use crate::halt::{Context, Facts, Input, TicketFacts};
 use crate::role_state::TurnResult;
@@ -31,9 +31,9 @@ enum TurnDeclaration {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Assignment {
-    ticket: String,
-    repository: String,
-    lane: String,
+    pub(super) ticket: String,
+    pub(super) repository: String,
+    pub(super) lane: String,
 }
 
 impl Assignment {
@@ -165,8 +165,20 @@ fn directory_open_flags() -> rustix::fs::OFlags {
 #[cfg(unix)]
 #[implements("FR-057-AC-18")]
 fn read(lane: &str, path: &Path) -> Option<Assignment> {
-    use std::fs::{File, Metadata};
     use std::io::Read as _;
+
+    let file = open_operator_file(path)?;
+    if file.metadata().ok()?.len() > MAX_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    Assignment::parse(lane, &bytes)
+}
+
+#[cfg(unix)]
+pub(super) fn open_operator_file(path: &Path) -> Option<std::fs::File> {
+    use std::fs::{File, Metadata};
     use std::os::unix::fs::MetadataExt as _;
     use std::path::Component;
 
@@ -196,12 +208,7 @@ fn read(lane: &str, path: &Path) -> Option<Assignment> {
     }
     let file = File::from(openat(&dir, path.file_name()?, flags, Mode::empty()).ok()?);
     let info = file.metadata().ok()?;
-    if !info.is_file() || !operator_owned(&info) || info.len() > MAX_BYTES {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
-    Assignment::parse(lane, &bytes)
+    (info.is_file() && operator_owned(&info)).then_some(file)
 }
 
 #[cfg(not(unix))]
@@ -214,7 +221,8 @@ fn read(_: &str, _: &Path) -> Option<Assignment> {
     "FR-057-AC-18",
     "FR-057-AC-19",
     "FR-057-AC-20",
-    "FR-057-AC-21"
+    "FR-057-AC-21",
+    "FR-057-AC-32"
 )]
 pub(super) fn response(
     target: &Target,
@@ -223,17 +231,27 @@ pub(super) fn response(
     harness: AssignmentHarness,
     role_result: Option<TurnResult>,
     stop: Option<&super::attempt::Stop>,
+    hosted: Option<hosted_stop::Stop<'_>>,
 ) -> Value {
     if event.is_some_and(|event| event.hook_event_name != "Stop" || event.agent_id.is_some()) {
         return json!({});
     }
     let assignment = read(&target.lane, path);
+    let mut audit_intake_verified = hosted.is_none();
     let response = scoped_response(
         target,
         assignment.as_ref(),
         event,
         harness,
         role_result,
+        |assignment, event| match hosted {
+            Some(stop) => {
+                let result = stop.verify(assignment, event, harness);
+                audit_intake_verified = result.is_ok();
+                result
+            }
+            None => Ok(()),
+        },
         |input, context, refusal| {
             if !context.session.is_empty() {
                 let _ = input.observe(context);
@@ -243,7 +261,8 @@ pub(super) fn response(
             }
         },
     );
-    if let (Some(stop), Some(event), Some(assignment)) = (stop, event, assignment.as_ref())
+    if audit_intake_verified
+        && let (Some(stop), Some(event), Some(assignment)) = (stop, event, assignment.as_ref())
         && event.main_stop()
         && (response["systemMessage"].is_string()
             || event
@@ -291,13 +310,14 @@ fn verified_message(event: &Event, harness: AssignmentHarness) -> bool {
             .is_some_and(|message| transcript::records_message(event, message, harness))
 }
 
-#[implements("FR-057-AC-19", "FR-057-AC-20", "FR-057-AC-21")]
+#[implements("FR-057-AC-19", "FR-057-AC-20", "FR-057-AC-21", "FR-057-AC-32")]
 fn scoped_response(
     target: &Target,
     assignment: Option<&Assignment>,
     event: Option<&Event>,
     harness: AssignmentHarness,
     role_result: Option<TurnResult>,
+    authorize: impl FnOnce(&Assignment, &Event) -> Result<(), &'static str>,
     observe: impl FnOnce(&Input, &Context<'_>, Option<(&str, Option<&Facts>)>),
 ) -> Value {
     let event =
@@ -315,6 +335,7 @@ fn scoped_response(
         (Some(_), None) => Err("Sandbox assignment file is unavailable or invalid."),
         (Some(event), Some(assignment)) => assignment
             .require_turn_declaration(event, harness, role_result)
+            .and_then(|()| authorize(assignment, event))
             .map(|()| assignment),
     };
     match outcome {
@@ -473,6 +494,7 @@ mod tests {
                 Some(&main),
                 AssignmentHarness::Claude,
                 Some(TurnResult::Blocked),
+                |_, _| Ok(()),
                 |_, _, _| {},
             );
             if allowed {
@@ -496,6 +518,7 @@ mod tests {
                     Some(&main),
                     AssignmentHarness::Claude,
                     Some(TurnResult::Terminal),
+                    |_, _| Ok(()),
                     |_, _, _| {},
                 );
                 assert_eq!(mismatch["decision"], "block");
@@ -550,6 +573,7 @@ mod tests {
                     AssignmentHarness::Codex,
                     None,
                     None,
+                    None,
                 ),
                 json!({}),
             );
@@ -594,6 +618,7 @@ mod tests {
                 Some(&main),
                 AssignmentHarness::Codex,
                 None,
+                |_, _| Ok(()),
                 |input, context, refusal| {
                     assert_eq!(context.session, NATIVE_SESSION);
                     assert!(context.child.is_none());
@@ -638,6 +663,7 @@ mod tests {
                 event,
                 AssignmentHarness::Codex,
                 None,
+                |_, _| Ok(()),
                 |input, context, refusal| {
                     assert!(context.session.is_empty());
                     let (obligation, facts) = refusal.expect("invalid events retain refusal audit");
@@ -698,7 +724,7 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
-    #[trace("FR-057-AC-32", "FR-057-AC-33")]
+    #[trace("FR-057-AC-37", "FR-057-AC-33")]
     fn role_refusal_audit_intake_requires_the_persisted_native_message() -> std::io::Result<()> {
         let fixture = tempfile::NamedTempFile::new()?;
         let invalid_declaration = "ROLE_STATE invalid";
@@ -737,6 +763,7 @@ mod tests {
                 Some(&main),
                 AssignmentHarness::Codex,
                 None,
+                |_, _| Ok(()),
                 |input, context, refusal| {
                     assert_eq!(context.session, NATIVE_SESSION);
                     assert_eq!(input.last_assistant_message(), Some(message));
@@ -748,6 +775,43 @@ mod tests {
                 json!({"systemMessage":"QSL-123: waiting-on-coordinator"})
             );
         }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[trace("FR-057-AC-19", "FR-057-AC-32")]
+    fn hosted_stop_refuses_a_valid_assignment_declaration_without_authority() -> std::io::Result<()>
+    {
+        let fixture = tempfile::NamedTempFile::new()?;
+        let rollout = record("session_meta", json!({"id":NATIVE_SESSION}))
+            + &start_turn(TURN)
+            + &assistant_output(TURN, DONE, None);
+        std::fs::write(fixture.path(), rollout)?;
+        let event = codex_stop(DONE, json!(fixture.path()), false);
+        let assignment = Assignment::parse(LANE, VALID).expect("valid scope");
+        let stop = hosted_stop::Stop {
+            config: Path::new("/nonexistent/hosted-stop.json"),
+            raw_event: b"{}",
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(5),
+        };
+        let answer = scoped_response(
+            &target(),
+            Some(&assignment),
+            Some(&event),
+            AssignmentHarness::Codex,
+            None,
+            |assignment, event| stop.verify(assignment, event, AssignmentHarness::Codex),
+            |_, _, refusal| assert!(refusal.is_some()),
+        );
+        assert_eq!(answer["decision"], "block");
+        assert!(
+            answer["reason"]
+                .as_str()
+                .unwrap()
+                .contains("protected hosted OpenShell")
+        );
+        assert!(answer.get("systemMessage").is_none());
         Ok(())
     }
 
@@ -771,6 +835,7 @@ mod tests {
                 Some(&main),
                 AssignmentHarness::Codex,
                 None,
+                |_, _| Ok(()),
                 |_, _, refusal| {
                     assert!(refusal.is_some());
                 },
@@ -818,6 +883,7 @@ mod tests {
                 Some(&main),
                 AssignmentHarness::Codex,
                 None,
+                |_, _| Ok(()),
                 |_, _, refusal| {
                     assert!(refusal.is_some());
                 },
@@ -862,6 +928,7 @@ mod tests {
                 Some(&main),
                 AssignmentHarness::Codex,
                 None,
+                |_, _| Ok(()),
                 |_, _, refusal| {
                     assert!(refusal.is_some());
                 },

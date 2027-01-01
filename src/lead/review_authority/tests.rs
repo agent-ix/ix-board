@@ -13,6 +13,35 @@ const NOW: i64 = 1_767_225_780_000;
 const SINCE: i64 = 1_767_225_600_000;
 const PR: &str = "https://github.com/example-org/example-repo/pull/42";
 
+#[cfg(target_os = "linux")]
+#[test]
+#[trace("FR-057-AC-32")]
+fn hosted_stop_callback_passes_original_input_and_bounds_the_reply() {
+    let original = b"{\n  \"hook_event_name\": \"Stop\"\n}\n";
+    let soon = || LauncherDeadline::after(Duration::from_secs(2)).unwrap();
+    assert_eq!(
+        read_callback(&mut Command::new("/bin/cat"), original, soon()).as_deref(),
+        Some(original.as_slice()),
+    );
+    assert!(
+        read_callback(
+            Command::new("/usr/bin/head").args(["-c", "8193", "/dev/zero"]),
+            original,
+            soon()
+        )
+        .is_none()
+    );
+    assert!(read_callback(&mut Command::new("/bin/false"), original, soon()).is_none());
+    assert!(
+        read_callback(
+            Command::new("/bin/sleep").arg("30"),
+            original,
+            LauncherDeadline::after(Duration::from_millis(75)).unwrap(),
+        )
+        .is_none()
+    );
+}
+
 fn readback(fixed_at: Option<char>) -> Value {
     let comments = recorded_review(fixed_at);
     json!({

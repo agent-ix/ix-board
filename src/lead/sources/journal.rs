@@ -250,7 +250,7 @@ fn validate_guard(work: &relay_work_wire::Snapshot, at: i64, guard: &str) -> Opt
     .then_some(ids)
 }
 
-#[implements("FR-057-AC-32")]
+#[implements("FR-057-AC-37")]
 fn exact_attempt(
     args: &Args,
     roster: &crate::program_review::ProgramScope,
@@ -279,7 +279,7 @@ fn exact_attempt(
     Ok(json!({"program": roster.program, "lane": lane, "attempt": attempt, "phases": phases}))
 }
 
-#[implements("FR-057-AC-32", "FR-062-AC-4")]
+#[implements("FR-057-AC-37", "FR-062-AC-4")]
 fn read(args: &Args) -> Result<Value, &'static str> {
     let program = crate::program_registry::resolve_configured(&args.program)
         .map_err(|_| "program unavailable")?;

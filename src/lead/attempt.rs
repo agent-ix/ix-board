@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! Exact lead decision phases (FR-057-AC-32, FR-057-AC-33, FR-057-AC-36).
+//! Exact lead decision phases (FR-057-AC-37, FR-057-AC-33, FR-057-AC-36).
 
 use std::cell::OnceCell;
 use std::time::{Duration, Instant};
@@ -137,7 +137,7 @@ impl Stop {
         }
     }
 
-    #[implements("FR-057-AC-32", "FR-057-AC-36")]
+    #[implements("FR-057-AC-37", "FR-057-AC-36")]
     pub(super) fn after_halt(
         &self,
         context: &Context<'_>,
@@ -179,7 +179,7 @@ fn write_bounded(deadline: Instant, row: &Record) -> Result<(), &'static str> {
     write(&mut conn, &prefix, row)
 }
 
-#[implements("FR-057-AC-32", "FR-057-AC-36")]
+#[implements("FR-057-AC-37", "FR-057-AC-36")]
 pub(super) fn delivered(
     program: &str,
     lane: &str,
@@ -336,7 +336,7 @@ fn key(prefix: &str, program: &str, lane: &str, attempt: &Id) -> String {
     )
 }
 
-#[implements("FR-057-AC-32", "FR-057-AC-36")]
+#[implements("FR-057-AC-37", "FR-057-AC-36")]
 pub(crate) fn read(
     conn: &mut redis::Connection,
     prefix: &str,
@@ -384,7 +384,7 @@ fn decode(encoded: &str) -> Result<Record, &'static str> {
 }
 
 /// Watch the exact attempt and return the original record, if that phase exists.
-#[implements("FR-057-AC-32", "FR-057-AC-36")]
+#[implements("FR-057-AC-37", "FR-057-AC-36")]
 pub(crate) fn watch_phase(
     connection: &mut redis::Connection,
     prefix: &str,
@@ -411,7 +411,7 @@ pub(crate) fn watch_phase(
 }
 
 /// Queue the immutable phase with the owner's watched ledger operation.
-#[implements("FR-057-AC-32", "FR-057-AC-36")]
+#[implements("FR-057-AC-37", "FR-057-AC-36")]
 pub(crate) fn index(
     pipe: &mut redis::Pipeline,
     prefix: &str,
@@ -453,7 +453,7 @@ mod tests {
     use super::*;
 
     #[test]
-    #[trace("FR-057-AC-32", "FR-057-AC-33", "FR-057-AC-36")]
+    #[trace("FR-057-AC-37", "FR-057-AC-33", "FR-057-AC-36")]
     fn attempt_journal_exact_readback_survives_recent_rotation() {
         let relay = test_relay::TestRelay::with_programs([]);
         let client = redis::Client::open(relay.url.as_str()).unwrap();
@@ -602,7 +602,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-057-AC-32", "FR-057-AC-36")]
+    #[trace("FR-057-AC-37", "FR-057-AC-36")]
     fn failed_halt_commit_keeps_the_selected_policy_and_effective_refusal() {
         let relay = test_relay::TestRelay::with_programs([]);
         let mut conn = redis::Client::open(relay.url.as_str())

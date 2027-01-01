@@ -453,7 +453,7 @@ fn operation_for(
     }
 }
 
-#[implements("FR-057-AC-32", "FR-057-AC-33")]
+#[implements("FR-057-AC-37", "FR-057-AC-33")]
 fn project_pre_failure(
     event: &Event,
     prior: Option<&Receipt>,
@@ -478,7 +478,7 @@ fn project_pre_failure(
     reason
 }
 
-#[implements("FR-057-AC-32", "FR-057-AC-36")]
+#[implements("FR-057-AC-37", "FR-057-AC-36")]
 fn project_receipt(receipt: &Receipt) {
     project(
         &receipt.parent,
@@ -556,7 +556,7 @@ mod tests {
     use crate::lead::declared_child::{journal::tests::fixture, test_relay::TestRelay};
 
     #[test]
-    #[trace("FR-057-AC-32", "FR-057-AC-36")]
+    #[trace("FR-057-AC-37", "FR-057-AC-36")]
     fn matched_child_post_repairs_a_failed_pre_audit_from_the_original_receipt() {
         let relay = TestRelay::with_programs([]);
         let client = redis::Client::open(relay.url.as_str()).unwrap();
@@ -646,7 +646,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-057-AC-32", "FR-057-AC-33")]
+    #[trace("FR-057-AC-37", "FR-057-AC-33")]
     fn child_pre_audit_retains_missing_receipts_and_refusals_only_when_verified() {
         let relay = TestRelay::with_programs([]);
         let mut conn = redis::Client::open(relay.url.as_str())
