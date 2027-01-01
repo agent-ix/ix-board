@@ -89,6 +89,12 @@ pub(super) fn owner_event(
     candidate(&fact, now).map_err(|_| Hold::Conflict)
 }
 impl<'a> Journal<'a> {
+    pub(super) fn verify_terminal(
+        &mut self,
+        read: &satisfaction::store::TerminalRead,
+    ) -> Result<(), Hold> {
+        satisfaction::store::verify_terminal(self.store, &self.program, read)
+    }
     pub(super) fn open(
         store: &'a mut dyn ProgramStore,
         p: &ProgramDefinition,

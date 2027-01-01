@@ -397,4 +397,4 @@ fn start(
 }
 
 mod route;
-pub(crate) use route::{Record, build, merge, review};
+pub(crate) use route::{Record, allow_cancellation, build, merge, review};

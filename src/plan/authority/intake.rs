@@ -79,6 +79,7 @@ mod protected {
     #[serde(deny_unknown_fields)]
     struct Filed {
         filing: Filing,
+        permit: Original,
         ticket: String,
         tracker: Original,
     }
@@ -241,6 +242,7 @@ mod protected {
                 match record {
                     Some(readback)
                         if readback.filing == *filing
+                            && readback.permit.valid()
                             && readback.tracker.valid()
                             && !readback.ticket.trim().is_empty() =>
                     {
@@ -357,6 +359,7 @@ mod protected {
             assert!(decide(&current, Some(&pending), &Input::Accept(acceptance)).is_err());
             let filed = Filed {
                 filing,
+                permit: id("reservation"),
                 ticket: "EX-1".into(),
                 tracker: id("tracker"),
             };

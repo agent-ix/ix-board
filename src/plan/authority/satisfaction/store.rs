@@ -530,6 +530,34 @@ pub(crate) struct TerminalRead {
     pub(crate) receipt: Original,
     pub(crate) status: Status,
 }
+pub(crate) fn verify_terminal(
+    store: &mut dyn ProgramStore,
+    p: &ProgramDefinition,
+    read: &TerminalRead,
+) -> Result<(), Hold> {
+    let journal = Journal::read(store, p).map_err(|_| Hold::Conflict)?;
+    let (_, original) = journal
+        .get(&read.receipt.id, "M06")
+        .map_err(|_| Hold::Conflict)?;
+    if original != &read.fact() {
+        return Err(Hold::Conflict);
+    }
+    Ok(())
+}
+impl TerminalRead {
+    fn fact(&self) -> Fact {
+        Fact::M06 {
+            plan_revision: self.plan_revision,
+            commit: self.commit.clone(),
+            status: self.status.clone(),
+            outcome: Outcome {
+                case: self.case.clone(),
+                terminal: self.disposition,
+                receipt: self.receipt.clone(),
+            },
+        }
+    }
+}
 pub(crate) fn observe(
     scope: &mut crate::program_review::ProgramScope,
     revision: u64,
@@ -573,16 +601,7 @@ pub(crate) fn observe(
             row.dropped = true;
         }
     }
-    let fact = Fact::M06 {
-        plan_revision: read.plan_revision,
-        commit: read.commit.clone(),
-        status: read.status.clone(),
-        outcome: Outcome {
-            case: read.case.clone(),
-            terminal: read.disposition,
-            receipt: read.receipt.clone(),
-        },
-    };
+    let fact = read.fact();
     super::super::journal::owner_event(
         &scope.program,
         revision,

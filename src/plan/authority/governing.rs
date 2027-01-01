@@ -203,4 +203,4 @@ mod tests;
 mod route;
 #[cfg(test)]
 pub(crate) use route::installed;
-pub(crate) use route::{Record, controller};
+pub(crate) use route::{Record, controller, includes};

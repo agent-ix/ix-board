@@ -14,6 +14,7 @@ enum Action {
     Spent(Spend),
 }
 
+#[derive(Eq, PartialEq)]
 struct Reservation {
     planner: String,
     project: Original,
@@ -60,7 +61,7 @@ fn spend(
         return Err(Hold::Refused("named assignment roles"));
     }
     let reservation = source.original(p, ticket, lane)?;
-    let claim = reservation.claim;
+    let claim = reservation.claim.clone();
     let grant = &claim.grant;
     let index = p
         .scope()
@@ -106,6 +107,7 @@ fn spend(
         claim: None,
         spent: BTreeMap::new(),
     };
+    let mut prior_approval = false;
     for row in &j.rows {
         let Fact::Grant(Record(action)) = &row.fact else {
             continue;
@@ -123,6 +125,7 @@ fn spend(
                     state.claim = None
                 }
                 if old.claim.grant.approval == grant.approval {
+                    prior_approval = true;
                     if old.claim.grant != *grant {
                         return Err(Hold::Conflict);
                     }
@@ -134,7 +137,7 @@ fn spend(
     }
     match state.reserve(&claim)? {
         Decision::Commit(_) => {
-            if grant.revision != p.revision() {
+            if !prior_approval && grant.revision != p.revision() {
                 return Err(Hold::Stale);
             }
             j.append(
@@ -154,7 +157,8 @@ fn spend(
     let prepared = source.prepared(&claim)?;
     if prepared.claim != claim
         || prepared.assignment.issuer != "M12"
-        || source.original(&j.program, ticket, lane)?.claim != claim
+        || source.original(&j.program, ticket, lane)? != reservation
+        || j.rows.iter().any(|row|matches!(&row.fact,Fact::Grant(Record(Action::Spent(old))) if old.assignment==prepared.assignment || (old.claim.lane==lane&&old.epoch>=prepared.epoch)))
     {
         return Err(Hold::Conflict);
     }
@@ -199,8 +203,19 @@ pub(crate) fn spent(
     assignment: &Original,
     receipt: &Original,
     plan: &Original,
+    eligible: &Original,
 ) -> bool {
-    rows.iter().any(|row|matches!(&row.fact,Fact::Grant(Record(Action::Spent(s))) if s.claim.ticket==ticket&&s.epoch==epoch&&s.assignment==*assignment&&s.e036==*receipt&&s.claim.grant.plan==*plan))
+    rows.iter().any(|row| match &row.fact {
+        Fact::Grant(Record(Action::Spent(s))) => {
+            s.claim.ticket == ticket
+                && s.epoch == epoch
+                && s.assignment == *assignment
+                && s.e036 == *receipt
+                && s.claim.grant.plan == *plan
+                && s.claim.grant.predecessor == *eligible
+        }
+        _ => false,
+    })
 }
 
 #[cfg(test)]
@@ -303,7 +318,8 @@ mod tests {
             2,
             &original.assignment,
             &original.e036,
-            &original.claim.grant.plan
+            &original.claim.grant.plan,
+            &original.claim.grant.predecessor
         ));
         assert!(!spent(
             &j.rows,
@@ -311,7 +327,8 @@ mod tests {
             3,
             &original.assignment,
             &original.e036,
-            &original.claim.grant.plan
+            &original.claim.grant.plan,
+            &original.claim.grant.predecessor
         ));
     }
 }

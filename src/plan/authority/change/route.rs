@@ -54,7 +54,7 @@ trait Sources {
     fn current(&self, case: &Case) -> Result<StartCut, Hold>;
     fn review(&self, operation: &Original) -> Result<ReviewCut, Hold>;
     fn policy(&self, case: &Case) -> Result<TestPolicy, Hold>;
-    fn execution(&self, operation: &Original) -> Result<Merged, Hold>;
+    fn execution(&self, case: &str, candidate: &Candidate) -> Result<Option<Merged>, Hold>;
     fn authority(&self, execution: &Merged) -> Result<Option<Judgment>, Hold>;
     fn request(&mut self, key: &Original, review: &Review) -> Result<(), Hold>;
     fn delivery(&self, key: &Original) -> Result<Option<Delivery>, Hold>;
@@ -81,7 +81,7 @@ impl Sources for journal::Unavailable {
     fn policy(&self, _: &Case) -> Result<TestPolicy, Hold> {
         Err(Hold::Unverified("test policy"))
     }
-    fn execution(&self, _: &Original) -> Result<Merged, Hold> {
+    fn execution(&self, _: &str, _: &Candidate) -> Result<Option<Merged>, Hold> {
         Err(Hold::Unverified("E201 original GitHub execution"))
     }
     fn authority(&self, _: &Merged) -> Result<Option<Judgment>, Hold> {
@@ -93,6 +93,20 @@ impl Sources for journal::Unavailable {
     fn delivery(&self, _: &Original) -> Result<Option<Delivery>, Hold> {
         Err(Hold::Unverified("M48 receipt"))
     }
+}
+pub(crate) fn allow_cancellation(rows: &[journal::Record], case: &Case) -> Result<(), Hold> {
+    for row in rows {
+        if let Fact::Change(Record(Action::Execution(_, review))) = &row.fact
+            && review.case.ticket == case.ticket
+            && review.case.program == case.program
+            && review.case.epoch == case.epoch
+        {
+            review
+                .cancellation()
+                .map_err(|_| Hold::Refused("physical merge cannot be cancelled"))?;
+        }
+    }
+    Ok(())
 }
 fn check(j: &Journal<'_>, case: &Case) -> Result<(), Hold> {
     if case.program != j.program.name()
@@ -130,6 +144,8 @@ fn begin(
     let case = &wanted.case;
     check(j, case)?;
     if case.ticket != ticket
+        || !governing::includes(&j.rows, &wanted.plan, case)
+        || matches!(&wanted.provider, Binding::Accepted{request,e163,..} if request!=operation || e163.issuer!="M36")
         || wanted.approved_design.issuer != "M02"
         || wanted.adoption.issuer != "M21"
         || wanted.eligible.issuer != "M04"
@@ -147,6 +163,7 @@ fn begin(
             &wanted.assignment,
             &wanted.spent_grant,
             &wanted.plan,
+            &wanted.eligible,
         )
         || j.rows.iter().any(
             |r| matches!(&r.fact,Fact::Change(Record(Action::Started(old,_,_))) if old.case==*case),
@@ -252,27 +269,19 @@ fn freeze_review(
 fn merge_execution(
     j: &mut Journal<'_>,
     operation: &Original,
-    ticket: &str,
+    fact: &Merged,
     source: &mut impl Sources,
 ) -> Result<Route, Hold> {
     let (review, route) = if let Some(Fact::Change(Record(Action::Merge(old, route)))) =
         j.get(operation, "adjudicated")
     {
-        if old.case.ticket != ticket {
+        if old.case != fact.case || old.received.get(&fact.candidate.repository) != Some(fact) {
             return Err(Hold::Conflict);
         }
         (old.clone(), *route)
     } else {
-        let fact = match j.get(operation, "E201") {
-            Some(Fact::Change(Record(Action::Execution(fact, _)))) => fact.clone(),
-            None => source.execution(operation)?,
-            _ => return Err(Hold::Conflict),
-        };
         check(j, &fact.case)?;
-        if fact.case.ticket != ticket
-            || fact.github.issuer != "GitHub"
-            || fact.attempt.issuer != "M31"
-        {
+        if fact.github.issuer != "GitHub" || fact.attempt.issuer != "M31" {
             return Err(Hold::Stale);
         }
         let prior = j
@@ -298,7 +307,7 @@ fn merge_execution(
             })
             .ok_or(Hold::Unverified("frozen candidate set"))?;
         if j.get(operation, "E201").is_none() {
-            let Decision::Commit((physical, _)) = prior.merge(&fact, None)? else {
+            let Decision::Commit((physical, _)) = prior.merge(fact, None)? else {
                 return Err(Hold::Conflict);
             };
             j.append(
@@ -307,13 +316,13 @@ fn merge_execution(
                 Fact::Change(Record(Action::Execution(fact.clone(), physical))),
             )?;
         }
-        let Some(permission) = source.authority(&fact)? else {
+        let Some(permission) = source.authority(fact)? else {
             return Ok(Route::AwaitM47);
         };
         if permission.original.issuer != "M47" {
             return Err(Hold::Conflict);
         }
-        let (review, route) = match prior.merge(&fact, Some(&permission))? {
+        let (review, route) = match prior.merge(fact, Some(&permission))? {
             Decision::Commit(next) | Decision::Replay(next) => next,
         };
         j.append(
@@ -377,14 +386,61 @@ pub(crate) fn merge(
     case: &str,
     revision: u64,
 ) -> Result<(), Hold> {
-    let op = journal::key("M06", &(p.name(), ticket, case, revision))?;
-    merge_execution(
+    recover(
         &mut Journal::open(store, p)?,
-        &op,
         ticket,
+        case,
+        revision,
         &mut journal::Unavailable,
     )
     .map(|_| ())
+}
+
+fn recover(
+    j: &mut Journal<'_>,
+    ticket: &str,
+    case_id: &str,
+    revision: u64,
+    source: &mut impl Sources,
+) -> Result<Vec<Route>, Hold> {
+    if case_id.trim().is_empty() {
+        return Err(Hold::Stale);
+    }
+    let cut = j
+        .rows
+        .iter()
+        .rev()
+        .find_map(|row| match &row.fact {
+            Fact::Change(Record(Action::Frozen(cut, _)))
+                if cut.policy.case.ticket == ticket && cut.policy.case.revision == revision =>
+            {
+                Some(cut.clone())
+            }
+            _ => None,
+        })
+        .ok_or(Hold::Unverified("frozen case revision"))?;
+    let mut routes = vec![];
+    for candidate in cut.required.values() {
+        let op = journal::key("M06", &(&cut.policy.case, case_id, candidate))?;
+        let fact = match j.get(&op, "E201") {
+            Some(Fact::Change(Record(Action::Execution(fact, _)))) => fact.clone(),
+            None => {
+                let Some(fact) = source.execution(case_id, candidate)? else {
+                    continue;
+                };
+                fact
+            }
+            _ => return Err(Hold::Conflict),
+        };
+        if fact.case != cut.policy.case || fact.candidate != *candidate {
+            return Err(Hold::Stale);
+        }
+        routes.push(merge_execution(j, &op, &fact, source)?);
+    }
+    if routes.is_empty() {
+        return Err(Hold::Unverified("original GitHub execution"));
+    }
+    Ok(routes)
 }
 fn scheduled(
     store: &mut dyn ProgramStore,

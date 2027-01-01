@@ -184,7 +184,10 @@ fn route(
     else {
         return Err(Hold::Unverified("M31 original filing pending"));
     };
-    if case.tracker.issuer != "M31" || !crate::work_scope::is_ticket_identifier(&case.ticket) {
+    if case.permit != permit
+        || case.tracker.issuer != "M31"
+        || !crate::work_scope::is_ticket_identifier(&case.ticket)
+    {
         return Err(Hold::Conflict);
     }
     let result = outcome(case.ticket.clone(), ResultKind::Filed);
@@ -245,9 +248,14 @@ mod tests {
             self.sent += 1;
             Err(Hold::Unverified("lost reply"))
         }
-        fn original(&mut self, f: &Filing, _: &Original) -> Result<Option<Filed>, Hold> {
+        fn original(&mut self, f: &Filing, permit: &Original) -> Result<Option<Filed>, Hold> {
             Ok(self.readable.then(|| Filed {
                 filing: f.clone(),
+                permit: if self.missing {
+                    journal::key("M31", &"other").unwrap()
+                } else {
+                    permit.clone()
+                },
                 ticket: "T-3".into(),
                 tracker: Original {
                     issuer: "M31".into(),
@@ -281,6 +289,9 @@ mod tests {
         assert!(route(&mut db, &p, &report, &mut later).is_err());
         let p = crate::program_registry::fetch(&mut db, p.name()).unwrap();
         later.readable = true;
+        later.missing = true;
+        assert!(route(&mut db, &p, &report, &mut later).is_err());
+        later.missing = false;
         assert_eq!(
             route(&mut db, &p, &report, &mut later).unwrap().ticket,
             "T-3"

@@ -172,6 +172,19 @@ fn govern(j: &mut Journal<'_>, source: &mut impl Sources) -> Result<Original, Ho
     }
 }
 
+pub(crate) fn includes(rows: &[journal::Record], commit: &Original, case: &Case) -> bool {
+    rows.iter().any(|row| match &row.fact {
+        Fact::Plan(record) if row.stage == "E029" && record.committed.as_ref() == Some(commit) => {
+            record
+                .order
+                .members
+                .get(&case.ticket)
+                .is_some_and(|member| member.case == *case)
+        }
+        _ => false,
+    })
+}
+
 fn advance(
     store: &mut dyn ProgramStore,
     p: &ProgramDefinition,
@@ -208,7 +221,12 @@ fn advance(
         {
             return Err(Hold::Stale);
         }
-        if !index.has_outcome(&read.case.ticket, &read.receipt.id)? {
+        if read.disposition == Terminal::Cancelled {
+            change::allow_cancellation(&j.rows, &read.case)?;
+        }
+        if index.has_outcome(&read.case.ticket, &read.receipt.id)? {
+            j.verify_terminal(&read)?;
+        } else {
             new.push(read)
         }
     }
@@ -375,6 +393,13 @@ mod tests {
         assert!(advance(&mut db, &committed, &mut source).is_err());
         source.terminal[0].case.epoch -= 1;
         let terminal = advance(&mut db, &committed, &mut source).unwrap();
+        source.terminal[0].disposition = Terminal::Cancelled;
+        assert!(advance(&mut db, &terminal, &mut source).is_err());
+        source.terminal[0].disposition = Terminal::Closed;
+        assert_eq!(
+            advance(&mut db, &terminal, &mut source).unwrap().revision(),
+            terminal.revision()
+        );
         let result = satisfaction::controller(&mut db, &terminal, Some(terminal.revision()))
             .unwrap()
             .unwrap();
