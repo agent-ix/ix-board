@@ -57,7 +57,8 @@ pub(super) fn selected<T: serde::de::DeserializeOwned + Serialize>(
     let raw = j.pin()?.sources.get(owner).ok_or(Hold::Unverified(owner))?;
     let reservation: Reservation =
         serde_json::from_str(raw).map_err(|_| Hold::Unverified(owner))?;
-    let value: T = serde_json::from_value(reservation.payload.ok_or(Hold::Unverified(owner))?).map_err(|_| Hold::Unverified(owner))?;
+    let value: T = serde_json::from_value(reservation.payload.ok_or(Hold::Unverified(owner))?)
+        .map_err(|_| Hold::Unverified(owner))?;
     require(j, owner, &value)?;
     Ok(value)
 }
@@ -413,7 +414,9 @@ struct Publication {
 /// Retain only the declared Case Stop-selection profile. Digest-only inputs keep their wire shape.
 #[implements("FR-1593-AC-3")]
 fn retained_payload(owner: &str, value: &serde_json::Value) -> Option<serde_json::Value> {
-    if owner != "Case" { return None; }
+    if owner != "Case" {
+        return None;
+    }
     let cut: divergence::StopCut = serde_json::from_value(value.clone()).ok()?;
     serde_json::to_value(cut).ok()
 }

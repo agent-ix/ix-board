@@ -170,7 +170,15 @@ fn verify_read_scope(state: &Occurrence, read: &Read) -> Result<(), Hold> {
         return Err(Hold::Conflict);
     }
     a.clock.validate().map_err(|_| Hold::Conflict)?;
-    if read.containment != state.controls.iter().map(|c| c.receipt.clone()).collect::<Vec<_>>() { return Err(Hold::Conflict); }
+    if read.containment
+        != state
+            .controls
+            .iter()
+            .map(|c| c.receipt.clone())
+            .collect::<Vec<_>>()
+    {
+        return Err(Hold::Conflict);
+    }
     if a.occurrence != state.observation.occurrence
         || a.scope != state.observation.scope
         || a.source != read.source
