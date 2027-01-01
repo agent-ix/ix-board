@@ -17,6 +17,8 @@ pub mod coordinator;
 mod drift;
 pub mod factory;
 pub mod failure_clusters;
+#[doc(hidden)]
+pub mod fixture_network;
 pub mod fleet;
 pub mod flow;
 mod halt;

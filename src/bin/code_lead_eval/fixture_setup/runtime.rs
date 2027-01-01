@@ -148,13 +148,21 @@ pub(super) fn require_supervisor() -> Result<RunnerIdentity> {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn supervise_fixture(root: &Path, mode: &str, launch: &[u8]) -> Result<()> {
+pub(super) fn supervise_fixture(
+    root: &Path,
+    mode: &str,
+    launch: &[u8],
+    fake: Option<&super::fake::Providers>,
+) -> Result<()> {
     use rustix::process::{Pid, child_subreaper, set_child_subreaper};
 
     let previous = child_subreaper()?;
     set_child_subreaper(Some(Pid::INIT))?;
     let mut command = Command::new("/proc/self/exe");
     command.args(["fixture", "worker", mode]);
+    if let Some(providers) = fake {
+        command.env_clear().envs(providers.env(root));
+    }
     let result = supervise_child(root, &mut command, launch, || {
         wait_for_descendants(Duration::from_secs(5))
     });
@@ -163,7 +171,12 @@ pub(super) fn supervise_fixture(root: &Path, mode: &str, launch: &[u8]) -> Resul
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(super) fn supervise_fixture(_: &Path, _: &str, _: &[u8]) -> Result<()> {
+pub(super) fn supervise_fixture(
+    _: &Path,
+    _: &str,
+    _: &[u8],
+    _: Option<&super::fake::Providers>,
+) -> Result<()> {
     Err("exact private fixture supervision requires Linux process proof".into())
 }
 

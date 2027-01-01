@@ -13,6 +13,7 @@ use ix_board::{
     IssueBatch, WorkflowStateType,
     work_scope::{Scope, is_ticket_identifier},
 };
+use ix_trace_rs::implements;
 use relay_core::Message;
 use relay_work_wire::{SNAPSHOT_VERSION, ScopeRefKind, Snapshot};
 use serde::Deserialize;
@@ -533,7 +534,7 @@ fn verify_fleet_delivery(
     Ok(at)
 }
 
-fn b2(program: &str, series: &Series, root: &Path) -> Result<(), String> {
+fn b2(program: &str, series: &Series, root: &Path, report_lanes: bool) -> Result<(), String> {
     if program != "AIDLC" || series.b2.len() != B2_PROFILES.len() {
         return Err("B2 requires three disposable attempts from Core, Sandbox and Process".into());
     }
@@ -582,10 +583,11 @@ fn b2(program: &str, series: &Series, root: &Path) -> Result<(), String> {
         })();
         match captured {
             Ok(evidence) => results.push(evidence),
-            Err(reason) => {
+            Err(reason) if report_lanes => {
                 let identity = format!("turn={} ticket={}", attempt.turn, attempt.ticket);
                 print_result("B2 lane", &identity, Err(reason));
             }
+            Err(_) => {}
         }
     }
     results.sort_by_key(|row| row.0);
@@ -593,8 +595,10 @@ fn b2(program: &str, series: &Series, root: &Path) -> Result<(), String> {
     let passed = results.len() == B2_PROFILES.len()
         && !ambiguous
         && results.iter().all(|(_, _, verdict)| verdict.is_ok());
-    for (_, identity, verdict) in results {
-        print_result("B2 lane", &identity, verdict);
+    if report_lanes {
+        for (_, identity, verdict) in results {
+            print_result("B2 lane", &identity, verdict);
+        }
     }
     if !passed {
         return Err(
@@ -678,22 +682,31 @@ fn verified_blocker<'a>(
     Ok(proof)
 }
 
-pub(super) fn run(program: &str, checks: &[String], path: &Path) -> ExitCode {
-    let series: Series = match super::read_json(Some(path), "Stop series") {
-        Ok(series) => series,
-        Err(reason) => {
-            eprintln!("{reason}");
-            return ExitCode::from(2);
-        }
-    };
+fn load_series(path: &Path) -> Result<(Series, PathBuf), String> {
+    let series = super::read_json(Some(path), "Stop series")?;
     let root = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let root = match fs::canonicalize(root) {
-        Ok(root) => root,
-        Err(error) => {
-            eprintln!("Stop series directory unavailable: {error}");
+    let root = fs::canonicalize(root)
+        .map_err(|error| format!("Stop series directory unavailable: {error}"))?;
+    Ok((series, root))
+}
+
+#[implements("FR-057-AC-38")]
+pub(super) fn b2_for_live(path: &Path) -> Result<(), String> {
+    let (series, root) = load_series(path)?;
+    if matches!(series.source, Source::Synthetic) {
+        return Err("synthetic Stop series cannot qualify the named-lane table".into());
+    }
+    b2("AIDLC", &series, &root, false)
+}
+
+pub(super) fn run(program: &str, checks: &[String], path: &Path) -> ExitCode {
+    let (series, root) = match load_series(path) {
+        Ok(series) => series,
+        Err(reason) => {
+            eprintln!("{reason}");
             return ExitCode::from(2);
         }
     };
@@ -705,7 +718,7 @@ pub(super) fn run(program: &str, checks: &[String], path: &Path) -> ExitCode {
     let mut failed = false;
     for check in checks {
         if check == "B2" {
-            let result = b2(program, &series, &root);
+            let result = b2(program, &series, &root, true);
             failed |= result.is_err();
             print_result(check, "origin=core,sandbox,process", result);
             continue;

@@ -13,6 +13,7 @@ use super::{
     live_lane::{self, LaneObservation, Verdict},
     live_lifecycle, live_wait,
     stop::{self, StopCheck, StopEvidence},
+    stop_series,
 };
 
 pub(crate) const CHECKS: &[&str] = &[
@@ -22,6 +23,7 @@ pub(crate) const CHECKS: &[&str] = &[
 
 pub(crate) struct WatcherOptions<'a> {
     pub(crate) path: Option<&'a Path>,
+    pub(crate) b2_series: Option<&'a Path>,
     pub(crate) samples: usize,
     pub(crate) interval_ms: u64,
     pub(crate) timeout_ms: u64,
@@ -148,10 +150,18 @@ pub(crate) fn run(
                     .map(|waits| waits[index].clone())
                     .unwrap_or_else(|| Verdict::Fail("wait sources unavailable".into()))
             }
-            "B2" => Verdict::Skip(
-                "B2 requires verified Core, Sandbox and Process refusals in a saved Stop series"
-                    .into(),
-            ),
+            "B2" => match options.b2_series {
+                Some(path) => match stop_series::b2_for_live(path) {
+                    Ok(()) => Verdict::Pass(
+                        "three verified Core, Sandbox and Process disposable refusals".into(),
+                    ),
+                    Err(reason) => Verdict::Fail(reason),
+                },
+                None => Verdict::Skip(
+                    "B2 requires verified Core, Sandbox and Process refusals in a saved Stop series"
+                        .into(),
+                ),
+            },
             "B4" => b4
                 .clone()
                 .unwrap_or_else(|| Verdict::Fail("current lead check is unavailable".into())),

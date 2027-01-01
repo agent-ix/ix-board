@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2027 Agent-IX
+
+//! Runtime fence shared by the evaluator and its fake-provider clients.
+
+use std::net::{Ipv4Addr, SocketAddrV4};
+
+use ix_trace_rs::implements;
+
+/// Parse an IPv4 loopback service address with an explicit port.
+pub fn address(value: &str) -> Result<SocketAddrV4, String> {
+    value
+        .parse::<SocketAddrV4>()
+        .ok()
+        .filter(|address| *address.ip() == Ipv4Addr::LOCALHOST && address.port() != 0)
+        .ok_or_else(|| "fake providers require 127.0.0.1 and a nonzero port".into())
+}
+
+/// Require an unprivileged process in a Linux network namespace with only loopback.
+#[implements("FR-057-AC-38")]
+#[cfg(target_os = "linux")]
+pub fn verify() -> Result<(), String> {
+    if rustix::process::getuid().is_root() || rustix::process::geteuid().is_root() {
+        return Err("fake provider execution requires a non-root user".into());
+    }
+    let status = std::fs::read_to_string("/proc/thread-self/status")
+        .map_err(|error| format!("read fixture process restrictions: {error}"))?;
+    let devices = std::fs::read_to_string("/proc/thread-self/net/dev")
+        .map_err(|error| format!("read fixture network interfaces: {error}"))?;
+    let mounts = std::fs::read_to_string("/proc/thread-self/mountinfo")
+        .map_err(|error| format!("read fixture mount namespace: {error}"))?;
+    verify_mounts(&mounts)?;
+    verify_restrictions(&status, &devices, inert_tunnel())
+}
+
+/// Fake-provider execution is available only in a Linux network namespace.
+#[cfg(not(target_os = "linux"))]
+pub fn verify() -> Result<(), String> {
+    Err("fake provider execution requires isolated Linux loopback".into())
+}
+
+/// Verify isolation before the supervisor or provider service starts.
+#[cfg(target_os = "linux")]
+pub fn verify_start() -> Result<(), String> {
+    verify()?;
+    for entry in std::fs::read_dir("/proc/thread-self/fd")
+        .map_err(|error| format!("read fixture inherited descriptors: {error}"))?
+    {
+        let entry = entry.map_err(|error| format!("read fixture descriptor: {error}"))?;
+        if let Ok(link) = std::fs::read_link(entry.path())
+            && link.to_string_lossy().starts_with("socket:")
+        {
+            return Err("fake provider runtime inherited an open socket".into());
+        }
+    }
+    Ok(())
+}
+
+/// Fake-provider execution is available only in a Linux network namespace.
+#[cfg(not(target_os = "linux"))]
+pub fn verify_start() -> Result<(), String> {
+    verify()
+}
+
+#[cfg(target_os = "linux")]
+fn inert_tunnel() -> bool {
+    let Ok(flags) = std::fs::read_to_string("/sys/class/net/tunl0/flags") else {
+        return false;
+    };
+    let down = flags
+        .trim()
+        .strip_prefix("0x")
+        .and_then(|flags| u32::from_str_radix(flags, 16).ok())
+        .is_some_and(|flags| flags & 0x41 == 0);
+    down && std::fs::read_to_string("/proc/thread-self/net/route").is_ok_and(|routes| {
+        !routes
+            .lines()
+            .any(|line| line.split_whitespace().next() == Some("tunl0"))
+    }) && std::fs::read_to_string("/proc/thread-self/net/ipv6_route").is_ok_and(|routes| {
+        !routes
+            .lines()
+            .any(|line| line.split_whitespace().last() == Some("tunl0"))
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn verify_restrictions(status: &str, devices: &str, inert_tunnel: bool) -> Result<(), String> {
+    let field = |name: &str| {
+        status
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| value.trim())
+    };
+    if field("NoNewPrivs") != Some("1")
+        || ["CapEff", "CapPrm", "CapAmb"].into_iter().any(|name| {
+            field(name).and_then(|value| u64::from_str_radix(value, 16).ok()) != Some(0)
+        })
+    {
+        return Err(
+            "fake provider runtime requires no-new-privileges and no process capabilities".into(),
+        );
+    }
+    let mut interfaces = devices
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .map(|(device, _)| device.trim())
+        .filter(|device| !inert_tunnel || *device != "tunl0");
+    if interfaces.next() != Some("lo") || interfaces.next().is_some() {
+        return Err("fake provider runtime must have only a loopback network interface".into());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn verify_mounts(mounts: &str) -> Result<(), String> {
+    let mut root = false;
+    let mut dev = None;
+    for line in mounts.lines() {
+        let (mount, filesystem) = line
+            .split_once(" - ")
+            .and_then(|(mount, filesystem)| Some((mount, filesystem.split_whitespace().next()?)))
+            .ok_or("fake provider runtime could not read the mount namespace")?;
+        let mut fields = mount.split_whitespace().skip(2);
+        let device = fields.next().ok_or("fixture mount device is missing")?;
+        let base = fields.next().ok_or("fixture mount root is missing")?;
+        let target = fields.next().ok_or("fixture mount target is missing")?;
+        let options = fields.next().ok_or("fixture mount access is missing")?;
+        let read_only = options.split(',').any(|option| option == "ro");
+        let allowed = match (target, filesystem) {
+            ("/", "overlay") if base == "/" && !root => {
+                root = true;
+                true
+            }
+            ("/dev", "tmpfs") if base == "/" && dev.is_none() => {
+                dev = Some(device);
+                true
+            }
+            ("/proc", "proc")
+            | ("/dev/pts", "devpts")
+            | ("/dev/shm", "tmpfs")
+            | ("/dev/mqueue", "mqueue") => base == "/",
+            ("/sys", "sysfs") | ("/sys/fs/cgroup", "cgroup2") => read_only,
+            ("/etc/hosts", _) => base.ends_with("/hosts"),
+            ("/etc/hostname", _) => base.ends_with("/hostname"),
+            ("/etc/resolv.conf", _) => base.ends_with("/resolv.conf"),
+            (
+                "/proc/interrupts"
+                | "/proc/kcore"
+                | "/proc/keys"
+                | "/proc/latency_stats"
+                | "/proc/timer_list",
+                "tmpfs",
+            ) if base == "/null" && dev == Some(device) => true,
+            (target, "proc" | "tmpfs") if target.starts_with("/proc/") => read_only,
+            ("/sys/firmware" | "/sys/devices/virtual/powercap", "tmpfs") => read_only,
+            _ => false,
+        };
+        if !allowed {
+            return Err(format!(
+                "fake provider runtime exposes an unapproved mount at {target}"
+            ));
+        }
+    }
+    if !root {
+        return Err("fake provider runtime lacks a private container root filesystem".into());
+    }
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::{address, verify_restrictions};
+
+    const STATUS: &str = "NoNewPrivs:\t1\nCapEff:\t0000\nCapPrm:\t0000\nCapAmb:\t0000";
+
+    /// Trace: FR-057-AC-38
+    #[test]
+    fn fake_providers_accept_only_an_isolated_loopback_runtime() {
+        assert!(verify_restrictions(STATUS, "  lo: 0 0", false).is_ok());
+        assert!(verify_restrictions(STATUS, "  lo: 0 0\neth0: 0 0", true).is_err());
+        assert!(verify_restrictions(STATUS, "  lo: 0 0\ntunl0: 0 0", false).is_err());
+        assert!(verify_restrictions(STATUS, "  lo: 0 0\ntunl0: 0 0", true).is_ok());
+        assert!(verify_restrictions(STATUS, "  eth0: 0 0", false).is_err());
+        assert!(verify_restrictions(&STATUS.replace("0000", "0001"), "  lo: 0 0", false).is_err());
+        assert!(verify_restrictions(&STATUS.replace("1", "0"), "  lo: 0 0", false).is_err());
+        assert!(address("127.0.0.1:3030").is_ok());
+        for address_text in [
+            "127.0.0.1:0",
+            "127.0.0.2:3030",
+            "0.0.0.0:3030",
+            "localhost:3030",
+        ] {
+            assert!(address(address_text).is_err(), "{address_text}");
+        }
+    }
+}
