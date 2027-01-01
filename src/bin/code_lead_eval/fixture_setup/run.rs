@@ -1259,20 +1259,6 @@ fn start_launch(
     let relay_sha256 = relay_pins.agent_msg_sha256.as_str();
     let watcher_source = resolve_pin(&relay_pins.relay_watcher)?;
     let watcher_sha256 = relay_pins.relay_watcher_sha256.as_str();
-    let codex = evidence::stdout(
-        "read stock Codex version",
-        Command::new("codex")
-            .arg("--version")
-            .output()
-            .map_err(|error| setup_error(Precondition::ExecutablePins, error))?,
-    )
-    .map_err(|error| setup_error(Precondition::ExecutablePins, error))?;
-    if codex.trim() != "codex-cli 0.180.0" {
-        return Err(setup_error(
-            Precondition::ExecutablePins,
-            "approval is pinned to stock Codex 0.180.0",
-        ));
-    }
     let helper_dir = match &fake {
         Some(providers) => providers.bundle.clone(),
         None => user_home
@@ -1307,6 +1293,8 @@ fn start_launch(
         Some(providers) => providers.prepare(&root, &executable)?,
         None => helper_dir,
     };
+    // Even a Codex version probe initializes files under HOME.
+    let codex = stock_codex_version()?;
     let mut lead_grants = ["board_stop", "herdr_session", "relay", "child_dispatch"]
         .map(str::to_owned)
         .to_vec();
@@ -1602,6 +1590,24 @@ fn start_launch(
         _ => Ok(()),
     };
     runtime::combine(result, provider_result)
+}
+
+fn stock_codex_version() -> Result<String> {
+    let codex = evidence::stdout(
+        "read stock Codex version",
+        Command::new("codex")
+            .arg("--version")
+            .output()
+            .map_err(|error| setup_error(Precondition::ExecutablePins, error))?,
+    )
+    .map_err(|error| setup_error(Precondition::ExecutablePins, error))?;
+    if codex.trim() != "codex-cli 0.180.0" {
+        return Err(setup_error(
+            Precondition::ExecutablePins,
+            "approval is pinned to stock Codex 0.180.0",
+        ));
+    }
+    Ok(codex)
 }
 
 fn fixture_identity(
