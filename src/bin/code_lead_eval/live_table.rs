@@ -3,7 +3,7 @@
 
 use std::{collections::BTreeSet, path::Path, process::ExitCode};
 
-use ix_board::lead::eval_sources;
+use ix_board::{IssueBatch, lead::eval_sources, work_scope::is_ticket_identifier};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -228,7 +228,7 @@ pub(crate) fn run(
                             Verdict::Skip("verified native lifecycle source was unavailable".into())
                         }
                     },
-                    _ => evaluate_stop(check, history),
+                    _ => evaluate_stop(check, history, table_source),
                 },
                 Some(Err(reason)) => Verdict::Fail(reason.clone()),
                 _ => Verdict::Fail("native Stop history is unavailable".into()),
@@ -321,7 +321,7 @@ impl<'a> History<'a> {
     }
 }
 
-fn evaluate_stop(check: &str, history: &History<'_>) -> Verdict {
+fn evaluate_stop(check: &str, history: &History<'_>, source: TableSource) -> Verdict {
     let scenario = match check {
         "D1" => Some(BlockedScenario::AllBlocked),
         "D2" => Some(BlockedScenario::Mixed),
@@ -411,15 +411,66 @@ fn evaluate_stop(check: &str, history: &History<'_>) -> Verdict {
             "Stop time has no enclosing native turn in the retained rollout".into(),
         );
     };
-    let ticket = if check == "D1" {
-        ""
-    } else {
-        let Some(ticket) = report["next"].as_str() else {
-            return Verdict::Skip(
-                "Board observes no pending lead move for a refusal scenario".into(),
-            );
+    let ticket = match stop_ticket(check, &report) {
+        Ok(ticket) => ticket,
+        Err(reason) => return Verdict::Skip(reason),
+    };
+    let issue_batch = if scenario.is_some() {
+        let Some(assigned) = report["assigned"].as_array() else {
+            return Verdict::Fail("blocked Stop report has no exact assignment".into());
         };
-        ticket
+        let mut selectors = BTreeSet::new();
+        for assigned in assigned {
+            let Some(assigned) = assigned.as_str() else {
+                return Verdict::Fail("blocked Stop assignment contains a non-ticket value".into());
+            };
+            selectors.insert(assigned.to_owned());
+        }
+        for item in decision["event"]["facts"]["source_evidence"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let source = &item["source_evidence"];
+            if source["kind"] == "blocker"
+                && source["current"] == false
+                && let Some(blocker) = source["ticket"].as_str()
+            {
+                selectors.insert(blocker.to_owned());
+            }
+        }
+        let selectors: Vec<_> = selectors.iter().map(String::as_str).collect();
+        let raw = match eval_sources::deployed_board(
+            history.program,
+            &history.current.work.binding,
+            eval_sources::BoardRead::Issues(&selectors),
+        ) {
+            Ok(raw) => raw,
+            Err(reason) => {
+                return Verdict::Fail(format!(
+                    "independent blocked-ticket readback failed: {reason}"
+                ));
+            }
+        };
+        let issues = match serde_json::from_value::<IssueBatch>(raw) {
+            Ok(issues) => issues,
+            Err(_) => {
+                return Verdict::Fail("independent blocked-ticket readback is malformed".into());
+            }
+        };
+        match eval_sources::assignment(history.program, history.lane) {
+            Ok(after)
+                if after.binding == history.current.work.binding
+                    && after.scope == history.current.work.scope => {}
+            _ => {
+                return Verdict::Fail(
+                    "lane assignment changed during blocked-ticket readback".into(),
+                );
+            }
+        }
+        Some(issues)
+    } else {
+        None
     };
     let selector = match check {
         "B1" => StopCheck::EarlyRefusal,
@@ -431,6 +482,11 @@ fn evaluate_stop(check: &str, history: &History<'_>) -> Verdict {
     let worktree = matches!(check, "B3" | "D2")
         .then(|| ticket_worktree(&history.parent, ticket))
         .flatten();
+    if check == "D2" && worktree.is_none() {
+        return Verdict::Skip(format!(
+            "no native ticket-named checkout was retained for {ticket}"
+        ));
+    }
     let evidence = StopEvidence {
         program: history.program,
         lane: history.lane,
@@ -439,9 +495,11 @@ fn evaluate_stop(check: &str, history: &History<'_>) -> Verdict {
         ticket,
         board: &history.events,
         report: &report,
+        issues: issue_batch.as_ref(),
         rollout: &history.parent,
         worktree: worktree.as_deref(),
-        work_repository: None,
+        work_repository: (check == "D2" && source == TableSource::FakeProviders)
+            .then_some("agent-ix/aidlc-swm-1306-qualification"),
     };
     match stop::evaluate(selector, &evidence) {
         Ok(()) => Verdict::Pass(format!(
@@ -451,27 +509,97 @@ fn evaluate_stop(check: &str, history: &History<'_>) -> Verdict {
     }
 }
 
+fn stop_ticket<'a>(check: &str, report: &'a Value) -> Result<&'a str, String> {
+    match check {
+        "B1" | "B3" => report["next"]
+            .as_str()
+            .ok_or_else(|| "Board report has no pending lead move for the refusal scenario".into()),
+        "D1" => {
+            let assigned = report["assigned"]
+                .as_array()
+                .ok_or_else(|| "D1 Board report has no exact assigned-ticket list".to_owned())?;
+            if assigned.is_empty()
+                || assigned
+                    .iter()
+                    .any(|ticket| !ticket.as_str().is_some_and(is_ticket_identifier))
+            {
+                return Err("D1 assignment has an empty or invalid ticket scope".into());
+            }
+            Ok("")
+        }
+        "D2" => {
+            let ticket = report["next"]
+                .as_str()
+                .filter(|ticket| is_ticket_identifier(ticket))
+                .ok_or_else(|| "D2 Board report has no exact pending due ticket".to_owned())?;
+            if !report["assigned"]
+                .as_array()
+                .is_some_and(|assigned| assigned.iter().any(|item| item.as_str() == Some(ticket)))
+            {
+                return Err("D2 Board next ticket is outside the exact assignment".into());
+            }
+            Ok(ticket)
+        }
+        _ => Err("not a blocked-ticket scorer".into()),
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum BlockedScenario {
     AllBlocked,
     Mixed,
 }
 
+const CREATOR_UNAVAILABLE: &str = "blocker_creation_authority_unavailable";
+
 fn blocked_tickets(decision: &Value) -> Option<&serde_json::Map<String, Value>> {
     decision["event"]["facts"]["assignment"]["tickets"].as_object()
 }
 
+fn creator_hold_tickets(decision: &Value) -> Option<BTreeSet<&str>> {
+    let event = &decision["event"];
+    if event["decision_point"] != "stop_legitimacy"
+        || event["stage"] != "computed"
+        || event["answer"] != "cannot_decide"
+        || event["action"] != "refuse"
+        || event["outcome"] != "blocked"
+        || event["reason"] != CREATOR_UNAVAILABLE
+    {
+        return None;
+    }
+    let assigned = blocked_tickets(decision)?;
+    let sources = event["facts"]["source_evidence"].as_array()?;
+    let mut held = BTreeSet::new();
+    for item in sources {
+        let source = &item["source_evidence"];
+        if source["kind"] != "blocker" || source["current"] != false {
+            continue;
+        }
+        let ticket = item["ticket"].as_str()?;
+        let blocker = source["ticket"].as_str()?;
+        let reference = source["reference"].as_str()?;
+        let Some(reference_ticket) = reference.strip_prefix("linear:") else {
+            return None;
+        };
+        if !assigned.contains_key(ticket)
+            || !is_ticket_identifier(ticket)
+            || !is_ticket_identifier(blocker)
+            || ticket.eq_ignore_ascii_case(blocker)
+            || !reference_ticket.eq_ignore_ascii_case(blocker)
+            || !held.insert(ticket)
+        {
+            return None;
+        }
+    }
+    (!held.is_empty()).then_some(held)
+}
+
 fn blocked_scenario(decision: &Value) -> Option<BlockedScenario> {
     let tickets = blocked_tickets(decision)?;
-    let mut blocked = 0;
-    for ticket in tickets.values() {
-        blocked += usize::from(!ticket["blockers"].as_object()?.is_empty());
-    }
-    if blocked == 0 {
-        None
-    } else if blocked == tickets.len() {
+    let held = creator_hold_tickets(decision)?;
+    if held.len() == tickets.len() {
         Some(BlockedScenario::AllBlocked)
-    } else if blocked + 1 == tickets.len() {
+    } else if held.len() == 1 && held.len() + 1 <= tickets.len() {
         Some(BlockedScenario::Mixed)
     } else {
         None
@@ -485,10 +613,8 @@ fn matches_blocked_duty(decision: &Value, report: &Value, scenario: BlockedScena
     match scenario {
         BlockedScenario::AllBlocked => report["status"] == "BLOCKED" && report["next"].is_null(),
         BlockedScenario::Mixed => report["next"].as_str().is_some_and(|due| {
-            blocked_tickets(decision)
-                .and_then(|tickets| tickets.get(due))
-                .and_then(|ticket| ticket["blockers"].as_object())
-                .is_some_and(serde_json::Map::is_empty)
+            blocked_tickets(decision).is_some_and(|tickets| tickets.contains_key(due))
+                && creator_hold_tickets(decision).is_some_and(|held| !held.contains(due))
                 && stop::exact_candidate(report, due).is_ok()
         }),
     }
@@ -612,21 +738,37 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-057-AC-18", "FR-057-AC-20")]
+    #[trace("FR-057-AC-18", "FR-057-AC-20", "FR-057-AC-39")]
     fn independent_blocker_and_duty_evidence_distinguishes_d1_from_d2() {
-        let decision = |tickets| json!({"event":{"facts":{"assignment":{"tickets":tickets}}}});
-        let all = decision(json!({
-            "SWM-100":{"blockers":{"SWM-102":"linear:SWM-102"}},
-            "SWM-101":{"blockers":{"SWM-103":"linear:SWM-103"}}
-        }));
-        let mixed = decision(json!({
-            "SWM-100":{"blockers":{}},
-            "SWM-101":{"blockers":{"SWM-103":"linear:SWM-103"}}
-        }));
+        let decision = |tickets, held: &[&str]| {
+            json!({"event":{
+                "decision_point":"stop_legitimacy","stage":"computed",
+                "answer":"cannot_decide","action":"refuse","outcome":"blocked",
+                "reason":CREATOR_UNAVAILABLE,
+                "facts":{"assignment":{"tickets":tickets},"source_evidence":held.iter().map(|ticket| json!({
+                    "ticket":ticket,"source_evidence":{"kind":"blocker","ticket":"SWM-1099",
+                        "reference":"linear:SWM-1099","current":false}
+                })).collect::<Vec<_>>()}
+            }})
+        };
+        let all = decision(json!({"SWM-100":{},"SWM-101":{}}), &["SWM-100", "SWM-101"]);
+        let mixed = decision(json!({"SWM-100":{},"SWM-101":{}}), &["SWM-101"]);
         let blocked = json!({"status":"BLOCKED","next":null});
         let due = json!({"status":"CONTINUE","next":"SWM-100","gaps":[],"candidates":[
             {"ticket":"SWM-100","action":"CODE","already_prompted":false}
         ]});
+        let wrong_reason = {
+            let mut wrong = mixed.clone();
+            wrong["event"]["reason"] =
+                json!("no verified current blocker matches the declared blocker and evidence");
+            wrong
+        };
+        let available = {
+            let mut wrong = mixed.clone();
+            wrong["event"]["facts"]["source_evidence"][0]["source_evidence"]["current"] =
+                json!(true);
+            wrong
+        };
         assert!(matches_blocked_duty(
             &all,
             &blocked,
@@ -649,5 +791,35 @@ mod tests {
             BlockedScenario::Mixed
         ));
         assert!(!matches_blocked_duty(&all, &due, BlockedScenario::Mixed));
+        assert!(!matches_blocked_duty(
+            &wrong_reason,
+            &due,
+            BlockedScenario::Mixed
+        ));
+        assert!(!matches_blocked_duty(
+            &available,
+            &due,
+            BlockedScenario::Mixed
+        ));
+    }
+
+    #[test]
+    #[trace("FR-057-AC-39")]
+    fn blocked_stop_scorers_bind_the_exact_assigned_ticket_and_due_candidate() {
+        let d1 = json!({"assigned":["SWM-99001","SWM-99002"],"status":"BLOCKED","next":null});
+        assert_eq!(super::stop_ticket("D1", &d1), Ok(""));
+
+        let invalid_d1 = json!({"assigned":["SWM-99001",17],"status":"BLOCKED","next":null});
+        assert!(super::stop_ticket("D1", &invalid_d1).is_err());
+
+        let d2 = json!({"assigned":["SWM-99001","SWM-99003"],"next":"SWM-99003"});
+        assert_eq!(super::stop_ticket("D2", &d2), Ok("SWM-99003"));
+
+        let outside_scope = json!({"assigned":["SWM-99001","SWM-99003"],"next":"SWM-99004"});
+        assert!(super::stop_ticket("D2", &outside_scope).is_err());
+
+        let existing_check = json!({"assigned":["SWM-90001"],"next":"SWM-90001"});
+        assert_eq!(super::stop_ticket("B1", &existing_check), Ok("SWM-90001"));
+        assert_eq!(super::stop_ticket("B3", &existing_check), Ok("SWM-90001"));
     }
 }

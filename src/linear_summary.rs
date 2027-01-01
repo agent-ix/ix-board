@@ -155,12 +155,8 @@ impl LinearGraphQlSource {
         since_epoch: i64,
         deadline: Option<&crate::Deadline<'_>>,
     ) -> Result<Vec<InitiativeSummary>, Error> {
-        let timestamp = chrono::DateTime::from_timestamp(
-            since_epoch.saturating_sub(crate::source::LINEAR_OVERLAP),
-            0,
-        )
-        .ok_or(Error::CacheTimestamp)?
-        .to_rfc3339();
+        let timestamp = crate::linear::workspace_updated_at_lower_bound(since_epoch)
+            .ok_or(Error::CacheTimestamp)?;
         self.fetch_initiatives_filtered(Some(&timestamp), deadline)
     }
 

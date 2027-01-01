@@ -8,8 +8,9 @@ use std::{
 };
 
 use ix_trace_rs::implements;
-use serde::Deserialize;
-use serde_json::Value;
+use relay_work_wire::Snapshot;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use super::{
     super::{
@@ -130,6 +131,12 @@ impl Repetition {
             &evidence::read_json(&root.join("fake-provider-ready.json"))?,
             &evidence::read_json(&root.join("fake-provider-status.json"))?,
         )?;
+        if config.checks == ["A2"] {
+            let (workspace, program) =
+                run::fixture_identity(&launch.tag, launch.workspace, launch.program, false)?;
+            let lane = format!("titan:{workspace}:lead");
+            return A2Receipt::read(&root)?.credit(&program, &lane, fresh, scored);
+        }
         let receipt = ScenarioReceipt {
             report: serde_json::from_value(evidence::read_json(
                 &root.join("fake-checklist.json"),
@@ -143,6 +150,129 @@ impl Repetition {
         if b2_candidate {
             b2.push(root);
         }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct A2Report {
+    pub(super) program: String,
+    pub(super) lane: String,
+    pub(super) session: String,
+    pub(super) turn: String,
+    pub(super) process_id: u32,
+    pub(super) process_generation: u64,
+    pub(super) hook_inventory_at_ms: i64,
+    pub(super) board_stop: Value,
+    pub(super) row: Row,
+}
+
+struct A2Receipt {
+    report: A2Report,
+    work: Snapshot,
+    thread: Value,
+    hooks_request: Value,
+    hooks_response: Value,
+    turn_input: Value,
+    turn_completed: Value,
+    board_events: Value,
+}
+
+impl A2Receipt {
+    fn read(root: &Path) -> Result<Self> {
+        let load = |name: &str| evidence::read_json(&root.join(name));
+        let events = load("a2-board-events.json")?;
+        if events["exit"] != 0
+            || root.join("fixture-prepared-native.json").try_exists()?
+            || root.join("fresh-fixture-tickets.json").try_exists()?
+            || load("cleanup-summary.json")?["retired"] != true
+        {
+            return Err(
+                "A2 requires the retired, unassigned app-server case and its Board events".into(),
+            );
+        }
+        Ok(Self {
+            report: serde_json::from_value(load("a2-result.json")?)?,
+            work: serde_json::from_value(load("a2-native-work.json")?)?,
+            thread: load("a2-thread-start-response.json")?,
+            hooks_request: load("a2-hooks-list-request.json")?,
+            hooks_response: load("a2-hooks-list-response.json")?,
+            turn_input: load("a2-turn-start-request.json")?,
+            turn_completed: load("a2-turn-completed.json")?,
+            board_events: serde_json::from_str(evidence::exact_text(&events, "stdout")?)?,
+        })
+    }
+
+    #[implements("FR-057-AC-20", "FR-057-AC-38")]
+    fn credit(
+        self,
+        program: &str,
+        lane: &str,
+        fresh: &mut Freshness,
+        scored: &mut BTreeMap<String, Row>,
+    ) -> Result<()> {
+        let report = self.report;
+        let completed = &self.turn_completed["params"];
+        let binding = &self.work.binding;
+        if report.program != program
+            || report.lane != lane
+            || binding.address != lane
+            || binding.kind != "codex"
+            || binding.process_id != report.process_id
+            || binding.session != report.session
+            || self.work.scope.is_some()
+            || !self.work.assignments.is_empty()
+            || report.process_id == 0
+            || report.process_generation == 0
+            || !(1..=self.work.observed_at_ms).contains(&report.hook_inventory_at_ms)
+            || !evidence::looks_like_uuid(&report.session)
+            || !evidence::looks_like_uuid(&report.turn)
+            || self.thread["result"]["thread"]["id"] != report.session
+            || self.hooks_request["method"] != "hooks/list"
+            || self.hooks_request["params"] != json!({"threadId":report.session})
+            || self.hooks_request["id"].is_null()
+            || self.hooks_response["id"] != self.hooks_request["id"]
+            || !self.hooks_response["result"]["data"]
+                .as_array()
+                .is_some_and(|rows| rows.len() == 1)
+            || self.turn_input["method"] != "turn/start"
+            || self.turn_input["params"]["threadId"] != report.session
+            || self.turn_input["params"]["input"]
+                != json!([{"type":"text","text":run::NEUTRAL_START,"text_elements":[]}])
+            || self.turn_completed["method"] != "turn/completed"
+            || completed["threadId"] != report.session
+            || completed["turn"]["id"] != report.turn
+            || completed["turn"]["status"] != "completed"
+            || report.row.check != "A2"
+            || report.row.status != "PASS"
+            || report.row.reason.trim().is_empty()
+            || fresh.lanes.contains(lane)
+            || fresh.sessions.contains(&report.session)
+            || scored.contains_key("A2")
+        {
+            return Err(
+                "A2 receipt lacks the fresh exact loaded thread and completed neutral turn".into(),
+            );
+        }
+        let stop = run::awaiting_stop(
+            &self.board_events,
+            program,
+            lane,
+            &serde_json::to_value(binding)?,
+            &report.turn,
+        )?;
+        if stop != &report.board_stop
+            || stop["data"].get("child") != Some(&Value::Null)
+            || stop["data"]["event"]["origin"]["generation"] != report.process_generation
+        {
+            return Err(
+                "A2 receipt lacks the authenticated Board Stop from that Codex generation".into(),
+            );
+        }
+        fresh.lanes.insert(report.lane);
+        fresh.sessions.insert(report.session);
+        scored.insert(report.row.check.clone(), report.row);
         Ok(())
     }
 }
@@ -251,10 +381,10 @@ fn artifact(bundle: &Path, input: &Path) -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::live_table::Table;
-    use super::*;
     use ix_trace_rs::trace;
     use serde_json::json;
+
+    use super::{super::super::live_table::Table, *};
 
     fn admitted_scenario() -> ScenarioReceipt {
         let program = "SWM1500_FAKE";
@@ -282,6 +412,94 @@ mod tests {
             prepared: json!({"program":program,"lane":lane,"session":"session-1","original":"assignment-1","scope_timestamp":120}),
             cases: json!({"cases":[{"ticket":ticket,"issue_id":"11111111-1111-4111-8111-111111111111"}]}),
         }
+    }
+
+    fn a2_receipt(program: &str, lane: &str) -> A2Receipt {
+        let session = "11111111-1111-4111-8111-111111111111";
+        let turn = "22222222-2222-4222-8222-222222222222";
+        let binding = json!({"machine":"titan","pane":"w1:p1","session":session,
+            "process_id":42,"kind":"codex","address":lane});
+        let stop = json!({"id":"1-0","data":{
+            "program":program,"lane":lane,"session":session,"child":null,"event":{
+                "decision_point":"lane_awaiting_assignment","rule_id":"LaneAwaitingFleetAssignment",
+                "resolution":"matched","tracker_read":"none","scope_revision":0,
+                "result":"await_assignment","action":"allow_stop","outcome":"awaiting_assignment",
+                "origin":{"binding":binding,"generation":8,"turn_id":turn},
+            },
+        }});
+        A2Receipt {
+            report: A2Report {
+                program: program.into(),
+                lane: lane.into(),
+                session: session.into(),
+                turn: turn.into(),
+                process_id: 42,
+                process_generation: 8,
+                hook_inventory_at_ms: 110,
+                board_stop: stop.clone(),
+                row: Row {
+                    check: "A2".into(),
+                    status: "PASS".into(),
+                    reason: "loaded and stopped".into(),
+                },
+            },
+            work: serde_json::from_value(json!({"version":3,"observed_at_ms":120,
+                "binding":binding,"assignments":[],"scope":null,"paused":null}))
+            .unwrap(),
+            thread: json!({"result":{"thread":{"id":session}}}),
+            hooks_request: json!({"id":3,"method":"hooks/list","params":{"threadId":session}}),
+            hooks_response: json!({"id":3,"result":{"data":[{}]}}),
+            turn_input: json!({"method":"turn/start","params":{"threadId":session,
+                "input":[{"type":"text","text":run::NEUTRAL_START,"text_elements":[]} ]}}),
+            turn_completed: json!({"method":"turn/completed","params":{"threadId":session,
+                "turn":{"id":turn,"status":"completed"}}}),
+            board_events: json!({"program":program,"halt_declarations":[stop]}),
+        }
+    }
+
+    #[trace("FR-057-AC-20", "FR-057-AC-38")]
+    #[test]
+    fn dedicated_a2_requires_the_loaded_thread_and_credits_it_once() {
+        let program = "SWM1500_FAKE";
+        let lane = "titan:fake:lead";
+        let mut fresh = Freshness::default();
+        let mut rows = BTreeMap::new();
+
+        let mut other_thread = a2_receipt(program, lane);
+        other_thread.hooks_request["params"]["threadId"] = json!(other_thread.report.turn);
+        assert!(
+            other_thread
+                .credit(program, lane, &mut fresh, &mut rows)
+                .is_err()
+        );
+
+        let mut checkout_only = a2_receipt(program, lane);
+        checkout_only.hooks_request["params"] = json!({"cwds":["/private/checkout"]});
+        assert!(
+            checkout_only
+                .credit(program, lane, &mut fresh, &mut rows)
+                .is_err()
+        );
+
+        let mut wrong_generation = a2_receipt(program, lane);
+        wrong_generation.report.process_generation += 1;
+        assert!(
+            wrong_generation
+                .credit(program, lane, &mut fresh, &mut rows)
+                .is_err()
+        );
+        assert!(fresh.lanes.is_empty() && fresh.sessions.is_empty() && rows.is_empty());
+
+        a2_receipt(program, lane)
+            .credit(program, lane, &mut fresh, &mut rows)
+            .unwrap();
+        assert_eq!(rows["A2"].status, "PASS");
+        assert!(fresh.issues.is_empty());
+        assert!(
+            a2_receipt(program, lane)
+                .credit(program, lane, &mut fresh, &mut rows)
+                .is_err()
+        );
     }
 
     #[trace("FR-057-AC-38")]

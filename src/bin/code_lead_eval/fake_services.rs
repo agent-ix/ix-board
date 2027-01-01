@@ -56,9 +56,15 @@
 //! The server also provides GET `/_fixture/status`, which reports consumed,
 //! remaining and unexpected request counts. Requests outside the table or in
 //! a wrong order receive an error response and increment `unexpected`.
+//! `runtime_match: "workspace_updated_at_gte"` is available only for the
+//! named `WorkspaceProjects`, `WorkspaceIssues`, and `SummaryInitiatives`
+//! operations. It keeps every
+//! declared variable exact and permits only one additional
+//! `filter.updatedAt.gte` RFC3339 string; the fixture source must derive that
+//! value from the same run's prior snapshot and overlap rule.
 
 use std::{
-    fs,
+    env, fs,
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     path::Path,
@@ -98,14 +104,21 @@ struct RouteConfig {
     cases: Vec<CaseConfig>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CaseConfig {
     request: Option<Value>,
+    runtime_match: Option<RuntimeMatch>,
     response: ResponseConfig,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum RuntimeMatch {
+    WorkspaceUpdatedAtGte,
+}
+
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ResponseConfig {
     status: u16,
@@ -119,6 +132,7 @@ struct Route {
     path: String,
     cases: Vec<CaseConfig>,
     consumed: usize,
+    runtime_lower_bound: Option<String>,
 }
 
 #[derive(Debug)]
@@ -126,6 +140,16 @@ struct Request {
     method: String,
     path: String,
     body: Vec<u8>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BaselineHandoff {
+    source: String,
+    cache_path: String,
+    fetched_at: i64,
+    lower_bound: String,
+    snapshot_sha256: String,
 }
 
 #[derive(Debug)]
@@ -177,6 +201,7 @@ pub(super) fn serve(config_path: &Path) -> Result<(), String> {
             path: route.path,
             cases: route.cases,
             consumed: 0,
+            runtime_lower_bound: None,
         })
         .collect();
     let mut unexpected = 0usize;
@@ -300,6 +325,30 @@ fn validate_route(route: &RouteConfig) -> Result<(), String> {
                 ));
             }
             _ => return Err(format!("case {index} has an unsupported request matcher")),
+        }
+        if let Some(runtime_match) = case.runtime_match {
+            let Some(Value::Object(fields)) = &case.request else {
+                return Err(format!(
+                    "case {index} runtime matcher needs a GraphQL request"
+                ));
+            };
+            let operation = fields.get("operationName").and_then(Value::as_str);
+            let Some(Value::Object(variables)) = fields.get("variables") else {
+                return Err(format!(
+                    "case {index} runtime matcher needs exact variables"
+                ));
+            };
+            if route.path != "/linear/graphql"
+                || route.method != "POST"
+                || runtime_match != RuntimeMatch::WorkspaceUpdatedAtGte
+                || !matches!(
+                    operation,
+                    Some("WorkspaceProjects" | "WorkspaceIssues" | "SummaryInitiatives")
+                )
+                || variables.contains_key("filter")
+            {
+                return Err(format!("case {index} has an unsupported runtime matcher"));
+            }
         }
     }
     Ok(())
@@ -451,12 +500,24 @@ fn reply_for<'a>(request: &Request, routes: &'a mut [Route]) -> Result<&'a Respo
         .iter_mut()
         .find(|route| route.method == request.method && route.path == request.path)
         .ok_or_else(|| format!("unexpected request {} {}", request.method, request.path))?;
-    let case = route.cases.get(route.consumed).ok_or_else(|| {
+    let case = route.cases.get(route.consumed).cloned().ok_or_else(|| {
         format!(
             "request after configured cases for {} {}",
             request.method, request.path
         )
     })?;
+    let runtime_lower_bound = if case.runtime_match == Some(RuntimeMatch::WorkspaceUpdatedAtGte) {
+        match &route.runtime_lower_bound {
+            Some(frozen) => frozen.clone(),
+            None => {
+                let observed = read_runtime_lower_bound()?;
+                route.runtime_lower_bound = Some(observed.clone());
+                observed
+            }
+        }
+    } else {
+        String::new()
+    };
     if let Some(expected) = &case.request {
         let actual: Value = serde_json::from_slice(&request.body)
             .map_err(|error| format!("request JSON did not parse: {error}"))?;
@@ -467,7 +528,14 @@ fn reply_for<'a>(request: &Request, routes: &'a mut [Route]) -> Result<&'a Respo
             .as_object()
             .ok_or_else(|| "request JSON must be an object".to_owned())?;
         for (key, value) in expected_fields {
-            if actual_fields.get(key) != Some(value) {
+            let matched = if key == "variables"
+                && case.runtime_match == Some(RuntimeMatch::WorkspaceUpdatedAtGte)
+            {
+                match_workspace_delta_variables(value, actual_fields.get(key), &runtime_lower_bound)
+            } else {
+                actual_fields.get(key) == Some(value)
+            };
+            if !matched {
                 return Err(format!(
                     "unexpected request field `{key}` for {} {}",
                     request.method, request.path
@@ -482,6 +550,79 @@ fn reply_for<'a>(request: &Request, routes: &'a mut [Route]) -> Result<&'a Respo
     }
     route.consumed += 1;
     Ok(&route.cases[route.consumed - 1].response)
+}
+
+fn match_workspace_delta_variables(
+    expected: &Value,
+    actual: Option<&Value>,
+    lower_bound: &str,
+) -> bool {
+    let (Some(expected), Some(actual)) = (expected.as_object(), actual.and_then(Value::as_object))
+    else {
+        return false;
+    };
+    if actual.len() != expected.len() + 1
+        || expected
+            .iter()
+            .any(|(key, value)| actual.get(key) != Some(value))
+    {
+        return false;
+    }
+    let Some(Value::Object(filter)) = actual.get("filter") else {
+        return false;
+    };
+    if filter.len() != 1 {
+        return false;
+    }
+    let Some(Value::Object(updated_at)) = filter.get("updatedAt") else {
+        return false;
+    };
+    if updated_at.len() != 1 {
+        return false;
+    }
+    updated_at
+        .get("gte")
+        .and_then(Value::as_str)
+        .is_some_and(|value| value == lower_bound)
+}
+
+fn read_runtime_lower_bound() -> Result<String, String> {
+    let cache_path = env::var_os("IX_BOARD_CACHE_PATH")
+        .map(std::path::PathBuf::from)
+        .ok_or("fake provider cache path is unavailable")?;
+    if cache_path.file_name().and_then(|name| name.to_str()) != Some("linear.sqlite3") {
+        return Err("fake provider cache path has an unexpected name".into());
+    }
+    let handoff_path = cache_path.with_file_name("linear-delta-baseline.json");
+    let metadata = fs::symlink_metadata(&handoff_path)
+        .map_err(|error| format!("read private workspace baseline handoff: {error}"))?;
+    if !metadata.file_type().is_file() || metadata.len() > 4096 {
+        return Err("private workspace baseline handoff is not a small regular file".into());
+    }
+    let bytes = fs::read(&handoff_path)
+        .map_err(|error| format!("read private workspace baseline handoff: {error}"))?;
+    parse_runtime_baseline(&cache_path, &bytes)
+}
+
+fn parse_runtime_baseline(cache_path: &std::path::Path, bytes: &[u8]) -> Result<String, String> {
+    let handoff: BaselineHandoff = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("parse private workspace baseline handoff: {error}"))?;
+    if handoff.source != "fake-provider-force-refresh"
+        || handoff.cache_path != cache_path.to_string_lossy()
+        || handoff.fetched_at <= 0
+        || handoff.snapshot_sha256.len() != 64
+        || !handoff
+            .snapshot_sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+        || ix_board::workspace_updated_at_lower_bound(handoff.fetched_at).as_deref()
+            != Some(handoff.lower_bound.as_str())
+    {
+        return Err(
+            "private workspace baseline handoff does not match its force-refreshed snapshot".into(),
+        );
+    }
+    Ok(handoff.lower_bound)
 }
 
 fn status_body(routes: &[Route], unexpected: usize, identity: &ServiceIdentity) -> String {
@@ -545,6 +686,7 @@ mod tests {
                     "operationName": "IssueRead",
                     "variables": {"id": "SWM-1"}
                 })),
+                runtime_match: None,
                 response: response(),
             }],
         };
@@ -555,6 +697,7 @@ mod tests {
             path: "/linear/graphql".into(),
             cases: vec![CaseConfig {
                 request: Some(serde_json::json!({"variables": {"id": "SWM-1"}})),
+                runtime_match: None,
                 response: response(),
             }],
         };
@@ -569,9 +712,11 @@ mod tests {
             path: "/model/v1/responses".into(),
             cases: vec![CaseConfig {
                 request: Some(serde_json::json!({"model": "gpt-6-luna", "input": []})),
+                runtime_match: None,
                 response: response(),
             }],
             consumed: 0,
+            runtime_lower_bound: None,
         }];
         let request = Request {
             method: "POST".into(),
@@ -592,9 +737,11 @@ mod tests {
             path: "/github/repos/example/project".into(),
             cases: vec![CaseConfig {
                 request: None,
+                runtime_match: None,
                 response: response(),
             }],
             consumed: 0,
+            runtime_lower_bound: None,
         }];
         let identity = ServiceIdentity {
             challenge: "c".repeat(64),
@@ -606,5 +753,96 @@ mod tests {
         assert_eq!(status["routes"][0]["consumed"], 0);
         assert_eq!(status["unexpected"], 2);
         assert_eq!(status["identity"], serde_json::to_value(identity).unwrap());
+    }
+
+    #[trace("FR-057-AC-38")]
+    #[test]
+    fn workspace_delta_matcher_allows_only_one_runtime_updated_at_lower_bound() {
+        let expected = serde_json::json!({
+            "operationName":"WorkspaceIssues",
+            "variables":{"first":50,"relationFirst":10,"after":null,"includeArchived":false}
+        });
+        let lower_bound = "2026-12-31T23:55:00Z";
+        let route = || Route {
+            method: "POST".into(),
+            path: "/linear/graphql".into(),
+            cases: vec![CaseConfig {
+                request: Some(expected.clone()),
+                runtime_match: Some(RuntimeMatch::WorkspaceUpdatedAtGte),
+                response: response(),
+            }],
+            consumed: 0,
+            runtime_lower_bound: Some(lower_bound.into()),
+        };
+        let request = |variables| Request {
+            method: "POST".into(),
+            path: "/linear/graphql".into(),
+            body: serde_json::json!({"operationName":"WorkspaceIssues","variables":variables})
+                .to_string()
+                .into_bytes(),
+        };
+        let variables = || {
+            serde_json::json!({
+                "first":50,"relationFirst":10,"after":null,"includeArchived":false,
+                "filter":{"updatedAt":{"gte":lower_bound}}
+            })
+        };
+        let mut accepted = vec![route()];
+        assert!(reply_for(&request(variables()), &mut accepted).is_ok());
+        assert_eq!(accepted[0].consumed, 1);
+
+        let mut bad_stable = variables();
+        bad_stable["first"] = serde_json::json!(49);
+        let mut bad_filter = variables();
+        bad_filter["filter"]["updatedAt"]["gt"] = serde_json::json!(lower_bound);
+        let mut bad_time = variables();
+        bad_time["filter"]["updatedAt"]["gte"] = serde_json::json!("not-a-time");
+        let mut different_valid_time = variables();
+        different_valid_time["filter"]["updatedAt"]["gte"] =
+            serde_json::json!("2026-12-31T23:54:59Z");
+        for invalid in [bad_stable, bad_filter, bad_time, different_valid_time] {
+            let mut routes = vec![route()];
+            assert!(reply_for(&request(invalid), &mut routes).is_err());
+            assert_eq!(routes[0].consumed, 0);
+        }
+    }
+
+    #[trace("FR-057-AC-38")]
+    #[test]
+    fn workspace_delta_matcher_is_refused_for_other_graphql_operations() {
+        let route = RouteConfig {
+            method: "POST".into(),
+            path: "/linear/graphql".into(),
+            cases: vec![CaseConfig {
+                request: Some(serde_json::json!({
+                    "operationName":"IssueRead","variables":{"id":"SWM-1"}
+                })),
+                runtime_match: Some(RuntimeMatch::WorkspaceUpdatedAtGte),
+                response: response(),
+            }],
+        };
+        assert!(validate_route(&route).is_err());
+    }
+
+    #[trace("FR-057-AC-38")]
+    #[test]
+    fn workspace_delta_baseline_handoff_must_match_the_exact_snapshot_helper() {
+        let cache = std::path::Path::new("/private/run/t/linear.sqlite3");
+        let fetched_at = 1_800_000_000;
+        let expected = ix_board::workspace_updated_at_lower_bound(fetched_at).unwrap();
+        let baseline = serde_json::json!({
+            "source":"fake-provider-force-refresh",
+            "cache_path":cache.display().to_string(),
+            "fetched_at":fetched_at,
+            "lower_bound":expected,
+            "snapshot_sha256":"a".repeat(64)
+        });
+        assert_eq!(
+            parse_runtime_baseline(cache, &serde_json::to_vec(&baseline).unwrap()).unwrap(),
+            expected
+        );
+        let mut mismatched = baseline;
+        mismatched["lower_bound"] = serde_json::json!("2026-12-31T23:54:59Z");
+        assert!(parse_runtime_baseline(cache, &serde_json::to_vec(&mismatched).unwrap()).is_err());
     }
 }

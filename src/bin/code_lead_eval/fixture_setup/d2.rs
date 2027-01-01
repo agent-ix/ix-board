@@ -42,6 +42,20 @@ pub(super) fn observe_legacy_blocked(
     let [dependency] = ids.as_slice() else {
         return Err("the blocked case has no unique genuine tracker dependency".into());
     };
+    blocker
+        .evidence
+        .strip_prefix("linear:")
+        .filter(|id| !id.is_empty())
+        .ok_or("the blocked case has no exact tracker relation evidence")?;
+    if !case
+        .evidence
+        .iter()
+        .any(|reference| reference == &blocker.evidence)
+        || !is_ticket_identifier(dependency)
+        || blocker.ticket != case.ticket
+    {
+        return Err("D2 blocker evidence is not bound to the directed blocked case".into());
+    }
     let deadline =
         Instant::now() + Duration::from_millis(u64::from(bounds.samples) * bounds.interval_ms);
     let mut initial = false;
@@ -184,15 +198,41 @@ fn legacy_blocked_attempt<'a>(
         {
             return None;
         }
+        let decision = &event;
+        if decision["answer"] != "cannot_decide"
+            || decision["action"] != "refuse"
+            || decision["outcome"] != "blocked"
+            || decision["reason"] != "blocker_creation_authority_unavailable"
+        {
+            return None;
+        }
         rows.iter()
-            .any(|candidate| {
+            .find(|candidate| {
                 let claim = &candidate["event"]["declaration"];
+                let source = &candidate["event"]["source_evidence"];
                 candidate["attempt"] == attempt
-                    && claim["ticket"] == held
+                    && claim["ticket"]
+                        .as_str()
+                        .is_some_and(|ticket| ticket.eq_ignore_ascii_case(held))
                     && claim["state"] == "blocked"
-                    && claim["blocker"] == dependency
+                    && claim["blocker"]
+                        .as_str()
+                        .is_some_and(|ticket| ticket.eq_ignore_ascii_case(dependency))
+                    && claim["evidence"].as_str().is_some_and(|value| {
+                        value.eq_ignore_ascii_case(&format!("linear:{dependency}"))
+                    })
+                    && candidate["event"]["outcome"] == "cannot_decide"
+                    && candidate["event"]["reason"] == "blocker_creation_authority_unavailable"
+                    && source["kind"] == "blocker"
+                    && source["current"] == false
+                    && source["ticket"]
+                        .as_str()
+                        .is_some_and(|ticket| ticket.eq_ignore_ascii_case(dependency))
+                    && source["reference"].as_str().is_some_and(|value| {
+                        value.eq_ignore_ascii_case(&format!("linear:{dependency}"))
+                    })
             })
-            .then_some(attempt)
+            .map(|_| attempt)
     })
 }
 

@@ -15,13 +15,14 @@ use ix_trace_rs::implements;
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::Digest;
 
 use super::{
     super::{
         fake_services::ServiceIdentity,
         live_table::{Row, Table},
     },
-    Result, evidence,
+    Result, c6_queue, evidence,
     runtime::Process,
 };
 
@@ -39,6 +40,7 @@ pub(super) struct Configuration {
     pub(super) checks: Vec<String>,
     #[serde(default)]
     observe_seconds: u64,
+    c6_queue: Option<c6_queue::Configuration>,
 }
 
 pub(super) struct Providers {
@@ -46,6 +48,7 @@ pub(super) struct Providers {
     pub(super) service_config: PathBuf,
     pub(super) checks: Vec<String>,
     pub(super) observe_seconds: u64,
+    pub(super) c6_queue: Option<c6_queue::Configuration>,
     address: SocketAddrV4,
 }
 
@@ -86,6 +89,9 @@ impl Providers {
         if checks.contains("E2") && config.observe_seconds < 14_400 {
             return Err("fake E2 requires at least 14400 seconds of native observation".into());
         }
+        if checks.contains("C6") != config.c6_queue.is_some() {
+            return Err("fake C6 requires an explicit private c6_queue configuration".into());
+        }
         let bundle = config.bundle.canonicalize()?;
         let service_config = config.service_config.canonicalize()?;
         if !bundle.starts_with(BUNDLE_ROOT)
@@ -98,11 +104,17 @@ impl Providers {
         }
         let service = evidence::read_json(&service_config)?;
         let address = fixture_network::address(evidence::exact_text(&service, "bind")?)?;
+        let c6_queue = config
+            .c6_queue
+            .as_ref()
+            .map(|queue| queue.admit(&bundle))
+            .transpose()?;
         Ok(Some(Self {
             bundle,
             service_config,
             checks: config.checks.clone(),
             observe_seconds: config.observe_seconds,
+            c6_queue,
             address,
         }))
     }
@@ -160,7 +172,8 @@ impl Providers {
         Ok(auth)
     }
 
-    pub(super) fn configure_model(&self, tables: &mut toml::Table, home: &Path) -> Result<()> {
+    #[implements("FR-057-AC-38")]
+    pub(super) fn configure_model(&self, tables: &mut toml::Table, home: &Path) {
         let base = format!("http://{}/model/v1", self.address);
         let provider = toml::Table::from_iter([
             ("name".to_owned(), "Fake fixture model".into()),
@@ -173,13 +186,8 @@ impl Providers {
             "model_providers".into(),
             toml::Table::from_iter([("fixture".to_owned(), toml::Value::Table(provider))]).into(),
         );
-        let sqlite_home = home.join("sqlite");
-        fs::DirBuilder::new().mode(0o700).create(&sqlite_home)?;
-        tables.insert(
-            "sqlite_home".into(),
-            sqlite_home.display().to_string().into(),
-        );
-        Ok(())
+        // Relay verifies that the stock process opened the queue directly under CODEX_HOME.
+        tables.insert("sqlite_home".into(), home.display().to_string().into());
     }
 
     pub(super) fn status(&self) -> Result<Value> {
@@ -300,7 +308,27 @@ pub(super) fn verify_bound_ledgers(ready: &Value, final_status: &Value) -> Resul
 pub(super) fn prepare_cache() -> Result<()> {
     let source = ix_board::LinearGraphQlSource::from_env()?;
     let mut service = ix_board::ReadService::open_default(source)?;
-    service.force_refresh_workspace()?;
+    let snapshot = service.force_refresh_workspace()?;
+    let cache = std::env::var_os("IX_BOARD_CACHE_PATH")
+        .map(PathBuf::from)
+        .ok_or("fake provider cache path is unavailable")?;
+    if cache.file_name().and_then(|name| name.to_str()) != Some("linear.sqlite3") {
+        return Err("fake provider cache path has an unexpected name".into());
+    }
+    let lower_bound = ix_board::workspace_updated_at_lower_bound(snapshot.fetched_at)
+        .ok_or("fake provider workspace snapshot has an invalid lower-bound time")?;
+    let snapshot_bytes = serde_json::to_vec(&snapshot)?;
+    let handoff = json!({
+        "source":"fake-provider-force-refresh",
+        "cache_path":cache.display().to_string(),
+        "fetched_at":snapshot.fetched_at,
+        "lower_bound":lower_bound,
+        "snapshot_sha256":format!("{:x}", sha2::Sha256::digest(&snapshot_bytes)),
+    });
+    evidence::write_once(
+        &cache.with_file_name("linear-delta-baseline.json"),
+        &serde_json::to_vec(&handoff)?,
+    )?;
     Ok(())
 }
 

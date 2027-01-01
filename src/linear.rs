@@ -42,6 +42,12 @@ pub(crate) const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::fro
 const CACHE_MODEL_VERSION: &str = "v17";
 const ENDPOINT: &str = "https://api.linear.app/graphql";
 
+/// Canonical incremental workspace lower bound for one prior cached snapshot.
+pub fn workspace_updated_at_lower_bound(fetched_at: i64) -> Option<String> {
+    chrono::DateTime::from_timestamp(fetched_at.saturating_sub(crate::source::LINEAR_OVERLAP), 0)
+        .map(|time| time.to_rfc3339())
+}
+
 const PROJECT_QUERY: &str = r#"
 query WorkspaceProjects($first: Int!, $nestedFirst: Int!, $after: String, $filter: ProjectFilter, $includeArchived: Boolean!) {
   projects(first: $first, after: $after, includeArchived: $includeArchived, filter: $filter) {
@@ -2156,16 +2162,8 @@ impl LinearGraphQlSource {
         deadline: Option<&Deadline<'_>>,
         baseline: Option<&WorkspaceSnapshot>,
     ) -> Result<WorkspaceSnapshot, Error> {
-        let since = baseline
-            .and_then(|snapshot| {
-                chrono::DateTime::from_timestamp(
-                    snapshot
-                        .fetched_at
-                        .saturating_sub(crate::source::LINEAR_OVERLAP),
-                    0,
-                )
-            })
-            .map(|time| time.to_rfc3339());
+        let since =
+            baseline.and_then(|snapshot| workspace_updated_at_lower_bound(snapshot.fetched_at));
         let mut removed_projects = BTreeSet::new();
         let mut removed_issues = BTreeSet::new();
         let mut projects = Vec::new();

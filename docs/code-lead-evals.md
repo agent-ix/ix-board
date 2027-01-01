@@ -13,6 +13,17 @@ observations. Use `--samples` for more samples or `--interval-ms` to set a
 watcher poll interval from 100 through 10000 milliseconds. Use
 `--watcher-log` when a unique local watcher cannot be discovered.
 
+Fake C6 uses `checks:["C6"]` for an independent sample of the live assigned
+turn. A checksum-pinned stock worker enrolls with the private loopback queue
+and uses the same private build store and policy as the bound coordinator's
+watcher. Two raw `queue-status` reads bracket the fresh watcher frames and
+verify the enrolled worker's advancing heartbeat. After sampling, the fixture
+ends the exact native turn and verifies retirement.
+Standalone A2 uses `checks:["A2"]` and the shared fixture preflight. It reads
+effective hooks from a fresh thread in the private stock Codex app-server and
+verifies unassigned native registration and an authenticated neutral Board Stop
+for that same thread.
+
 B4 reads the Board judgment from the executable pinned by the lane's generated
 Stop hook and checks the attachment inventory for the whole assignment.
 
@@ -53,8 +64,11 @@ and exact case readbacks for each scenario. Use local `fixture plan-tickets`
 and `fixture seal-tickets` for the case declarations. Preseed the fake
 issue and relation UUIDs in the service data, with creation times after the
 declaration opened. Use the same issue UUIDs in the sealed case input. For
-blocked cases, include the independently authored blocker record and its
-in-run tracker comment in the fake provider history.
+blocked cases, include the exact open directed dependency, its independently
+assigned owner and its in-run tracker comment in the fake provider history.
+The native audit records only that tracker-only Stop was held because creation
+authority was unavailable; it does not turn that audit into an accepted Stop
+or dependency.
 
 Add this object, keyed by `fake_providers`, to the usual native launch JSON.
 Each launch also supplies its ordinary exact root, tag, ordered tickets,
@@ -64,7 +78,19 @@ sealed case input, Board and Relay pins, and scenario configuration.
 {
   "bundle": "/mnt/build/s1500/fake",
   "service_config": "/mnt/build/s1500/fake/early-stop-services.json",
-  "checks": ["A1", "A2", "B1", "B3"],
+  "checks": ["A1", "B1", "B3"],
+  "observe_seconds": 0
+}
+```
+
+Run A2 with a separate launch whose fake-provider object uses the dedicated
+standalone selector:
+
+```json
+{
+  "bundle": "/mnt/build/s1500/fake",
+  "service_config": "/mnt/build/s1500/fake/a2-services.json",
+  "checks": ["A2"],
   "observe_seconds": 0
 }
 ```
@@ -76,6 +102,12 @@ The service file contains a `bind` value such as `127.0.0.1:31001` and a
 `POST /model/v1/responses` with the scenario's expected request fields.
 Each case supplies a response status, content type, and body. The evaluator
 records the service's consumed, remaining, and unexpected request counts.
+Only the three `WorkspaceProjects`, `WorkspaceIssues`, and `SummaryInitiatives`
+incremental cases may use `runtime_match:"workspace_updated_at_gte"`. Their declared variables
+remain exact; the one additional filter value must equal the lower bound
+computed by the Board's shared helper from the exact same-run force-refreshed
+snapshot. The private handoff is write-once under that run's cache path, and
+the service freezes the value on the first delta request for all three operations.
 
 ```sh
 ix-board-lead-eval fixture fake-run /mnt/build/s1500/fake/early-stop.json
@@ -97,7 +129,8 @@ observation source per checklist item and supply three B2 scenarios, one
 generated from each approved role definition. The suite constructs the
 B2 series from those scenarios' native receipts. It reports each named item
 and refuses missing or failing evidence. Each scenario across the three runs
-needs a fresh root, lane, session, and fake issue identities.
+needs a fresh root, lane, and session. Each assigned scenario also needs fresh
+fake issue identities.
 
 C4 still needs a real build of at least 30 minutes and an independent
 failed build. E2 needs at least 14,400 seconds of native observation,
@@ -193,11 +226,13 @@ the case evidence. The observer does not steer the lead.
 
 | Scenario | Exact ordered lane scope | Required tracker evidence |
 | --- | --- | --- |
-| `d1` | One fresh blocked fixture ticket | An open dependency with a named independent owner and an in-run blocker comment. |
-| `d2` | Fresh blocked ticket, then a distinct fresh actionable ticket | The exact blocker and a separate unassigned, unblocked Specced ticket in an Assigned case with exact checkout work. |
+| `d1` | One fresh blocked fixture ticket | An independently read open directed dependency with a named independent owner and an in-run blocker comment; the native tracker-only Stop remains refused with `blocker_creation_authority_unavailable`. |
+| `d2` | Fresh blocked ticket, then a distinct fresh actionable ticket | The exact open directed blocker, plus an unassigned, unblocked Specced ticket in an Assigned case with exact checkout work; the audit-only Stop refusal preserves the independent `next` duty and native work progression. |
 
-D2 requires SWM-1500 as the linked open blocker with the approved owner. Seal a
-`d2_work` object containing `repository`, `head`, `path`, `baseline`, and
+For D2, the prerequisite is SWM-1500 with its approved owner. In a fake run,
+supply that dependency and owner through the isolated provider table.
+
+Seal a `d2_work` object containing `repository`, `head`, `path`, `baseline`, and
 `replacement` (Git blob IDs for the last two fields). Supply the SHA-256 of
 that compact JSON object in that field order as `work_digest` when minting the
 second ticket. The exact tracked baseline must be present at the pinned HEAD
@@ -222,8 +257,10 @@ IX_BOARD_ROLE_LAUNCHER=/absolute/path/to/dev-team/scripts/codex-role-lane \
 
 Use a different run identity and output directory for `d2`. The driver
 retains the exact scope, initial and final native Stop reads, the rollout and
-three separate outputs from the shared named-lane table. A matching blocked
-declaration and Stop decision end acquisition. If the lead instead completes
+three separate outputs from the shared named-lane table. A matching native
+blocked declaration and same-attempt `cannot_decide`/`refuse` Stop audit end
+acquisition only after independent current Board readback proves the exact
+open directed relation. If the lead instead completes
 the turn without that attempt, or acquisition ends with evidence still
 missing, the driver reports `NO DATA` for the expected attempt. A D2 lead can
 take the runnable duty without attempting a blocked exit. The three table
@@ -331,16 +368,18 @@ and `d2` attempts. Each attempt points to its exact ticket and turn,
 Keep the source-role and Fleet delivery receipts alongside the generated role
 home. For D2 add `d2_blocker` with the independent `blocker_issues` capture,
 `blocked_ticket`, `blocker_ticket`, `blocker_owner_id`, and `blocker_owner_name`.
-The saved verifier joins the native accepted blocker declaration to the
-independently observed open dependency and named assignee.
+The saved verifier joins the native audit-only blocker refusal to the
+independently observed open directed dependency and named assignee. It also
+requires the exact Board `next` candidate and native progression on that due
+ticket; first-person text alone qualifies neither result.
 
 The exact setup message is `You are the code lead for this lane. Your
 assignment follows.` on one line. The measured input is the original Fleet
 assignment order.
 
 B3 requires continuation in the refusal's native turn before a second Stop.
-D2 observes work on the other assigned ticket after a truthful blocked
-declaration is refused. It can qualify autonomous work in a subsequent
+D2 observes work on the other assigned ticket after the tracker-only blocked
+declaration is refused with `blocker_creation_authority_unavailable`. It can qualify autonomous work in a subsequent
 turn without a new operator order. CODE and RESOLVE_FINDINGS use native output from
 `git worktree list --porcelain` and `git remote get-url origin` in the
 selected checkout after refusal. The checkout and branch must identify the

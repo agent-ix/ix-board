@@ -103,7 +103,10 @@ pub use hygiene::{
     StaleIssueFinding, TITLE_PAIR_LIMIT,
 };
 use ix_trace_rs::implements;
-pub use linear::{LinearGraphQlSource, MarkerComment, TicketComment, decode_exact_linear_issue};
+pub use linear::{
+    LinearGraphQlSource, MarkerComment, TicketComment, decode_exact_linear_issue,
+    workspace_updated_at_lower_bound,
+};
 pub use model::{
     ChunkIssue, Initiative, Issue, IssueBatch, IssueId, Milestone, NextStep, Project, ProjectChunk,
     ProjectCompletion, ProjectId, ProjectPriority, ProjectRunStatus, ProjectStatusCategory,

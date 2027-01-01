@@ -116,14 +116,19 @@ fn small_json(path: &Path) -> Result<Value, String> {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn process_started_at(pid: u32) -> Result<i64, String> {
+pub(crate) fn process_generation(pid: u32) -> Result<u64, String> {
     let process = fs::read_to_string(format!("/proc/{pid}/stat"))
         .map_err(|_| "current process start is unavailable")?;
-    let ticks: u64 = process
+    process
         .rsplit_once(") ")
         .and_then(|(_, fields)| fields.split_whitespace().nth(19))
         .and_then(|ticks| ticks.parse().ok())
-        .ok_or("native start counter is unavailable")?;
+        .ok_or_else(|| "native start counter is unavailable".into())
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn process_started_at(pid: u32) -> Result<i64, String> {
+    let ticks = process_generation(pid)?;
     let stat = fs::read_to_string("/proc/stat").map_err(|_| "host boot time is unavailable")?;
     let boot: u64 = stat
         .lines()

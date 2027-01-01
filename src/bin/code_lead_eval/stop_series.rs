@@ -206,6 +206,7 @@ impl Attempt {
             ticket: &self.ticket,
             board: &board,
             report: &report,
+            issues: None,
             rollout,
             worktree: worktree.as_deref(),
             work_repository: self.work_repository.as_deref(),
