@@ -418,6 +418,7 @@ pub(crate) fn controller(
 #[implements("FR-1701-AC-1")]
 fn publish_admission_order(journal: &mut Journal<'_>, order: Order) -> Result<(), Hold> {
     use super::super::coordination::ingress;
+    use ix_factory_contracts::Validate;
     if order.program != journal.program.name()
         || !order.operation.valid()
         || order.controller.issuer != "Board"
@@ -437,11 +438,31 @@ fn publish_admission_order(journal: &mut Journal<'_>, order: Order) -> Result<()
         (None, None) => (current.plan.clone(), None),
         (Some(successor), Some(index)) if successor.predecessor.id == index.governing_id() => {
             ingress::require_delivery(journal, "Custody", &order)?;
+            let predecessor = journal
+                .rows
+                .iter()
+                .find_map(|row| match &row.fact {
+                    Fact::Plan(record)
+                        if row.stage == "E029"
+                            && record.committed.as_ref() == Some(&successor.predecessor) =>
+                    {
+                        Some(record)
+                    }
+                    _ => None,
+                })
+                .ok_or(Hold::Unverified("retained M04 predecessor E029"))?;
+            if predecessor.order.revision != successor.predecessor_revision || index.finished() {
+                return Err(Hold::Stale);
+            }
             if successor.outcomes.len() != index.terminal_count()
-                || successor
-                    .outcomes
-                    .iter()
-                    .any(|(case, receipt)| index.has_outcome(&case.ticket, &receipt.id) != Ok(true))
+                || successor.outcomes.iter().any(|(case, receipt)| {
+                    index.has_outcome(&case.ticket, &receipt.id) != Ok(true)
+                        || predecessor
+                            .order
+                            .members
+                            .get(&case.ticket)
+                            .is_none_or(|member| &member.case != case)
+                })
             {
                 return Err(Hold::Unverified("exact predecessor terminal outcomes"));
             }
@@ -476,7 +497,11 @@ fn publish_admission_order(journal: &mut Journal<'_>, order: Order) -> Result<()
             order.members.get(id).is_none_or(|member| {
                 entry.original.subject.kind != "E026"
                     || entry.original.subject.issuer != "M04"
+                    || entry.original.validate().is_err()
                     || entry.binding.ticket.issued_id != *id
+                    || entry.binding.item.subject.issuer != "M04"
+                    || entry.binding.item.subject.issued_id != *id
+                    || entry.binding.item.validate().is_err()
                     || entry.binding.case.subject.issued_id != member.case.ticket
                     || entry.binding.case.revision != member.case.revision.to_string()
             })

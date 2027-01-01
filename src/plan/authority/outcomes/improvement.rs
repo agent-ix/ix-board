@@ -101,6 +101,7 @@ pub(super) enum Event {
     ReadJudgement {
         expiry: SubjectRevision,
     },
+    ReadOriginal(SubjectRevision),
     Interrupted,
 }
 
@@ -441,6 +442,7 @@ pub(super) fn transition(
         }
         Event::IssueJudgement(_)
         | Event::ReadJudgement { .. }
+        | Event::ReadOriginal(_)
         | Event::Interrupted
         | Event::Propose(_) => return Err(Hold::Refused("intervention decision does not apply")),
     };

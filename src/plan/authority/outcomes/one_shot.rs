@@ -64,6 +64,27 @@ pub(in crate::plan::authority) struct MethodFence {
     pub(super) scope: ix_factory_contracts::machine::obligation::AgreedMethod,
     pub(super) original_cut: SubjectRevision,
     pub(super) action: FenceAction,
+    pub(super) current_plan: SubjectRevision,
+    pub(super) source_compare: SubjectRevision,
+    pub(super) retirement: Option<SubjectRevision>,
+}
+
+impl MethodFence {
+    pub(super) fn covers(&self, request: &Request, action: FenceAction) -> bool {
+        request.method.as_ref() == Some(&self.scope)
+            && self.action == action
+            && self.original_cut == request.origin
+            && self.current_plan == self.scope.plan
+            && self.source_compare.subject.issuer == "M70"
+            && self.source_compare.validate().is_ok()
+            && match action {
+                FenceAction::Admit => self.retirement.is_none(),
+                FenceAction::Retire => self
+                    .retirement
+                    .as_ref()
+                    .is_some_and(|cut| cut.subject.issuer == "M70" && cut.validate().is_ok()),
+            }
+    }
 }
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]

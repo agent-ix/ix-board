@@ -326,6 +326,15 @@ pub(super) fn outcome_records(
     })
 }
 
+pub(super) fn require_codec(journal: &mut Journal<'_>, codec: &str) -> Result<(), Hold> {
+    let deployment: Deployment = serde_json::from_str(&journal.pin()?.enrollment)
+        .map_err(|_| Hold::Unverified("deployment enrollment"))?;
+    if deployment.revoked || !deployment.supports(&[codec]) {
+        return Err(Hold::Unverified("installed protected peer comparison"));
+    }
+    Ok(())
+}
+
 impl Record {
     pub(super) fn write_port(&self) -> crate::source::operation::Port {
         match &self.movement {
@@ -605,6 +614,7 @@ pub(in crate::plan::authority) fn enroll(
             divergence::CODEC,
             super::delivery::CODEC,
             super::outcomes::CODEC,
+            super::outcomes::METHOD_SCOPE_CODEC,
         ]
         .map(String::from)
         .into(),

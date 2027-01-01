@@ -22,7 +22,7 @@ fn clock(milliseconds: i64) -> ClockInstant {
     }
 }
 
-fn request() -> Request {
+pub(super) fn request() -> Request {
     Request {
         owner: reference("service", "requester", "service").subject,
         key: "original-key".into(),

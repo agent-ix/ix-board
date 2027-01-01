@@ -311,6 +311,8 @@ pub(super) enum Event {
         actor: Principal,
         attempt: SubjectRevision,
     },
+    ReadOriginal(SubjectRevision),
+    Late(SubjectRevision),
     OneShot(Box<one_shot::Event>),
 }
 
@@ -521,8 +523,11 @@ pub(super) fn transition(
             _ => Err(Hold::Refused("original duty has not been established")),
         };
     };
-    if duty.phase.terminal() && !matches!(event, StaleDeclaration | Assessment(_)) {
+    if duty.phase.terminal() && matches!(event, Late(original) if original.validate().is_ok()) {
         return Ok(kept("M68_T28", vec![Effect::Late]));
+    }
+    if duty.phase.terminal() && !matches!(event, StaleDeclaration | Assessment(_)) {
+        return Err(Hold::Refused("original terminal duty is immutable"));
     }
     let mut next = duty.clone();
     let (row, effects) = match event {
@@ -762,6 +767,10 @@ pub(super) fn transition(
             Phase::Assigned | Phase::InProgress | Phase::Waiting
         ) && duty.owner(binding)
             && proof.validate().is_ok()
+            && match binding {
+                Principal::Runtime { .. } => matches!(proof.subject.kind.as_str(), "E066" | "E116"),
+                Principal::Service { .. } => proof.subject.kind == "M68-internal",
+            }
             && custody.validate().is_ok() =>
         {
             next.phase = Phase::Due;

@@ -236,12 +236,10 @@ fn validate_local(journal: &mut journal::Journal<'_>, command: &Command) -> Resu
                 _ => None,
             }
         {
+            coordination::require_codec(journal, METHOD_SCOPE_CODEC)?;
             let fence: one_shot::MethodFence =
                 coordination::ingress::attestation(journal, "Methods", command)?;
-            if fence.scope != *scope
-                || fence.action != action
-                || fence.original_cut != event.request.origin
-            {
+            if !fence.covers(&event.request, action) {
                 return Err(Hold::Unverified(
                     "same-boundary M70 original agreement and protected fence",
                 ));
@@ -277,7 +275,7 @@ fn validate_local(journal: &mut journal::Journal<'_>, command: &Command) -> Resu
     Ok(())
 }
 
-fn recurring_subject(
+pub(super) fn recurring_subject(
     declaration: &obligation::Declaration,
     period: &obligation::Period,
 ) -> Result<QualifiedRef, Hold> {
@@ -292,7 +290,7 @@ fn recurring_subject(
     })
 }
 
-fn one_shot_subject(request: &obligation::Request) -> Result<QualifiedRef, Hold> {
+pub(super) fn one_shot_subject(request: &obligation::Request) -> Result<QualifiedRef, Hold> {
     let key = journal::key("M68", &(&request.owner, &request.key))?;
     Ok(QualifiedRef {
         kind: "scheduled_obligation".into(),
@@ -301,14 +299,32 @@ fn one_shot_subject(request: &obligation::Request) -> Result<QualifiedRef, Hold>
     })
 }
 
-fn read_only(
+pub(super) fn read_only(
     journal: &mut journal::Journal<'_>,
     command: &Command,
 ) -> Result<Option<String>, Hold> {
     if command.program != journal.program.name() {
         return Err(Hold::Conflict);
     }
+    let original = match &command.data {
+        Data::Forecast(event) => match event.as_ref() {
+            forecast::Event::ReadOriginal(original) => Some(("M63_T14", original)),
+            _ => None,
+        },
+        Data::Improvement(event) => match event.as_ref() {
+            improvement::Event::ReadOriginal(original) => Some(("M66_T19", original)),
+            _ => None,
+        },
+        Data::Obligation(event) => match event.as_ref() {
+            obligation::Event::ReadOriginal(original) => Some(("M68_T27", original)),
+            _ => None,
+        },
+        Data::Feature(_) => None,
+    };
     let report = match &command.data {
+        _ if let Some((rule, original)) = original => {
+            original_read(journal, command, rule, original)?
+        }
         Data::Improvement(event)
             if matches!(event.as_ref(), improvement::Event::ReadJudgement { .. }) =>
         {
@@ -352,6 +368,37 @@ fn read_only(
     serde_json::to_string(&report)
         .map(Some)
         .map_err(|_| Hold::Conflict)
+}
+
+fn original_read(
+    journal: &mut journal::Journal<'_>,
+    command: &Command,
+    rule: &str,
+    original: &ix_factory_contracts::identity::SubjectRevision,
+) -> Result<serde_json::Value, Hold> {
+    command.check()?;
+    evidence::owner_read(journal, command)?;
+    let machine = command.data.machine();
+    let (revision, state) = current(&journal.rows, machine, &command.subject)?;
+    if revision != command.expected_revision {
+        return Err(Hold::Stale);
+    }
+    let phase = state.as_ref().map(State::name);
+    let row = model::select(machine, phase, None, &command.event(), &command.actor, rule)?;
+    let record = coordination::outcome_records(&journal.rows)
+        .rev()
+        .find(|record| {
+            record.command.subject == command.subject
+                && record.command.data.machine() == machine
+                && &record.command.original.source == original
+                && matches!(
+                    record.stage,
+                    Stage::Committed | Stage::Checkpointed(_) | Stage::Cursor(_)
+                )
+        })
+        .ok_or(Hold::Unverified("exact already processed original"))?;
+    Ok(serde_json::json!({ "row": row.binding.id, "phase": phase,
+        "original": record.disposition()?, "outbox": record.decision.emitted }))
 }
 
 fn duty_read(

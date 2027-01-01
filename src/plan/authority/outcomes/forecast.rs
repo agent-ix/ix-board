@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use ix_factory_contracts::{
     Validate,
-    identity::SubjectRevision,
+    identity::{QualifiedRef, SubjectRevision},
     machine::forecast::{ClockInstant, Issue, ItemOutcome, Prediction, TerminalOutcome},
     scope::OriginalEvidence,
 };
@@ -65,12 +65,14 @@ pub(super) enum Event {
     Item(ItemOutcome),
     ItemUnknown,
     Mature,
+    ForeignMaturity(QualifiedRef),
     MatureUnknown,
     Void(VoidReason),
     VoidUnknown,
     Horizon(ClockInstant),
     Interrupted(SubjectRevision),
     Replay { folded: Box<Forecast> },
+    ReadOriginal(SubjectRevision),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -251,6 +253,7 @@ pub(super) fn transition(
             Event::Item(_)
                 | Event::ItemUnknown
                 | Event::Mature
+                | Event::ForeignMaturity(_)
                 | Event::MatureUnknown
                 | Event::Void(_)
                 | Event::VoidUnknown
@@ -281,6 +284,17 @@ pub(super) fn transition(
             "M63_T10",
             Some(Effect::Missing("complete stored outcome set")),
         ),
+        Event::ForeignMaturity(member)
+            if member.validate().is_ok()
+                && previous
+                    .issue
+                    .items
+                    .iter()
+                    .all(|item| &item.member != member) =>
+        {
+            unchanged("M63_T09", Some(Effect::Conflict))
+        }
+        Event::ForeignMaturity(_) => return Err(Hold::Unverified("exact out-of-population item")),
         Event::Void(reason) if previous.may_void(reason) => {
             let row = if previous.phase == Phase::Issued {
                 "M63_T07"
@@ -311,6 +325,7 @@ pub(super) fn transition(
             "M63_T16",
             (**folded != *previous).then_some(Effect::Divergence),
         ),
+        Event::ReadOriginal(_) => return Err(Hold::Unverified("original forecast receipt lookup")),
     };
     Ok(step)
 }

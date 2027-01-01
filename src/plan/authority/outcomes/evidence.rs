@@ -50,16 +50,20 @@ pub(super) fn native_read(journal: &mut Journal<'_>, scope: &ReadScope) -> Resul
     Ok(())
 }
 
-fn ports(command: &Command) -> &'static [&'static str] {
+pub(super) fn ports(command: &Command) -> &'static [&'static str] {
     use super::{feature, forecast, improvement, obligation, one_shot};
     match &command.data {
         Data::Forecast(event) => match event.as_ref() {
             forecast::Event::Issue(_) => &["Planner", "Declaration"],
             forecast::Event::Item(_) | forecast::Event::ItemUnknown => &["Case"],
-            forecast::Event::Mature | forecast::Event::MatureUnknown => &["Case", "Declaration"],
+            forecast::Event::Mature
+            | forecast::Event::MatureUnknown
+            | forecast::Event::ForeignMaturity(_) => &["Case", "Declaration"],
             forecast::Event::Void(_) | forecast::Event::VoidUnknown => &["Case", "Declaration"],
             forecast::Event::Horizon(_) => &["Clock"],
-            forecast::Event::Interrupted(_) | forecast::Event::Replay { .. } => &["Reconciliation"],
+            forecast::Event::Interrupted(_)
+            | forecast::Event::Replay { .. }
+            | forecast::Event::ReadOriginal(_) => &["Reconciliation"],
         },
         Data::Improvement(event) => match event.as_ref() {
             improvement::Event::Propose(_) => &["Declaration"],
@@ -70,9 +74,9 @@ fn ports(command: &Command) -> &'static [&'static str] {
             improvement::Event::Verdict(_) => &["Review", "Declaration"],
             improvement::Event::WindowElapsed { .. } => &["Clock"],
             improvement::Event::IssueJudgement(_) => &["Declaration", "Obligation"],
-            improvement::Event::ReadJudgement { .. } | improvement::Event::Interrupted => {
-                &["Reconciliation"]
-            }
+            improvement::Event::ReadJudgement { .. }
+            | improvement::Event::Interrupted
+            | improvement::Event::ReadOriginal(_) => &["Reconciliation"],
         },
         Data::Obligation(event) => match event.as_ref() {
             obligation::Event::Declare { .. }
@@ -86,9 +90,15 @@ fn ports(command: &Command) -> &'static [&'static str] {
             obligation::Event::Accept(_)
             | obligation::Event::UnverifiedAcceptance
             | obligation::Event::Return { .. } => &["Review", "Obligation"],
-            obligation::Event::Close { .. }
-            | obligation::Event::Lapse { .. }
-            | obligation::Event::Retire { .. } => &["Obligation", "Custody"],
+            obligation::Event::Close { .. } | obligation::Event::Lapse { .. } => {
+                &["Obligation", "Custody"]
+            }
+            obligation::Event::Retire {
+                binding: ix_factory_contracts::machine::obligation::Principal::Runtime { .. },
+                ..
+            } => &["Runtime", "Custody"],
+            obligation::Event::Retire { .. } => &["Obligation", "Custody"],
+            obligation::Event::ReadOriginal(_) | obligation::Event::Late(_) => &["Reconciliation"],
             obligation::Event::Waive(_) => &["Operator", "Custody"],
             obligation::Event::Assessment(_) => &["Review"],
             obligation::Event::OneShot(event) => {

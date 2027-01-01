@@ -25,6 +25,7 @@ pub(in crate::plan::authority) use evidence::{ReadScope, publication};
 pub(in crate::plan::authority) use feature::Planned;
 
 pub(super) const CODEC: &str = "board.coordination.outcomes.v1";
+pub(super) const METHOD_SCOPE_CODEC: &str = "board.coordination.m70-scope.v1";
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -74,11 +75,12 @@ impl Data {
             Self::Forecast(event) => match event.as_ref() {
                 P::Issue(_) => "E257",
                 P::Item(_) | P::ItemUnknown => "E480",
-                P::Mature | P::MatureUnknown => "E258",
+                P::Mature | P::MatureUnknown | P::ForeignMaturity(_) => "E258",
                 P::Void(_) | P::VoidUnknown => "E259",
                 P::Horizon(_) => "E481",
                 P::Interrupted(_) => "E228",
                 P::Replay { .. } => "E241",
+                P::ReadOriginal(_) => "M63-internal",
             },
             Self::Improvement(event) => match event.as_ref() {
                 I::Propose(_) => "E267",
@@ -86,7 +88,9 @@ impl Data {
                 I::Samples(_) => "E269",
                 I::Verdict(_) => "E270",
                 I::WindowElapsed { .. } => "E488",
-                I::IssueJudgement(_) | I::ReadJudgement { .. } => "M66-internal",
+                I::IssueJudgement(_) | I::ReadJudgement { .. } | I::ReadOriginal(_) => {
+                    "M66-internal"
+                }
                 I::Interrupted => "E228",
             },
             Self::Obligation(event) => match event.as_ref() {
@@ -108,7 +112,9 @@ impl Data {
                 O::Lapse { .. } => "E495",
                 O::Waive(_) => "E276",
                 O::Assessment(_) => "E273",
-                O::Retire { .. } => "M68-internal",
+                O::Retire { proof, .. } if proof.subject.kind == "E066" => "E066",
+                O::Retire { proof, .. } if proof.subject.kind == "E116" => "E116",
+                O::Retire { .. } | O::ReadOriginal(_) | O::Late(_) => "M68-internal",
                 O::OneShot(_) => "M68-one-shot-input",
             },
             Self::Feature(event) => match event.as_ref() {
