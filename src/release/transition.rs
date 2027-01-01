@@ -324,7 +324,7 @@ pub(crate) fn select(
         }
         let effects = if duty.deadline.as_ref().is_some_and(owner::clock_valid) {
             vec![Effect::ReleaseDuty {
-                request: duty.clone(),
+                request: duty.as_ref().clone(),
             }]
         } else {
             vec![]
