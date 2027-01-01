@@ -169,6 +169,22 @@ pub(crate) struct JournalFence {
 }
 
 #[cfg(test)]
+pub(super) fn encode_empty_wake_journal_fixture(
+    program: &str,
+    binding: &Binding,
+    hook_digest: &str,
+) -> Result<String, String> {
+    journal::Journal::new(journal::Coverage {
+        program: program.to_owned(),
+        binding: binding.clone(),
+        hook_digest: hook_digest.to_owned(),
+        established_at_ms: 1,
+    })
+    .encode()
+    .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
 pub(super) fn load_wake_fence_fixture(
     connection: &mut redis::Connection,
     prefix: &str,

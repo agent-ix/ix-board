@@ -193,15 +193,11 @@ pub(super) fn exercise(
     report.binding.pane = former.pane.to_string();
     report.binding.process_id = former.process_id;
     let hook_digest = "a".repeat(64);
-    let journal = serde_json::to_string_pretty(&json!({
-        "schema": 2,
-        "revision": 1,
-        "coverage": { "program": &report.program, "binding": &report.binding,
-            "hook_digest": &hook_digest, "established_at_ms": 1 },
-        "calls": [],
-        "repairs": [],
-        "conflicting": false,
-    }))
+    let journal = super::super::super::declared_child::encode_empty_wake_journal_fixture(
+        &report.program,
+        &report.binding,
+        &hook_digest,
+    )
     .unwrap();
     let lane = report.lane.to_ascii_lowercase();
     let stored = StoredFence {
