@@ -156,7 +156,7 @@ pub(crate) fn builds(plan: &Plan, events: &[&Event]) -> Builds {
             Payload::BuildQueued(q) => {
                 build.rank = Some(q.queue_position);
                 build.units = Some(q.units);
-                build.memory_bytes = Some(q.memory_bytes);
+                build.memory_bytes = q.memory_bytes;
                 &q.subjects
             }
             Payload::BuildAdmitted(a) => {

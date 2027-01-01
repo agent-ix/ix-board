@@ -450,7 +450,8 @@ payloads! {
         subjects: Vec<BuildSubject>,
         class: Option<String>,
         units: u32,
-        memory_bytes: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        memory_bytes: Option<u64>,
         queue_position: u32,
     }
     /// `build.admitted`.

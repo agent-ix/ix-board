@@ -153,7 +153,7 @@ impl BuildLine {
                 subjects: self.subjects.clone(),
                 class: self.class.clone(),
                 units: self.units.ok_or_else(|| missing("units"))?,
-                memory_bytes: self.memory_bytes.ok_or_else(|| missing("memory_bytes"))?,
+                memory_bytes: self.memory_bytes,
                 queue_position: self
                     .queue_position
                     .ok_or_else(|| missing("queue_position"))?,
