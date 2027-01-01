@@ -256,7 +256,7 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
     let mut contradictions = Vec::new();
     let hooks = e.hooks.value();
     let newest = hooks.and_then(|events| events.last()).copied();
-    let recent = |at: i64, window: std::time::Duration| age(now_ms, at) <= window;
+    let recent = |at: i64, window: std::time::Duration| at <= now_ms && age(now_ms, at) <= window;
     let turn_open = e
         .turn
         .value()
@@ -378,8 +378,7 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
         class = ClassKind::Blocked;
         reason = Some(why.to_owned());
         evidence.push(hook_evidence(event));
-    } else if let Some(turn_open) = turn_open {
-        if let Some(call) = open_calls.and_then(|calls| calls.first()) {
+    } else if let Some(call) = open_calls.and_then(|calls| calls.first()) {
             class = ClassKind::Waiting;
             reason = Some(format!("tool:{}", call.name));
             evidence.push(fact_evidence(
@@ -403,7 +402,8 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
                 "running_or_waiting",
                 fact_observed_at(&e.children),
             ));
-        } else if !turn_open {
+        } else if let Some(turn_open) = turn_open {
+        if !turn_open {
             if e.builds.value().is_some()
                 && children_known
                 && open_calls.is_some_and(|calls| calls.is_empty())
@@ -440,20 +440,6 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
             class = ClassKind::Unknown;
             reason = Some("turn_record_time_unknown".into());
         }
-    } else if open_calls.is_some_and(|calls| !calls.is_empty()) {
-        class = ClassKind::Waiting;
-        reason = Some(format!(
-            "tool:{}",
-            open_calls
-                .and_then(|calls| calls.first())
-                .map_or("unknown", |call| call.name.as_str())
-        ));
-    } else if build_live {
-        class = ClassKind::Waiting;
-        reason = Some("build".into());
-    } else if live_child {
-        class = ClassKind::Waiting;
-        reason = Some("child".into());
     } else if hook_fresh {
         class = ClassKind::Working;
         reason = Some("recent_relay_hook".into());
@@ -523,7 +509,7 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
                     event.kind,
                     HookKind::Prompt | HookKind::PreTool | HookKind::PostTool
                 ) && contradiction_window.is_some_and(|window| recent(event.server_ms, window))
-                    && turn_ended_at
+                    && (if class == ClassKind::Stuck { record_at } else {turn_ended_at.or(record_at)})
                         .is_some_and(|ended| i128::from(event.server_ms) > i128::from(ended) * 1000)
             })
         }) {
