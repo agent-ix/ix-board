@@ -700,3 +700,41 @@ pub(super) fn opening_fixture(plan_id: &str) -> super::Input {
         }))),
     }
 }
+
+#[cfg(test)]
+pub(super) fn combined_test_fixture(open: &super::Input, substituted: bool) -> super::Input {
+    use super::tests::{original, reference};
+    let Data::Landing(data) = &open.data else {
+        panic!("M44 fixture");
+    };
+    let Input::Form(definition) = data.as_ref() else {
+        panic!("M44 formation fixture");
+    };
+    let mut commands = definition.union().unwrap();
+    if substituted {
+        commands.insert(reference("operation", "unapproved"), "1".into());
+    }
+    super::Input {
+        scope: Scope {
+            revision: 1,
+            ..open.scope.clone()
+        },
+        event: "ix://agent-ix/ix-build/E163".into(),
+        actor: "build_reader".into(),
+        occurrence: original(
+            "E163",
+            if substituted {
+                "substituted union"
+            } else {
+                "original union"
+            },
+        ),
+        data: Data::Landing(Box::new(Input::Test(Verification {
+            request: reference("build", "combined"),
+            pin: definition.membership.clone(),
+            scope: definition.test_scope().unwrap(),
+            commands,
+            verdict: TestOutcome::Live,
+        }))),
+    }
+}

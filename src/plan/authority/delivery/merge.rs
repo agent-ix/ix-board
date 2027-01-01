@@ -144,6 +144,24 @@ struct GuardRead {
     methods: Option<QualifiedMap<Method>>,
     declaration: Option<MethodPolicy>,
     actors: Option<(QualifiedRef, QualifiedRef, QualifiedRef)>,
+    reservation: Option<ReservationRead>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ReservationRead {
+    candidate: Candidate,
+    attempt: Attempt,
+    original: OriginalEvidence,
+}
+
+impl ReservationRead {
+    fn matches(&self, candidate: &Candidate, attempt: &Attempt) -> bool {
+        &self.candidate == candidate
+            && &self.attempt == attempt
+            && self.original.validate().is_ok()
+            && self.original.source == attempt.reservation
+    }
 }
 
 impl GuardCut {
@@ -215,6 +233,7 @@ pub(super) fn qualify_cut(
     journal: &mut journal::Journal<'_>,
     subject: &impl Serialize,
     cut: &GuardCut,
+    attempt: Option<&Attempt>,
 ) -> Result<(), Hold> {
     let owners: BTreeSet<_> = GUARD_OWNERS
         .iter()
@@ -256,8 +275,40 @@ pub(super) fn qualify_cut(
             {
                 return Err(Hold::Unverified("governing required methods"));
             }
+            "Custody"
+                if attempt.is_some_and(|attempt| {
+                    read.reservation
+                        .is_none_or(|r| !r.matches(&cut.candidate, attempt))
+                }) =>
+            {
+                return Err(Hold::Unverified("exclusive original M31 reservation"));
+            }
             _ => {}
         }
+    }
+    Ok(())
+}
+
+pub(super) fn input_attempt(input: &Input) -> Option<&Attempt> {
+    match input {
+        Input::Reserve { attempt, .. } | Input::Admit { attempt, .. } => Some(attempt),
+        _ => None,
+    }
+}
+
+pub(super) fn qualify_reservation(
+    journal: &mut journal::Journal<'_>,
+    subject: &impl Serialize,
+    state: &State,
+    input: &Input,
+) -> Result<(), Hold> {
+    let Input::Reserve { attempt, .. } = input else {
+        return Ok(());
+    };
+    let read: ReservationRead =
+        super::super::coordination::ingress::attestation(journal, "Custody", subject)?;
+    if !read.matches(&state.candidate, attempt) {
+        return Err(Hold::Unverified("exclusive original M31 reservation"));
     }
     Ok(())
 }
@@ -276,8 +327,8 @@ pub(super) fn input_cut(input: &Input) -> Option<&GuardCut> {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Clock {
-    instance: SubjectRevision,
-    owner: QualifiedRef,
+    pub(super) instance: SubjectRevision,
+    pub(super) owner: QualifiedRef,
     pub(super) armed_at: u64,
     pub(super) expires: u64,
 }
@@ -466,19 +517,26 @@ pub(super) fn found(command: &super::Input, data: &Input) -> Result<Step, Refusa
 pub(super) fn owners(input: &Input) -> Vec<&'static str> {
     match input {
         Input::Freeze(_) => vec!["Case", "Repository"],
-        Input::Check(_) | Input::Authorize(_) | Input::Admit { .. } => {
-            vec![
+        Input::Check(cut)
+        | Input::Authorize(Authorization { cut, .. })
+        | Input::Admit { cut, .. } => {
+            let mut owners = vec![
                 "Case",
                 "Seat",
                 "Planner",
                 "Declaration",
+                "Runtime",
                 "Review",
                 "Finding",
                 "Build",
                 "Methods",
                 "Custody",
                 "Repository",
-            ]
+            ];
+            if cut.candidate.group.is_some() {
+                owners.push("Landing");
+            }
+            owners
         }
         Input::Hold { .. } => vec!["Case", "Declaration", "Custody"],
         Input::Reserve { .. } => vec!["Case", "Seat", "Custody"],
@@ -564,7 +622,6 @@ pub(super) fn apply(
                 return Err(Refusal::Unknown("current merge guard cut"));
             }
             next.authorization = Some(authorization.clone());
-            effects.push(publish("E198", subject));
         }
         (3 | 4, Input::Hold { cut, duty }) => {
             valid(duty)?;
@@ -577,7 +634,6 @@ pub(super) fn apply(
                 return Ok(None);
             }
             next.cut = Some(cut.clone());
-            effects.push(publish("E422", subject));
         }
         (
             13,
@@ -990,7 +1046,7 @@ pub(super) fn guard_fixture() {
                 Source {
                     revision: revision("owner", "own"),
                     fence: original("fence", "scoped"),
-                    original: original("evidence", "verified"),
+                    original: original("evidence", &format!("{guard:?}")),
                     disposition: GuardDisposition::Qualified,
                 },
             )
@@ -1029,6 +1085,13 @@ pub(super) fn provider_arguments(state: &State) -> Option<serde_json::Value> {
         "attempt": state.attempt.as_ref()?,
         "authorization": state.authorization.as_ref()?,
     }))
+}
+
+pub(super) fn effect_scope(state: &State) -> Option<(&SubjectRevision, u64)> {
+    Some((
+        &state.candidate.member.case,
+        state.authorization.as_ref()?.clock.expires,
+    ))
 }
 
 pub(super) fn settled_attempt(input: &Input, wanted: &QualifiedRef) -> bool {
@@ -1084,4 +1147,191 @@ pub(super) fn opening_fixture() -> super::Input {
             group: None,
         }))),
     }
+}
+
+#[cfg(test)]
+pub(super) fn protected_fixture(
+    case: &ix_factory_contracts::scope::CaseAuthorityCut,
+    attempt: &Attempt,
+) -> ([super::Input; 5], serde_json::Value) {
+    use super::tests::{original, reference, revision};
+    let mut open = opening_fixture();
+    let Data::Merge(data) = &mut open.data else {
+        panic!("M47 fixture");
+    };
+    let Input::Freeze(candidate) = data.as_mut() else {
+        panic!("M47 freeze");
+    };
+    candidate.member.case = SubjectRevision {
+        subject: case.case.clone(),
+        revision: case.pre_revision.clone(),
+    };
+    let candidate = candidate.clone();
+    let method = reference("method", "rust review");
+    let cut = GuardCut {
+        candidate: candidate.clone(),
+        policy: revision("policy", "p"),
+        plan: revision("plan", "approved"),
+        required_methods: [(method.clone(), "1".into())].into(),
+        accepted_methods: [(
+            method,
+            Method {
+                revision: "1".into(),
+                member: candidate.member.clone(),
+                original: original("approved_method", "original method"),
+            },
+        )]
+        .into(),
+        author: reference("principal", "author"),
+        lead: reference("principal", "lead"),
+        reviewer: reference("principal", "reviewer"),
+        sources: GUARD_OWNERS
+            .iter()
+            .filter(|(guard, _)| *guard != Guard::GroupTest)
+            .map(|(guard, _)| {
+                let key = format!("{guard:?}");
+                (
+                    *guard,
+                    Source {
+                        revision: revision("source", &key),
+                        fence: original("fence", &key),
+                        original: original("evidence", &key),
+                        disposition: GuardDisposition::Qualified,
+                    },
+                )
+            })
+            .collect(),
+    };
+    let authorization = Authorization {
+        intent: attempt.intent.clone(),
+        clock: Clock {
+            owner: reference("board_merge_clock", "owner"),
+            instance: revision("clock", "merge"),
+            armed_at: 1,
+            expires: 81,
+        },
+        duration_override: Some(80),
+        cut: cut.clone(),
+    };
+    let make = |revision, issuer: &str, event: &str, actor: &str, data| super::Input {
+        scope: Scope {
+            revision,
+            ..open.scope.clone()
+        },
+        event: format!("ix://agent-ix/{issuer}/{event}"),
+        actor: actor.into(),
+        occurrence: original(event, &format!("merge operation {revision}")),
+        data: Data::Merge(Box::new(data)),
+    };
+    let check = make(
+        1,
+        "ix-board",
+        "E197",
+        "request_authority",
+        Input::Check(cut.clone()),
+    );
+    let authorize = make(
+        2,
+        "ix-board",
+        "E198",
+        "merge_controller",
+        Input::Authorize(authorization.clone()),
+    );
+    let reserve = make(
+        3,
+        "dev-team",
+        "E004",
+        "effect_store",
+        Input::Reserve {
+            attempt: attempt.clone(),
+            observed_at: 10,
+        },
+    );
+    let admit = make(
+        4,
+        "ix-board",
+        "E199",
+        "provider_adapter",
+        Input::Admit {
+            attempt: attempt.clone(),
+            cut,
+            observed_at: 10,
+        },
+    );
+    let arguments = serde_json::json!({
+        "original": admit.occurrence,
+        "decision": admit.scope,
+        "row": "M47-T016",
+        "arguments": {"candidate": candidate, "attempt": attempt, "authorization": authorization}
+    });
+    ([open, check, authorize, reserve, admit], arguments)
+}
+
+#[cfg(test)]
+pub(super) fn witness_cut(
+    db: &mut crate::program_store::MemoryStore,
+    input: &Input,
+    candidate: Option<&Candidate>,
+) {
+    use super::super::coordination::ingress::attest_fixture;
+    use super::tests::original;
+    let reservation = |candidate: &Candidate, attempt: &Attempt| ReservationRead {
+        candidate: candidate.clone(),
+        attempt: attempt.clone(),
+        original: OriginalEvidence {
+            source: attempt.reservation.clone(),
+            bytes: vec![1],
+        },
+    };
+    if let Input::Reserve { attempt, .. } = input {
+        attest_fixture(db, "Custody", &reservation(candidate.unwrap(), attempt));
+    }
+    let Some(cut) = input_cut(input) else {
+        return;
+    };
+    for owner in GUARD_OWNERS
+        .iter()
+        .map(|(_, owner)| *owner)
+        .collect::<BTreeSet<_>>()
+    {
+        let proofs: BTreeMap<_, _> = GUARD_OWNERS
+            .iter()
+            .filter_map(|(guard, source)| {
+                (*source == owner)
+                    .then(|| cut.sources.get(guard).map(|fact| (*guard, fact.clone())))
+                    .flatten()
+            })
+            .collect();
+        if proofs.is_empty() {
+            continue;
+        }
+        let read = GuardRead {
+            candidate: cut.candidate.clone(),
+            policy: cut.policy.clone(),
+            plan: cut.plan.clone(),
+            proofs,
+            methods: (owner == "Methods").then(|| cut.accepted_methods.clone()),
+            declaration: (owner == "Declaration").then(|| MethodPolicy {
+                original: original("required_method_set", "governing policy"),
+                required: cut.required_methods.clone(),
+            }),
+            actors: (owner == "Seat")
+                .then(|| (cut.author.clone(), cut.lead.clone(), cut.reviewer.clone())),
+            reservation: (owner == "Custody")
+                .then(|| input_attempt(input).map(|attempt| reservation(&cut.candidate, attempt)))
+                .flatten(),
+        };
+        attest_fixture(db, owner, &read);
+    }
+}
+
+#[cfg(test)]
+pub(super) fn fixture_candidate(input: &super::Input) -> &Candidate {
+    let Data::Merge(data) = &input.data else {
+        panic!("M47 fixture");
+    };
+    let Input::Freeze(candidate) = data.as_ref() else {
+        panic!("M47 freeze");
+    };
+    candidate
 }

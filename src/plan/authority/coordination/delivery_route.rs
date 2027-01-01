@@ -219,6 +219,7 @@ pub(super) fn dispatch_delivery(
     if journal.phase != "Active" {
         return Err(Hold::Refused("M03 protected effect intake closed"));
     }
+    assignment::qualify(&journal.rows, effect::scope(request), true)?;
     let latest: Vec<_> = originals(journal).map(|(_, record)| record).collect();
     if latest
         .iter()

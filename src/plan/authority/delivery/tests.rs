@@ -83,59 +83,96 @@ fn batch_definition(member: &Member, membership: &SubjectRevision) -> batch::Def
 }
 
 #[test]
-#[trace(
-    "FR-1688-AC-4",
-    "FR-1689-AC-4",
-    "FR-1690-AC-1",
-    "FR-1691-AC-4",
-    "FR-1692-AC-4"
-)]
+#[trace("FR-1688-AC-4", "FR-1689-AC-4")]
 fn pinned_tables_bind_each_named_guard_and_original_operation() {
-    let counts = [
-        (Machine::Batch, 86),
-        (Machine::Landing, 47),
-        (Machine::Merge, 89),
-        (Machine::MergeClock, 6),
-        (Machine::Closure, 39),
-        (Machine::Release, 37),
+    use serde_json::Value;
+    let contracts = [
+        (
+            Machine::Batch,
+            86,
+            include_str!("../../../../spec/machines/M43.md"),
+        ),
+        (
+            Machine::Landing,
+            47,
+            include_str!("../../../../spec/machines/M44.md"),
+        ),
+        (
+            Machine::Merge,
+            89,
+            include_str!("../../../../spec/machines/merge/machine.md"),
+        ),
+        (
+            Machine::MergeClock,
+            6,
+            include_str!("../../../../spec/machines/merge/clock-projection.md"),
+        ),
+        (
+            Machine::Closure,
+            39,
+            include_str!("../../../../spec/machines/closure/machine.md"),
+        ),
+        (
+            Machine::Release,
+            37,
+            include_str!("../../../../spec/machines/assignment-release/machine.md"),
+        ),
     ];
-    for (machine, n) in counts {
+    for (machine, n, source) in contracts {
+        let closing_header = source[4..].find("\n---\n").unwrap() + 4;
+        let header: Value = serde_yaml::from_str(&source[4..closing_header]).unwrap();
+        let contract = &header["operating_contract"];
+        let bindings = contract["transitions"].as_array().unwrap();
+        let attachments: BTreeMap<_, _> = source[closing_header..]
+            .lines()
+            .filter_map(|line| {
+                let cells: Vec<_> = line.trim_matches('|').split('|').map(str::trim).collect();
+                let [from, to, operation, guard, _] = cells.as_slice() else {
+                    return None;
+                };
+                bindings
+                    .iter()
+                    .any(|binding| binding["operation"] == *operation)
+                    .then_some((*operation, (*from, *to, *guard)))
+            })
+            .collect();
         let table = model::get(machine).unwrap();
-        assert_eq!(table.rows.len(), n, "{machine:?}");
+        assert_eq!(table.initial, contract["initial_state"]);
         assert_eq!(
-            table
-                .rows
-                .iter()
-                .map(|row| &row.guard)
-                .collect::<BTreeSet<_>>()
-                .len()
-                <= n,
-            true
+            (table.rows.len(), bindings.len(), attachments.len()),
+            (n, n, n),
+            "{machine:?}"
         );
-        assert!(
-            table
-                .rows
+        let mut seen = BTreeSet::new();
+        for row in &table.rows {
+            let operation = row.binding.operation.as_str();
+            assert!(seen.insert(operation), "{operation}");
+            let binding = bindings
                 .iter()
-                .all(|row| !row.guard.is_empty() && !row.binding.event.is_empty())
-        );
-        let mut states: BTreeSet<&str> = [table.initial.as_str()].into();
-        loop {
-            let prior = states.len();
-            for row in &table.rows {
-                if states.contains(row.from.as_str()) {
-                    states.insert(&row.to);
-                }
-            }
-            if states.len() == prior {
-                break;
-            }
+                .find(|binding| binding["operation"] == operation)
+                .unwrap();
+            assert_eq!(
+                &serde_json::to_value(&row.binding).unwrap(),
+                binding,
+                "{operation}"
+            );
+            assert_eq!(
+                (row.from.as_str(), row.to.as_str(), row.guard.as_str()),
+                attachments[operation],
+                "{operation}"
+            );
+            let guard = contract["guards"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|guard| guard["clause"] == row.guard)
+                .unwrap();
+            assert_eq!(
+                serde_json::to_value(row.unknown).unwrap(),
+                guard["on_unknown"],
+                "{operation}"
+            );
         }
-        assert!(
-            table
-                .rows
-                .iter()
-                .all(|row| states.contains(row.from.as_str()))
-        );
     }
 }
 
@@ -169,6 +206,12 @@ fn held_testing_reuses_original_failure_without_issuing_a_test() {
 }
 
 #[test]
+#[trace("FR-1688-AC-3")]
+fn batch_landing_retains_original_review_and_accounts_for_each_member() {
+    batch::review_and_terminal_fixture();
+}
+
+#[test]
 #[trace("FR-1689-AC-1", "FR-1689-AC-2", "FR-1689-AC-3")]
 fn landing_serializes_two_members_and_retains_first_receipt_on_dissolution() {
     landing::partial_fixture();
@@ -184,6 +227,12 @@ fn merge_guard_requires_independent_method_set_and_expiry_equality() {
 #[trace("FR-1691-AC-1", "FR-1691-AC-3")]
 fn rejected_part_and_retained_premature_close_produce_no_write() {
     closure::premature_fixture();
+}
+
+#[test]
+#[trace("FR-1691-AC-2", "FR-1691-AC-4")]
+fn tracker_finalization_retires_original_uncertainty_and_preserves_attempt_history() {
+    closure::uncertainty_fixture();
 }
 
 #[test]
@@ -224,6 +273,28 @@ fn authenticated_batch_route_commits_owner_and_event_and_replays() {
         &["Planner", "Declaration"],
         &(&operation, &input),
     );
+    let read = membership_read(
+        &journal::Journal::recover(&mut db, &program).unwrap(),
+        &input,
+    )
+    .unwrap()
+    .unwrap();
+    let mut wrong = read.clone();
+    wrong.declaration = "another declaration".into();
+    ingress::attest_fixture(&mut db, "Planner", &read);
+    ingress::attest_fixture(&mut db, "Declaration", &wrong);
+    assert_eq!(
+        advance(
+            &mut db,
+            &program,
+            None,
+            &operation.id,
+            &[Machine::Batch],
+            None
+        ),
+        Err(Hold::Unverified("complete ordered delivery membership"))
+    );
+    ingress::attest_fixture(&mut db, "Declaration", &read);
     let revision = advance(
         &mut db,
         &program,
@@ -282,6 +353,16 @@ fn drive(
         &input.owners(),
         &(&operation, &input),
     );
+    if machine == Machine::Landing {
+        let retained = membership_read(
+            &journal::Journal::recover(&mut db, &program).unwrap(),
+            &input,
+        )
+        .unwrap()
+        .unwrap();
+        ingress::attest_fixture(&mut db, "Planner", &retained);
+        ingress::attest_fixture(&mut db, "Batch", &retained);
+    }
     let issue = (machine == Machine::Closure).then_some(("SWM-1", "SWM-1"));
     let result = advance(
         &mut db,
@@ -307,6 +388,52 @@ fn landing_owner_route_authenticates_the_current_m04_pin() {
     let id = program.scope().originals.as_ref().unwrap().governing_id();
     let input = landing::opening_fixture(id);
     drive(db, program, input);
+}
+
+#[test]
+#[trace("FR-1689-AC-1", "FR-1689-AC-4")]
+fn authenticated_landing_rejects_test_command_outside_exact_union() {
+    let (mut db, program) = crate::plan::authority::governing::Record::ready_fixture();
+    enroll(&mut db, &program);
+    let id = program.scope().originals.as_ref().unwrap().governing_id();
+    let input = landing::opening_fixture(id);
+    let operation = journal::key("Controller", &input).unwrap();
+    ingress::stage_delivery(&mut db, &operation, input.clone());
+    ingress::witness(
+        &mut db,
+        program.name(),
+        &["Planner", "Batch", "Review", "Repository"],
+        &(&operation, &input),
+    );
+    let declaration = membership_read(
+        &journal::Journal::recover(&mut db, &program).unwrap(),
+        &input,
+    )
+    .unwrap()
+    .unwrap();
+    ingress::attest_fixture(&mut db, "Planner", &declaration);
+    ingress::attest_fixture(&mut db, "Batch", &declaration);
+    let revision = advance(
+        &mut db,
+        &program,
+        None,
+        &operation.id,
+        &[Machine::Landing],
+        None,
+    )
+    .unwrap();
+    let p = crate::program_registry::fetch(&mut db, program.name()).unwrap();
+    let submit = |db: &mut crate::program_store::MemoryStore, substituted| {
+        let test = landing::combined_test_fixture(&input, substituted);
+        let operation = journal::key("Controller", &test).unwrap();
+        ingress::stage_delivery(db, &operation, test.clone());
+        ingress::witness(db, p.name(), &["Build", "Repository"], &(&operation, &test));
+        advance(db, &p, None, &operation.id, &[Machine::Landing], None)
+    };
+    let before = db.event_lines(p.name()).unwrap();
+    assert_eq!(submit(&mut db, true), Err(Hold::Conflict));
+    assert_eq!(db.event_lines(p.name()).unwrap(), before);
+    assert_eq!(submit(&mut db, false), Ok(revision + 1));
 }
 
 #[test]

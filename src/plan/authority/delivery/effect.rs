@@ -154,6 +154,12 @@ pub(in crate::plan::authority) fn dispatch(
     if request.claim.facts.current_case.as_ref() != Some(&request.identity.decision.scope) {
         return Err(Hold::Stale);
     }
+    let (case, owner_cutoff) = decision.effect_scope().ok_or(Hold::Stale)?;
+    if case.subject != request.identity.decision.scope.case
+        || case.revision != request.identity.decision.scope.pre_revision
+    {
+        return Err(Hold::Stale);
+    }
     request.validate(attempt).map_err(Refusal::hold)?;
     let admission = request.claim.facts.admission.as_ref().ok_or(Hold::Stale)?;
     if admission.scope != request.identity.decision.scope
@@ -165,7 +171,8 @@ pub(in crate::plan::authority) fn dispatch(
     let cutoff = admission
         .effective_deadline
         .min(request.identity.authorization_deadline)
-        .min(request.identity.reservation_deadline);
+        .min(request.identity.reservation_deadline)
+        .min(owner_cutoff);
     super::super::coordination::ingress::require(journal, "Custody", request)?;
     check_cutoff(ports, request, cutoff).map_err(Refusal::hold)?;
     let handoff = Handoff {
@@ -448,6 +455,13 @@ mod tests {
 
     fn fixture(provider: &str) -> (Dispatch, Attempt, NativeClaimRead) {
         let (_, scope) = crate::plan::authority::coordination::assignment::tests::issued_fixture();
+        fixture_for(provider, scope)
+    }
+
+    pub(super) fn fixture_for(
+        provider: &str,
+        scope: ix_factory_contracts::scope::CaseAuthorityCut,
+    ) -> (Dispatch, Attempt, NativeClaimRead) {
         let selection = revision("transition", provider);
         let decision = OriginalDecisionRecord {
             key: OriginalDecisionKey {
@@ -581,6 +595,219 @@ mod tests {
         }
     }
 
+    #[derive(Clone, Copy)]
+    enum Fault {
+        None,
+        BeforeCallback,
+        AfterProjection,
+        LostReply,
+    }
+
+    struct BoardPorts {
+        native: Native,
+        fault: Fault,
+        entries: AtomicUsize,
+        writes: AtomicUsize,
+        reads: AtomicUsize,
+        projections: AtomicUsize,
+    }
+
+    impl NativeExecutor for BoardPorts {
+        fn with_protected_effect<T>(
+            &self,
+            request: &Dispatch,
+            only_fresh: impl FnOnce(&NativeClaimRead) -> Result<T, Refusal>,
+        ) -> Result<Outcome<T>, Refusal> {
+            self.native.with_protected_effect(request, |read| {
+                self.entries.fetch_add(1, Ordering::Relaxed);
+                only_fresh(read)
+            })
+        }
+
+        fn send(&self, _: &Dispatch, cutoff: u64) -> Result<(), Refusal> {
+            assert!(cutoff == 80 || cutoff == 81);
+            self.writes.fetch_add(1, Ordering::Relaxed);
+            if matches!(self.fault, Fault::LostReply) {
+                return Err(Refusal::Reconcile("fixture lost reply after send"));
+            }
+            Ok(())
+        }
+
+        fn original_claim(&self, _: &Dispatch) -> Result<NativeClaimRead, Refusal> {
+            self.reads.fetch_add(1, Ordering::Relaxed);
+            self.native
+                .durable
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or(Refusal::MissingRuntime)
+        }
+
+        fn now(&self, _: &QualifiedRef) -> Result<u64, Refusal> {
+            Ok(
+                if matches!(self.fault, Fault::AfterProjection)
+                    && self.projections.load(Ordering::Relaxed) != 0
+                {
+                    90
+                } else {
+                    10
+                },
+            )
+        }
+
+        fn project(&self, request: &Dispatch, claim: &NativeClaimRead) -> Result<(), Refusal> {
+            assert_eq!(&request.identity.arguments, &claim.binding.arguments);
+            assert_eq!(claim.disposition, ClaimDisposition::Spent);
+            self.projections.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+    }
+
+    impl PermissionOwner for BoardPorts {
+        fn domain(&mut self, prior: &Record) -> Result<Domain, ContractError> {
+            Unavailable.domain(prior)
+        }
+
+        fn pend(&mut self, request: &PendSourcePermissionDomain) -> Result<(), ContractError> {
+            Unavailable.pend(request)
+        }
+
+        fn original(
+            &mut self,
+            request: &ReadOriginalGroupPermissionDisposition,
+        ) -> Result<OriginalGroupPermissionDisposition, ContractError> {
+            Unavailable.original(request)
+        }
+    }
+
+    #[test]
+    #[trace(
+        "FR-1690-AC-2",
+        "FR-1690-AC-3",
+        "FR-1691-AC-2",
+        "FR-1691-AC-3",
+        "FR-1592-AC-2"
+    )]
+    fn authenticated_board_dispatch_retains_native_spend_across_each_provider_failure_cut() {
+        use crate::plan::authority::coordination::{assignment, ingress};
+        use crate::program_registry::fetch;
+        use crate::program_store::ProgramStore;
+
+        for provider in ["GitHub", "Linear"] {
+            for fault in [
+                Fault::None,
+                Fault::BeforeCallback,
+                Fault::AfterProjection,
+                Fault::LostReply,
+            ] {
+                let (mut db, scope) = assignment::tests::issued_fixture();
+                let name = scope.program.subject.issued_id.clone();
+                let (mut request, attempt, mut native) = fixture_for(provider, scope.clone());
+                let (inputs, arguments) = if provider == "GitHub" {
+                    let (inputs, arguments) = merge::protected_fixture(&scope, &attempt);
+                    (inputs.to_vec(), arguments)
+                } else {
+                    let (inputs, arguments) = closure::protected_fixture(&scope, &attempt);
+                    (inputs.to_vec(), arguments)
+                };
+                let first = inputs.first().unwrap();
+                let admitted = inputs.last().unwrap();
+                let machine = admitted.scope_machine();
+                let route_case = (provider == "Linear").then_some(("T-2", "T-2"));
+                for input in &inputs {
+                    let program = fetch(&mut db, &name).unwrap();
+                    let operation = journal::key("Controller", input).unwrap();
+                    ingress::stage_delivery(&mut db, &operation, input.clone());
+                    ingress::witness(&mut db, &name, &input.owners(), &(&operation, input));
+                    if let Data::Merge(data) = &input.data {
+                        merge::witness_cut(&mut db, data, Some(merge::fixture_candidate(first)));
+                    }
+                    assert_eq!(
+                        advance(
+                            &mut db,
+                            &program,
+                            None,
+                            &operation.id,
+                            &[machine],
+                            route_case
+                        ),
+                        Ok(program.revision() + 1),
+                        "{} {}",
+                        provider,
+                        input.event,
+                    );
+                }
+                request.decision = journal::key("Controller", admitted).unwrap();
+                request.identity.arguments.bytes = serde_json::to_vec(&arguments).unwrap();
+                native.binding.arguments = request.identity.arguments.clone();
+                request
+                    .claim
+                    .facts
+                    .admission
+                    .as_mut()
+                    .unwrap()
+                    .binding
+                    .arguments = request.identity.arguments.clone();
+                let mut ports = BoardPorts {
+                    native: Native {
+                        durable: Mutex::new(None),
+                        claim: native,
+                        lose_local_winner: matches!(fault, Fault::BeforeCallback),
+                    },
+                    fault,
+                    entries: AtomicUsize::new(0),
+                    writes: AtomicUsize::new(0),
+                    reads: AtomicUsize::new(0),
+                    projections: AtomicUsize::new(0),
+                };
+                let operation = journal::key("Controller", &request).unwrap();
+                let dispatch = |db: &mut crate::program_store::MemoryStore,
+                                ports: &mut BoardPorts| {
+                    let program = fetch(db, &name).unwrap();
+                    ingress::stage_delivery_dispatch(db, &operation, request.clone());
+                    ingress::witness(db, &name, &admitted.owners(), &request);
+                    ingress::witness(db, &name, &["Reconciliation"], &request);
+                    if let Data::Merge(data) = &admitted.data {
+                        merge::witness_cut(db, data, None);
+                    }
+                    advance_with_ports(
+                        db,
+                        &program,
+                        None,
+                        &operation.id,
+                        &[machine],
+                        route_case,
+                        ports,
+                    )
+                };
+                let first_result = dispatch(&mut db, &mut ports);
+                assert_eq!(first_result.is_ok(), matches!(fault, Fault::None));
+                let writes = usize::from(matches!(fault, Fault::None | Fault::LostReply));
+                assert_eq!(ports.writes.load(Ordering::Relaxed), writes);
+                let before = db.event_lines(&name).unwrap();
+                assert!(dispatch(&mut db, &mut ports).is_err());
+                assert!(dispatch(&mut db, &mut ports).is_err());
+                let after = db.event_lines(&name).unwrap();
+                let lost_callback = matches!(fault, Fault::BeforeCallback);
+                assert_eq!(after.len(), before.len() + usize::from(lost_callback));
+                assert_eq!(
+                    ports.reads.load(Ordering::Relaxed),
+                    usize::from(lost_callback)
+                );
+                assert_eq!(
+                    ports.entries.load(Ordering::Relaxed),
+                    usize::from(!lost_callback)
+                );
+                assert_eq!(ports.projections.load(Ordering::Relaxed), 1);
+                assert_eq!(ports.writes.load(Ordering::Relaxed), writes);
+                assert!(after.iter().all(|line| {
+                    !line.contains("\"event\":\"E005\"")
+                        && !line.contains("\"event\":\"M48-ClosureFinalized\"")
+                }));
+            }
+        }
+    }
+
     #[test]
     #[trace("FR-1592-AC-2", "FR-1690-AC-2", "FR-1691-AC-2")]
     fn concurrent_original_consumers_send_only_from_fresh_callback() {
@@ -689,23 +916,54 @@ mod permission_tests {
         disposition: Option<OriginalGroupPermissionDisposition>,
         pends: usize,
         lose_reply: bool,
+        populated: bool,
     }
 
     impl PermissionOwner for Participant {
-        fn domain(&mut self, _: &Record) -> Result<Domain, ContractError> {
-            Ok(Domain::NotEnrolled(original(
-                "source_not_enrolled",
-                "verified",
-            )))
+        fn domain(&mut self, prior: &Record) -> Result<Domain, ContractError> {
+            Ok(Domain::Enrolled(Box::new(SourcePermissionDomain {
+                native_authority: reference("authority", "runtime"),
+                tenant: reference("tenant", "test"),
+                source_authority: revision("owner", "merge"),
+                participant: reference("participant", "board"),
+                participant_epoch: "7".into(),
+                domain: revision("domain", "merge"),
+                membership_rule: revision("rule", "whole-source"),
+                source: prior.input.scope.subject.clone(),
+                scope: original("merge_scope", "candidate"),
+            })))
         }
 
         fn pend(&mut self, request: &PendSourcePermissionDomain) -> Result<(), ContractError> {
+            use ix_factory_contracts::permission::{PermissionScope, SourcePermissionKey};
             self.pends += 1;
+            let members = if self.populated {
+                vec![SourcePermissionKey {
+                    participant: request.domain.participant.clone(),
+                    participant_epoch: request.domain.participant_epoch.clone(),
+                    source: request.domain.source.clone(),
+                    guard: revision("guard", "repository"),
+                    scope: PermissionScope {
+                        native_authority: request.domain.native_authority.clone(),
+                        tenant: request.domain.tenant.clone(),
+                        case: revision("case", "original"),
+                        assignment: revision("assignment", "original"),
+                        assignment_epoch: "1".into(),
+                        native_generation: reference("generation", "original"),
+                        first_e160: reference("E160", "original"),
+                        intent: reference("intent", "original"),
+                        admission: reference("E199", "original"),
+                        transition: revision("transition", "original"),
+                    },
+                }]
+            } else {
+                Vec::new()
+            };
             self.disposition = Some(OriginalGroupPermissionDisposition {
                 operation: request.operation.clone(),
                 request_bytes: codec::encode(request)?,
                 domain: request.domain.clone(),
-                members: vec![],
+                members,
                 fence: original("native_fence", "empty domain"),
                 native_commit: revision("native_commit", "first pend"),
                 audit: original("native_audit", "first pend"),
@@ -729,13 +987,24 @@ mod permission_tests {
         }
     }
 
+    impl NativeExecutor for Participant {
+        fn with_protected_effect<T>(
+            &self,
+            _: &Dispatch,
+            _: impl FnOnce(&NativeClaimRead) -> Result<T, Refusal>,
+        ) -> Result<Outcome<T>, Refusal> {
+            panic!("the predecessor is fenced before the native provider port")
+        }
+    }
+
     #[test]
-    #[trace("FR-1690-AC-4", "FR-1592-AC-6")]
+    #[trace("FR-1690-AC-4")]
     fn empty_native_domain_is_fenced_and_lost_reply_reads_same_original() {
         let mut participant = Participant {
             disposition: None,
             pends: 0,
             lose_reply: true,
+            populated: false,
         };
         let expected = Pending::Compare(Box::new(PendSourcePermissionDomain {
             operation: reference("invalidation", "original"),
@@ -770,6 +1039,122 @@ mod permission_tests {
             pend_with(&mut Unavailable, &expected),
             Err(Refusal::Reconcile(_))
         ));
+    }
+
+    #[test]
+    #[trace("FR-1690-AC-4")]
+    fn authenticated_pending_fence_excludes_competitors_and_resumes_both_domain_sizes() {
+        use crate::plan::authority::coordination::{assignment, ingress};
+        use crate::program_registry::fetch;
+        use crate::program_store::ProgramStore;
+
+        for populated in [false, true] {
+            let (mut db, case) = assignment::tests::issued_fixture();
+            let name = case.program.subject.issued_id.clone();
+            let (mut dispatch, attempt, _) = super::tests::fixture_for("GitHub", case.clone());
+            let (inputs, _) = merge::protected_fixture(&case, &attempt);
+            let first = &inputs[0];
+            let admitted = inputs.last().unwrap();
+            for input in &inputs {
+                let program = fetch(&mut db, &name).unwrap();
+                let operation = journal::key("Controller", input).unwrap();
+                ingress::stage_delivery(&mut db, &operation, input.clone());
+                ingress::witness(&mut db, &name, &input.owners(), &(&operation, input));
+                if let Data::Merge(data) = &input.data {
+                    merge::witness_cut(&mut db, data, Some(merge::fixture_candidate(first)));
+                }
+                advance(
+                    &mut db,
+                    &program,
+                    None,
+                    &operation.id,
+                    &[Machine::Merge],
+                    None,
+                )
+                .unwrap();
+            }
+            dispatch.decision = journal::key("Controller", admitted).unwrap();
+            let invalidation = Input {
+                scope: Scope {
+                    revision: 5,
+                    ..admitted.scope.clone()
+                },
+                event: "ix://agent-ix/ix-board/E201".into(),
+                actor: "github_observer".into(),
+                occurrence: original("E201", "original ambiguous merge"),
+                data: Data::Merge(Box::new(merge::Input::Uncertain(attempt))),
+            };
+            let mut native = Participant {
+                disposition: None,
+                pends: 0,
+                lose_reply: true,
+                populated,
+            };
+            let submit = |db: &mut crate::program_store::MemoryStore,
+                          input: &Input,
+                          port: &mut Participant| {
+                let program = fetch(db, &name).unwrap();
+                let operation = journal::key("Controller", input).unwrap();
+                ingress::stage_delivery(db, &operation, input.clone());
+                ingress::witness(
+                    db,
+                    &name,
+                    &["Reconciliation", "Custody"],
+                    &(&operation, input),
+                );
+                advance_with_ports(
+                    db,
+                    &program,
+                    None,
+                    &operation.id,
+                    &[Machine::Merge],
+                    None,
+                    port,
+                )
+            };
+            let before = db.event_lines(&name).unwrap();
+            assert_eq!(
+                submit(&mut db, &invalidation, &mut native),
+                Err(Hold::Unverified("original native source pend"))
+            );
+            assert_eq!(db.event_lines(&name).unwrap().len(), before.len() + 1);
+            let mut competitor = invalidation.clone();
+            competitor.occurrence = original("E201", "other ambiguous merge");
+            assert_eq!(
+                submit(&mut db, &competitor, &mut native),
+                Err(Hold::Unverified("original M47 invalidation pending"))
+            );
+            let dispatch_operation = journal::key("Controller", &dispatch).unwrap();
+            ingress::stage_delivery_dispatch(&mut db, &dispatch_operation, dispatch);
+            let p = fetch(&mut db, &name).unwrap();
+            assert_eq!(
+                advance_with_ports(
+                    &mut db,
+                    &p,
+                    None,
+                    &dispatch_operation.id,
+                    &[Machine::Merge],
+                    None,
+                    &mut native
+                ),
+                Err(Hold::Unverified("original M47 invalidation pending"))
+            );
+            let resumed = submit(&mut db, &invalidation, &mut native).unwrap();
+            assert_eq!(submit(&mut db, &invalidation, &mut native), Ok(resumed));
+            assert_eq!(native.pends, 1);
+            assert_eq!(
+                native.disposition.as_ref().unwrap().members.len(),
+                usize::from(populated)
+            );
+            let lines = db.event_lines(&name).unwrap();
+            assert_eq!(
+                lines
+                    .iter()
+                    .filter(|line| line.contains("\"event\":\"owner_request\""))
+                    .count(),
+                1
+            );
+        }
     }
 
     #[test]

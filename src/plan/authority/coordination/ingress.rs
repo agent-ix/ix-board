@@ -546,16 +546,6 @@ pub(crate) fn publish(name: &str, input: &str) -> Result<(), Hold> {
     .map_err(|_| Hold::Unverified("current delegated owner and original"))
 }
 
-/// Select only the authenticated delivery command on the requested normal route.
-pub(in crate::plan::authority) fn delivery(
-    journal: &mut Journal<'_>,
-    id: &str,
-    machines: &[super::super::delivery::Machine],
-    tracker_case: Option<(&str, &str)>,
-) -> Result<(), Hold> {
-    delivery_with(journal, id, machines, tracker_case, &mut Unavailable)
-}
-
 /// Use the installed ingress on the given set of authenticated owner ports.
 pub(in crate::plan::authority) fn delivery_with(
     journal: &mut Journal<'_>,
@@ -585,4 +575,13 @@ pub(in crate::plan::authority) fn stage_delivery(
     input: super::super::delivery::Input,
 ) {
     stage(db, operation, Command::Delivery(Box::new(input)));
+}
+
+#[cfg(test)]
+pub(in crate::plan::authority) fn stage_delivery_dispatch(
+    db: &mut crate::program_store::MemoryStore,
+    operation: &Original,
+    input: super::super::delivery::effect::Dispatch,
+) {
+    stage(db, operation, Command::DeliveryDispatch(Box::new(input)));
 }

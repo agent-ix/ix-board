@@ -802,6 +802,23 @@ pub(super) fn joint_commit_fixture() {
         let operation = journal::key("Controller", input).unwrap();
         ingress::stage_delivery(db, &operation, input.clone());
         ingress::witness(db, program.name(), &input.owners(), &(&operation, input));
+        if let Data::Release(data) = &input.data
+            && let Input::Commit { member, .. } = data.as_ref()
+        {
+            ingress::attest_fixture(
+                db,
+                "Case",
+                &CaseSettlementRead {
+                    member: member.clone(),
+                    outcome: original("E205", "retained premature receipt"),
+                    settlement: original("settlement", "declared case owner"),
+                },
+            );
+            ingress::attest_fixture(db, "Runtime", &(Inventory::default(), Inventory::default()));
+            ingress::attest_fixture(db, "Resource", &Inventory::default());
+            ingress::attest_fixture(db, "Wake", &Inventory::default());
+            ingress::attest_fixture(db, "Custody", &QualifiedMap::<Duty>::default());
+        }
         advance(
             db,
             program,

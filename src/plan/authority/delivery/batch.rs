@@ -826,3 +826,144 @@ pub(super) fn governed_fixture(input: &mut Input, plan: &str, case: &str) {
             .insert(first.case.subject.clone(), design);
     }
 }
+
+#[cfg(test)]
+pub(super) fn review_and_terminal_fixture() {
+    use super::tests::{member_two, original, reference, revision};
+    let formed = super::tests::batch();
+    let mut retained = transition(None, &formed, Vec::new()).unwrap();
+    let super::State::Batch(state) = &mut retained.next else {
+        panic!("batch fixture");
+    };
+    let sibling = member_two();
+    state
+        .definition
+        .designs
+        .insert(sibling.case.subject.clone(), revision("design", "sibling"));
+    state.definition.members.push(sibling);
+    let definition = state.definition.clone();
+    let primary = definition.members[0].clone();
+    let finding = reference("finding", "original finding");
+    let mut review = ReviewEvidence {
+        subject: ReviewSubject {
+            reference: revision("review", "original"),
+            membership: definition.membership.clone(),
+            anchor: primary.case.subject.clone(),
+            ordered: definition.members.clone(),
+        },
+        anchor_head: primary.head.clone(),
+        assessment: original("E191", "attributed assessment"),
+        coverage: QualifiedMap::default(),
+        findings: [(finding.clone(), primary.clone())].into(),
+        corrected: QualifiedMap::default(),
+    };
+    for member in &definition.members {
+        review
+            .coverage
+            .insert(member.case.subject.clone(), member.head.clone());
+    }
+    review
+        .corrected
+        .insert(finding.clone(), original("E195", "accepted correction"));
+    state.review = Some(review.clone());
+    retained.phase = "InReview".into();
+    let make = |revision, event: &str, actor: &str, data| super::Input {
+        scope: Scope {
+            revision,
+            ..formed.scope.clone()
+        },
+        event: format!("ix://agent-ix/ix-board/{event}"),
+        actor: actor.into(),
+        occurrence: original(event, &format!("batch command {revision}")),
+        data: Data::Batch(Box::new(data)),
+    };
+    let admission = original("E198", "bound admission");
+    let mut substitute = review.clone();
+    substitute.subject.reference = revision("review", "different subject");
+    let start = |review| {
+        make(
+            1,
+            "M43-EvidenceReadback",
+            "receipt_reader",
+            Input::BeginLanding {
+                review: Box::new(review),
+                admission: admission.clone(),
+            },
+        )
+    };
+    assert_eq!(
+        transition(Some(&retained), &start(substitute), Vec::new()),
+        Err(Refusal::Scope)
+    );
+    let mut uncorrected = review.clone();
+    uncorrected.corrected.remove(&finding);
+    assert_eq!(
+        transition(Some(&retained), &start(uncorrected), Vec::new()),
+        Err(Refusal::Scope)
+    );
+    let landing = transition(Some(&retained), &start(review), Vec::new()).unwrap();
+    assert_eq!(landing.row, "M43-B22");
+    let landed = |revision, member: &Member, final_delivery| {
+        make(
+            revision,
+            "E201",
+            "repository_adapter",
+            Input::Merge {
+                receipt: Box::new(MergeReceipt {
+                    original: original("E201", &member.case.subject.issued_id),
+                    candidate: member.clone(),
+                    target: "refs/heads/main".into(),
+                    base: "1".repeat(40),
+                    commit: "2".repeat(40),
+                    attempt: Some(Attempt {
+                        intent: super::tests::revision("intent", "exact"),
+                        reservation: super::tests::revision("reservation", "exact"),
+                        lookup: reference("lookup", "exact"),
+                        attempt: reference("attempt", &member.case.subject.issued_id),
+                    }),
+                }),
+                delivery: original("E202", &member.case.subject.issued_id),
+                final_delivery,
+            },
+        )
+    };
+    let partial = transition(
+        Some(&landing),
+        &landed(2, &primary, QualifiedMap::default()),
+        Vec::new(),
+    )
+    .unwrap();
+    assert_eq!(partial.row, "M43-B23");
+    assert!(partial.effects.is_empty());
+    let cancel = make(
+        3,
+        "M43-CancellationAuthorized",
+        "delivery_controller",
+        Input::Cancel {
+            inventory: QualifiedMap::default(),
+        },
+    );
+    assert!(matches!(
+        transition(Some(&partial), &cancel, Vec::new()),
+        Err(Refusal::Reconcile(_))
+    ));
+    let mut complete = QualifiedMap::default();
+    for member in &definition.members {
+        complete.insert(
+            member.case.subject.clone(),
+            original("E202", &member.case.subject.issued_id),
+        );
+    }
+    let terminal = landed(3, &definition.members[1], complete);
+    let finished = transition(Some(&partial), &terminal, Vec::new()).unwrap();
+    assert_eq!(finished.row, "M43-B24");
+    assert_eq!(
+        finished.effects,
+        [publish("E219", &formed.scope.subject.subject)]
+    );
+    assert!(finished.same_occurrence(&terminal));
+    assert_eq!(
+        transition(Some(&finished), &terminal, Vec::new()),
+        Err(Refusal::Stale)
+    );
+}

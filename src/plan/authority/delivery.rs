@@ -683,10 +683,22 @@ pub(super) fn prepare(
     if let Data::Batch(data) = &input.data {
         batch::verify_landing_admission(journal, operation, &input, data)?;
     }
-    if let Data::Merge(data) = &input.data
-        && let Some(cut) = merge::input_cut(data)
-    {
-        merge::qualify_cut(journal, &(operation, &input), cut)?;
+    if let Data::Merge(data) = &input.data {
+        if let Some(cut) = merge::input_cut(data) {
+            merge::qualify_cut(
+                journal,
+                &(operation, &input),
+                cut,
+                merge::input_attempt(data),
+            )?;
+        }
+        if let Some(Record {
+            next: State::Merge(state),
+            ..
+        }) = prior
+        {
+            merge::qualify_reservation(journal, &(operation, &input), state, data)?;
+        }
     }
     if let Data::Release(data) = &input.data {
         release::qualify_current(journal, operation, &input, data, prior)?;
@@ -795,7 +807,7 @@ impl Record {
         if let Data::Merge(data) = &self.input.data
             && let Some(cut) = merge::input_cut(data)
         {
-            merge::qualify_cut(journal, request, cut)?;
+            merge::qualify_cut(journal, request, cut, merge::input_attempt(data))?;
         }
         Ok(())
     }
@@ -897,11 +909,38 @@ pub(crate) fn advance(
     machines: &[Machine],
     tracker_case: Option<(&str, &str)>,
 ) -> Result<u64, Hold> {
+    advance_with_ports(
+        store,
+        program,
+        revision,
+        original,
+        machines,
+        tracker_case,
+        &mut effect::Unavailable,
+    )
+}
+
+/// Drive a Board delivery command over its compared store and scoped native ports.
+pub(super) fn advance_with_ports(
+    store: &mut dyn crate::program_store::ProgramStore,
+    program: &crate::program_registry::ProgramDefinition,
+    revision: Option<u64>,
+    original: &str,
+    machines: &[Machine],
+    tracker_case: Option<(&str, &str)>,
+    ports: &mut (impl effect::PermissionOwner + effect::NativeExecutor),
+) -> Result<u64, Hold> {
     if revision.is_some_and(|expected| expected != program.revision()) {
         return Err(Hold::Stale);
     }
     let mut journal = journal::Journal::recover(store, program)?;
-    super::coordination::ingress::delivery(&mut journal, original, machines, tracker_case)?;
+    super::coordination::ingress::delivery_with(
+        &mut journal,
+        original,
+        machines,
+        tracker_case,
+        ports,
+    )?;
     Ok(journal.program.revision())
 }
 
@@ -1017,6 +1056,14 @@ impl Record {
             "row": self.row,
             "arguments": arguments,
         }))
+    }
+
+    fn effect_scope(&self) -> Option<(&SubjectRevision, u64)> {
+        match &self.next {
+            State::Merge(state) => merge::effect_scope(state),
+            State::Closure(state) => closure::effect_scope(state),
+            _ => None,
+        }
     }
 }
 

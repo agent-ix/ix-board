@@ -462,6 +462,7 @@ pub(super) fn apply(
             next.authorization = Some(authorization.clone());
             next.final_no_effect = None;
             effects.push(publish("E203", subject));
+            effects.push(publish("E004", subject));
         }
         ("m48_t13", Input::RemainingDuty(duty)) => {
             valid(duty)?;
@@ -824,6 +825,13 @@ pub(super) fn provider_arguments(state: &State) -> Option<serde_json::Value> {
     }))
 }
 
+pub(super) fn effect_scope(state: &State) -> Option<(&SubjectRevision, u64)> {
+    Some((
+        &state.ticket.case,
+        state.authorization.as_ref()?.deadline.expires,
+    ))
+}
+
 #[cfg(test)]
 pub(super) fn opening_fixture() -> super::Input {
     use super::tests::{member, reference};
@@ -933,4 +941,208 @@ pub(super) fn finalization_fixture(ticket: Ticket) -> [super::Input; 4] {
         Input::AcceptEarly(received),
     );
     [opened, early, evaluated, closed]
+}
+
+#[cfg(test)]
+pub(super) fn protected_fixture(
+    case: &ix_factory_contracts::scope::CaseAuthorityCut,
+    attempt: &Attempt,
+) -> ([super::Input; 4], serde_json::Value) {
+    use super::tests::{original, reference, revision};
+    let ticket = super::release::tracker_fixture(case);
+    let opened = open_fixture(ticket.clone());
+    let command = |revision, event: &str, actor: &str, data| super::Input {
+        scope: Scope {
+            revision,
+            ..opened.scope.clone()
+        },
+        event: format!("ix://agent-ix/ix-board/{event}"),
+        actor: actor.into(),
+        occurrence: original(event, &format!("closure operation {revision}")),
+        data: Data::Closure(Box::new(data)),
+    };
+    let proved = command(
+        1,
+        "M48-EvaluateDelivery",
+        "board",
+        Input::Evaluate {
+            proofs: QualifiedMap::default(),
+            arm: None,
+        },
+    );
+    let authorization = CloseAuthorization {
+        attempt: attempt.clone(),
+        revision: SubjectRevision {
+            subject: ticket.issue,
+            revision: "open-revision".into(),
+        },
+        authority: original("E203", "closure-authority"),
+        delivery: proved.occurrence.clone(),
+        deadline: merge::Clock {
+            instance: revision("clock", "closure"),
+            owner: reference("closure-clock", "owner"),
+            armed_at: 1,
+            expires: 80,
+        },
+    };
+    let authorized = command(
+        2,
+        "M48-EvaluateDelivery",
+        "board",
+        Input::Authorize(authorization.clone()),
+    );
+    let admitted = command(
+        3,
+        "E204",
+        "requester",
+        Input::Request {
+            authorization: authorization.clone(),
+            observed_at: 10,
+        },
+    );
+    let ticket = super::release::tracker_fixture(case);
+    let arguments = serde_json::json!({
+        "original": admitted.occurrence,
+        "decision": admitted.scope,
+        "row": "M48-T14",
+        "arguments": {
+            "ticket": ticket, "tracker_revision": authorization.revision,
+            "delivery": authorization.delivery, "attempt": authorization.attempt,
+            "authorization": authorization.authority, "deadline": authorization.deadline
+        }
+    });
+    ([opened, proved, authorized, admitted], arguments)
+}
+
+#[cfg(test)]
+pub(super) fn uncertainty_fixture() {
+    use super::tests::{original, reference, revision};
+    let (_, scope) = super::super::coordination::assignment::tests::issued_fixture();
+    let attempt = |name| Attempt {
+        intent: revision("intent", name),
+        reservation: revision("E391", name),
+        lookup: reference("lookup", name),
+        attempt: reference("attempt", name),
+    };
+    let first = attempt("first");
+    let (inputs, _) = protected_fixture(&scope, &first);
+    let mut prior = None;
+    for input in &inputs {
+        prior = Some(transition(prior.as_ref(), input, Vec::new()).unwrap());
+    }
+    let admitted = prior.unwrap();
+    let make = |revision, issuer: &str, event: &str, actor: &str, data| super::Input {
+        scope: Scope {
+            revision,
+            ..admitted.input.scope.clone()
+        },
+        event: format!("ix://agent-ix/{issuer}/{event}"),
+        actor: actor.into(),
+        occurrence: original(event, &format!("closure evaluation {revision}")),
+        data: Data::Closure(Box::new(data)),
+    };
+    let dispatch = make(
+        4,
+        "dev-team",
+        "E005",
+        "adapter",
+        Input::Dispatched(first.clone()),
+    );
+    let dispatched = transition(Some(&admitted), &dispatch, Vec::new()).unwrap();
+    let expiry = merge::Clock {
+        instance: revision("clock", "original uncertainty"),
+        owner: reference("closure-clock", "owner"),
+        armed_at: 20,
+        expires: 48,
+    };
+    let uncertain = make(
+        5,
+        "dev-team",
+        "E008",
+        "adapter",
+        Input::Uncertain {
+            attempt: first.clone(),
+            arm: Some(expiry),
+        },
+    );
+    let unconfirmed = transition(Some(&dispatched), &uncertain, Vec::new()).unwrap();
+    let ticket = super::release::tracker_fixture(&scope);
+    let mut linear = make(
+        6,
+        "ix-board",
+        "E205",
+        "linear",
+        Input::ProviderClosed(CloseReceipt {
+            original: original("E205", "provider outcome"),
+            tracker_revision: SubjectRevision {
+                subject: ticket.issue.clone(),
+                revision: "closed".into(),
+            },
+            ticket: ticket.clone(),
+            attempt: Some(first.clone()),
+        }),
+    );
+    linear.occurrence = original("E205", "provider outcome");
+    let closed = transition(Some(&unconfirmed), &linear, Vec::new()).unwrap();
+    assert_eq!(closed.row, "M48-T18-Linear");
+    assert_eq!(
+        closed.effects,
+        [
+            publish("M48-UnconfirmedResolved", &linear.scope.subject.subject),
+            publish("M48-ClosureFinalized", &linear.scope.subject.subject),
+        ]
+    );
+    let mut successor = ticket;
+    successor.case.revision = "successor".into();
+    let reopened = open_fixture(successor);
+    assert!(!closed.same_subject(&reopened));
+    assert!(transition(None, &reopened, Vec::new()).is_ok());
+    let proof = original("E009", "first-attempt proved unused");
+    let reconciled = make(
+        6,
+        "dev-team",
+        "E009",
+        "reconciler",
+        Input::Recovered {
+            attempt: first.clone(),
+            closed: None,
+            final_no_effect: Some(proof.clone()),
+        },
+    );
+    let settled = transition(Some(&unconfirmed), &reconciled, Vec::new()).unwrap();
+    let super::State::Closure(state) = &settled.next else {
+        panic!("closure fixture");
+    };
+    let mut authorization = state.authorization.clone().unwrap();
+    authorization.attempt = attempt("second");
+    let retry = make(
+        7,
+        "ix-board",
+        "M48-EvaluateDelivery",
+        "board",
+        Input::Authorize(authorization.clone()),
+    );
+    let reauthorized = transition(Some(&settled), &retry, Vec::new()).unwrap();
+    let super::State::Closure(current) = &reauthorized.next else {
+        panic!("closure fixture");
+    };
+    assert!(current.dispatched.is_none() && current.clock.is_none());
+    assert_eq!(current.previous_attempts[0].authorization.attempt, first);
+    assert_eq!(current.previous_attempts[0].no_effect, proof);
+    let next = make(
+        8,
+        "ix-board",
+        "E204",
+        "requester",
+        Input::Request {
+            authorization,
+            observed_at: 12,
+        },
+    );
+    assert_eq!(
+        transition(Some(&reauthorized), &next, Vec::new())
+            .unwrap()
+            .row,
+        "M48-T14"
+    );
 }
