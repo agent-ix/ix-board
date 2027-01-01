@@ -3515,6 +3515,14 @@ pub(crate) mod tests {
         f.upgrade();
         f.fence_and_open();
         assert_eq!(f.projection(), [("T01", original)]);
+        let p = f.fetch();
+        f.db.enrollments.remove(&f.name);
+        assert!(matches!(
+            Journal::open(&mut f.db, &p),
+            Err(Hold::Unverified("custody readback"))
+        ));
+        let (rows, _) = journal::retained_prefix(&mut f.db, &p).unwrap();
+        assert!(requires_handoff_codec(&rows));
     }
 
     #[test]

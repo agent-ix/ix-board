@@ -20,7 +20,8 @@ pub(crate) fn install_readers(name: &str, operation: &str) -> Result<(), Hold> {
         crate::program_registry::connect().map_err(|_| Hold::Unverified("operator enrollment"))?;
     let p = crate::program_registry::fetch(&mut store, name).map_err(|_| Hold::Stale)?;
     let active = activation(&p)?;
-    let handoff = requires_handoff_codec(&Journal::recover(&mut store, &p)?.rows);
+    let (rows, _) = journal::retained_prefix(&mut store, &p)?;
+    let handoff = requires_handoff_codec(&rows);
     store
         .install_readers(name, p.revision(), |prior, raw| {
             verify_enrollment(name, &active, operation, prior, raw)
