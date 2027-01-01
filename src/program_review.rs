@@ -573,6 +573,9 @@ pub fn check_scope(
     initiatives: &[Initiative],
     workspace: &WorkspaceSnapshot,
 ) -> Result<ScopeCheckReport, ProgramReviewError> {
+    crate::source::operation::Port::RepositoryValidate
+        .admit()
+        .map_err(ProgramReviewError::InvalidScope)?;
     let mut report = validate_scope_catalog(scope, initiatives, &workspace.projects);
     let client =
         github_client(GITHUB_REQUEST_TIMEOUT).map_err(|source| ProgramReviewError::Github {

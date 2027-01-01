@@ -116,7 +116,7 @@ impl GraphQl {
             .endpoint
             .strip_suffix("/graphql")
             .ok_or("GitHub endpoint has no REST base")?;
-        let remaining = self.remaining()?;
+        let remaining = crate::source::operation::github_timeout(self.remaining()?)?;
         let what = path.split('/').next().unwrap_or_default();
         let mut request = self
             .client
@@ -161,7 +161,7 @@ impl GraphQl {
             .endpoint
             .strip_suffix("/graphql")
             .ok_or("GitHub endpoint has no REST base")?;
-        let remaining = self.remaining()?;
+        let remaining = crate::source::operation::github_timeout(self.remaining()?)?;
         let response = self
             .client
             .get(format!("{base}/repos/{owner}/{name}/git/blobs/{sha}"))
@@ -286,6 +286,7 @@ impl PullRequestReads {
         commit: &str,
         directory: &str,
     ) -> Result<Vec<MarkdownFile>, String> {
+        crate::source::operation::Port::MarkdownFiles.admit()?;
         let graphql = self.graphql.as_ref().map_err(Clone::clone)?;
         let parts = repository_parts(repository)?;
         let found = graphql.repository(

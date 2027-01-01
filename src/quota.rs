@@ -2184,3 +2184,19 @@ mod tests {
 pub fn declares_linear(matches: &clap::ArgMatches, operation: &str) -> bool {
     crate::source::operation::declared(matches, operation)
 }
+
+/// The exact HostCheck subprocess requires the parsed host check leaf.
+#[doc(hidden)]
+pub fn host_auth_status_allowed() -> bool {
+    crate::source::operation::Port::HostAuthStatus
+        .admit()
+        .is_ok()
+}
+
+#[doc(hidden)]
+pub use crate::source::operation::Port;
+/// Read-only inspection of parsed permissions, with no installed command or credential.
+#[doc(hidden)]
+pub fn declares_port(matches: &clap::ArgMatches, port: Port) -> bool {
+    crate::source::operation::declared_port(matches, port)
+}

@@ -102,39 +102,19 @@ pub(super) fn parse_node(node: &Value, url: &str, now: i64) -> Option<Pull> {
 
 #[implements("FR-057-AC-6")]
 fn fetch_missing(missing: &[(&str, &PullRequestFact)], now: i64, timeout: Duration) -> Pulls {
-    use std::fmt::Write;
-    let mut query = String::from("query {");
-    for (index, (repo, pr)) in missing.iter().enumerate() {
-        // Only validated program repository paths and numeric PRs enter GraphQL.
-        let Some((owner, name)) = repo.split_once('/') else {
-            return Pulls::new();
-        };
-        let _ = write!(
-            query,
-            r#"p{index}:repository(owner:"{owner}",name:"{name}"){{pullRequest(number:{}){{url state headRefOid isDraft reviewDecision mergeable commits(last:1){{nodes{{commit{{oid statusCheckRollup{{state}}}}}}}}}}}} "#,
-            pr.number
-        );
-    }
-    query.push('}');
-    let mut command = std::process::Command::new("gh");
-    command.args([
-        "api",
-        "--hostname",
-        "github.com",
-        "graphql",
-        "-f",
-        &format!("query={query}"),
-    ]);
-    let Some(result) =
-        crate::agents::run_with_output_limit(&mut command, None, timeout, 256 * 1024)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-    else {
+    use crate::fleet::github::{PullRequestReads, selected::Selection};
+    let Some((repo, _)) = missing.first() else {
         return Pulls::new();
     };
-    if !result["errors"].is_null() {
+    let selected = Selection::Lead(missing);
+    if selected.port().admit().is_err() || timeout.is_zero() {
         return Pulls::new();
     }
+    let deadline = std::time::Instant::now() + timeout;
+    let reads = PullRequestReads::live(timeout);
+    let Ok(result) = reads.selected(repo, selected, deadline) else {
+        return Pulls::new();
+    };
     missing
         .iter()
         .enumerate()

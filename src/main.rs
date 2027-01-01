@@ -4500,6 +4500,7 @@ fn run_host_check() -> ix_board::host_check::HostCheckReport {
 
     let gh_path = find_executable(&path, "gh");
     let gh_state = match gh_path {
+        Some(_) if !ix_board::quota::host_auth_status_allowed() => AuthState::Unavailable,
         None => auth_state(false, false, false, None, false),
         Some(executable) => {
             let result = Command::new(executable)
@@ -8171,6 +8172,62 @@ mod no_program_outcome {
 
 #[cfg(test)]
 mod source_command_tests {
+    #[test]
+    #[ix_trace_rs::trace("FR-031-AC-8")]
+    fn parsed_provider_modes_have_disjoint_permissions() {
+        use ix_board::quota::{Port::*, declares_port};
+        let allows = |command: &str, port| {
+            let parsed = Cli::command()
+                .try_get_matches_from(command.split_ascii_whitespace())
+                .unwrap();
+            declares_port(&parsed, port)
+        };
+        for port in [
+            RepoPullPage,
+            RepoPullDetail,
+            RepoMergeability,
+            RepoPullEvents,
+            RepoCommitStatus,
+            PushActivity,
+        ] {
+            assert!(allows(
+                "ix-board factory ingest --program ABC --source repo",
+                port
+            ));
+            assert!(!allows(
+                "ix-board factory ingest --program ABC --source tracker",
+                port
+            ));
+        }
+        assert!(allows(
+            "ix-board coordinator hook --program ABC --refresh",
+            CoordinatorPulls
+        ));
+        assert!(!allows(
+            "ix-board coordinator hook --program ABC",
+            CoordinatorPulls
+        ));
+        assert!(!allows(
+            "ix-board coordinator hook --program ABC --refresh",
+            ReconcilePulls
+        ));
+        assert!(allows("ix-board logjam --program ABC", MainCheckState));
+        assert!(!allows(
+            "ix-board logjam --program ABC --no-pull-requests",
+            MainCheckState
+        ));
+        assert!(allows("ix-board host check", HostAuthStatus));
+        assert!(!allows("ix-board auth status", HostAuthStatus));
+        assert!(!allows("ix-board next", LaneWrite));
+        assert!(allows(
+            "ix-board plan controller --program ABC",
+            ControllerMerge
+        ));
+        assert!(!allows(
+            "ix-board factory replay --program ABC",
+            ControllerMerge
+        ));
+    }
     use super::*;
     use ix_trace_rs::trace;
 

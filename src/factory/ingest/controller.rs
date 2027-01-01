@@ -8,7 +8,6 @@ use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
@@ -291,23 +290,15 @@ impl Journal {
 /// A merged PR's head may be a different commit. The controller's usual
 /// observations omit the merge SHA, so resolve it only for opted-in writers.
 fn merge_commit(pull: &PullRequestRef) -> Result<(Timestamp, CommitId), String> {
-    let output = Command::new("gh")
-        .args([
-            "api",
-            &format!("repos/{}/pulls/{}", pull.repository, pull.number),
-            "--jq",
-            "select(.merged == true) | {merged_at,merge_commit_sha}",
-        ])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|error| error.to_string())?;
-    if !output.status.success() {
-        return Err(format!(
-            "GitHub merge read failed for {}#{}",
-            pull.repository, pull.number
-        ));
+    use crate::fleet::github::{GITHUB_SOURCE_BUDGET, PullRequestReads, selected::Selection};
+    let selection = Selection::ControllerMerge(pull.number);
+    selection.port().admit()?;
+    let reads = PullRequestReads::live(GITHUB_SOURCE_BUDGET);
+    let row = reads.selected(pull.repository.as_str(), selection, reads.deadline())?;
+    if row["number"].as_u64() != Some(pull.number) || row["merged"] != true {
+        return Err("missing original merge".into());
     }
-    decode_merge(&output.stdout)
+    decode_merge(&serde_json::to_vec(&row).map_err(|e| e.to_string())?)
 }
 
 fn decode_merge(bytes: &[u8]) -> Result<(Timestamp, CommitId), String> {

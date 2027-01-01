@@ -4,6 +4,9 @@
 //! M50 parsed authority. Install once before the first early CLI dispatch.
 //! Library callers remain ordinary local callers and receive no operator share.
 use std::sync::OnceLock;
+mod ports;
+pub use ports::Port;
+pub(crate) use ports::github_timeout;
 
 use crate::{Error, quota::RequestClass};
 use clap::ArgMatches;
@@ -32,11 +35,17 @@ include!(concat!(env!("OUT_DIR"), "/source_commands.rs"));
 
 #[derive(Debug)]
 struct Run {
+    started: std::time::Instant,
+    github_sends: std::sync::atomic::AtomicUsize,
+    snapshot_timeout: Option<u64>,
     leaf: String,
     profile: Profile,
     class: RequestClass,
     tracker: bool,
     review: bool,
+    repo: bool,
+    planning: bool,
+    pull_requests: bool,
 }
 static RUN: OnceLock<Result<Run, &'static str>> = OnceLock::new();
 
@@ -84,11 +93,21 @@ impl Run {
             .collect::<Vec<_>>();
         let selected = |name| sources.is_empty() || sources.contains(&name);
         Ok(Self {
+            started: std::time::Instant::now(),
+            github_sends: std::sync::atomic::AtomicUsize::new(0),
+            snapshot_timeout: matches
+                .try_get_one::<u64>("timeout")
+                .ok()
+                .flatten()
+                .copied(),
             leaf,
             profile,
             class,
             tracker: selected("tracker"),
             review: selected("review"),
+            repo: selected("repo"),
+            planning: flag(matches, "planning_details"),
+            pull_requests: !flag(matches, "no_pull_requests"),
         })
     }
 
@@ -274,4 +293,8 @@ mod tests {
 
 pub(crate) fn declared(matches: &ArgMatches, operation: &str) -> bool {
     Run::parse(matches, false).is_ok_and(|run| run.allows(operation))
+}
+
+pub(crate) fn declared_port(matches: &ArgMatches, port: Port) -> bool {
+    Run::parse(matches, false).is_ok_and(|run| run.permits(port))
 }

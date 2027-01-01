@@ -3,10 +3,10 @@
 
 //! The real readers behind the traits in [`super::sources`].
 //!
-//! Each one only reads: Linear queries, `gh api` GET calls, `herdr` reads, `git worktree list`,
+//! Each one only reads: Linear queries, typed GitHub reads, `herdr` reads, `git worktree list`,
 //! `ps`, a file read and `redis-cli LRANGE` (which does not dequeue).
 
-use std::io::Read;
+use crate::fleet::github::{PullRequestReads, history::History, selected::Selection};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -27,96 +27,38 @@ use crate::{LinearGraphQlSource, ReadService, WorkspaceSnapshot};
 const HISTORY_CONCURRENCY: usize = 6;
 const GITHUB_COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
-static GITHUB_CLI_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static GITHUB_READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static GITHUB_PAGES_OBSERVED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// `gh api` command count and observed response page count for this process.
+/// Logical GitHub requests and physical page sends for this process.
 #[implements("FR-047-AC-9")]
 pub(crate) fn github_request_counts() -> (u64, u64) {
     (
-        GITHUB_CLI_CALLS.load(Ordering::Relaxed),
+        GITHUB_READS.load(Ordering::Relaxed),
         GITHUB_PAGES_OBSERVED.load(Ordering::Relaxed),
     )
 }
 
-/// The pages `gh api --paginate` printed: without `--slurp`, which gh 2.46.0 does not know, an
-/// endpoint answering with arrays prints one merged array and one answering with objects prints
-/// one object per page, so the output is a sequence of one or more JSON values.
-fn paged<T: serde::de::DeserializeOwned>(text: &str) -> Result<Vec<T>, String> {
-    serde_json::Deserializer::from_str(text)
-        .into_iter::<T>()
-        .map(|page| page.map_err(|error| error.to_string()))
-        .collect()
-}
-
 #[implements("FR-047-AC-9")]
-/// The HTTP pages behind one `gh api --paginate` answer. gh 2.46.0 prints an endpoint that
-/// answers with arrays as one merged array, so its pages are the array's length over the
-/// `per_page` asked for; an endpoint that answers with objects prints one object per page.
-fn github_pages(args: &[String], stdout: &[u8]) -> u64 {
-    if !args.iter().any(|arg| arg == "--paginate") {
-        return 1;
-    }
-    let values: Vec<serde_json::Value> = serde_json::Deserializer::from_slice(stdout)
-        .into_iter::<serde_json::Value>()
-        .map_while(Result::ok)
-        .collect();
-    let per_page = args
-        .iter()
-        .find_map(|arg| arg.strip_prefix("per_page="))
-        .and_then(|text| text.parse::<usize>().ok())
-        .filter(|per_page| *per_page > 0);
-    let pages = match (values.as_slice(), per_page) {
-        ([serde_json::Value::Array(items)], Some(per_page)) => items.len().div_ceil(per_page),
-        (values, _) => values.len(),
-    };
-    u64::try_from(pages).unwrap_or(1).max(1)
+pub(crate) fn page_sent() {
+    GITHUB_PAGES_OBSERVED.fetch_add(1, Ordering::Relaxed);
 }
 
-#[implements("FR-047-AC-9")]
-fn read_bounded(mut reader: impl Read, limit: usize) -> std::io::Result<(Vec<u8>, bool)> {
-    let mut bytes = Vec::new();
-    let mut chunk = [0_u8; 8192];
-    let mut truncated = false;
-    loop {
-        let read = reader.read(&mut chunk)?;
-        if read == 0 {
-            return Ok((bytes, truncated));
-        }
-        let available = limit.saturating_sub(bytes.len());
-        let accepted = available.min(read);
-        bytes.extend_from_slice(&chunk[..accepted]);
-        truncated |= accepted < read;
-    }
+fn history(repo: &str, request: History<'_>) -> Result<serde_json::Value, String> {
+    let selection = Selection::History(request);
+    selection.port().admit()?;
+    selection.endpoint(repo, 1)?;
+    let deadline = std::time::Instant::now() + GITHUB_COMMAND_TIMEOUT;
+    let client = PullRequestReads::live(GITHUB_COMMAND_TIMEOUT);
+    GITHUB_CLI_CALLS.fetch_add(1, Ordering::Relaxed);
+    client.selected(repo, selection, deadline)
 }
-
-#[cfg(test)]
-mod eval_request_tests {
-    use super::{github_pages, paged};
-    use ix_trace_rs::trace;
-
-    #[test]
-    #[trace("FR-047-AC-9")]
-    fn github_request_counter_counts_paginated_api_pages() {
-        let strings = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
-        // An array endpoint: gh 2.46.0 merges the pages into one array (3 items at 2 a page).
-        let commits = strings(&["api", "--paginate", "-F", "per_page=2"]);
-        assert_eq!(github_pages(&commits, b"[1,2,3]"), 2);
-        assert_eq!(github_pages(&commits, b"[1,2]"), 1);
-        assert_eq!(github_pages(&commits, b"[]"), 1);
-        // An object endpoint: one object per page.
-        assert_eq!(github_pages(&commits, br#"{"a":1}{"a":2}{"a":3}"#), 3);
-        // A broken answer and a read that is not paginated count one.
-        assert_eq!(github_pages(&commits, b"invalid"), 1);
-        assert_eq!(github_pages(&strings(&["api"]), b"[1,2,3]"), 1);
-    }
-
-    #[test]
-    #[trace("FR-047-AC-9")]
-    fn pages_printed_one_after_another_decode_and_a_broken_page_is_an_error() {
-        let pages: Vec<Vec<u32>> = paged("[1,2]\n[3]\n[]").unwrap();
-        assert_eq!(pages, [vec![1, 2], vec![3], vec![]]);
-        assert!(paged::<Vec<u32>>("[1,2]\n[3").is_err());
+fn department(endpoint: &str, projection: &str) -> Result<String, String> {
+    let (repo, request) = History::department(endpoint, projection)?;
+    let value = history(repo, request)?;
+    match value {
+        serde_json::Value::String(text) => Ok(text),
+        other => Ok(other.to_string()),
     }
 }
 
@@ -339,9 +281,6 @@ impl LinearSource for LiveLinear {
 }
 
 fn run(program: &str, args: &[String]) -> Result<String, String> {
-    if program == "gh" {
-        return run_github(args);
-    }
     let output = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
@@ -356,79 +295,6 @@ fn run(program: &str, args: &[String]) -> Result<String, String> {
     String::from_utf8(output.stdout).map_err(|error| format!("{program}: {error}"))
 }
 
-#[implements("FR-047-AC-9")]
-fn run_github(args: &[String]) -> Result<String, String> {
-    let mut child = Command::new("gh")
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("gh: {error}"))?;
-    GITHUB_CLI_CALLS.fetch_add(1, Ordering::Relaxed);
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| "gh stdout pipe was not created".to_owned())?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| "gh stderr pipe was not created".to_owned())?;
-    let stdout_reader = std::thread::spawn(move || read_bounded(stdout, 8 * 1024 * 1024));
-    let stderr_reader = std::thread::spawn(move || read_bounded(stderr, 64 * 1024));
-    let started = std::time::Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if started.elapsed() < GITHUB_COMMAND_TIMEOUT => {
-                std::thread::sleep(std::time::Duration::from_millis(25));
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = stdout_reader.join();
-                let _ = stderr_reader.join();
-                return Err(format!(
-                    "gh request timed out after {}s",
-                    GITHUB_COMMAND_TIMEOUT.as_secs()
-                ));
-            }
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = stdout_reader.join();
-                let _ = stderr_reader.join();
-                return Err(format!("gh process status: {error}"));
-            }
-        }
-    };
-    let (stdout, stdout_truncated) = stdout_reader
-        .join()
-        .map_err(|_| "gh stdout reader panicked".to_owned())?
-        .map_err(|error| format!("gh stdout: {error}"))?;
-    let (stderr, stderr_truncated) = stderr_reader
-        .join()
-        .map_err(|_| "gh stderr reader panicked".to_owned())?
-        .map_err(|error| format!("gh stderr: {error}"))?;
-    if status.success() {
-        if stdout_truncated {
-            return Err("gh response exceeded the 8 MiB read limit".to_owned());
-        }
-        GITHUB_PAGES_OBSERVED.fetch_add(github_pages(args, &stdout), Ordering::Relaxed);
-    } else {
-        let suffix = if stderr_truncated {
-            " [stderr truncated]"
-        } else {
-            ""
-        };
-        return Err(format!(
-            "gh failed: {}{suffix}",
-            String::from_utf8_lossy(&stderr).trim(),
-        ));
-    }
-    String::from_utf8(stdout).map_err(|error| format!("gh: {error}"))
-}
-
 fn strings(args: &[&str]) -> Vec<String> {
     args.iter().map(|arg| (*arg).to_owned()).collect()
 }
@@ -437,7 +303,7 @@ fn epoch(text: &str) -> Result<f64, String> {
     crate::drift::timestamp_epoch(text).map_err(|error| error.to_string())
 }
 
-/// GitHub through the authenticated `gh` CLI, GET and GraphQL queries only.
+/// Bounded, read-only GitHub history.
 pub struct LiveGithub;
 
 pub(crate) const PULL_REQUEST_QUERY: &str = "query($owner: String!, $name: String!, $after: String) {
@@ -577,22 +443,12 @@ impl LiveGithub {
     fn list(
         &self,
         repo: &str,
-        states: &str,
+        closed: bool,
         since: Option<f64>,
     ) -> Result<Vec<PullRequest>, String> {
-        let (owner, name) = repo
-            .split_once('/')
-            .ok_or_else(|| format!("repository {repo:?} is not owner/name"))?;
-        let query = PULL_REQUEST_QUERY.replace("__STATES__", states);
         read_all_pages(|after| {
-            let mut args = strings(&["api", "graphql", "-f"]);
-            args.push(format!("query={query}"));
-            args.extend(["-f".to_owned(), format!("owner={owner}")]);
-            args.extend(["-f".to_owned(), format!("name={name}")]);
-            if let Some(cursor) = after {
-                args.extend(["-f".to_owned(), format!("after={cursor}")]);
-            }
-            pull_request_page(&run("gh", &args)?, repo, since)
+            let page = history(repo, History::Pulls { closed, after })?;
+            pull_request_page(&page.to_string(), repo, since)
         })
     }
 }
@@ -664,11 +520,14 @@ impl GithubSource for LiveGithub {
             }
         };
         let mut evidence = super::department::collect_pins(scope, &now, |endpoint, raw| {
-            let mut args = strings(&["api", "--method", "GET", endpoint]);
-            if raw {
-                args.extend(strings(&["-H", "Accept: application/vnd.github.raw+json"]));
-            }
-            run("gh", &args)
+            department(
+                endpoint,
+                if raw {
+                    super::department::RAW_CONTENT
+                } else {
+                    "compare"
+                },
+            )
         });
         let mut complete = !scope.repositories.is_empty();
         for repo in &scope.repositories {
@@ -678,21 +537,7 @@ impl GithubSource for LiveGithub {
                         evidence
                             .observations
                             .push(super::department::collect_pull_request(
-                                config,
-                                &pr,
-                                &now,
-                                |endpoint, projection| {
-                                    let mut args = strings(&["api", "--method", "GET", endpoint]);
-                                    if projection == super::department::RAW_CONTENT {
-                                        args.extend(strings(&[
-                                            "-H",
-                                            "Accept: application/vnd.github.raw+json",
-                                        ]));
-                                    } else {
-                                        args.extend(strings(&["--jq", projection]));
-                                    }
-                                    run("gh", &args)
-                                },
+                                config, &pr, &now, department,
                             ));
                     }
                 }
@@ -708,22 +553,14 @@ impl GithubSource for LiveGithub {
         evidence
     }
     fn pull_requests(&self, repo: &str, since: f64) -> Result<Vec<PullRequest>, String> {
-        let mut all = self.list(repo, "[OPEN]", None)?;
-        all.extend(self.list(repo, "[MERGED, CLOSED]", Some(since))?);
+        let mut all = self.list(repo, false, None)?;
+        all.extend(self.list(repo, true, Some(since))?);
         Ok(all)
     }
 
     fn pull_request(&self, repo: &str, number: u64) -> Result<PullRequestInfo, String> {
-        let text = run(
-            "gh",
-            &strings(&[
-                "api",
-                "--method",
-                "GET",
-                &format!("repos/{repo}/pulls/{number}"),
-            ]),
-        )?;
-        let pr: RestPullRequest = serde_json::from_str(&text).map_err(|error| error.to_string())?;
+        let pr: RestPullRequest = serde_json::from_value(history(repo, History::Pull(number))?)
+            .map_err(|e| e.to_string())?;
         Ok(PullRequestInfo {
             merged: pr.merged_at.is_some(),
             updated_at: epoch(&pr.updated_at)?,
@@ -737,38 +574,19 @@ impl GithubSource for LiveGithub {
         since: f64,
     ) -> Result<Vec<MainCommit>, String> {
         let since_text = crate::drift::format_timestamp(since.floor());
-        let text = run(
-            "gh",
-            &strings(&[
-                "api",
-                "--paginate",
-                "--method",
-                "GET",
-                &format!("repos/{repo}/commits"),
-                "-f",
-                &format!("sha={branch}"),
-                "-f",
-                &format!("since={since_text}"),
-                "-F",
-                "per_page=100",
-            ]),
-        )?;
-        let pages: Vec<Vec<RestCommit>> = paged(&text)?;
+        let pages: Vec<Vec<RestCommit>> = serde_json::from_value(history(
+            repo,
+            History::Commits {
+                branch,
+                since: &since_text,
+            },
+        )?)
+        .map_err(|e| e.to_string())?;
         let mut commits = Vec::new();
         for commit in pages.into_iter().flatten() {
-            let text = run(
-                "gh",
-                &strings(&[
-                    "api",
-                    "--paginate",
-                    "--method",
-                    "GET",
-                    &format!("repos/{repo}/commits/{}/check-runs", commit.sha),
-                    "-F",
-                    "per_page=100",
-                ]),
-            )?;
-            let pages: Vec<CheckRuns> = paged(&text)?;
+            let pages: Vec<CheckRuns> =
+                serde_json::from_value(history(repo, History::Checks(&commit.sha))?)
+                    .map_err(|e| e.to_string())?;
             let runs = pages
                 .into_iter()
                 .flat_map(|page| page.check_runs)

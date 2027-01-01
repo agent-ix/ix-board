@@ -3,18 +3,17 @@
 
 //! Read-only reconciliation between Linear issue state and GitHub pull requests.
 
+use crate::fleet::github::{PullRequestReads, selected::Selection};
 use crate::program_review::ProgramScope;
 use crate::{Error, Issue, Project, ProjectId, WorkflowStateType, WorkspaceSnapshot};
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::process::{Command, Stdio};
 use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 use thiserror::Error as ThisError;
 
 pub const DEFAULT_STALE_DAYS: u32 = 14;
-const MAX_GITHUB_COMMAND_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, ThisError)]
 pub enum ReconcileError {
@@ -123,7 +122,7 @@ pub fn resolve_project<'a>(
         .ok_or_else(|| ReconcileError::Invalid(format!("project not found: {selector}")))
 }
 
-/// Collect pull requests of every state through the authenticated GitHub CLI, then search the
+/// Collect all pull requests in the selected repositories, then search only
 /// branches for those `issues` whose finding depends on them.
 #[implements("FR-021-AC-1", "FR-021-AC-6")]
 pub fn collect_github_evidence(
@@ -132,13 +131,16 @@ pub fn collect_github_evidence(
 ) -> Result<ReconcileEvidence, ReconcileError> {
     let repositories = repositories.into_iter().collect::<BTreeSet<_>>();
     let mut evidence = ReconcileEvidence::default();
+    let deadline = Instant::now() + crate::fleet::github::GITHUB_SOURCE_BUDGET;
     for repository in &repositories {
-        let mut command = Command::new("gh");
-        command.args(github_pull_request_args(
-            repository,
-            PullRequestSelection::All,
-        ));
-        let output = github_output(&mut command, repository, "pull request listing")?;
+        let output = github_command_until(
+            InventoryRequest {
+                repository,
+                selection: Selection::All,
+            },
+            deadline,
+        )
+        .map_err(|message| github_error(repository, "pull request listing", message))?;
         let pull_requests = decode_paged_pull_requests(&output).map_err(|error| {
             github_error(repository, "pull request decoding", error.to_string())
         })?;
@@ -146,14 +148,8 @@ pub fn collect_github_evidence(
             .pull_requests
             .insert(repository.clone(), pull_requests);
     }
-    search_unproven_branches(&repositories, issues, &mut evidence, &|arguments| {
-        let mut command = Command::new("gh");
-        command.args(arguments);
-        github_output(&mut command, "branch search", "branch search").map_err(|error| match error {
-            // The search names the repository and operation itself.
-            ReconcileError::Github { message, .. } => message,
-            other => other.to_string(),
-        })
+    search_unproven_branches(&repositories, issues, &mut evidence, &|request| {
+        github_command_until(request, deadline)
     });
     Ok(evidence)
 }
@@ -199,8 +195,13 @@ const BRANCH_SEARCH_TICKETS: usize = 50;
 /// Branch names one ticket search returns; GitHub caps a page at this.
 const BRANCH_SEARCH_MATCHES: usize = 100;
 
-/// Runs one `gh` invocation for a bounded source read and returns its standard output.
-pub(crate) type GithubCommand<'a> = dyn Fn(&[String]) -> Result<Vec<u8>, String> + Sync + 'a;
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct InventoryRequest<'a> {
+    pub repository: &'a str,
+    pub selection: Selection<'a>,
+}
+pub(crate) type GithubCommand<'a> =
+    dyn Fn(InventoryRequest<'_>) -> Result<Vec<u8>, String> + Sync + 'a;
 
 /// What one bounded source read produced, kept per repository: a repository that failed is
 /// named with its reason and does not discard the others.
@@ -218,25 +219,20 @@ pub(crate) struct TicketBranches {
     pub undetermined: Vec<String>,
 }
 
-/// Runs `gh` with `arguments`, killed at `deadline`.
+/// One exact inventory operation. Never accept a command or caller-provided URL.
 #[implements("FR-054-AC-8")]
 pub(crate) fn github_command_until(
-    arguments: &[String],
+    request: InventoryRequest<'_>,
     deadline: Instant,
 ) -> Result<Vec<u8>, String> {
-    let mut command = Command::new("gh");
-    command.args(arguments);
-    output_until(&mut command, deadline)
-}
-
-fn output_until(command: &mut Command, deadline: Instant) -> Result<Vec<u8>, String> {
-    let timeout = deadline.saturating_duration_since(Instant::now());
-    if timeout.is_zero() {
+    request.selection.port().admit()?;
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
         return Err("source deadline exceeded".into());
     }
-    crate::agents::run_with_output_limit(command, None, timeout, MAX_GITHUB_COMMAND_OUTPUT_BYTES)
-        .map(String::into_bytes)
-        .map_err(|error| error.to_string())
+    let reads = PullRequestReads::live(remaining);
+    let body = reads.selected(request.repository, request.selection, deadline)?;
+    serde_json::to_vec(&body).map_err(|e| e.to_string())
 }
 
 /// Reads repositories with a fixed number of readers. A reader takes the next repository as
@@ -284,10 +280,10 @@ pub(crate) fn read_open_pull_requests(
     github: &GithubCommand<'_>,
 ) -> RepositoryReads<Vec<ReconcilePullRequest>> {
     read_repositories(repositories, &|repository| {
-        let output = github(&github_pull_request_args(
+        let output = github(InventoryRequest {
             repository,
-            PullRequestSelection::Open,
-        ))
+            selection: Selection::Open,
+        })
         .map_err(|message| github_error(repository, "pull request listing", message))?;
         decode_paged_pull_requests(&output)
             .map_err(|error| github_error(repository, "pull request decoding", error.to_string()))
@@ -310,22 +306,13 @@ pub(crate) fn search_ticket_branches(
     }
     read_repositories(repositories, &|repository| {
         let failed = |message: String| github_error(repository, "branch search", message);
-        let (owner, name) = repository
-            .split_once('/')
-            .ok_or_else(|| failed("repository is not owner/name".into()))?;
         let mut branches = TicketBranches::default();
         for chunk in tickets.chunks(BRANCH_SEARCH_TICKETS) {
-            let arguments = [
-                "api".to_owned(),
-                "graphql".to_owned(),
-                "-f".to_owned(),
-                format!("query={}", branch_search_query(chunk).map_err(failed)?),
-                "-f".to_owned(),
-                format!("owner={owner}"),
-                "-f".to_owned(),
-                format!("name={name}"),
-            ];
-            let output = github(&arguments).map_err(failed)?;
+            let output = github(InventoryRequest {
+                repository,
+                selection: Selection::Branches(chunk),
+            })
+            .map_err(failed)?;
             let response: BranchSearchResponse =
                 serde_json::from_slice(&output).map_err(|error| failed(error.to_string()))?;
             for (index, ticket) in chunk.iter().enumerate() {
@@ -353,7 +340,10 @@ pub(crate) fn search_ticket_branches(
 /// One query with an alias per ticket. Identifiers are written into the query text, so anything
 /// but letters, digits and `-` is refused.
 #[implements("FR-054-AC-27")]
-fn branch_search_query(tickets: &[String]) -> Result<String, String> {
+pub(crate) fn branch_search_query(tickets: &[String]) -> Result<String, String> {
+    if tickets.is_empty() || tickets.len() > BRANCH_SEARCH_TICKETS {
+        return Err("branch alias bound".into());
+    }
     let mut query =
         String::from("query($owner:String!,$name:String!){repository(owner:$owner,name:$name){");
     for (index, ticket) in tickets.iter().enumerate() {
@@ -398,50 +388,6 @@ struct BranchSearchRef {
 struct BranchSearchPage {
     #[serde(rename = "hasNextPage")]
     has_next_page: bool,
-}
-
-#[derive(Clone, Copy)]
-enum PullRequestSelection {
-    All,
-    Open,
-}
-
-fn github_output(
-    command: &mut Command,
-    repository: &str,
-    operation: &'static str,
-) -> Result<Vec<u8>, ReconcileError> {
-    let output = command
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|error| github_error(repository, operation, error.to_string()))?;
-    if !output.status.success() {
-        return Err(github_error(
-            repository,
-            operation,
-            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-        ));
-    }
-    Ok(output.stdout)
-}
-
-#[implements("FR-054-AC-2", "FR-054-AC-4")]
-fn github_pull_request_args(repository: &str, selection: PullRequestSelection) -> Vec<String> {
-    let state = match selection {
-        PullRequestSelection::All => "all",
-        PullRequestSelection::Open => "open",
-    };
-    vec![
-        "api".to_owned(),
-        "--paginate".to_owned(),
-        "--method".to_owned(),
-        "GET".to_owned(),
-        format!("repos/{repository}/pulls"),
-        "-f".to_owned(),
-        format!("state={state}"),
-        "-F".to_owned(),
-        "per_page=100".to_owned(),
-    ]
 }
 
 #[derive(Deserialize)]
@@ -1017,28 +963,19 @@ mod tests {
     #[test]
     #[trace("FR-054-AC-2", "FR-054-AC-4")]
     fn github_pull_request_query_uses_api_pagination_without_a_fixed_count() {
-        let args = github_pull_request_args("agent-ix/ix-board", PullRequestSelection::All);
-        assert!(args.iter().any(|arg| arg == "--paginate"));
-        assert!(!args.iter().any(|arg| arg == "--slurp"));
-        assert!(args.iter().any(|arg| arg == "per_page=100"));
-        assert!(
-            args.iter()
-                .any(|arg| arg == "repos/agent-ix/ix-board/pulls")
+        assert_eq!(
+            Selection::All.endpoint("agent-ix/ix-board", 2).unwrap(),
+            "repos/agent-ix/ix-board/pulls?state=all&per_page=100&page=2"
         );
-        assert!(!args.iter().any(|arg| arg == "1000"));
-        assert!(args.iter().any(|arg| arg == "state=all"));
-        assert!(!args.iter().any(|arg| arg == "state=open"));
     }
 
     #[test]
     #[trace("FR-054-AC-2", "FR-054-AC-4")]
     fn ownership_query_reads_open_pull_requests_with_complete_pagination() {
-        let args = github_pull_request_args("agent-ix/ix-board", PullRequestSelection::Open);
-        assert!(args.iter().any(|arg| arg == "state=open"));
-        assert!(!args.iter().any(|arg| arg == "state=all"));
-        assert!(args.iter().any(|arg| arg == "--paginate"));
-        assert!(!args.iter().any(|arg| arg == "--slurp"));
-        assert!(args.iter().any(|arg| arg == "per_page=100"));
+        assert_eq!(
+            Selection::Open.endpoint("agent-ix/ix-board", 1).unwrap(),
+            "repos/agent-ix/ix-board/pulls?state=open&per_page=100&page=1"
+        );
     }
 
     #[test]
@@ -1088,11 +1025,14 @@ mod bounded_collection_tests {
     #[test]
     #[trace("FR-054-AC-8")]
     fn bounded_github_command_stops_at_the_source_deadline() {
-        let mut command = Command::new("sleep");
-        command.arg("30");
-        let error = output_until(&mut command, Instant::now() + Duration::from_millis(40))
-            .expect_err("a stalled GitHub source is bounded");
-        assert!(error.contains("did not finish within"));
+        let request = InventoryRequest {
+            repository: "agent-ix/demo",
+            selection: Selection::Open,
+        };
+        assert_eq!(
+            github_command_until(request, Instant::now()).unwrap_err(),
+            "source deadline exceeded"
+        );
     }
 
     #[test]
@@ -1171,7 +1111,7 @@ mod bounded_collection_tests {
             &started_issues,
             &mut evidence,
             &|arguments| {
-                let query = arguments.join(" ");
+                let query = format!("{arguments:?}");
                 assert!(!query.contains("SWM-903"), "it has a pull request: {query}");
                 Ok(br#"{"data":{"repository":{
                 "t0":{"nodes":[],"pageInfo":{"hasNextPage":true}},
@@ -1222,7 +1162,7 @@ mod bounded_collection_tests {
     fn a_cut_off_branch_search_leaves_only_that_ticket_undetermined() {
         let repositories = BTreeSet::from(["agent-ix/demo".to_owned()]);
         let tickets = ["SWM-1".to_owned(), "SWM-2".to_owned()];
-        let github = |_: &[String]| {
+        let github = |_: InventoryRequest<'_>| {
             Ok(br#"{"data":{"repository":{
                 "t0":{"nodes":[{"name":"swm-10-other"}],"pageInfo":{"hasNextPage":true}},
                 "t1":{"nodes":[{"name":"me/swm-2-fix"},{"name":"swm-20"}],"pageInfo":{"hasNextPage":true}}

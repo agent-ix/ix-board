@@ -155,8 +155,8 @@ pub const GITHUB_OFF: &str = "not read: GitHub reads off";
 /// `github_off`, and `ix-build status` from this host.
 #[must_use]
 pub fn read_live(plan: &Plan, flagged: &BTreeSet<String>, github_off: bool) -> WaitFacts {
-    let github = crate::flow::sources::github();
-    read(plan, flagged, (!github_off).then_some(&github), || {
+    let github = (!github_off).then(crate::flow::sources::github);
+    read(plan, flagged, github.as_ref(), || {
         crate::plan::observe::run_command(&["ix-build".to_owned(), "status".to_owned()])
     })
 }
