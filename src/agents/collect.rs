@@ -379,14 +379,22 @@ pub(super) fn evaluation_rollouts(
 
 /// Reuse the established Codex tail collector for one already verified parent.
 #[cfg(target_os = "linux")]
-pub(super) fn evaluation_interval(path: &Path, session: &str) -> Result<Probe, &'static str> {
+pub(super) fn evaluation_interval(
+    path: &Path,
+    session: &str,
+    governed_children: bool,
+) -> Result<Probe, &'static str> {
     let started_at = epoch_now();
     let mut budget = Budget {
         remaining: MAX_TRANSCRIPT,
         record_limit: 16 * 1024 * 1024,
         deadline: Instant::now() + Duration::from_secs(5),
     };
-    let adapter = adapter_for("codex").ok_or("Codex parser unavailable")?;
+    let adapter = if governed_children {
+        super::harness::governed_codex()
+    } else {
+        adapter_for("codex").ok_or("Codex parser unavailable")?
+    };
     let parent_lifecycle = read_transcript_tail(path, adapter, &mut budget)?;
     if !matches!(&parent_lifecycle.identity, Some((id, None)) if id.0 == session) {
         return Err("native interval belongs to a different parent session");

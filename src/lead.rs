@@ -249,6 +249,8 @@ pub(crate) struct Report {
     pub(crate) declared_fallback_metrics: Option<declared_execution::FallbackMetrics>,
     #[serde(skip)]
     halt: Option<crate::halt::Facts>,
+    #[serde(skip)]
+    child_journal_fence: Option<declared_child::JournalFence>,
     pub(crate) native_complete: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) builds: Option<Vec<sources::Build>>,
@@ -301,6 +303,40 @@ pub(crate) struct Report {
     candidates: Vec<recovery::CandidateDuty>,
     #[serde(skip)]
     pending: std::collections::VecDeque<duty::Task>,
+}
+
+/// Read governed occupancy from the protected journal for an exact Fleet pane.
+#[implements("FR-057-AC-30")]
+pub(crate) fn fleet_child_occupancy(
+    program: &str,
+    lane: &str,
+    pane: &str,
+    session: &str,
+    deadline: std::time::Instant,
+) -> Result<Option<usize>, String> {
+    let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
+        return Err("protected child Fleet observation deadline expired".into());
+    };
+    let target = Target {
+        program: program.to_owned(),
+        lane: lane.to_owned(),
+    };
+    let work = read_work_with_timeout(
+        &target,
+        None,
+        remaining.min(std::time::Duration::from_secs(1)),
+    )?;
+    if work.binding.pane != pane || work.binding.session != session {
+        return Err("protected child Fleet observation differs from current native pane".into());
+    }
+    if !crate::agents::lead_eval::child_dispatch_enabled(program, &work.binding)
+        .map_err(|_| "protected child Fleet role is unavailable")?
+    {
+        return Ok(None);
+    }
+    declared_child::occupancy(program, &work.binding)
+        .map(Some)
+        .map_err(|error| error.to_string())
 }
 
 impl Report {
@@ -571,6 +607,11 @@ fn decide_with_source(
         declared_build_pending_move: false,
         declared_fallback_metrics: None,
         halt: None,
+        child_journal_fence: native
+            .and_then(|sample| sample.declared_children.as_ref())
+            .and_then(|view| view.as_ref().ok())
+            .filter(|view| !view.provisional)
+            .and_then(|view| view.fence.clone()),
         builds: None,
         native_complete: native.is_some_and(|n| n.unavailable().is_none() && n.matches(work, now))
             && work.paused.is_none(),
@@ -1428,9 +1469,13 @@ fn sample_native_source(
     if !native::needs_observation(work) {
         return None;
     }
-    let mut sample = match row {
-        Some(row) => native::from_row(row, work),
-        None => native::observe(
+    let mut sample = match (declared, row) {
+        (true, _) => Some(native::observe_governed(
+            work,
+            halt_mode.map(|mode| mode.deadline),
+        )),
+        (false, Some(row)) => native::from_row(row, work),
+        (false, None) => native::observe(
             work,
             stop,
             halt_mode.is_some_and(|mode| stop && mode.managed_code_lead),
@@ -1682,7 +1727,18 @@ fn attach_declared_evaluation(
                 .as_ref()
                 .is_some_and(|selected| selected.name() == definition.name()) =>
         {
-            match crate::fleet::ledger::declared_cases::CaseStore::reader_for_fleet(&fleet) {
+            use crate::fleet::ledger::declared_cases::CaseStore;
+            let store = match assignment.as_ref() {
+                Some(assignment)
+                    if native.is_some_and(|sample| {
+                        sample.case_journal_fence().ok().flatten().is_some()
+                    }) =>
+                {
+                    CaseStore::recovering_reader_for_fleet(&fleet, program_name, assignment)
+                }
+                _ => CaseStore::reader_for_fleet(&fleet),
+            };
+            match store {
                 Ok(Some(store)) => match (native, assignment.as_ref()) {
                     (Some(sample), Some(assignment)) => {
                         match store.project(
@@ -1749,7 +1805,8 @@ fn attach_declared_evaluation(
     }
     let children = native
         .and_then(|sample| sample.declared_children.as_ref())
-        .and_then(|view| view.as_ref().ok());
+        .and_then(|view| view.as_ref().ok())
+        .filter(|view| !view.provisional);
     if let Some((former, cases)) = resumed_projection
         && let Some(children) = children
         && let Ok(pending_move) =
@@ -2497,7 +2554,20 @@ impl ScopedStop<'_> {
             .filter(|_| assignment.is_ok())
             .and_then(|report| independent_wait_obligation(report, input));
         input
-            .check_assignment(&context, assignment, refusal.or(pending.as_deref()))
+            .check_with_journal(
+                &context,
+                assignment,
+                refusal.or(pending.as_deref()),
+                |events| {
+                    let fence = report.and_then(|report| {
+                        report
+                            .child_journal_fence
+                            .as_ref()
+                            .map(|fence| (fence, report.program_revision))
+                    });
+                    crate::halt::append_declared_stop(&context, events, declared, fence)
+                },
+            )
             .map_or_else(
                 || json!({}),
                 |reason| json!({"decision":"block","reason":reason}),

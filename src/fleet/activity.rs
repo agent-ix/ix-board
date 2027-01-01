@@ -190,6 +190,9 @@ pub struct Input {
     /// Structured descendants from the shared harness probe, including internal monitors.
     #[serde(default)]
     pub workers: Observation<Vec<crate::agents::WorkerObservation>>,
+    /// Current governed occupancy, independent of child rollout discovery.
+    #[serde(skip)]
+    pub(crate) protected_children: Option<Observation<usize>>,
     /// Parent session lifecycle facts; unknowns remain explicit for the state machine.
     #[serde(default)]
     pub turn: Observation<super::evidence::TurnFacts>,
@@ -213,15 +216,17 @@ impl Input {
     /// Whether execution sources are readable with complete worker collection.
     #[implements("FR-034-AC-25")]
     pub fn complete(&self) -> bool {
-        self.readable() && self.worker_partial.is_empty()
+        self.readable() && (self.protected_children.is_some() || self.worker_partial.is_empty())
     }
     /// Whether build and worker sources were readable; optional reads are independent.
     #[implements("FR-034-AC-25")]
     pub(super) fn readable(&self) -> bool {
         self.builds.value.is_some()
             && self.builds.unknown.is_none()
-            && self.workers.value.is_some()
-            && self.workers.unknown.is_none()
+            && self.protected_children.as_ref().map_or_else(
+                || self.workers.value.is_some() && self.workers.unknown.is_none(),
+                |count| count.value.is_some() && count.unknown.is_none(),
+            )
     }
 }
 
@@ -245,7 +250,7 @@ pub struct Activity {
 
 impl Activity {
     /// Failed sources that prevent establishing a lane class.
-    #[implements("FR-034-AC-25", "FR-034-AC-29")]
+    #[implements("FR-034-AC-25", "FR-034-AC-29", "FR-057-AC-30")]
     pub(super) fn required_failures(&self, class: super::ClassKind) -> Vec<(&'static str, &str)> {
         if !matches!(
             class,
@@ -258,13 +263,20 @@ impl Activity {
             ("host probe", self.sources.host_probe.unknown.as_deref()),
             ("ix-build", self.sources.builds.unknown.as_deref()),
             ("workers", self.sources.workers.unknown.as_deref()),
+            (
+                "protected child journal",
+                self.sources
+                    .protected_children
+                    .as_ref()
+                    .and_then(|count| count.unknown.as_deref()),
+            ),
         ]
         .into_iter()
         .filter_map(|(source, reason)| reason.map(|reason| (source, reason)))
         .collect()
     }
     /// Preserve supporting observations without making a second class decision.
-    #[implements("FR-034-AC-29")]
+    #[implements("FR-034-AC-29", "FR-057-AC-30")]
     pub(super) fn from_sources(input: Input) -> Self {
         let mut phrases = input.flags.clone();
         let mut diagnostics = BTreeMap::<String, Vec<String>>::new();
@@ -295,6 +307,13 @@ impl Activity {
             ("git", input.branch.unknown.as_deref()),
             ("Linear", input.last_report.unknown.as_deref()),
             ("turn", input.turn.unknown.as_deref()),
+            (
+                "protected child journal",
+                input
+                    .protected_children
+                    .as_ref()
+                    .and_then(|count| count.unknown.as_deref()),
+            ),
         ] {
             if let Some(reason) = reason {
                 diagnostics
@@ -414,6 +433,23 @@ pub(crate) fn native_quiescence(
     input: &Input,
     observed_ms: i64,
 ) -> Result<(String, i64), NativeQuiescenceGap> {
+    quiescence(input, observed_ms, false)
+}
+
+/// Recheck Fleet turn, tools and protected occupancy for a caller committing with a journal fence.
+#[implements("FR-058-AC-2", "FR-058-AC-5")]
+pub(crate) fn guarded_native_quiescence(
+    input: &Input,
+    observed_ms: i64,
+) -> Result<(), NativeQuiescenceGap> {
+    quiescence(input, observed_ms, true).map(|_| ())
+}
+
+fn quiescence(
+    input: &Input,
+    observed_ms: i64,
+    use_protected_children: bool,
+) -> Result<(String, i64), NativeQuiescenceGap> {
     use NativeQuiescenceGap::{
         ActiveWorker, OpenTool, Timing, ToolInventory, Turn, WorkerInventory,
     };
@@ -440,6 +476,38 @@ pub(crate) fn native_quiescence(
     {
         return Err(OpenTool);
     }
+    let watermark = if let Some(count) = &input.protected_children {
+        if count.unknown.is_some() {
+            return Err(WorkerInventory);
+        }
+        if *count.value.as_ref().ok_or(WorkerInventory)? != 0 {
+            return Err(ActiveWorker);
+        }
+        // Protected occupancy cannot authorize a Relay effect without the same
+        // journal cut in the Relay commit.
+        if !use_protected_children {
+            return Err(WorkerInventory);
+        }
+        ended.max(last_record)
+    } else if use_protected_children {
+        return Err(WorkerInventory);
+    } else {
+        native_worker_watermark(input, turn, ended.max(last_record))?
+    };
+    let watermark = i64::try_from(watermark)
+        .ok()
+        .and_then(|time| time.checked_mul(1000))
+        .filter(|time| *time <= observed_ms)
+        .ok_or(Timing)?;
+    Ok((native, watermark))
+}
+
+fn native_worker_watermark(
+    input: &Input,
+    turn: &super::evidence::TurnFacts,
+    mut watermark: u64,
+) -> Result<u64, NativeQuiescenceGap> {
+    use NativeQuiescenceGap::{ActiveWorker, Timing, WorkerInventory};
     if input.workers.unknown.is_some() || !input.worker_partial.is_empty() {
         return Err(WorkerInventory);
     }
@@ -452,7 +520,6 @@ pub(crate) fn native_quiescence(
     {
         return Err(ActiveWorker);
     }
-    let mut watermark = ended.max(last_record);
     for worker in input.workers.value.as_ref().ok_or(WorkerInventory)? {
         if worker.role == crate::agents::WorkerRole::Internal {
             continue;
@@ -484,10 +551,5 @@ pub(crate) fn native_quiescence(
             .max(worker.last_activity_at.ok_or(Timing)?)
             .max(changed);
     }
-    let watermark = i64::try_from(watermark)
-        .ok()
-        .and_then(|time| time.checked_mul(1000))
-        .filter(|time| *time <= observed_ms)
-        .ok_or(Timing)?;
-    Ok((native, watermark))
+    Ok(watermark)
 }

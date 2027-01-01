@@ -87,14 +87,11 @@ fn adopt(args: AdoptArgs) -> Result<Value, String> {
     adopt::authorize(&program, &original_caller, request.lane)?;
 
     let work = super::read_work_with_timeout(&args.target, None, timeout)?;
-    let sample = native::observe(
+    let sample = native::case_sample(
+        program.name(),
         &work,
-        false,
-        false,
         Some(Instant::now() + Duration::from_secs(7)),
-    )
-    .ok_or("target native session unavailable")?
-    .with_epochs(&work);
+    )?;
     let observed_assignment = sample
         .epochs_for_declared_child(&work)?
         .assignment_revision(&work)

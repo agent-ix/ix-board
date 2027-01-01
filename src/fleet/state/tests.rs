@@ -66,6 +66,7 @@ fn evidence() -> LaneEvidence {
         turn: turn(Some(false), Some(1999), Some(Vec::new())),
         builds: Fact::known(Builds::default(), 100),
         children: Fact::known(Vec::new(), 100),
+        protected_children: None,
         hooks: Fact::known(Vec::new(), 100),
         matching_unattributed_builds: Fact::known(Vec::new(), 100),
         has_pane: Fact::known(true, 100),

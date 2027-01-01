@@ -23,8 +23,29 @@ fn is_not_a_git_repository(stderr: &str) -> bool {
     })
 }
 
+#[implements("FR-057-AC-30")]
+fn protected_child_observation(
+    result: Result<Option<usize>, String>,
+) -> Option<Observation<usize>> {
+    match result {
+        Ok(count) => count.map(Observation::known),
+        Err(reason) => Some(Observation::unknown(reason)),
+    }
+}
+
 /// Bounded command seam, shared by live host reads and deterministic fixtures.
 pub trait Reader: Sync {
+    /// Read the protected occupancy for an exact local registered Codex pane.
+    fn protected_children(
+        &self,
+        _program: &str,
+        _lane: &str,
+        _pane: &str,
+        _session: &str,
+        _deadline: Instant,
+    ) -> Result<Option<usize>, String> {
+        Ok(None)
+    }
     /// Collect the shared transcript/worker protocol; unsupported readers remain explicit.
     fn probe(
         &self,
@@ -80,6 +101,16 @@ pub struct SystemReader {
     pub command_output_limit_bytes: usize,
 }
 impl Reader for SystemReader {
+    fn protected_children(
+        &self,
+        program: &str,
+        lane: &str,
+        pane: &str,
+        session: &str,
+        deadline: Instant,
+    ) -> Result<Option<usize>, String> {
+        crate::lead::fleet_child_occupancy(program, lane, pane, session, deadline)
+    }
     #[implements("FR-034-AC-25")]
     fn probe(
         &self,
@@ -1407,6 +1438,21 @@ fn collect_for(
                         }),
                         ..Input::default()
                     };
+                        if read.target.is_none()
+                            && agent.agent == "codex"
+                            && let Some(program) = config.program.as_deref()
+                            && let Some(session) =
+                                session.filter(|session| Some(*session) == relay_session_id)
+                        {
+                            input.protected_children =
+                                protected_child_observation(reader.protected_children(
+                                    program,
+                                    &lane,
+                                    &agent.pane_id,
+                                    session,
+                                    deadline,
+                                ));
+                        }
                         branches.push((lane.clone(), agent.cwd.clone()));
                         let panes = lane_panes.entry(lane.clone()).or_default();
                         panes.insert(agent.pane_id.clone());
@@ -1703,6 +1749,35 @@ mod tests {
     use ix_trace_rs::trace;
     use serde::Deserialize;
     use serde_json::json;
+
+    #[test]
+    #[trace("FR-057-AC-30")]
+    fn fleet_report_exposes_each_protected_journal_failure_as_unknown_occupancy() {
+        for reason in [
+            "protected child journal coverage is missing",
+            "protected child journal has an unresolved native operation",
+            "protected child journal contains conflicting evidence",
+            "protected child journal version 73 is unsupported",
+        ] {
+            let activity = Activity::from_sources(Input {
+                protected_children: protected_child_observation(Err(reason.into())),
+                workers: Observation::known(Vec::new()),
+                builds: Observation::known(Builds::default()),
+                ..Input::default()
+            });
+            assert!(!activity.sources.complete());
+            assert_eq!(
+                activity.sources.protected_children.as_ref().unwrap().value,
+                None
+            );
+            assert_eq!(activity.diagnostics["protected child journal"], [reason]);
+            assert!(
+                activity
+                    .required_failures(ClassKind::Unknown)
+                    .contains(&("protected child journal", reason))
+            );
+        }
+    }
 
     #[test]
     #[trace("FR-058-AC-2", "FR-062-AC-3")]

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use ix_trace_rs::implements;
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::{DeclareChildBindingArgs, Target, declared_child, epochs, native};
 #[cfg(all(test, feature = "declared-lead-policy"))]
@@ -35,9 +35,7 @@ pub(crate) fn record_case_assignment(
     };
     let work = super::read_work_with_timeout(&target, None, std::time::Duration::from_secs(15))
         .map_err(str::to_owned)?;
-    let sample = native::observe(&work, false, false, None)
-        .ok_or_else(|| "native binding verification unavailable".to_owned())?
-        .with_epochs(&work);
+    let sample = native::case_sample(program.name(), &work, None)?;
     let now_ms = crate::work_scope::now_ms();
     if !sample.matches(&work, now_ms) || sample.unavailable().is_some() {
         return Err("post-commit native binding or assignment epoch is unavailable".into());
@@ -55,6 +53,7 @@ pub(crate) fn record_case_assignment(
             &sample,
             &assignment,
             now_ms,
+            program.revision(),
         )
         .map_err(str::to_owned)?;
     Ok(())
@@ -328,12 +327,11 @@ fn assignment_epoch(work: &relay_work_wire::Snapshot) -> Result<epochs::Epochs, 
 }
 
 #[implements("FR-057-AC-24")]
-fn native_callback_assignment(
+fn native_callback_binding(
     target: &Target,
 ) -> Result<
     (
         relay_work_wire::Snapshot,
-        epochs::Epochs,
         crate::agents::lead_eval::NativeChildHookCaller,
     ),
     &'static str,
@@ -368,9 +366,8 @@ fn native_callback_assignment(
     if !native_registration_matches(&registrations, &work.binding, now_ms) {
         return Err("native callback has no exact fresh relay registration");
     }
-    let epoch = assignment_epoch(&work)?;
     callback.check_current()?;
-    Ok((work, epoch, callback))
+    Ok((work, callback))
 }
 
 pub(super) fn native_registration_matches(
@@ -392,6 +389,18 @@ pub(super) fn native_registration_matches(
         })
 }
 
+fn unsupported_child_operation(phase: Option<&str>, tool: Option<&str>) -> Option<&'static str> {
+    if phase != Some("PreToolUse") {
+        return None;
+    }
+    match tool {
+        Some("multi_agent_v1resume_agent") => Some("declared child resume is not authorized"),
+        Some("multi_agent_v1send_input") => Some("declared child input is not authorized"),
+        _ => None,
+    }
+}
+
+#[implements("FR-057-AC-30")]
 pub(super) fn child_hook(target: Target) -> ExitCode {
     let raw = match input() {
         Ok(raw) => raw,
@@ -400,19 +409,48 @@ pub(super) fn child_hook(target: Target) -> ExitCode {
             return ExitCode::SUCCESS;
         }
     };
-    let phase = serde_json::from_slice::<serde_json::Value>(&raw)
-        .ok()
-        .and_then(|event| event["hook_event_name"].as_str().map(str::to_owned));
-    let result = native_callback_assignment(&target).and_then(|(work, epoch, callback)| {
-        declared_child::handle_hook(&target.program, &work, &epoch, &callback, &raw)
-    });
-    match (phase.as_deref(), result) {
+    let header = serde_json::from_slice::<Value>(&raw).ok();
+    let phase = header
+        .as_ref()
+        .and_then(|event| event["hook_event_name"].as_str());
+    let tool = header
+        .as_ref()
+        .and_then(|event| event["tool_name"].as_str());
+    let result = native_callback_binding(&target)
+        .map_err(str::to_owned)
+        .and_then(|(work, callback)| {
+            if phase == Some("SessionStart") {
+                return declared_child::coverage::session_start(
+                    &target.program,
+                    &work,
+                    &callback,
+                    &raw,
+                );
+            }
+            if let Some(reason) = unsupported_child_operation(phase, tool) {
+                return Err(reason.into());
+            }
+            let epoch = assignment_epoch(&work).ok();
+            declared_child::callback::handle(
+                &target.program,
+                &work,
+                epoch.as_ref(),
+                &callback,
+                &raw,
+            )
+        });
+    match (phase, result) {
+        (Some("SessionStart"), Ok(())) => ExitCode::SUCCESS,
+        (Some("SessionStart"), Err(reason)) => {
+            eprintln!("Declared child coverage refused. {reason}");
+            ExitCode::FAILURE
+        }
         (Some("PreToolUse"), Ok(_)) | (Some("PostToolUse"), Ok(_)) => {
             println!("{}", json!({}));
             ExitCode::SUCCESS
         }
         (Some("PreToolUse"), Err(reason)) | (None, Err(reason)) => {
-            println!("{}", pre_tool_denial(reason));
+            println!("{}", pre_tool_denial(&reason));
             ExitCode::SUCCESS
         }
         (Some("PostToolUse"), Err(reason)) => {
@@ -474,6 +512,36 @@ pub(super) fn declare_child_binding(args: DeclareChildBindingArgs) -> ExitCode {
             println!("{}", json!({"status":"UNKNOWN","reason":reason}));
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod child_hook_tests {
+    use ix_trace_rs::trace;
+
+    use super::unsupported_child_operation;
+
+    #[test]
+    #[trace("FR-057-AC-30")]
+    fn undeclared_child_effects_are_refused_at_pre_only() {
+        let pre = Some("PreToolUse");
+        let post = Some("PostToolUse");
+        let resume = Some("multi_agent_v1resume_agent");
+        let input = Some("multi_agent_v1send_input");
+        assert_eq!(
+            unsupported_child_operation(pre, resume),
+            Some("declared child resume is not authorized")
+        );
+        assert_eq!(
+            unsupported_child_operation(pre, input),
+            Some("declared child input is not authorized")
+        );
+        assert_eq!(unsupported_child_operation(post, resume), None);
+        assert_eq!(unsupported_child_operation(pre, Some("spawn_agent")), None);
+        assert_eq!(
+            unsupported_child_operation(pre, Some("multi_agent_v1close_agent")),
+            None
+        );
     }
 }
 
