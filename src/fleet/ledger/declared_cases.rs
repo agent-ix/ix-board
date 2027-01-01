@@ -5,6 +5,7 @@
 
 pub(crate) mod adopt;
 mod first_writer;
+mod recover_reader;
 
 use std::{
     collections::{BTreeMap, BTreeSet},

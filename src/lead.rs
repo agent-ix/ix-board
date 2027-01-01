@@ -305,6 +305,38 @@ pub(crate) struct Report {
     pending: std::collections::VecDeque<duty::Task>,
 }
 
+/// Read governed occupancy from the protected journal for an exact Fleet pane.
+#[implements("FR-057-AC-30")]
+pub(crate) fn fleet_child_occupancy(
+    program: &str,
+    lane: &str,
+    pane: &str,
+    session: &str,
+    deadline: std::time::Instant,
+) -> Result<Option<usize>, &'static str> {
+    let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
+        return Err("protected child Fleet observation deadline expired");
+    };
+    let target = Target {
+        program: program.to_owned(),
+        lane: lane.to_owned(),
+    };
+    let work = read_work_with_timeout(
+        &target,
+        None,
+        remaining.min(std::time::Duration::from_secs(1)),
+    )?;
+    if work.binding.pane != pane || work.binding.session != session {
+        return Err("protected child Fleet observation differs from current native pane");
+    }
+    if !crate::agents::lead_eval::child_dispatch_enabled(program, &work.binding)
+        .map_err(|_| "protected child Fleet role is unavailable")?
+    {
+        return Ok(None);
+    }
+    declared_child::occupancy(program, &work.binding).map(Some)
+}
+
 impl Report {
     /// Skip a previously claimed transition without consuming a fresh budget.
     #[implements("FR-057-AC-4", "FR-057-AC-8")]
@@ -1624,7 +1656,18 @@ fn attach_declared_evaluation(
                 .as_ref()
                 .is_some_and(|selected| selected.name() == definition.name()) =>
         {
-            match crate::fleet::ledger::declared_cases::CaseStore::reader_for_fleet(&fleet) {
+            use crate::fleet::ledger::declared_cases::CaseStore;
+            let store = match assignment.as_ref() {
+                Some(assignment)
+                    if native.is_some_and(|sample| {
+                        sample.case_journal_fence().ok().flatten().is_some()
+                    }) =>
+                {
+                    CaseStore::recovering_reader_for_fleet(&fleet, program_name, assignment)
+                }
+                _ => CaseStore::reader_for_fleet(&fleet),
+            };
+            match store {
                 Ok(Some(store)) => match (native, assignment.as_ref()) {
                     (Some(sample), Some(assignment)) => {
                         match store.project(

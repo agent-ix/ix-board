@@ -3,6 +3,9 @@
 
 //! Immutable governed case admission and atomic repair of its SQLite projection.
 
+#[cfg(test)]
+mod tests;
+
 use ix_trace_rs::implements;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 

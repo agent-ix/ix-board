@@ -25,6 +25,17 @@ fn is_not_a_git_repository(stderr: &str) -> bool {
 
 /// Bounded command seam, shared by live host reads and deterministic fixtures.
 pub trait Reader: Sync {
+    /// Read the protected occupancy for an exact local registered Codex pane.
+    fn protected_children(
+        &self,
+        _program: &str,
+        _lane: &str,
+        _pane: &str,
+        _session: &str,
+        _deadline: Instant,
+    ) -> Result<Option<usize>, &'static str> {
+        Ok(None)
+    }
     /// Collect the shared transcript/worker protocol; unsupported readers remain explicit.
     fn probe(
         &self,
@@ -80,6 +91,16 @@ pub struct SystemReader {
     pub command_output_limit_bytes: usize,
 }
 impl Reader for SystemReader {
+    fn protected_children(
+        &self,
+        program: &str,
+        lane: &str,
+        pane: &str,
+        session: &str,
+        deadline: Instant,
+    ) -> Result<Option<usize>, &'static str> {
+        crate::lead::fleet_child_occupancy(program, lane, pane, session, deadline)
+    }
     #[implements("FR-034-AC-25")]
     fn probe(
         &self,
@@ -1407,6 +1428,23 @@ fn collect_for(
                         }),
                         ..Input::default()
                     };
+                        if read.target.is_none()
+                            && agent.agent == "codex"
+                            && let Some(program) = config.program.as_deref()
+                            && let Some(session) =
+                                session.filter(|session| Some(*session) == relay_session_id)
+                        {
+                            input.protected_children = match reader.protected_children(
+                                program,
+                                &lane,
+                                &agent.pane_id,
+                                session,
+                                deadline,
+                            ) {
+                                Ok(count) => count.map(Observation::known),
+                                Err(reason) => Some(Observation::unknown(reason)),
+                            };
+                        }
                         branches.push((lane.clone(), agent.cwd.clone()));
                         let panes = lane_panes.entry(lane.clone()).or_default();
                         panes.insert(agent.pane_id.clone());

@@ -190,6 +190,9 @@ pub struct Input {
     /// Structured descendants from the shared harness probe, including internal monitors.
     #[serde(default)]
     pub workers: Observation<Vec<crate::agents::WorkerObservation>>,
+    /// Current governed occupancy, independent of child rollout discovery.
+    #[serde(skip)]
+    pub(crate) protected_children: Option<Observation<usize>>,
     /// Parent session lifecycle facts; unknowns remain explicit for the state machine.
     #[serde(default)]
     pub turn: Observation<super::evidence::TurnFacts>,
@@ -213,15 +216,17 @@ impl Input {
     /// Whether execution sources are readable with complete worker collection.
     #[implements("FR-034-AC-25")]
     pub fn complete(&self) -> bool {
-        self.readable() && self.worker_partial.is_empty()
+        self.readable() && (self.protected_children.is_some() || self.worker_partial.is_empty())
     }
     /// Whether build and worker sources were readable; optional reads are independent.
     #[implements("FR-034-AC-25")]
     pub(super) fn readable(&self) -> bool {
         self.builds.value.is_some()
             && self.builds.unknown.is_none()
-            && self.workers.value.is_some()
-            && self.workers.unknown.is_none()
+            && self.protected_children.as_ref().map_or_else(
+                || self.workers.value.is_some() && self.workers.unknown.is_none(),
+                |count| count.value.is_some() && count.unknown.is_none(),
+            )
     }
 }
 
@@ -439,6 +444,17 @@ pub(crate) fn native_quiescence(
         .is_empty()
     {
         return Err(OpenTool);
+    }
+    if let Some(count) = &input.protected_children {
+        if count.unknown.is_some() {
+            return Err(WorkerInventory);
+        }
+        if *count.value.as_ref().ok_or(WorkerInventory)? != 0 {
+            return Err(ActiveWorker);
+        }
+        // Protected occupancy cannot authorize a Relay effect without the same
+        // journal cut in the Relay commit.
+        return Err(WorkerInventory);
     }
     if input.workers.unknown.is_some() || !input.worker_partial.is_empty() {
         return Err(WorkerInventory);

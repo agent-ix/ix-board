@@ -189,6 +189,18 @@ pub(super) fn verify_empty_journal(
     Ok(())
 }
 
+pub(super) fn occupancy(program: &str, binding: &Binding) -> Result<usize, &'static str> {
+    let role = coverage::role(program, binding)
+        .map_err(|_| "protected child Fleet role is unavailable")?;
+    let (prefix, mut conn) = connect()?;
+    let cut = store::load(&mut conn, &prefix, program, binding, &role.digest)
+        .map_err(|_| "protected child Fleet journal is unavailable")?;
+    cut.journal
+        .occupancy()
+        .map(|live| live.len())
+        .map_err(|_| "protected child Fleet journal is pending or conflicting")
+}
+
 impl JournalFence {
     #[implements("FR-057-AC-31")]
     pub(crate) fn watch(
