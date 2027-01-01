@@ -150,6 +150,9 @@ impl Run {
                 | "IssueAttachments"
                 | "IssueRelations"
                 | "IssueInverseRelations"
+                // Incremental workspace refresh reuses these initiative catalog reads.
+                | "SummaryInitiatives"
+                | "SummaryInitiativeMemberships"
         );
         let summary = matches!(
             operation,

@@ -8270,6 +8270,47 @@ mod source_command_tests {
     use ix_trace_rs::trace;
 
     #[test]
+    #[trace("FR-031-AC-8", "FR-032-AC-14", "FR-054-AC-8")]
+    fn coordinator_inventory_declares_incremental_initiative_reads() {
+        use ix_board::quota::declares_linear;
+
+        for command in [
+            "ix-board coordinator check --program AIDLC",
+            "ix-board coordinator check --program FACTORY --deadline-worker",
+            "ix-board coordinator hook --program FACTORY --refresh",
+        ] {
+            let matches = Cli::command()
+                .try_get_matches_from(command.split_ascii_whitespace())
+                .unwrap();
+            for operation in ["SummaryInitiatives", "SummaryInitiativeMemberships"] {
+                assert!(
+                    declares_linear(&matches, operation),
+                    "{command}: {operation}"
+                );
+            }
+            for operation in [
+                "SummaryProjects",
+                "SummaryProjectMemberships",
+                "ProjectUpdate",
+            ] {
+                assert!(
+                    !declares_linear(&matches, operation),
+                    "{command}: {operation}"
+                );
+            }
+        }
+
+        let cached_hook = Cli::command()
+            .try_get_matches_from(["ix-board", "coordinator", "hook", "--program", "FACTORY"])
+            .unwrap();
+        assert!(!declares_linear(&cached_hook, "SummaryInitiatives"));
+        assert!(!declares_linear(
+            &cached_hook,
+            "SummaryInitiativeMemberships"
+        ));
+    }
+
+    #[test]
     #[trace("FR-031-AC-8", "FR-032-AC-14")]
     fn source_registry_uses_parsed_nested_modes_before_early_dispatch() {
         let allows = |command: &str, op: &str| {
