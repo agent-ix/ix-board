@@ -21,7 +21,7 @@ const RELAY_OWNED: [&str; 6] = [
 ];
 /// Default orchestrator cycle, thirty minutes (FR-039).
 const DEFAULT_CYCLE_SECS: u64 = 1800;
-const KNOWN: [&str; 20] = [
+const KNOWN: [&str; 21] = [
     "command_output_limit_bytes",
     "activity",
     "observed_window_secs",
@@ -40,6 +40,7 @@ const KNOWN: [&str; 20] = [
     "capacity_limits",
     "capacity_rampup_secs",
     "capacity_window_min_secs",
+    "capacity_campaign_timeout_secs",
     "saturation_window_secs",
     "saturation_queue_depth",
 ];
@@ -144,6 +145,10 @@ pub struct FleetConfig {
     pub capacity_rampup: Duration,
     /// Minimum post-ramp-up measurement duration (default one hour).
     pub capacity_window_min: Duration,
+    /// Explicit maximum lifetime of a governed capacity campaign.
+    pub capacity_campaign_timeout: Option<Duration>,
+    /// Selected M03 program. Command adapters cannot opt out of owner commits.
+    pub governed: bool,
     /// Trailing window for fleet saturation duty evidence.
     pub saturation_window: Duration,
     /// Ready-ticket target per needed lane.
@@ -190,6 +195,8 @@ impl Default for FleetConfig {
             capacity_limits: BTreeMap::new(),
             capacity_rampup: Duration::from_secs(30 * 60),
             capacity_window_min: Duration::from_secs(60 * 60),
+            capacity_campaign_timeout: None,
+            governed: false,
             saturation_window: Duration::from_secs(24 * 60 * 60),
             saturation_queue_depth: 2,
             saturation_projects: Vec::new(),
@@ -235,6 +242,7 @@ impl FleetConfig {
         program: &crate::program_registry::ProgramDefinition,
     ) -> Result<(), FleetError> {
         self.program = Some(program.name().to_owned());
+        self.governed = program.scope().protected();
         self.team_keys = program.scope().linear_team.iter().cloned().collect();
         self.saturation_projects = program.scope_selectors();
         self.github_repositories = program.repositories();
@@ -389,7 +397,7 @@ impl FleetConfig {
     ///
     /// Refuses a relay-owned threshold, a key the program registry replaced, an unknown key, or a
     /// malformed value.
-    #[implements("FR-034-AC-29", "FR-041-AC-5", "FR-041-AC-26")]
+    #[implements("FR-1573-AC-4", "FR-034-AC-29", "FR-041-AC-5", "FR-041-AC-26")]
     pub fn from_toml(
         file: Option<&toml::Value>,
         env_prometheus: Option<String>,
@@ -450,6 +458,16 @@ impl FleetConfig {
                     })?;
             }
             secs(table, "capacity_rampup_secs", &mut config.capacity_rampup)?;
+            if table.contains_key("capacity_campaign_timeout_secs") {
+                let mut bound = Duration::ZERO;
+                secs(table, "capacity_campaign_timeout_secs", &mut bound)?;
+                if bound.is_zero() {
+                    return Err(FleetError::Config(
+                        "capacity_campaign_timeout_secs must be positive".into(),
+                    ));
+                }
+                config.capacity_campaign_timeout = Some(bound);
+            }
             secs(
                 table,
                 "capacity_window_min_secs",

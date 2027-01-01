@@ -15,6 +15,7 @@ use crate::{
     program_review::ProgramScope,
     program_store::ProgramStore,
 };
+use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -25,6 +26,7 @@ pub(crate) enum Fact {
     Plan(governing::Record),
     Grant(grant::Record),
     Change(change::Record),
+    Coordination(Box<coordination::Record>),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -64,6 +66,11 @@ pub(super) struct Journal<'a> {
     pub(super) program: ProgramDefinition,
     pub(super) rows: Vec<Record>,
     pub(super) length: usize,
+    prefix: Vec<String>,
+    pub(super) phase: &'static str,
+    pub(super) command: Option<(Original, String)>,
+    pub(super) valid_until: Option<i64>,
+    pinned: Option<crate::program_store::CoordinationSnapshot>,
 }
 
 pub(super) fn owner_event(
@@ -99,20 +106,41 @@ impl<'a> Journal<'a> {
         store: &'a mut dyn ProgramStore,
         p: &ProgramDefinition,
     ) -> Result<Self, Hold> {
-        if lifecycle::project(store, p).map_err(|_| Hold::Unverified("M03 original activation"))?
-            != "Active"
-        {
+        let journal = Self::recover(store, p)?;
+        if journal.phase != "Active" {
             return Err(Hold::Refused("active program required"));
         }
+        Ok(journal)
+    }
+    pub(super) fn recover(
+        store: &'a mut dyn ProgramStore,
+        p: &ProgramDefinition,
+    ) -> Result<Self, Hold> {
+        let base = lifecycle::base_phase(store, p)
+            .map_err(|_| Hold::Unverified("M03 original activation"))?;
+        Self::from_base(store, p, base)
+    }
+    pub(super) fn from_base(
+        store: &'a mut dyn ProgramStore,
+        p: &ProgramDefinition,
+        base: &'static str,
+    ) -> Result<Self, Hold> {
         let mut journal = Self {
+            phase: base,
             store,
             program: p.clone(),
             rows: Vec::new(),
             length: 0,
+            prefix: Vec::new(),
+            pinned: None,
+            command: None,
+            valid_until: None,
         };
         journal.read()?;
+        journal.phase = coordination::program_phase(&journal.rows, base)?;
         Ok(journal)
     }
+    #[implements("FR-055-AC-29")]
     fn read(&mut self) -> Result<(), Hold> {
         let name = self.program.name();
         let lines = self
@@ -142,6 +170,9 @@ impl<'a> Journal<'a> {
             {
                 return Err(Hold::Conflict);
             }
+            if let Fact::Coordination(r) = &record.fact {
+                r.verify_revision(owner.revision)?;
+            }
             tip = Some(record.tip(name, owner.revision)?);
             last = owner.revision;
             rows.push((**record).clone());
@@ -149,9 +180,28 @@ impl<'a> Journal<'a> {
         if tip != self.program.scope().owner_tip {
             return Err(Hold::Unverified("original operation chain"));
         }
+        if rows.iter().any(|r| matches!(r.fact, Fact::Coordination(_))) {
+            let snapshot = self
+                .store
+                .coordination_snapshot(name)
+                .map_err(|_| Hold::Unverified("custody readback"))?;
+            coordination::verify_head(&self.program, &rows, &snapshot)?;
+        }
         self.length = lines.len();
+        self.prefix = lines;
         self.rows = rows;
         Ok(())
+    }
+    #[implements("FR-055-AC-28")]
+    pub(super) fn pin(&mut self) -> Result<&crate::program_store::CoordinationSnapshot, Hold> {
+        if self.pinned.is_none() {
+            self.pinned = Some(
+                self.store
+                    .coordination_snapshot(self.program.name())
+                    .map_err(|_| Hold::Unverified("operator deployment and custody"))?,
+            );
+        }
+        self.pinned.as_ref().ok_or(Hold::Stale)
     }
     pub(super) fn get(&self, op: &Original, stage: &str) -> Option<&Fact> {
         self.rows
@@ -162,6 +212,7 @@ impl<'a> Journal<'a> {
     pub(super) fn append(&mut self, op: &Original, stage: &str, fact: Fact) -> Result<(), Hold> {
         self.commit(op, stage, fact, |_, _| Ok(vec![]))
     }
+    #[implements("FR-055-AC-29")]
     pub(super) fn commit(
         &mut self,
         op: &Original,
@@ -179,8 +230,15 @@ impl<'a> Journal<'a> {
                 Err(Hold::Conflict)
             };
         }
+        let fence = if let Fact::Coordination(record) = &fact {
+            let snapshot = self.pin()?.clone();
+            let index = record.admit(&self.program, &self.rows, &snapshot)?;
+            Some((snapshot, index))
+        } else {
+            None
+        };
         let p = &self.program;
-        if p.scope().owner_tip.is_none() {
+        if fence.is_none() && p.scope().owner_tip.is_none() {
             let readers = self.store.confirmed_readers(p.name());
             if !["program.owner-tip", "plan.owner-recorded.board"]
                 .iter()
@@ -213,12 +271,30 @@ impl<'a> Journal<'a> {
             read_len: Some(self.length),
         };
         let body = scope.to_body().map_err(|_| Hold::Conflict)?;
-        let write =
+        let write = if let Some((snapshot, index)) = &fence {
             self.store
-                .put_with_events(p.name(), Some(p.revision()), &body, "Board", &batch);
+                .put_coordination(&crate::program_store::CoordinationWrite {
+                    name: p.name(),
+                    revision: p.revision(),
+                    body: &body,
+                    batch: &batch,
+                    prefix: &self.prefix,
+                    snapshot,
+                    next_index: index,
+                    valid_until: self.valid_until,
+                })
+        } else {
+            self.store
+                .put_with_events(p.name(), Some(p.revision()), &body, "Board", &batch)
+        };
         let read =
             fetch(self.store, p.name()).map_err(|_| Hold::Unverified("owner commit readback"))?;
-        if !program::same(&read, &ProgramDefinition::new(next, scope)) {
+        // A competing writer may already have advanced the tip after a
+        // lost reply. The exact batch and every subsequent link must agree.
+        let advanced = fence.is_some()
+            && read.revision() > next
+            && coordination::activation(&read)? == coordination::activation(p)?;
+        if !advanced && !program::same(&read, &ProgramDefinition::new(next, scope)) {
             return Err(if write.is_err() {
                 Hold::Stale
             } else {
@@ -233,6 +309,10 @@ impl<'a> Journal<'a> {
             if lines.get(self.length + i) != Some(&row.line) {
                 return Err(Hold::Conflict);
             }
+        }
+        if let Some((mut snapshot, index)) = fence {
+            snapshot.index = index;
+            self.pinned = Some(snapshot);
         }
         self.program = read;
         self.read()?;

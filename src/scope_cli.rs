@@ -703,7 +703,7 @@ pub fn run_program(command: ProgramCommand) -> Result<Output, Error> {
             let program =
                 program_registry::select_configured(program.as_deref()).map_err(Error::from)?;
             let mut show = ProgramShow::of(&program);
-            if program.scope().lifecycle.is_some() {
+            if program_registry::lifecycle::recorded(&program) {
                 show.lifecycle = Some(
                     program_registry::lifecycle::project(&mut programs_store()?, &program)
                         .map_err(review)?

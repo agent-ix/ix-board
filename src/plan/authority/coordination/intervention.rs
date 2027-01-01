@@ -1,0 +1,1294 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! M14 keeps the original ordinal separate from message and recovery facts.
+//! A terminal handoff changes who may settle the attempt, never its identity.
+use super::*;
+use crate::{
+    fleet::tick::{Action, ActionKind},
+    program_registry,
+};
+use ix_factory_contracts::{identity::SubjectRevision, protected_effect::ReconciliationRead};
+use ix_trace_rs::implements;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+enum Duty {
+    AssignEligibleWork,
+    ResumeAssignedWork,
+    AdvanceQueuedAssignment,
+    AnswerAuthorizedDialog,
+    RouteExternalBlock,
+    RouteStuckExecution,
+    RouteExecutionLoop,
+    RestoreDeadLane,
+    InvestigateUnreadLane,
+    InvestigateSource,
+    RepairWake,
+    ReconcileOwnership,
+    ReconcileProviderEffect,
+    RequestReadyWork,
+    RequestCurrentLayerSplit,
+    CorrectPlanOrder,
+    AdvanceStalledArtifact,
+    ObtainReview,
+    ResolveFindings,
+    CompleteAuthorizedMerge,
+    CompleteClosure,
+    CompleteCleanup,
+    AddEligibleCapacity,
+    CompleteDrain,
+    IssueReminder,
+    RequestOperatorDecision,
+    ReconcilePrematureClosure,
+    RestoreRoleAuthority,
+}
+impl Duty {
+    #[implements("FR-1574-AC-4")]
+    fn uptake(self, source: &str) -> bool {
+        use Duty::*;
+        match self {
+            AssignEligibleWork => source == "E073",
+            ResumeAssignedWork => matches!(source, "M06" | "M45" | "M47"),
+            AdvanceQueuedAssignment => matches!(source, "E333" | "E075" | "E040"),
+            AnswerAuthorizedDialog => source == "E069",
+            RouteExternalBlock => source == "BlockerDisposition",
+            RouteStuckExecution | RouteExecutionLoop => source == "M10",
+            RestoreDeadLane => source == "E113",
+            InvestigateUnreadLane => source == "M08",
+            InvestigateSource => source == "E239",
+            RepairWake => matches!(source, "E122" | "E377"),
+            ReconcileOwnership => source == "M32",
+            ReconcileProviderEffect => source == "E009",
+            RequestReadyWork => matches!(source, "E038" | "E031"),
+            RequestCurrentLayerSplit | CorrectPlanOrder => source == "E031",
+            AdvanceStalledArtifact => matches!(source, "E187" | "E185" | "E191"),
+            ObtainReview => matches!(source, "E190" | "E191"),
+            ResolveFindings => matches!(source, "E193" | "E195"),
+            CompleteAuthorizedMerge => matches!(source, "E199" | "E201"),
+            CompleteClosure => source == "E205",
+            CompleteCleanup => source == "E207",
+            AddEligibleCapacity => source == "E081",
+            CompleteDrain => source == "E063",
+            IssueReminder => false,
+            RequestOperatorDecision => source == "E110",
+            ReconcilePrematureClosure => source == "E202",
+            RestoreRoleAuthority => source == "E075",
+        }
+    }
+    #[implements("FR-1574-AC-4")]
+    fn permits(self, kind: ActionKind) -> bool {
+        use Duty::*;
+        match kind {
+            ActionKind::PushNextTicket => {
+                matches!(self, ResumeAssignedWork | AdvanceQueuedAssignment)
+            }
+            ActionKind::AnswerDialog => self == AnswerAuthorizedDialog,
+            ActionKind::EscalateBlock => self == RouteExternalBlock,
+            ActionKind::EscalateStuck => matches!(self, RouteStuckExecution | RouteExecutionLoop),
+            ActionKind::AddLane => self == AddEligibleCapacity,
+            ActionKind::EscalateStalePr => matches!(
+                self,
+                AdvanceStalledArtifact | ObtainReview | ResolveFindings | CompleteClosure
+            ),
+            ActionKind::InvestigateLane => self == InvestigateUnreadLane,
+            ActionKind::LadderRung => false,
+            ActionKind::EscalateDrain => self == CompleteDrain,
+            ActionKind::FixSource => self == InvestigateSource,
+            ActionKind::RouteDeadLane => self == RestoreDeadLane,
+            ActionKind::RouteIdleLane => matches!(self, AssignEligibleWork | RequestReadyWork),
+            ActionKind::NeedReadyTickets => {
+                matches!(self, RequestReadyWork | RequestCurrentLayerSplit)
+            }
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub(super) enum Phase {
+    Observed,
+    Due,
+    Claimed,
+    Sent,
+    AwaitingUptake,
+    Recovering,
+    Cooldown,
+    Escalated,
+    Resolved,
+    Withdrawn,
+    Superseded,
+}
+impl Phase {
+    fn terminal(self) -> bool {
+        matches!(self, Self::Resolved | Self::Withdrawn | Self::Superseded)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Claim {
+    obligation: Original,
+    attempt: Original,
+    lookup: Original,
+    executor: String,
+    epoch: u64,
+    ordinal: u64,
+    budget: u64,
+    expires: i64,
+    #[serde(default)]
+    admission: Option<(u64, String)>,
+}
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Custodian {
+    claim: Claim,
+    owner: Original,
+    acceptance: Original,
+}
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Ledger {
+    obligation: Original,
+    revision: u64,
+    duty: Duty,
+    subject: String,
+    executor: String,
+    epoch: u64,
+    generation: Original,
+    action_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    choice: Option<obligation::TickChoice>,
+    lookup: Original,
+    condition: Original,
+    valid_until: i64,
+    phase: Phase,
+    budget: u64,
+    maximum: u64,
+    next_at: i64,
+    ordinal: u64,
+    debited: BTreeSet<(u64, u64)>,
+    claim: Option<Claim>,
+    handoff: Option<Custodian>,
+    evidence: Vec<Original>,
+    held: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) enum Input {
+    Due,
+    Claim {
+        executor: String,
+        epoch: u64,
+        generation: Original,
+        attempt: Original,
+    },
+    Uncertain(Claim),
+    Returned(Claim),
+    Sent(Claim),
+    Refused(Claim),
+    Received(Claim),
+    Uptake(Claim, Original),
+    Cooldown,
+    Retry,
+    Terminal(Phase, Option<Custodian>),
+    Reconciled(Custodian, bool),
+    Gap,
+}
+
+fn current<'a>(j: &'a Journal<'_>, id: &Original) -> Option<&'a Ledger> {
+    records(&j.rows).rev().find_map(|(_, r)| match &r.movement {
+        Movement::Intervention(m) if m.obligation == *id => Some(m.as_ref()),
+        _ => None,
+    })
+}
+impl Ledger {
+    fn count(&self) -> usize {
+        self.debited
+            .iter()
+            .filter(|(b, _)| *b == self.budget)
+            .count()
+    }
+    fn settled(&self) -> bool {
+        self.claim
+            .as_ref()
+            .is_none_or(|c| self.debited.contains(&(c.budget, c.ordinal)))
+    }
+    #[implements("FR-1574-AC-1", "FR-1574-AC-2", "FR-1574-AC-3")]
+    fn apply(
+        &self,
+        j: &mut Journal<'_>,
+        op: &Original,
+        input: Input,
+        now: i64,
+    ) -> Result<Self, Hold> {
+        if !op.valid() || now <= 0 || current(j, &self.obligation) != Some(self) {
+            return Err(Hold::Stale);
+        }
+        let mut next = self.clone();
+        next.reduce(op, &input, now)?;
+        if matches!(input, Input::Claim { .. })
+            && let Some(c) = next.claim.as_mut()
+        {
+            let revision = j.program.revision().checked_add(1).ok_or(Hold::Stale)?;
+            c.expires = c.expires.min(j.valid_until.unwrap_or(i64::MAX));
+            c.admission = Some((revision, admission(j)?));
+        }
+        next.revision = next.revision.checked_add(1).ok_or(Hold::Stale)?;
+        next.evidence.push(op.clone());
+        commit(j, op, Movement::Intervention(Box::new(next.clone())))?;
+        Ok(next)
+    }
+
+    #[implements("FR-1574-AC-1", "FR-1574-AC-2", "FR-1574-AC-3")]
+    fn reduce(&mut self, op: &Original, input: &Input, now: i64) -> Result<(), Hold> {
+        use Phase::*;
+        if let Input::Reconciled(c, spent) = input {
+            if self.handoff.as_ref() != Some(c) || op.issuer != "E009" || !self.phase.terminal() {
+                return Err(Hold::Conflict);
+            }
+            if *spent {
+                self.debited.insert((c.claim.budget, c.claim.ordinal));
+            } else if self.debited.contains(&(c.claim.budget, c.claim.ordinal)) {
+                return Err(Hold::Conflict);
+            }
+            self.claim = None;
+            return Ok(());
+        }
+        if self.phase.terminal() {
+            return Err(Hold::Stale);
+        }
+        let current = !self.held && now < self.valid_until;
+        match input {
+            Input::Due
+                if self.phase == Observed
+                    && current
+                    && now >= self.next_at
+                    && op.issuer == "E085" =>
+            {
+                self.phase = Due
+            }
+            Input::Claim {
+                executor,
+                epoch,
+                generation,
+                attempt,
+            } if self.phase == Due
+                && current
+                && now >= self.next_at
+                && self.executor == *executor
+                && self.epoch == *epoch
+                && self.generation == *generation
+                && attempt.valid()
+                && self.claim.is_none()
+                && op.issuer == "E086"
+                && u64::try_from(self.count()).is_ok_and(|n| n < self.maximum) =>
+            {
+                self.ordinal = self.ordinal.checked_add(1).ok_or(Hold::Stale)?;
+                self.claim = Some(Claim {
+                    obligation: self.obligation.clone(),
+                    attempt: attempt.clone(),
+                    lookup: self.lookup.clone(),
+                    executor: executor.clone(),
+                    epoch: *epoch,
+                    ordinal: self.ordinal,
+                    budget: self.budget,
+                    admission: None,
+                    expires: now
+                        .checked_add(45_000)
+                        .ok_or(Hold::Stale)?
+                        .min(self.valid_until),
+                });
+                self.phase = Claimed;
+            }
+            Input::Uncertain(c)
+                if self.phase == Claimed
+                    && self.claim.as_ref() == Some(c)
+                    && op.issuer == "E008" =>
+            {
+                self.held = true
+            }
+            Input::Returned(c)
+                if self.phase == Claimed
+                    && self.claim.as_ref() == Some(c)
+                    && op.issuer == "E344" =>
+            {
+                self.claim = None;
+                self.phase = Due;
+                self.held = false;
+            }
+            Input::Sent(c) | Input::Refused(c)
+                if self.phase == Claimed && self.claim.as_ref() == Some(c) =>
+            {
+                self.phase = match (input, op.issuer.as_str()) {
+                    (Input::Sent(_), "E087") => Sent,
+                    (Input::Refused(_), "E007" | "E095") => Cooldown,
+                    _ => return Err(Hold::Conflict),
+                };
+                self.debited.insert((c.budget, c.ordinal));
+                self.next_at = now.checked_add(900_000).ok_or(Hold::Stale)?;
+                self.held = false;
+            }
+            Input::Received(c) if self.claim.as_ref() == Some(c) => {
+                match (self.phase, op.issuer.as_str()) {
+                    (Sent, "E094") | (AwaitingUptake, "E101" | "E105") => {}
+                    (Sent, "E098" | "E009") => self.phase = AwaitingUptake,
+                    (Sent, "E342") => self.phase = Cooldown,
+                    _ => return Err(Hold::Stale),
+                }
+            }
+            Input::Uptake(c, proof)
+                if self.phase == AwaitingUptake
+                    && self.claim.as_ref() == Some(c)
+                    && op.issuer == "E088"
+                    && proof.valid()
+                    && self.duty.uptake(&proof.issuer)
+                    && current =>
+            {
+                self.phase = Recovering;
+                self.evidence.push(proof.clone());
+            }
+            Input::Cooldown
+                if matches!(self.phase, AwaitingUptake | Cooldown)
+                    && now >= self.next_at
+                    && current
+                    && op.issuer == "E089"
+                    && self.settled() =>
+            {
+                self.phase = if u64::try_from(self.count()).is_ok_and(|n| n < self.maximum) {
+                    Due
+                } else {
+                    Escalated
+                };
+                self.claim = None;
+            }
+            Input::Retry
+                if self.phase == Escalated
+                    && current
+                    && matches!(op.issuer.as_str(), "E091" | "E110") =>
+            {
+                self.phase = Due;
+                self.budget = self.budget.checked_add(1).ok_or(Hold::Stale)?;
+            }
+            Input::Terminal(phase, handoff) if phase.terminal() && op.issuer == "E092" => {
+                if *phase == Resolved && (!current || self.phase != Recovering) {
+                    return Err(Hold::Unverified("current recovery evidence"));
+                }
+                if !self.settled() {
+                    let h = handoff
+                        .as_ref()
+                        .ok_or(Hold::Unverified("M31 original accounting"))?;
+                    if self.claim.as_ref() != Some(&h.claim)
+                        || !h.owner.valid()
+                        || !h.acceptance.valid()
+                        || h.acceptance.issuer != "M31"
+                    {
+                        return Err(Hold::Conflict);
+                    }
+                    self.handoff = Some(h.clone());
+                }
+                self.phase = *phase;
+            }
+            Input::Gap if matches!(op.issuer.as_str(), "E002" | "E003") => self.held = true,
+            _ => {
+                return Err(Hold::Unverified(
+                    "M14 current claim, condition, action or owner",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) enum Request {
+    Observe(Box<Ledger>),
+    Advance {
+        obligation: Original,
+        revision: u64,
+        input: Box<Input>,
+    },
+}
+
+#[implements("FR-1572-AC-6")]
+pub(super) fn missed_uptake(
+    j: &mut Journal<'_>,
+    condition: &Original,
+    id: &Original,
+    executor: &str,
+    deadline: i64,
+    request: &Ledger,
+) -> Result<(), Hold> {
+    let obligation = journal::key("M14", &(id, deadline))?;
+    if request.obligation != obligation
+        || request.condition != *condition
+        || request.next_at != deadline
+        || request.subject != id.id
+        || request.executor != executor
+        || request.duty != Duty::AdvanceQueuedAssignment
+    {
+        return Err(Hold::Conflict);
+    }
+    if let Some(Fact::Coordination(record)) = j.get(condition, "coordination.v1") {
+        return if matches!(&record.movement,Movement::Intervention(old) if old.as_ref()==request) {
+            Ok(())
+        } else {
+            Err(Hold::Conflict)
+        };
+    }
+    accept(j, condition, Request::Observe(Box::new(request.clone())))
+}
+
+#[implements("FR-1574-AC-1", "FR-1574-AC-2", "FR-1574-AC-3")]
+pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Result<(), Hold> {
+    let now = crate::work_scope::now_ms();
+    let subject = (op, &request);
+    match &request {
+        Request::Observe(m) => {
+            ingress::require(j, "Case", &subject)?;
+            ingress::require(j, "Seat", &subject)?;
+            if let Some(choice) = &m.choice {
+                ingress::require(j, "Declaration", &subject)?;
+                let action = choice.action(&m.subject, m.next_at, m.valid_until)?;
+                if !m.duty.permits(action.kind) || payload(&action)? != m.action_digest {
+                    return Err(Hold::Conflict);
+                }
+            }
+            if !m.obligation.valid()
+                || m.obligation.issuer != "M14"
+                || m.revision != 1
+                || m.phase != Phase::Observed
+                || current(j, &m.obligation).is_some()
+                || m.ordinal != 0
+                || !m.debited.is_empty()
+                || m.claim.is_some()
+                || m.handoff.is_some()
+                || m.epoch == 0
+                || !m.generation.valid()
+                || m.generation.issuer != "M26"
+                || m.budget == 0
+                || m.maximum == 0
+                || m.valid_until <= now
+                || m.condition != *op
+                || op.issuer != "E084"
+                || m.evidence != [op.clone()]
+                || m.subject.trim().is_empty()
+                || m.executor.trim().is_empty()
+                || !m.lookup.valid()
+                || m.action_digest.trim().is_empty()
+                || m.held
+            {
+                return Err(Hold::Conflict);
+            }
+            commit(j, op, Movement::Intervention(m.clone()))
+        }
+        Request::Advance {
+            obligation,
+            revision,
+            input,
+        } => {
+            let ledger = current(j, obligation).ok_or(Hold::Stale)?.clone();
+            if *revision != ledger.revision {
+                return Err(Hold::Stale);
+            }
+            let owner = match input.as_ref() {
+                Input::Claim { .. } => return Err(Hold::Refused("executor claim required")),
+                Input::Received(_) | Input::Sent(_) | Input::Refused(_) => "Relay",
+                Input::Terminal(_, Some(_)) | Input::Reconciled(..) => {
+                    return Err(Hold::Refused(
+                        "M31 durable acceptance and original readback required",
+                    ));
+                }
+                Input::Uncertain(_) | Input::Returned(_) => "Custody",
+                _ => "Case",
+            };
+            if let Input::Terminal(phase, None) = input.as_ref() {
+                let evidence = match phase {
+                    Phase::Resolved => "Resource",
+                    Phase::Withdrawn => "Operator",
+                    Phase::Superseded => "Custody",
+                    _ => return Err(Hold::Conflict),
+                };
+                ingress::require(
+                    j,
+                    evidence,
+                    &(
+                        &ledger.condition,
+                        &ledger.generation,
+                        &ledger.subject,
+                        ledger.epoch,
+                        phase,
+                        op,
+                    ),
+                )?;
+            }
+            ingress::require(j, owner, &subject)?;
+            ledger.apply(j, op, *input.clone(), now).map(drop)
+        }
+    }
+}
+
+#[implements("FR-1574-AC-1", "FR-1574-AC-4")]
+fn claim(
+    name: &str,
+    subject: &str,
+    payload: &str,
+    executor: &str,
+    kind: Option<ActionKind>,
+    now: i64,
+) -> Result<Claim, Hold> {
+    let mut db = program_registry::connect().map_err(|_| Hold::Unverified("Board owner"))?;
+    let p = program_registry::fetch(&mut db, name).map_err(|_| Hold::Stale)?;
+    let mut j = Journal::open(&mut db, &p)?;
+    claim_on(&mut j, subject, payload, executor, kind, now)
+}
+fn claim_on(
+    j: &mut Journal<'_>,
+    subject: &str,
+    payload: &str,
+    executor: &str,
+    kind: Option<ActionKind>,
+    now: i64,
+) -> Result<Claim, Hold> {
+    let mut candidates = records(&j.rows).filter_map(|(_, r)| match &r.movement {
+        Movement::Intervention(m)
+            if m.phase == Phase::Due
+                && m.subject == subject
+                && m.action_digest == payload
+                && m.executor == executor
+                && kind.is_none_or(|k| m.duty.permits(k))
+                && current(j, &m.obligation) == Some(m.as_ref()) =>
+        {
+            Some(m.as_ref())
+        }
+        _ => None,
+    });
+    let item = candidates
+        .next()
+        .ok_or(Hold::Unverified("M14 current due obligation"))?
+        .clone();
+    if candidates.next().is_some() {
+        return Err(Hold::Conflict);
+    }
+    drop(candidates);
+    ingress::require(j, "Seat", &(&item, executor))?;
+    ingress::require(j, "Case", &item)?;
+    ingress::require(j, "Custody", &item)?;
+    let attempt = journal::key("M14", &(&item.obligation, item.revision, executor))?;
+    let op = journal::key("E086", &attempt)?;
+    let input = Input::Claim {
+        executor: executor.into(),
+        epoch: item.epoch,
+        generation: item.generation.clone(),
+        attempt,
+    };
+    let now = now.max(crate::work_scope::now_ms());
+    j.valid_until = Some(
+        j.valid_until
+            .unwrap_or(i64::MAX)
+            .min(item.valid_until)
+            .min(now.saturating_add(45_000)),
+    );
+    let next = item.apply(j, &op, input, now)?;
+    next.claim.ok_or(Hold::Conflict)
+}
+
+#[implements("FR-1574-AC-1", "FR-1574-AC-4")]
+pub(crate) fn tick(name: &str, executor: &str, now: i64) -> Result<Action, Hold> {
+    let mut db = program_registry::connect().map_err(|_| Hold::Unverified("Board owner"))?;
+    tick_on(&mut db, name, executor, now)
+}
+
+fn payload(action: &Action) -> Result<String, Hold> {
+    digest(&(
+        action.kind,
+        &action.subject,
+        &action.target,
+        &action.detail,
+        &action.evidence,
+    ))
+}
+
+#[implements("FR-1571-AC-1", "FR-1574-AC-4")]
+pub(crate) fn tick_on(
+    db: &mut dyn crate::program_store::ProgramStore,
+    name: &str,
+    executor: &str,
+    now: i64,
+) -> Result<Action, Hold> {
+    let p = program_registry::fetch(db, name).map_err(|_| Hold::Stale)?;
+    let mut j = Journal::open(db, &p)?;
+    let mut candidates = Vec::new();
+    for (_, record) in records(&j.rows) {
+        let Movement::Intervention(item) = &record.movement else {
+            continue;
+        };
+        let Some(choice) = &item.choice else { continue };
+        if item.executor != executor || current(&j, &item.obligation) != Some(item.as_ref()) {
+            continue;
+        }
+        let role = obligation::Role {
+            due: item.phase == Phase::Due && item.next_at <= now,
+            shared_gap: item.held || now >= item.valid_until,
+            ..Default::default()
+        };
+        if role.select() != obligation::Label::Continue {
+            continue;
+        }
+        let action = choice.action(&item.subject, item.next_at, item.valid_until)?;
+        if !item.duty.permits(action.kind) || payload(&action)? != item.action_digest {
+            return Err(Hold::Conflict);
+        }
+        candidates.push((choice.assignment_order, (item.obligation.clone(), action)));
+    }
+    // A tick consumes one reserved case. A later tick must reread the
+    // remaining choices against the new program revision and owner pins.
+    let (id, mut action) = obligation::first_due(candidates)?;
+    let payload = payload(&action)?;
+    let claim = claim_on(
+        &mut j,
+        &action.subject,
+        &payload,
+        executor,
+        Some(action.kind),
+        now,
+    )?;
+    if claim.obligation != id {
+        return Err(Hold::Conflict);
+    }
+    drop(j);
+    let p = program_registry::fetch(db, name).map_err(|_| Hold::Stale)?;
+    check_claim(
+        &mut Journal::open(db, &p)?,
+        &claim,
+        &payload,
+        executor,
+        crate::work_scope::now_ms(),
+    )?;
+    action.intervention = Some(serde_json::json!({"program":name,"payload":payload,"claim":claim}));
+    Ok(action)
+}
+
+#[implements("FR-1574-AC-1", "FR-1574-AC-4")]
+pub(crate) fn reminder(
+    name: &str,
+    subject: &str,
+    payload: &str,
+    executor: &str,
+    now: i64,
+) -> Result<String, Hold> {
+    let claimed = claim(name, subject, payload, executor, None, now)?;
+    let receipt = serde_json::to_string(&claimed).map_err(|_| Hold::Conflict)?;
+    recheck(name, &receipt, payload, executor)?;
+    Ok(receipt)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use ix_trace_rs::trace;
+    fn key(issuer: &str) -> Original {
+        journal::key(issuer, &issuer).unwrap()
+    }
+    fn observed() -> Ledger {
+        Ledger {
+            obligation: key("M14"),
+            revision: 1,
+            duty: Duty::CompleteDrain,
+            subject: "lane".into(),
+            executor: "coord".into(),
+            epoch: 1,
+            generation: key("M26"),
+            action_digest: "original".into(),
+            choice: None,
+            lookup: key("lookup"),
+            condition: key("E084"),
+            valid_until: 5_000_000,
+            phase: Phase::Observed,
+            budget: 1,
+            maximum: 3,
+            next_at: 100,
+            ordinal: 0,
+            debited: BTreeSet::new(),
+            claim: None,
+            handoff: None,
+            evidence: vec![key("E084")],
+            held: false,
+        }
+    }
+    pub(crate) fn tick_fixture() -> (crate::program_store::MemoryStore, String) {
+        let (mut db, p) = enrolled();
+        let name = p.name().to_owned();
+        let mut m = observed();
+        m.valid_until = i64::MAX;
+        let choice = obligation::TickChoice {
+            assignment_order: 1,
+            kind: ActionKind::EscalateDrain,
+            role: "lead".into(),
+            address: "host:work:lead".into(),
+            reason: "drain overdue".into(),
+            severity: crate::fleet::tick::Severity::High,
+            evidence: vec![m.condition.id.clone()],
+            detail: serde_json::json!({"lane":m.subject}),
+        };
+        m.action_digest =
+            payload(&choice.action(&m.subject, m.next_at, m.valid_until).unwrap()).unwrap();
+        m.choice = Some(choice);
+        for (op, request) in [
+            (m.condition.clone(), Request::Observe(Box::new(m.clone()))),
+            (
+                key("E085"),
+                Request::Advance {
+                    obligation: m.obligation.clone(),
+                    revision: 1,
+                    input: Box::new(Input::Due),
+                },
+            ),
+        ] {
+            let p = program_registry::fetch(&mut db, &name).unwrap();
+            ingress::stage(
+                &mut db,
+                &op,
+                ingress::Command::Intervention(Box::new(request.clone())),
+            );
+            ingress::witness(
+                &mut db,
+                &name,
+                &["Seat", "Case", "Declaration"],
+                &(&op, &request),
+            );
+            ingress::apply(&mut Journal::open(&mut db, &p).unwrap(), &op.id).unwrap();
+        }
+        let p = program_registry::fetch(&mut db, &name).unwrap();
+        let mut j = Journal::open(&mut db, &p).unwrap();
+        let due = current(&j, &m.obligation).unwrap().clone();
+        let first = due.apply(&mut j, &key("E086"), attempt(), 110).unwrap();
+        let returned = first
+            .apply(
+                &mut j,
+                &key("E344"),
+                Input::Returned(first.claim.clone().unwrap()),
+                111,
+            )
+            .unwrap();
+        assert_eq!(returned.ordinal, 1);
+        ingress::witness(&mut db, &name, &["Case", "Custody"], &returned);
+        ingress::witness(&mut db, &name, &["Seat"], &(&returned, "coord"));
+        (db, name)
+    }
+    pub(crate) fn settle_tick(
+        db: &mut crate::program_store::MemoryStore,
+        name: &str,
+        action: &Action,
+    ) {
+        let original = action.intervention.as_ref().unwrap();
+        let claim: Claim = serde_json::from_value(original["claim"].clone()).unwrap();
+        assert_eq!(claim.ordinal, 2);
+        assert_eq!(claim.lookup, key("lookup"));
+        let p = program_registry::fetch(db, name).unwrap();
+        let mut j = Journal::open(db, &p).unwrap();
+        check_claim(
+            &mut j,
+            &claim,
+            &payload(action).unwrap(),
+            "coord",
+            crate::work_scope::now_ms(),
+        )
+        .unwrap();
+        let revision = current(&j, &claim.obligation).unwrap().revision;
+        let control = ProgramControl {
+            revision: p.revision(),
+            source: "Active".into(),
+            action: "pause".into(),
+            owner: "operator".into(),
+            reason: "pause".into(),
+            custody: None,
+            dispositions: BTreeMap::new(),
+        };
+        let op = control.event().unwrap();
+        ingress::stage(db, &op, ingress::Command::Program(control.clone()));
+        ingress::witness(db, name, &["Operator"], &(&op, &control));
+        ingress::apply(&mut Journal::recover(db, &p).unwrap(), &op.id).unwrap();
+        let p = program_registry::fetch(db, name).unwrap();
+        let request = Request::Advance {
+            obligation: claim.obligation.clone(),
+            revision,
+            input: Box::new(Input::Sent(claim.clone())),
+        };
+        let op = key("E087");
+        ingress::stage(
+            db,
+            &op,
+            ingress::Command::Intervention(Box::new(request.clone())),
+        );
+        ingress::witness(db, name, &["Relay"], &(&op, &request));
+        let mut j = Journal::recover(db, &p).unwrap();
+        ingress::apply(&mut j, &op.id).unwrap();
+        let sent = current(&j, &claim.obligation).unwrap();
+        assert_eq!(sent.claim.as_ref(), Some(&claim));
+        assert_eq!(sent.debited, [(claim.budget, 2)].into());
+        assert!(tick_on(db, name, "coord", crate::work_scope::now_ms()).is_err());
+    }
+
+    pub(crate) fn reconciliation_fixture(
+        db: &mut crate::program_store::MemoryStore,
+        name: &str,
+        source: &mut ReconciliationRead,
+    ) {
+        let p = crate::program_registry::fetch(db, name).unwrap();
+        let mut j = Journal::open(db, &p).unwrap();
+        let mut ledger = observed();
+        ledger.duty = Duty::ReconcileProviderEffect;
+        ledger.lookup = Original {
+            issuer: source.binding.recovery_lookup.issuer.clone(),
+            id: source.binding.recovery_lookup.issued_id.clone(),
+        };
+        commit(
+            &mut j,
+            &ledger.condition,
+            Movement::Intervention(Box::new(ledger.clone())),
+        )
+        .unwrap();
+        let due = ledger.apply(&mut j, &key("E085"), Input::Due, 100).unwrap();
+        let claimed = due.apply(&mut j, &key("E086"), attempt(), 101).unwrap();
+        let claim = claimed.claim.as_ref().unwrap();
+        source.obligation.subject.issuer = "Board".into();
+        source.obligation.subject.issued_id = claim.obligation.id.clone();
+        source.obligation.revision = claimed.revision.to_string();
+        source.claim.subject.issuer = "Board".into();
+        source.claim.subject.issued_id = claim.attempt.id.clone();
+        source.claim.revision = claimed.revision.to_string();
+        source.epoch = claim.epoch.to_string();
+        source.ordinal = claim.ordinal;
+        source.budget.revision = claim.budget.to_string();
+        source.original.source = source.claim.clone();
+        source.original.bytes = serde_json::to_vec(claim).unwrap();
+    }
+
+    pub(crate) fn assert_debit(
+        db: &mut crate::program_store::MemoryStore,
+        name: &str,
+        source: &ReconciliationRead,
+    ) {
+        let p = crate::program_registry::fetch(db, name).unwrap();
+        let j = Journal::open(db, &p).unwrap();
+        let ledger = original_claim(&j, source).unwrap();
+        assert_eq!(ledger.phase, Phase::Superseded);
+        assert!(ledger.claim.is_none());
+        assert_eq!(ledger.count(), 1);
+        assert_eq!(ledger.ordinal, 1);
+    }
+
+    fn attempt() -> Input {
+        Input::Claim {
+            executor: "coord".into(),
+            epoch: 1,
+            generation: key("M26"),
+            attempt: key("attempt"),
+        }
+    }
+    #[test]
+    #[trace("FR-1574-AC-1", "FR-1574-AC-2", "FR-1574-AC-3")]
+    fn uncertain_original_has_one_owner_and_late_settlement_never_reopens() {
+        let (mut db, p) = enrolled();
+        let mut j = Journal::open(&mut db, &p).unwrap();
+        let original = observed();
+        commit(
+            &mut j,
+            &key("E084"),
+            Movement::Intervention(Box::new(original.clone())),
+        )
+        .unwrap();
+        assert!(
+            original
+                .apply(&mut j, &key("E085"), Input::Due, 99)
+                .is_err()
+        );
+        let due = original
+            .apply(&mut j, &key("E085"), Input::Due, 100)
+            .unwrap();
+        let claimed = due.apply(&mut j, &key("E086"), attempt(), 101).unwrap();
+        assert_eq!(
+            due.apply(&mut j, &key("race"), attempt(), 102),
+            Err(Hold::Stale)
+        );
+        let c = claimed.claim.clone().unwrap();
+        let uncertain = claimed
+            .apply(&mut j, &key("E008"), Input::Uncertain(c.clone()), 103)
+            .unwrap();
+        assert!(
+            uncertain
+                .apply(&mut j, &key("E086"), attempt(), 46_000)
+                .is_err()
+        );
+        assert!(
+            uncertain
+                .apply(
+                    &mut j,
+                    &key("E092"),
+                    Input::Terminal(Phase::Resolved, None),
+                    46_000
+                )
+                .is_err()
+        );
+        let handoff = Custodian {
+            claim: c,
+            owner: key("custodian"),
+            acceptance: key("M31"),
+        };
+        let closed = uncertain
+            .apply(
+                &mut j,
+                &key("E092"),
+                Input::Terminal(Phase::Superseded, Some(handoff.clone())),
+                46_000,
+            )
+            .unwrap();
+        let settled = closed
+            .apply(
+                &mut j,
+                &key("E009"),
+                Input::Reconciled(handoff.clone(), true),
+                46_001,
+            )
+            .unwrap();
+        assert_eq!(settled.count(), 1);
+        assert_eq!(settled.phase, Phase::Superseded);
+        assert_eq!(settled.ordinal, 1);
+        assert!(
+            settled
+                .apply(&mut j, &key("retry"), attempt(), 46_002)
+                .is_err()
+        );
+    }
+
+    #[test]
+    #[trace("FR-1574-AC-1", "FR-1574-AC-2", "FR-1574-AC-3", "FR-1574-AC-4")]
+    fn dispatch_rechecks_the_same_ordinal_and_rejects_revoked_or_expired_evidence() {
+        let (mut db, mut p) = enrolled();
+        let name = p.name().to_owned();
+        let mut m = observed();
+        m.valid_until = i64::MAX;
+        let op = m.condition.clone();
+        let request = Request::Observe(Box::new(m.clone()));
+        ingress::stage(
+            &mut db,
+            &op,
+            ingress::Command::Intervention(Box::new(request.clone())),
+        );
+        ingress::witness(&mut db, &name, &["Seat", "Case"], &(&op, &request));
+        ingress::apply(&mut Journal::open(&mut db, &p).unwrap(), &op.id).unwrap();
+        p = program_registry::fetch(&mut db, &name).unwrap();
+        let request = Request::Advance {
+            obligation: m.obligation.clone(),
+            revision: 1,
+            input: Box::new(Input::Due),
+        };
+        let op = key("E085");
+        ingress::stage(
+            &mut db,
+            &op,
+            ingress::Command::Intervention(Box::new(request.clone())),
+        );
+        ingress::witness(&mut db, &name, &["Case"], &(&op, &request));
+        ingress::apply(&mut Journal::open(&mut db, &p).unwrap(), &op.id).unwrap();
+        p = program_registry::fetch(&mut db, &name).unwrap();
+        let j = Journal::open(&mut db, &p).unwrap();
+        let due = current(&j, &m.obligation).unwrap().clone();
+        let now = crate::work_scope::now_ms();
+        ingress::witness(&mut db, &name, &["Case", "Custody"], &due);
+        ingress::witness(&mut db, &name, &["Seat"], &(&due, "coord"));
+        let c = claim_on(
+            &mut Journal::open(&mut db, &p).unwrap(),
+            "lane",
+            "original",
+            "coord",
+            None,
+            now,
+        )
+        .unwrap();
+        p = program_registry::fetch(&mut db, &name).unwrap();
+        assert!(
+            claim_on(
+                &mut Journal::open(&mut db, &p).unwrap(),
+                "lane",
+                "original",
+                "coord",
+                None,
+                now
+            )
+            .is_err()
+        );
+        let mut j = Journal::open(&mut db, &p).unwrap();
+        check_claim(&mut j, &c, "original", "coord", now).unwrap();
+        assert!(check_claim(&mut j, &c, "original", "coord", c.expires).is_err());
+        assert!(check_claim(&mut j, &c, "foreign", "coord", now).is_err());
+        db.owner_sources.remove("Seat");
+        assert!(
+            check_claim(
+                &mut Journal::open(&mut db, &p).unwrap(),
+                &c,
+                "original",
+                "coord",
+                now
+            )
+            .is_err()
+        );
+        let mut late = m;
+        late.held = true;
+        assert!(
+            late.reduce(&key("E092"), &Input::Terminal(Phase::Resolved, None), now)
+                .is_err()
+        );
+    }
+    #[test]
+    #[trace("FR-1574-AC-4")]
+    fn accepted_duties_and_legacy_dispositions_have_independent_uptake() {
+        const SOURCE: &str = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/spec/machines/operational-intervention/FR-1574-operational-intervention.md"
+        ));
+        let events = [
+            "E073",
+            "M06",
+            "E333",
+            "E069",
+            "BlockerDisposition",
+            "M10",
+            "M10",
+            "E113",
+            "M08",
+            "E239",
+            "E122",
+            "M32",
+            "E009",
+            "E038",
+            "E031",
+            "E031",
+            "E187",
+            "E190",
+            "E193",
+            "E199",
+            "E205",
+            "E207",
+            "E081",
+            "E063",
+            "",
+            "E110",
+            "E202",
+            "E075",
+        ];
+        let mut duties = Vec::new();
+        for row in SOURCE.lines().filter(|line| line.starts_with("| ")) {
+            let Some((ordinal, name)) = row.split('|').nth(1).unwrap().trim().split_once(' ')
+            else {
+                continue;
+            };
+            let Ok(n) = ordinal.parse::<usize>() else {
+                continue;
+            };
+            assert_eq!(n, duties.len() + 1);
+            let duty: Duty = serde_json::from_value(serde_json::json!(name)).unwrap();
+            assert_eq!(duty.uptake(events[n - 1]), duty != Duty::IssueReminder);
+            assert!(!duty.uptake("E098"));
+            let mut original = observed();
+            original.duty = duty;
+            original.reduce(&key("E085"), &Input::Due, 100).unwrap();
+            original.reduce(&key("E086"), &attempt(), 101).unwrap();
+            let claim = original.claim.clone().unwrap();
+            original
+                .reduce(&key("E087"), &Input::Sent(claim.clone()), 102)
+                .unwrap();
+            original
+                .reduce(&key("E098"), &Input::Received(claim.clone()), 103)
+                .unwrap();
+            assert_eq!(original.phase, Phase::AwaitingUptake);
+            assert_eq!(original.count(), 1);
+            let uptake = Input::Uptake(claim, key(events[n - 1]));
+            assert_eq!(
+                original.reduce(&key("E088"), &uptake, 104).is_ok(),
+                duty != Duty::IssueReminder
+            );
+            duties.push(duty);
+        }
+        assert_eq!(duties.len(), 28);
+        use ActionKind::*;
+        let routes: [(ActionKind, &[usize]); 13] = [
+            (PushNextTicket, &[2, 3]),
+            (AnswerDialog, &[4]),
+            (EscalateBlock, &[5]),
+            (EscalateStuck, &[6, 7]),
+            (AddLane, &[23]),
+            (EscalateStalePr, &[17, 18, 19, 21]),
+            (InvestigateLane, &[9]),
+            (LadderRung, &[]),
+            (EscalateDrain, &[24]),
+            (FixSource, &[10]),
+            (RouteDeadLane, &[8]),
+            (RouteIdleLane, &[1, 14]),
+            (NeedReadyTickets, &[14, 15]),
+        ];
+        for (kind, targets) in routes {
+            assert!(SOURCE.contains(&format!("| {kind:?} |")));
+            for (at, duty) in duties.iter().enumerate() {
+                assert_eq!(duty.permits(kind), targets.contains(&(at + 1)));
+            }
+        }
+    }
+
+    #[test]
+    #[trace("FR-1572-AC-6", "FR-1574-AC-1")]
+    fn missed_deadline_creates_one_coordinator_obligation() {
+        let (mut db, p) = enrolled();
+        let id = key("M12");
+        let deadline = 10;
+        let op = journal::key("E084", &(&id, 1, deadline)).unwrap();
+        let mut item = observed();
+        item.duty = Duty::AdvanceQueuedAssignment;
+        item.obligation = journal::key("M14", &(&id, deadline)).unwrap();
+        item.subject = id.id.clone();
+        item.next_at = deadline;
+        item.valid_until = i64::MAX;
+        item.condition = op.clone();
+        item.evidence = vec![op.clone()];
+        ingress::witness(
+            &mut db,
+            p.name(),
+            &["Case", "Seat"],
+            &(&op, Request::Observe(Box::new(item.clone()))),
+        );
+        let mut j = Journal::open(&mut db, &p).unwrap();
+        for _ in 0..2 {
+            missed_uptake(&mut j, &op, &id, "coord", deadline, &item).unwrap();
+        }
+        assert_eq!(records(&j.rows).count(), 1);
+        assert_eq!(current(&j, &item.obligation), Some(&item));
+        assert!(missed_uptake(&mut j, &op, &id, "coord", deadline + 1, &item).is_err());
+    }
+}
+
+#[implements("FR-1574-AC-3")]
+pub(super) fn original_claim(j: &Journal<'_>, source: &ReconciliationRead) -> Result<Ledger, Hold> {
+    let id = Original {
+        issuer: "M14".into(),
+        id: source.obligation.subject.issued_id.clone(),
+    };
+    let ledger = current(j, &id).ok_or(Hold::Unverified("M14 original obligation"))?;
+    let claim = ledger
+        .claim
+        .as_ref()
+        .or_else(|| ledger.handoff.as_ref().map(|h| &h.claim))
+        .ok_or(Hold::Unverified("M14 original claim"))?;
+    if source.obligation.subject.issuer != "Board"
+        || source.claim.subject.issuer != "Board"
+        || source.claim.subject.issued_id != claim.attempt.id
+        || source.binding.recovery_lookup.issued_id != claim.lookup.id
+        || source.binding.recovery_lookup.issuer != claim.lookup.issuer
+        || source.epoch != claim.epoch.to_string()
+        || source.ordinal != claim.ordinal
+        || source.budget.revision != claim.budget.to_string()
+        || source.principal.issued_id == claim.executor
+        || source.original.source != source.claim
+        || serde_json::from_slice::<Claim>(&source.original.bytes)
+            .as_ref()
+            .ok()
+            != Some(claim)
+    {
+        return Err(Hold::Conflict);
+    }
+    Ok(ledger.clone())
+}
+
+#[implements("FR-1574-AC-3")]
+pub(super) fn handoff(
+    j: &mut Journal<'_>,
+    source: &ReconciliationRead,
+    acceptance: &SubjectRevision,
+    spent: Option<bool>,
+) -> Result<(), Hold> {
+    let ledger = original_claim(j, source)?;
+    let claim = ledger
+        .claim
+        .clone()
+        .or_else(|| ledger.handoff.as_ref().map(|h| h.claim.clone()))
+        .ok_or(Hold::Stale)?;
+    let custodian = Custodian {
+        claim,
+        owner: journal::key("M31", &source.principal)?,
+        acceptance: journal::key("M31", &(source, acceptance))?,
+    };
+    let now = crate::work_scope::now_ms();
+    if let Some(spent) = spent {
+        let op = journal::key("E009", &(&custodian, spent))?;
+        if ledger.evidence.contains(&op) {
+            return Ok(());
+        }
+        ledger.apply(j, &op, Input::Reconciled(custodian, spent), now)?;
+    } else if ledger.handoff.as_ref() != Some(&custodian) {
+        let op = journal::key("E092", &custodian)?;
+        ledger.apply(
+            j,
+            &op,
+            Input::Terminal(Phase::Superseded, Some(custodian)),
+            now,
+        )?;
+    }
+    Ok(())
+}
+
+/// A serialized action is a proposal. Dispatch requires the exact live claim
+/// and original condition. A late executor cannot spend another ordinal.
+#[implements("FR-1574-AC-1", "FR-1574-AC-2")]
+pub(crate) fn recheck(
+    name: &str,
+    receipt: &str,
+    payload: &str,
+    executor: &str,
+) -> Result<(), Hold> {
+    let c: Claim = serde_json::from_str(receipt).map_err(|_| Hold::Conflict)?;
+    let mut db = program_registry::connect().map_err(|_| Hold::Stale)?;
+    let p = program_registry::fetch(&mut db, name).map_err(|_| Hold::Stale)?;
+    let mut j = Journal::open(&mut db, &p)?;
+    check_claim(&mut j, &c, payload, executor, crate::work_scope::now_ms())
+}
+fn check_claim(
+    j: &mut Journal<'_>,
+    c: &Claim,
+    payload: &str,
+    executor: &str,
+    now: i64,
+) -> Result<(), Hold> {
+    let item = current(j, &c.obligation).ok_or(Hold::Stale)?.clone();
+    if item.claim.as_ref() != Some(c)
+        || item.phase != Phase::Claimed
+        || item.held
+        || item.action_digest != payload
+        || c.executor != executor
+        || c.epoch != item.epoch
+        || c.lookup != item.lookup
+        || c.budget != item.budget
+        || c.ordinal != item.ordinal
+    {
+        return Err(Hold::Stale);
+    }
+    if now >= item.valid_until || now >= c.expires {
+        return Err(Hold::Stale);
+    }
+    if c.admission != Some((j.program.revision(), admission(j)?)) {
+        return Err(Hold::Stale);
+    }
+    Ok(())
+}
+
+fn admission(j: &mut Journal<'_>) -> Result<String, Hold> {
+    let snap = j.pin()?;
+    digest(&(
+        &snap.enrollment,
+        snap.sources.get("Seat"),
+        snap.sources.get("Case"),
+        snap.sources.get("Custody"),
+    ))
+}
+
+pub(super) fn settlement(request: &Request) -> bool {
+    matches!(request,Request::Advance{input,..} if matches!(input.as_ref(),Input::Sent(_)|Input::Refused(_)|Input::Received(_)|Input::Uncertain(_)|Input::Returned(_)|Input::Uptake(..)|Input::Terminal(..)|Input::Reconciled(..)))
+}

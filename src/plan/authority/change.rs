@@ -396,6 +396,7 @@ fn start(
     }))
 }
 
+pub(super) mod assignment;
 mod route;
 pub(crate) use route::{Managed, Record, build, merge, review};
 pub(super) use route::{allow_cancellation, verify_lineage};

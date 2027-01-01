@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::{automation::Queue, program_review::ProgramScope};
+use ix_trace_rs::implements;
 
 #[implements("FR-061-AC-1", "FR-061-AC-2")]
 pub(crate) fn permits(program: &ProgramScope, proposed: &Queue, lane: &str) -> bool {
@@ -49,31 +50,97 @@ mod custody {
 
     #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct Grant {
-        program: String,
-        revision: u64,
-        plan: Original,
-        approval: Original,
-        predecessor: Original,
-        members: BTreeSet<String>,
-        lanes: BTreeSet<String>,
+    pub(in crate::plan::authority) struct Grant {
+        pub(in crate::plan::authority) program: String,
+        pub(in crate::plan::authority) revision: u64,
+        pub(in crate::plan::authority) plan: Original,
+        pub(in crate::plan::authority) approval: Original,
+        pub(in crate::plan::authority) predecessor: Original,
+        pub(in crate::plan::authority) members: BTreeSet<String>,
+        pub(in crate::plan::authority) lanes: BTreeSet<String>,
     }
     #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct Claim {
-        grant: Grant,
-        ticket: String,
-        lane: String,
-        reservation: Original,
+    pub(in crate::plan::authority) struct Claim {
+        pub(in crate::plan::authority) grant: Grant,
+        pub(in crate::plan::authority) ticket: String,
+        pub(in crate::plan::authority) lane: String,
+        pub(in crate::plan::authority) reservation: Original,
     }
     #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct Spend {
-        claim: Claim,
-        assignment: Original,
-        epoch: u64,
-        e036: Original,
+    pub(in crate::plan::authority) struct Spend {
+        pub(in crate::plan::authority) claim: Claim,
+        pub(in crate::plan::authority) assignment: Original,
+        pub(in crate::plan::authority) epoch: u64,
+        pub(in crate::plan::authority) e036: Original,
     }
+    impl Claim {
+        #[implements("FR-1572-AC-1", "FR-061-AC-2")]
+        pub(in crate::plan::authority) fn qualify(
+            &self,
+            p: &crate::program_registry::ProgramDefinition,
+            rows: &[journal::Record],
+        ) -> Result<(), Hold> {
+            let index = p
+                .scope()
+                .originals
+                .as_ref()
+                .ok_or(Hold::Unverified("M04 publication"))?;
+            if Record::conflicts(rows, self)
+                || index.finished()
+                || index.governing_id() != self.grant.plan.id
+                || self.grant.program != p.name()
+                || self.grant.approval.issuer != "M05"
+                || self.grant.plan.issuer != "M04"
+                || self.grant.predecessor.issuer != "M04"
+                || self.reservation.issuer != "M12"
+                || self.grant.revision > p.revision()
+                || rows
+                    .iter()
+                    .filter(|r| r.stage == "E029")
+                    .filter_map(|r| match &r.fact {
+                        journal::Fact::Plan(record) => {
+                            record.member(&self.grant.plan, &self.ticket)
+                        }
+                        _ => None,
+                    })
+                    .filter(|(_, verification)| **verification == self.grant.predecessor)
+                    .count()
+                    != 1
+            {
+                return Err(Hold::Stale);
+            }
+            State {
+                enabled: self.grant.clone(),
+                claim: None,
+                spent: BTreeMap::new(),
+            }
+            .reserve(self)?;
+            Ok(())
+        }
+        #[implements("FR-1572-AC-1", "FR-061-AC-2")]
+        pub(in crate::plan::authority) fn spend(
+            &self,
+            assignment: &Original,
+            epoch: u64,
+        ) -> Result<Spend, Hold> {
+            let spend = Spend {
+                claim: self.clone(),
+                assignment: assignment.clone(),
+                epoch,
+                e036: journal::key("M05", &self.reservation)?,
+            };
+            State {
+                enabled: self.grant.clone(),
+                claim: Some(self.clone()),
+                spent: BTreeMap::new(),
+            }
+            .consume(&spend)?;
+            Ok(spend)
+        }
+    }
+
     #[derive(Clone, Debug, Eq, PartialEq)]
     struct State {
         enabled: Grant,
@@ -197,6 +264,8 @@ mod custody {
         }
     }
 }
+pub(super) use custody::Grant;
 #[cfg(test)]
 pub(crate) use custody::assigned;
+pub(super) use custody::{Claim, Spend};
 pub(crate) use custody::{Record, assign, spent};

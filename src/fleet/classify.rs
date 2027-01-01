@@ -97,7 +97,7 @@ pub struct LaneInput {
 }
 
 /// One evidence item behind the final state.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Evidence {
     /// What was observed.
     pub item: String,

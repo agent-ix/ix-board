@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
-//! The local M31 owner. External source installation is closed at the production boundary.
+//! The local M31 owner. M12 custody is checked at the original boundary.
 
 use super::{CaseRecord, CaseStore, adopt};
 use crate::lead::declared_policy::operating_source::OperatingSource;
@@ -681,7 +681,7 @@ fn request_bytes(input: &EffectInput, next: Option<&CaseRecord>) -> Result<Vec<u
 /// Commit exact M14 custody before the caller may supply a fresh E009 result. No provider reader
 /// or callback is accepted here. Direct T18/T32 reconciliation uses this separate durable step.
 #[implements("FR-1592-AC-4")]
-fn accept_m14_custody(
+pub(super) fn accept_m14_custody(
     store: &mut CaseStore,
     identity: &EffectIdentity,
     expected: u64,
@@ -963,9 +963,78 @@ fn owns_commit(
     }
 }
 
-/// Exact read-only graph lookup. Current production publication remains separately held closed.
+/// Hold the prior SQLite revision through reduction and compare it again
+/// during apply. A Board claim lost between stores stays in custody.
+#[implements("FR-1592-AC-4", "FR-1572-AC-2")]
+pub(super) fn accept(
+    store: &mut CaseStore,
+    owner: &mut crate::plan::authority::coordination::protection::Owner<'_>,
+    identity: &EffectIdentity,
+    input: &EffectInput,
+) -> Result<EffectRecord, ContractError> {
+    let model = OperatingSource::installed_m31(&identity.model)?;
+    if model.source() != &identity.model {
+        return Err(mismatch());
+    }
+    let denied = |_| {
+        error(
+            ErrorCode::Unauthorized,
+            "M12 current custody or independent original reconciliation required",
+        )
+    };
+    if input.row_id == "M31-T01" {
+        owner.transition(identity, input).map_err(denied)?;
+        return ingress(store, identity, input, None).map(|r| *r.record);
+    }
+    let prior = current_on(&store.connection, &identity.intent)?;
+    if prior.identity != *identity {
+        return Err(mismatch());
+    }
+    let prior_result = replay(&store.connection, input, &request_bytes(input, None)?)?;
+    if let Some(existing) = &prior_result {
+        if existing.record.identity != *identity {
+            return Err(conflict());
+        }
+        if existing.record != prior {
+            return Err(mismatch());
+        }
+    } else {
+        let competing = competing_on(&store.connection, identity)?;
+        reduce(&model, &prior, input, competing)?;
+    }
+    owner.transition(identity, input).map_err(denied)?;
+    if let Some(source) = input.facts.reconciliation.as_ref() {
+        owner.verify_claim(source).map_err(denied)?;
+    }
+    let result = apply(store, &model, identity, prior.revision, input, None)?;
+    if let (Some(source), Some(acceptance)) = (
+        &result.record.reconciliation,
+        &result.record.reconciliation_acceptance,
+    ) {
+        let spent = match input.row_id.as_str() {
+            "m31_t22_reconciling_1_1" => Some(true),
+            "m31_t23_reconciling_1_1" => Some(false),
+            _ => None,
+        };
+        owner.handoff(source, acceptance, spent).map_err(denied)?;
+    }
+    if matches!(result.record.state.as_str(), "Committed" | "Abandoned")
+        && result.record.claim.is_some()
+    {
+        if current_on(&store.connection, &identity.intent)? != result.record {
+            return Err(mismatch());
+        }
+        owner.settle(identity, input).map_err(denied)?;
+    }
+    Ok(*result.record)
+}
+
+/// Exact read-only graph lookup.
 #[implements("FR-1592-AC-2", "FR-1592-AC-3", "FR-1592-AC-4")]
-fn lookup(store: &CaseStore, request: &EffectLookup) -> Result<EffectReadback, ContractError> {
+pub(super) fn lookup(
+    store: &CaseStore,
+    request: &EffectLookup,
+) -> Result<EffectReadback, ContractError> {
     request.validate()?;
     codec::encode(request)?;
     let schema: i64 = store

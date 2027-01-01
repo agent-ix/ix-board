@@ -8,6 +8,7 @@ use crate::fleet::FleetConfig;
 use crate::fleet::capacity::{
     CapacityError, FieldBasis, MeasurementSource, WindowMeasurements, WindowRequest,
 };
+use crate::plan::authority::coordination::capacity::{Command, command};
 use ix_trace_rs::implements;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::Serialize;
@@ -276,7 +277,7 @@ pub struct SaturationSampleInput<'a> {
 /// # Errors
 ///
 /// A blank host, an unknown trigger, an existing open run or a ledger failure.
-#[implements("FR-041-AC-14")]
+#[implements("FR-1573-AC-3", "FR-041-AC-14")]
 pub fn start(
     path: &Path,
     config: &FleetConfig,
@@ -334,6 +335,15 @@ pub fn start(
          RETURNING run_id",
         params![host, trigger, at_ms],
         |row| row.get(0),
+    )?;
+    command(
+        config,
+        &host,
+        run_id,
+        Command::Start {
+            at: at_ms,
+            trigger: trigger.to_owned(),
+        },
     )?;
     tx.commit()?;
     Ok(run_id)
@@ -416,7 +426,7 @@ pub fn record_event(
 
 /// Records a draining mark and its six-hour step-down ceiling in one ledger transaction.
 #[implements("FR-041-AC-14")]
-#[implements("FR-041-AC-20")]
+#[implements("FR-041-AC-28", "FR-041-AC-20")]
 pub fn mark_draining(
     path: &Path,
     config: &FleetConfig,
@@ -513,6 +523,23 @@ pub fn mark_draining(
         params![host, lane, at_ms],
         |row| row.get(0),
     )?;
+    if config.governed {
+        let deadline = i64::try_from(drain_cap.as_millis())
+            .ok()
+            .and_then(|n| at_ms.checked_add(n))
+            .ok_or_else(|| LedgerError::Capacity("drain deadline overflow".into()))?;
+        command(
+            config,
+            &host,
+            0,
+            Command::Drain {
+                at: at_ms,
+                lane: lane.into(),
+                deadline,
+                basis: evidence.unwrap_or_default().into(),
+            },
+        )?;
+    }
     for kind in ["draining_mark", "step_down"] {
         tx.execute(
             "INSERT INTO capacity_event(host,lane,kind,reason,evidence_kind,at,ceiling_until,
@@ -650,7 +677,7 @@ pub fn record_saturation_samples(
 /// # Errors
 ///
 /// The run is closed or has an active window, the values are invalid, or the ledger fails.
-#[implements("FR-041-AC-11")]
+#[implements("FR-1573-AC-3", "FR-041-AC-11")]
 pub fn open_step(
     path: &Path,
     config: &FleetConfig,
@@ -754,6 +781,17 @@ pub fn open_step(
             lane_added_at_ms,
             rampup_end_ms,
         ],
+    )?;
+    command(
+        config,
+        &host,
+        run_id,
+        Command::Step {
+            at: lane_added_at_ms,
+            ordinal: window.step_no,
+            target: lanes,
+            begin: rampup_end_ms,
+        },
     )?;
     tx.commit()?;
     Ok(window)
@@ -862,7 +900,7 @@ pub fn measure_open_step(
 /// # Errors
 ///
 /// The run is closed, its hold is still open, its reason is unknown, or the ledger fails.
-#[implements("FR-041-AC-13")]
+#[implements("FR-1573-AC-3", "FR-041-AC-13")]
 pub fn end(
     path: &Path,
     config: &FleetConfig,
@@ -1053,6 +1091,15 @@ pub fn end(
             ],
         )?;
     }
+    command(
+        config,
+        &host,
+        run_id,
+        Command::End {
+            at: at_ms,
+            reason: reason.into(),
+        },
+    )?;
     tx.commit()?;
     Ok(level)
 }
@@ -1746,7 +1793,7 @@ pub fn record_window(
 }
 
 #[implements("FR-041-AC-11")]
-#[implements("FR-041-AC-12")]
+#[implements("FR-1573-AC-3", "FR-041-AC-12")]
 fn record_window_inner(
     path: &Path,
     config: &FleetConfig,
@@ -2076,6 +2123,19 @@ fn record_window_inner(
     let build_slots_busy = measured(&measurement.build_slots_busy).map(i64::from);
     let build_slots_sustainable = measured(&measurement.build_slots_sustainable).map(i64::from);
     let measurement_values = serde_json::to_string(measurement)?;
+    command(
+        config,
+        &host,
+        run_id,
+        Command::Sample {
+            at: measurement.window_end_ms,
+            begin: measurement.window_start_ms,
+            ordinal: u32::try_from(step_no)
+                .map_err(|_| LedgerError::Capacity("step overflow".into()))?,
+            complete: valid,
+            evidence: measurement_values.clone(),
+        },
+    )?;
     tx.execute(
         "INSERT INTO capacity_step(
            run_id,step_no,repeat_of,host,lanes,window_start,window_end,rampup_end,valid,

@@ -159,8 +159,66 @@ pub(crate) struct RepoStream {
     pub(crate) generation: u64,
 }
 
+/// Each of these original interfaces has its own writer. A program writer
+/// cannot choose an issuer by including a field in an operation.
+pub(crate) const COORDINATION_OWNERS: &[&str] = &[
+    "Operator",
+    "Relay",
+    "Runtime",
+    "Seat",
+    "Dispatch",
+    "Opening",
+    "Resource",
+    "Custody",
+    "Controller",
+    "Reconciliation",
+    "Declaration",
+    "Case",
+    "Planner",
+];
+
+/// Raw operator-owned enrollment and the shared Board custody index, both
+/// retained byte-for-byte so a retry cannot silently use a newer admission.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CoordinationSnapshot {
+    pub(crate) sources: std::collections::BTreeMap<String, String>,
+    pub(crate) enrollment: String,
+    pub(crate) index: String,
+}
+
+/// Prepared by the Board owner after resolving the pinned stream and readers.
+pub struct CoordinationWrite<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) revision: u64,
+    pub(crate) body: &'a serde_json::Value,
+    pub(crate) batch: &'a EventBatch,
+    pub(crate) prefix: &'a [String],
+    pub(crate) snapshot: &'a CoordinationSnapshot,
+    pub(crate) valid_until: Option<i64>,
+    pub(crate) next_index: &'a str,
+}
+
 /// Program-document storage: the relay in production, an in-memory store in tests.
 pub trait ProgramStore {
+    /// Read the operator's deployment confirmation and current custody index.
+    /// # Errors
+    /// The backend cannot fence these values or either record is missing.
+    #[implements("FR-055-AC-28")]
+    fn coordination_snapshot(&mut self, _name: &str) -> Result<CoordinationSnapshot, StoreError> {
+        Err(StoreError::Changed)
+    }
+
+    /// Commit the whole owner operation against the original admission cut.
+    /// # Errors
+    /// Any changed input or unavailable protection refuses the commit.
+    #[implements("FR-055-AC-29")]
+    fn put_coordination(
+        &mut self,
+        _write: &CoordinationWrite<'_>,
+    ) -> Result<ProgramRecord, StoreError> {
+        Err(StoreError::Changed)
+    }
+
     /// Capabilities confirmed across the installed readers for this program.
     /// An older store or unknown deployment cannot authorize a first emission.
     fn confirmed_readers(&self, _program: &str) -> &[&str] {
@@ -373,14 +431,42 @@ fn record(doc: relay_core::program::ProgramDoc) -> ProgramRecord {
 
 /// The relay's program documents, read and written through relay-core.
 pub struct RelayStore {
+    #[cfg(test)]
+    pub(crate) lose_coordination_reply: bool,
     relay: relay_core::Relay,
     stream: RelayStream,
 }
 
 impl RelayStore {
+    #[implements("FR-055-AC-29")]
+    pub(crate) fn publish_coordination_source(
+        &self,
+        name: &str,
+        revision: u64,
+        owner: &str,
+        caller: &str,
+        raw: &str,
+        previous: Option<&str>,
+    ) -> Result<(), StoreError> {
+        self.stream
+            .publish_coordination_source(name, revision, owner, caller, raw, previous)
+            .map_err(StoreError::Relay)
+    }
     #[implements("FR-057-AC-8", "FR-058-AC-1")]
     pub(crate) fn recovery_spent(&mut self, lane: &str) -> Option<Vec<String>> {
         self.relay.recovery_spent(lane).ok()
+    }
+
+    #[implements("FR-055-AC-28")]
+    pub(crate) fn install_readers(
+        &self,
+        name: &str,
+        revision: u64,
+        verify: impl Fn(Option<&str>, &str) -> bool,
+    ) -> Result<(), StoreError> {
+        self.stream
+            .install_readers(name, revision, verify)
+            .map_err(StoreError::Relay)
     }
 
     /// Connects to the relay named by the standard ix-relay settings; `timeout` bounds the
@@ -406,7 +492,64 @@ impl RelayStore {
             .with_prefix(prefix.to_owned());
         let stream = RelayStream::open(url, prefix, timeout)
             .map_err(|error| StoreError::Relay(format!("relay stream: {error}")))?;
-        Ok(Self { relay, stream })
+        Ok(Self {
+            relay,
+            stream,
+            #[cfg(test)]
+            lose_coordination_reply: false,
+        })
+    }
+}
+
+impl RelayStore {
+    #[implements("FR-055-AC-29", "FR-088-AC-20")]
+    fn write_batch(
+        &mut self,
+        name: &str,
+        expected: Option<u64>,
+        body: &serde_json::Value,
+        updated_by: &str,
+        batch: &EventBatch,
+        fence: Option<&CoordinationWrite<'_>>,
+    ) -> Result<ProgramRecord, StoreError> {
+        let events = &batch.events;
+        if events.is_empty() {
+            return self.put(name, expected, body, updated_by);
+        }
+        let text = relay_core::program::validate_program_write(name, body, updated_by)
+            .map_err(|error| store_error(error.into()))?;
+        let keep: std::collections::BTreeSet<_> = body
+            .pointer("/automation/queues")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|queue| queue["approval_id"].as_str())
+            .map(|id| format!("spent:{id}"))
+            .collect();
+        let put = self
+            .stream
+            .put_fenced(name, expected, &text, updated_by, &keep, batch, fence)
+            .map_err(StoreError::Relay)?;
+        match put {
+            Put::Written { revision, at_ms } => Ok(ProgramRecord {
+                name: name.to_owned(),
+                revision,
+                body: body.clone(),
+                updated_by: updated_by.to_owned(),
+                updated_at_ms: at_ms,
+            }),
+            Put::Exists => Err(StoreError::Exists),
+            Put::NotFound => Err(StoreError::NotFound),
+            Put::StreamChanged => Err(StoreError::StreamChanged),
+            Put::Revision(current) => Err(StoreError::RevisionMismatch { current }),
+            Put::Taken { at, conflict } => Err(StoreError::EventTaken {
+                id: events
+                    .get(at)
+                    .map(|event| event.id.clone())
+                    .unwrap_or_default(),
+                conflict,
+            }),
+        }
     }
 }
 
@@ -461,44 +604,34 @@ impl ProgramStore for RelayStore {
         updated_by: &str,
         batch: &EventBatch,
     ) -> Result<ProgramRecord, StoreError> {
-        let events = &batch.events;
-        if events.is_empty() {
-            return self.put(name, expected, body, updated_by);
+        self.write_batch(name, expected, body, updated_by, batch, None)
+    }
+
+    #[implements("FR-055-AC-28")]
+    fn coordination_snapshot(&mut self, name: &str) -> Result<CoordinationSnapshot, StoreError> {
+        self.stream
+            .coordination_snapshot(name)
+            .map_err(StoreError::Relay)
+    }
+
+    #[implements("FR-055-AC-29")]
+    fn put_coordination(
+        &mut self,
+        write: &CoordinationWrite<'_>,
+    ) -> Result<ProgramRecord, StoreError> {
+        let result = self.write_batch(
+            write.name,
+            Some(write.revision),
+            write.body,
+            "Board",
+            write.batch,
+            Some(write),
+        );
+        #[cfg(test)]
+        if result.is_ok() && std::mem::take(&mut self.lose_coordination_reply) {
+            return Err(StoreError::Relay("lost owner reply".into()));
         }
-        let text = relay_core::program::validate_program_write(name, body, updated_by)
-            .map_err(|error| store_error(error.into()))?;
-        let keep: std::collections::BTreeSet<_> = body
-            .pointer("/automation/queues")
-            .and_then(serde_json::Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|queue| queue["approval_id"].as_str())
-            .map(|id| format!("spent:{id}"))
-            .collect();
-        let put = self
-            .stream
-            .put(name, expected, &text, updated_by, &keep, batch)
-            .map_err(StoreError::Relay)?;
-        match put {
-            Put::Written { revision, at_ms } => Ok(ProgramRecord {
-                name: name.to_owned(),
-                revision,
-                body: body.clone(),
-                updated_by: updated_by.to_owned(),
-                updated_at_ms: at_ms,
-            }),
-            Put::Exists => Err(StoreError::Exists),
-            Put::NotFound => Err(StoreError::NotFound),
-            Put::StreamChanged => Err(StoreError::StreamChanged),
-            Put::Revision(current) => Err(StoreError::RevisionMismatch { current }),
-            Put::Taken { at, conflict } => Err(StoreError::EventTaken {
-                id: events
-                    .get(at)
-                    .map(|event| event.id.clone())
-                    .unwrap_or_default(),
-                conflict,
-            }),
-        }
+        result
     }
 
     fn event_lines(&mut self, program: &str) -> Result<Vec<String>, StoreError> {
@@ -581,6 +714,9 @@ impl ProgramStore for RelayStore {
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Debug, Default)]
 pub struct MemoryStore {
+    pub(crate) owner_sources: std::collections::BTreeMap<String, String>,
+    pub(crate) enrollments: std::collections::BTreeMap<String, String>,
+    pub(crate) custody_index: Option<String>,
     #[cfg(test)]
     pub(crate) readers: Vec<&'static str>,
     #[cfg(test)]
@@ -623,6 +759,47 @@ impl MemoryStore {
 
 #[cfg(any(test, feature = "test-support"))]
 impl ProgramStore for MemoryStore {
+    #[implements("FR-055-AC-28")]
+    fn coordination_snapshot(&mut self, name: &str) -> Result<CoordinationSnapshot, StoreError> {
+        Ok(CoordinationSnapshot {
+            sources: self.owner_sources.clone(),
+            enrollment: self
+                .enrollments
+                .get(name)
+                .ok_or(StoreError::Changed)?
+                .clone(),
+            index: self.custody_index.clone().ok_or(StoreError::Changed)?,
+        })
+    }
+
+    #[implements("FR-055-AC-29")]
+    fn put_coordination(
+        &mut self,
+        write: &CoordinationWrite<'_>,
+    ) -> Result<ProgramRecord, StoreError> {
+        if write
+            .valid_until
+            .is_some_and(|until| until <= crate::work_scope::now_ms())
+            || &self.coordination_snapshot(write.name)? != write.snapshot
+            || self.stream.lines(write.name) != write.prefix
+        {
+            return Err(StoreError::Changed);
+        }
+        let mut candidate = self.clone();
+        let result = candidate.put_with_events(
+            write.name,
+            Some(write.revision),
+            write.body,
+            "Board",
+            write.batch,
+        );
+        if candidate.stream.len_of(write.name) > write.prefix.len() {
+            candidate.custody_index = Some(write.next_index.to_owned());
+        }
+        *self = candidate;
+        result
+    }
+
     #[cfg(test)]
     fn confirmed_readers(&self, _: &str) -> &[&str] {
         &self.readers

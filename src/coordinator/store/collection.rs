@@ -5,6 +5,7 @@
 //! a worker or take reminder custody. Each immutable result has its own key.
 use super::*;
 use crate::coordinator::now_ms;
+use ix_trace_rs::implements;
 use std::{collections::BTreeSet, time::Instant};
 
 pub(super) const SCHEMA:&str="CREATE TABLE IF NOT EXISTS guard_collections(
@@ -23,6 +24,11 @@ pub(in crate::coordinator) enum Collection {
 }
 
 impl Store {
+    #[implements("FR-054-AC-29")]
+    pub(in crate::coordinator) fn is_published(&self, report: &Report) -> Result<bool, GuardError> {
+        let body = serde_json::to_string(report).map_err(error)?;
+        self.0.query_row("SELECT EXISTS(SELECT 1 FROM guard_collections WHERE generation=?1 AND program=?2 AND coordinator=?3 AND revision=?4 AND sealed IS NOT NULL AND result=?5 AND decision='published')",params![report.generation,report.program,report.coordinator,report.scope_revision,body],|row|row.get(0)).map_err(error)
+    }
     #[implements("FR-054-AC-8")]
     pub(in crate::coordinator) fn collection(
         &mut self,
@@ -111,7 +117,7 @@ impl Store {
     }
 
     /// E058 is immutable even if the evaluator or publisher subsequently fails.
-    #[implements("FR-054-AC-8")]
+    #[implements("FR-054-AC-29", "FR-054-AC-8")]
     pub(in crate::coordinator) fn seal(
         &self,
         generation: &str,
@@ -130,9 +136,9 @@ impl Store {
             .iter()
             .map(|lane| lane.lane.to_lowercase())
             .collect();
-        if expected.is_empty()
-            || expected != observed
-            || cut.lanes.len() != expected.len()
+        if (!entry.scope.protected() && (expected.is_empty() || observed != expected))
+            || !observed.is_subset(&expected)
+            || cut.lanes.len() != observed.len()
             || entry.scope.lanes.len() != expected.len()
             || cut.scope_revision != entry.scope.report_revision()
             || cut.assignment != entry.scope.assignment
@@ -140,7 +146,7 @@ impl Store {
             return Err(error("incomplete roster or scope changed before sealing"));
         }
         let body = serde_json::to_string(cut).map_err(error)?;
-        let count=self.0.execute("UPDATE guard_collections SET sealed=?1 WHERE generation=?2 AND coordinator=?3 AND program=?4 AND revision=?5 AND started<=?6 AND deadline>?6 AND collecting=1 AND sealed IS NULL AND decision IS NULL",params![body,generation,entry.coordinator,program,cut.scope_revision,now_ms()]).map_err(error)?;
+        let count=self.0.execute("UPDATE guard_collections SET sealed=?1 WHERE generation=?2 AND coordinator=?3 AND program=?4 AND revision=?5 AND started<=?7 AND ?7<=?6 AND deadline>?6 AND collecting=1 AND sealed IS NULL AND decision IS NULL",params![body,generation,entry.coordinator,program,cut.scope_revision,now_ms(),cut.observed_ms]).map_err(error)?;
         if count == 1 {
             Ok(())
         } else {
@@ -149,11 +155,12 @@ impl Store {
     }
 
     pub(in crate::coordinator) fn failed(&self, generation: &str) -> Result<(), GuardError> {
-        self.0.execute("UPDATE guard_collections SET decision='failed' WHERE generation=?1 AND decision IS NULL",[generation]).map_err(error)?;
+        self.0.execute("UPDATE guard_collections SET decision='failed' WHERE generation=?1 AND sealed IS NULL AND decision IS NULL",[generation]).map_err(error)?;
         Ok(())
     }
 }
 
+#[implements("FR-054-AC-29")]
 pub(super) fn qualified(
     db: &Connection,
     generation: &str,
@@ -170,6 +177,7 @@ pub(super) fn qualified(
     }
 }
 
+#[implements("FR-054-AC-29")]
 pub(super) fn publish(tx: Transaction<'_>, report: &Report, older: bool) -> Result<(), GuardError> {
     let body = serde_json::to_string(report).map_err(error)?;
     let disposition = if older {

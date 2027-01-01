@@ -1,0 +1,379 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! A command is only a lookup. Each applicable custodian must independently
+//! retain the exact immutable input under its own deployment ACL. The same
+//! values remain watched until the document, index and original commit.
+use super::*;
+use crate::program_registry;
+use ix_trace_rs::implements;
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reservation {
+    operation: Original,
+    activation: String,
+    revision: u64,
+    valid_from: i64,
+    valid_until: i64,
+    subject: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) enum Command {
+    Program(ProgramControl),
+    Case(Box<crate::fleet::ledger::declared_cases::original::boundary::Operation>),
+    Pass(Box<pass::Request>),
+    Control(control::Request),
+    Approve(Vec<super::super::grant::Grant>),
+    Assess(capacity::Assessment),
+    Assignment(Box<assignment::Request>),
+    Intervention(Box<intervention::Request>),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Envelope {
+    original: Original,
+    command: Command,
+}
+
+/// A source can authorize only its own port. A decoded proposal, the
+/// controller's identity and an enrollment are never owner receipts.
+#[implements("FR-055-AC-29", "FR-1572-AC-5")]
+pub(super) fn require(
+    j: &mut Journal<'_>,
+    owner: &'static str,
+    subject: &impl Serialize,
+) -> Result<Original, Hold> {
+    let active = activation(&j.program)?;
+    let revision = j.program.revision();
+    let snapshot = j.pin()?;
+    let source = snapshot.sources.get(owner).ok_or(Hold::Unverified(owner))?;
+    let record: Reservation = serde_json::from_str(source).map_err(|_| Hold::Unverified(owner))?;
+    let now = crate::work_scope::now_ms();
+    if !record.operation.valid()
+        || record.operation.issuer != owner
+        || record.activation != active
+        || record.revision != revision
+        || record.valid_from <= 0
+        || record.valid_from > now
+        || record.valid_until <= now
+        || record.subject != canonical(subject)?
+    {
+        return Err(Hold::Unverified(owner));
+    }
+    j.valid_until = Some(
+        j.valid_until
+            .map_or(record.valid_until, |d| d.min(record.valid_until)),
+    );
+    Ok(record.operation)
+}
+
+#[implements("FR-055-AC-29", "FR-1572-AC-5")]
+pub(crate) fn advance(name: &str, id: &str) -> Result<(), Hold> {
+    let mut db = program_registry::connect().map_err(|_| Hold::Unverified("program store"))?;
+    let p = program_registry::fetch(&mut db, name).map_err(|_| Hold::Unverified("M03 program"))?;
+    apply(&mut Journal::recover(&mut db, &p)?, id)
+}
+
+#[implements("FR-055-AC-29", "FR-1572-AC-5")]
+pub(super) fn apply(j: &mut Journal<'_>, id: &str) -> Result<(), Hold> {
+    apply_with(j, id, crate::coordinator::cli::published)
+}
+pub(super) fn apply_with(
+    j: &mut Journal<'_>,
+    id: &str,
+    published: impl FnOnce(&str) -> Option<crate::coordinator::Report>,
+) -> Result<(), Hold> {
+    let raw = j
+        .pin()?
+        .sources
+        .get("Controller")
+        .ok_or(Hold::Unverified("controller original"))?;
+    let envelope: Envelope =
+        serde_json::from_str(raw).map_err(|_| Hold::Unverified("controller original"))?;
+    let op = &envelope.original;
+    if !op.valid() || op.id != id {
+        return Err(Hold::Conflict);
+    }
+    let fingerprint = digest(&envelope)?;
+    let prior = records(&j.rows)
+        .filter_map(|(_, r)| r.command.as_ref())
+        .find(|(id, _)| id == op);
+    if let Some((_, previous)) = prior {
+        if previous != &fingerprint {
+            return Err(Hold::Conflict);
+        }
+        return match &envelope.command {
+            Command::Assignment(request) => assignment::recover_delivery(j, op, request),
+            _ => Ok(()),
+        };
+    }
+    j.command = Some((op.clone(), fingerprint));
+    let disposition = matches!(j.phase, "Paused" | "Completing")
+        && match &envelope.command {
+            Command::Assignment(request) => assignment::settlement(request),
+            Command::Intervention(request) => intervention::settlement(request),
+            _ => false,
+        };
+    if j.phase != "Active"
+        && !disposition
+        && !matches!(
+            &envelope.command,
+            Command::Program(_) | Command::Pass(_) | Command::Case(_)
+        )
+    {
+        return Err(Hold::Refused("M03 intake closed"));
+    }
+    match envelope.command {
+        Command::Program(request) => control_program(j, op, request),
+        Command::Case(request) => request
+            .execute(j.program.name())
+            .map_err(|_| Hold::Unverified("M29/M31 protected original")),
+        Command::Pass(request) => pass::accept(j, op, &request, published),
+        Command::Approve(grants) => assignment::approve(j, op, grants),
+        Command::Assess(a) => capacity::assess(j, op, a),
+        Command::Control(request) => control::accept(j, op, request),
+        Command::Assignment(request) => assignment::accept(j, op, *request),
+        Command::Intervention(request) => intervention::accept(j, op, *request),
+    }
+}
+
+#[cfg(test)]
+pub(super) fn fingerprint(original: &Original, command: Command) -> String {
+    digest(&Envelope {
+        original: original.clone(),
+        command,
+    })
+    .unwrap()
+}
+
+#[cfg(test)]
+pub(super) fn stage(
+    db: &mut crate::program_store::MemoryStore,
+    original: &Original,
+    command: Command,
+) {
+    db.owner_sources.insert(
+        "Controller".into(),
+        serde_json::to_string(&Envelope {
+            original: original.clone(),
+            command,
+        })
+        .unwrap(),
+    );
+}
+
+#[cfg(test)]
+pub(crate) fn witness(
+    db: &mut crate::program_store::MemoryStore,
+    name: &str,
+    owners: &[&str],
+    subject: &impl Serialize,
+) {
+    let p = crate::program_registry::fetch(db, name).unwrap();
+    for owner in owners {
+        let seal = Reservation {
+            activation: activation(&p).unwrap(),
+            revision: p.revision(),
+            operation: journal::key(owner, subject).unwrap(),
+            valid_from: 1,
+            valid_until: i64::MAX,
+            subject: canonical(subject).unwrap(),
+        };
+        db.owner_sources
+            .insert(owner.to_string(), serde_json::to_string(&seal).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ix_trace_rs::trace;
+    #[test]
+    #[trace("FR-055-AC-19", "FR-054-AC-28", "FR-041-AC-28")]
+    fn retirement_confirms_every_open_change_before_consuming_the_original() {
+        let (mut db, p) = crate::plan::authority::governing::Record::ready_fixture();
+        enroll(&mut db, &p);
+        let name = p.name();
+        let mut request = ProgramControl {
+            revision: p.revision(),
+            owner: "operator".into(),
+            reason: "retire".into(),
+            source: "Active".into(),
+            action: "retire".into(),
+            dispositions: BTreeMap::new(),
+            custody: Some(journal::key("M49", &name).unwrap()),
+        };
+        let missing = request.event().unwrap();
+        stage(&mut db, &missing, Command::Program(request.clone()));
+        witness(&mut db, name, &["Operator"], &(&missing, &request));
+        assert_eq!(
+            apply(&mut Journal::recover(&mut db, &p).unwrap(), &missing.id),
+            Err(Hold::Refused("missing M06 disposition"))
+        );
+        request.dispositions = p
+            .scope()
+            .plan
+            .changes
+            .iter()
+            .filter(|c| !c.status.ended)
+            .map(|c| (c.ticket.clone(), journal::key("E048", &c.ticket).unwrap()))
+            .collect();
+        assert!(!request.dispositions.is_empty());
+        let op = request.event().unwrap();
+        stage(&mut db, &op, Command::Program(request.clone()));
+        witness(&mut db, name, &["Operator", "Case"], &(&op, &request));
+        assert_eq!(
+            apply(&mut Journal::recover(&mut db, &p).unwrap(), &op.id),
+            Err(Hold::Unverified("Custody"))
+        );
+        assert_eq!(
+            program_registry::fetch(&mut db, name).unwrap().revision(),
+            p.revision()
+        );
+        witness(&mut db, name, &["Custody"], &(&op, &request));
+        apply(&mut Journal::recover(&mut db, &p).unwrap(), &op.id).unwrap();
+        let retired = program_registry::fetch(&mut db, name).unwrap();
+        let mut j = Journal::recover(&mut db, &retired).unwrap();
+        assert_eq!(j.phase, "Retired");
+        apply(&mut j, &op.id).unwrap();
+        assert_eq!(records(&j.rows).filter(|(id, _)| *id == &op).count(), 1);
+    }
+
+    #[test]
+    #[trace("FR-055-AC-19", "FR-054-AC-28", "FR-041-AC-28", "FR-055-AC-29")]
+    fn operating_program_commands_compare_authority_and_replay_terminal_originals() {
+        let (mut db, mut p) = enrolled();
+        let name = p.name().to_owned();
+        for (source, action, target) in [
+            ("Active", "pause", "Paused"),
+            ("Paused", "resume", "Active"),
+            ("Active", "complete", "Completing"),
+            ("Completing", "resume", "Active"),
+            ("Active", "pause", "Paused"),
+            ("Paused", "retire", "Retired"),
+        ] {
+            let request = ProgramControl {
+                revision: p.revision(),
+                owner: "operator".into(),
+                reason: "controlled".into(),
+                source: source.into(),
+                action: action.into(),
+                dispositions: BTreeMap::new(),
+                custody: (action == "retire").then(|| journal::key("M49", &name).unwrap()),
+            };
+            let original = request.event().unwrap();
+            let envelope = Envelope {
+                original: original.clone(),
+                command: Command::Program(request.clone()),
+            };
+            db.owner_sources.insert(
+                "Controller".into(),
+                serde_json::to_string(&envelope).unwrap(),
+            );
+            assert!(apply(&mut Journal::recover(&mut db, &p).unwrap(), &original.id).is_err());
+            witness(
+                &mut db,
+                &name,
+                &["Operator", "Custody"],
+                &(&original, &request),
+            );
+            apply(&mut Journal::recover(&mut db, &p).unwrap(), &original.id).unwrap();
+            let next = program_registry::fetch(&mut db, &name).unwrap();
+            assert_eq!(next.revision(), p.revision() + 1);
+            assert_eq!(
+                program_registry::lifecycle::project(&mut db, &next).unwrap(),
+                target
+            );
+            assert_eq!(Journal::open(&mut db, &next).is_ok(), target == "Active");
+            apply(&mut Journal::recover(&mut db, &next).unwrap(), &original.id).unwrap();
+            assert_eq!(
+                program_registry::fetch(&mut db, &name).unwrap().revision(),
+                next.revision()
+            );
+            p = next;
+        }
+    }
+}
+
+fn canonical(subject: &impl Serialize) -> Result<String, Hold> {
+    digest(&serde_json::to_value(subject).map_err(|_| Hold::Conflict)?)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Publication {
+    owner: String,
+    revision: u64,
+    previous: Option<String>,
+    valid_until: i64,
+    subject: serde_json::Value,
+}
+
+/// Operator-managed principal keys delegate only the named Board port.
+/// Runtime, Relay, Seat and other external originals have no local writer.
+#[implements("FR-055-AC-29", "FR-1572-AC-5")]
+pub(crate) fn publish(name: &str, input: &str) -> Result<(), Hold> {
+    let publication: Publication = serde_json::from_str(input).map_err(|_| Hold::Conflict)?;
+    let owner = publication.owner.as_str();
+    if !matches!(
+        owner,
+        "Controller" | "Operator" | "Planner" | "Case" | "Resource" | "Declaration"
+    ) {
+        return Err(Hold::Refused("external port"));
+    }
+    let caller =
+        program_registry::caller_address().map_err(|_| Hold::Unverified("relay caller"))?;
+    let mut db = program_registry::connect().map_err(|_| Hold::Stale)?;
+    let p = program_registry::fetch(&mut db, name).map_err(|_| Hold::Stale)?;
+    let now = crate::work_scope::now_ms();
+    if p.revision() != publication.revision
+        || publication.valid_until <= now
+        || caller.trim().is_empty()
+        || owner == "Planner" && p.scope().planner.as_ref() != Some(&caller)
+    {
+        return Err(Hold::Stale);
+    }
+    if owner == "Operator"
+        && publication
+            .subject
+            .get(1)
+            .and_then(|value| value.get("owner"))
+            .and_then(|value| value.as_str())
+            .is_some_and(|v| v != caller)
+    {
+        return Err(Hold::Refused("named program owner"));
+    }
+    let raw = if owner == "Controller" {
+        let envelope: Envelope =
+            serde_json::from_value(publication.subject).map_err(|_| Hold::Conflict)?;
+        if !envelope.original.valid() {
+            return Err(Hold::Conflict);
+        }
+        serde_json::to_string(&envelope)
+    } else {
+        let subject = canonical(&publication.subject)?;
+        let reservation = Reservation {
+            operation: journal::key(owner, &(&caller, name, publication.revision, &subject))?,
+            activation: activation(&p)?,
+            revision: publication.revision,
+            valid_from: now,
+            valid_until: publication.valid_until,
+            subject,
+        };
+        serde_json::to_string(&reservation)
+    }
+    .map_err(|_| Hold::Conflict)?;
+    db.publish_coordination_source(
+        name,
+        p.revision(),
+        owner,
+        &caller,
+        &raw,
+        publication.previous.as_deref(),
+    )
+    .map_err(|_| Hold::Unverified("current delegated owner and original"))
+}

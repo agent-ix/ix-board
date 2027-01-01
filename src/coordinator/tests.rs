@@ -2292,6 +2292,8 @@ fn observation_publication_failure_preserves_caller_result_and_old_pointer() {
         panic!()
     };
     store.collecting(&id, &program, PROGRAM).unwrap();
+    let prior = now - 1;
+    let now = super::now_ms();
     let cut = scoped_cut(&program, now);
     store.seal(&id, &program, PROGRAM, &cut).unwrap();
     let db = Connection::open(&path).unwrap();
@@ -2310,7 +2312,7 @@ fn observation_publication_failure_preserves_caller_result_and_old_pointer() {
             .unwrap()
             .unwrap()
             .observed_ms,
-        now - 1
+        prior
     );
     assert_eq!(
         db.query_row(
@@ -2321,4 +2323,86 @@ fn observation_publication_failure_preserves_caller_result_and_old_pointer() {
         .unwrap(),
         "failed"
     );
+}
+
+#[test]
+#[trace("FR-054-AC-29", "FR-1570-AC-4")]
+fn governed_lost_roster_is_sealed_but_foreign_lanes_are_refused() {
+    use super::store::Collection;
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&directory.path().join("guard.db")).unwrap();
+    let mut program = scoped_collection();
+    program.scope.owner_tip = Some("protected".into());
+    let Collection::Start(id) = store
+        .collection(
+            &program,
+            PROGRAM,
+            "check",
+            std::time::Duration::from_secs(10),
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    store.collecting(&id, &program, PROGRAM).unwrap();
+    let mut cut = scoped_cut(&program, super::now_ms());
+    cut.lanes[0].lane = "foreign:other:lane".into();
+    assert!(store.seal(&id, &program, PROGRAM, &cut).is_err());
+    cut.lanes.clear();
+    store.seal(&id, &program, PROGRAM, &cut).unwrap();
+    let report = store.observe_attempt(PROGRAM, &program, cut, &id).unwrap();
+    assert_eq!(report.result, ResultKind::Unknown);
+    assert_eq!(
+        report.inventory.unavailable.first().map(String::as_str),
+        Some("RosterUnavailable")
+    );
+    assert!(!report.evidence_complete);
+}
+
+pub(crate) fn published_pass_fixture(scope: &crate::program_review::ProgramScope) -> Report {
+    published_activity(scope, None)
+}
+
+pub(crate) fn published_activity(
+    scope: &crate::program_review::ProgramScope,
+    observed: Option<LaneObservation>,
+) -> Report {
+    use super::store::Collection;
+    let dir = tempfile::tempdir().unwrap();
+    let mut owner = Store::open(&dir.path().join("pass.db")).unwrap();
+    let program = Program {
+        coordinator: scope.coordinator.clone().unwrap(),
+        scope: Box::new(scope.clone()),
+        enforce: true,
+    };
+    let name = &scope.program;
+    let Collection::Start(id) = owner
+        .collection(&program, name, "check", std::time::Duration::from_secs(10))
+        .unwrap()
+    else {
+        panic!()
+    };
+    owner.collecting(&id, &program, name).unwrap();
+    let mut cut = scoped_cut(&program, super::now_ms());
+    cut.binding.as_mut().unwrap().session_id = "native".into();
+    cut.lanes = scope
+        .lanes
+        .iter()
+        .map(|l| LaneObservation {
+            lane: l.address.clone(),
+            ..lane(ClassKind::Idle, None)
+        })
+        .collect();
+    cut.assignment = scope.assignment;
+    if let Some(row) = observed {
+        let index = cut.lanes.iter().position(|l| l.lane == row.lane).unwrap();
+        cut.lanes[index] = row;
+    }
+    cut.inventory.membership_read = true;
+    owner.seal(&id, &program, name, &cut).unwrap();
+    let report = owner.observe_attempt(name, &program, cut, &id).unwrap();
+    let published = super::cli::published_at(&owner, name, &program).unwrap();
+    assert_eq!(published.generation, report.generation);
+    assert!(published.findings.is_empty(), "{:?}", published.findings);
+    published
 }

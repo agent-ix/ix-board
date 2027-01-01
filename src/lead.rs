@@ -300,6 +300,8 @@ pub(crate) struct Report {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) worker_reconciliation: Vec<workers::Reconciliation>,
     pub(crate) program_revision: u64,
+    #[serde(skip)]
+    pub(crate) governed: bool,
     pub(crate) observed_at_ms: i64,
     #[serde(skip)]
     pub(crate) binding: relay_work_wire::Binding,
@@ -353,13 +355,44 @@ impl Report {
     /// Skip a previously claimed transition without consuming a fresh budget.
     #[implements("FR-057-AC-4", "FR-057-AC-8")]
     fn advance(&mut self) -> bool {
-        let Some(task) = self.pending.pop_front() else {
+        let local_gap = |ticket: &str| {
+            self.gaps.iter().any(|g| {
+                g.split_once(':')
+                    .is_some_and(|(id, _)| id.eq_ignore_ascii_case(ticket))
+            })
+        };
+        let shared_gap = self.governed
+            && (!self.native_complete
+                || self.gaps.iter().any(|g| {
+                    !self.assigned.iter().any(|t| {
+                        g.split_once(':')
+                            .is_some_and(|(id, _)| id.eq_ignore_ascii_case(t))
+                    })
+                }));
+        let Some(task) = self
+            .pending
+            .iter()
+            .position(|task| !local_gap(&task.ticket))
+            .and_then(|i| self.pending.remove(i))
+        else {
             return false;
         };
+        let admitted = crate::plan::authority::coordination::obligation::Role {
+            due: true,
+            shared_gap,
+            local_gap: !self.gaps.is_empty(),
+            ..Default::default()
+        }
+        .select();
+        if admitted != crate::plan::authority::coordination::obligation::Label::Continue {
+            self.status = admitted.as_str();
+            self.pending.clear();
+            return true;
+        }
         self.next = Some(task.ticket);
         self.action = Some(task.action);
         self.subject = (!task.subject.is_empty()).then_some(task.subject);
-        self.status = "CONTINUE";
+        self.status = admitted.as_str();
         true
     }
 }
@@ -502,7 +535,13 @@ fn decide_with_workers_mode(
     )
 }
 
-#[implements("FR-057-AC-16", "FR-058-AC-2")]
+#[implements(
+    "FR-1571-AC-1",
+    "FR-1571-AC-2",
+    "FR-1571-AC-4",
+    "FR-057-AC-16",
+    "FR-058-AC-2"
+)]
 fn decide_with_source(
     lane: &str,
     program: &ProgramScope,
@@ -654,6 +693,7 @@ fn decide_with_source(
         binding: work.binding.clone(),
         observed_at_ms: work.observed_at_ms,
         program_revision: 0,
+        governed: program.protected(),
         role: entry
             .binding
             .as_ref()
@@ -668,7 +708,7 @@ fn decide_with_source(
         pending: Default::default(),
     };
     if work.paused.is_some() {
-        report.status = "PAUSED";
+        report.status = crate::plan::authority::coordination::obligation::Label::Paused.as_str();
         return Ok(report);
     }
     // Keep exact ix-build evidence visible even when active native children cannot
@@ -751,6 +791,14 @@ fn decide_with_source(
         }
     }
     report.executing = executing;
+    // Preserve the case owner's selection and compare only distinct cases.
+    report.pending.make_contiguous().sort_by_key(|task| {
+        report
+            .assigned
+            .iter()
+            .position(|id| id.eq_ignore_ascii_case(&task.ticket))
+            .unwrap_or(usize::MAX)
+    });
     if !report.advance() {
         report.without_duty(entry.binding.is_some(), native.is_some(), snapshot);
     }
@@ -759,31 +807,37 @@ fn decide_with_source(
 
 impl Report {
     fn without_duty(&mut self, bound: bool, has_native: bool, snapshot: &WorkspaceSnapshot) {
-        self.status = if !self.gaps.is_empty() {
-            "UNKNOWN"
-        } else if !self.blockers.is_empty() {
-            "BLOCKED"
-        } else if bound {
-            if self.executing.is_empty() {
-                "AVAILABLE"
-            } else {
-                "IN_FLIGHT"
-            }
-        } else if !self.executing.is_empty() && has_native {
-            "IN_FLIGHT"
-        } else if self.remaining == 0 {
-            "COMPLETE"
-        } else if has_native
+        let mut verified_blocked = false;
+        if has_native
             && self.executing.is_empty()
+            && self.remaining > 0
+            && !bound
             && let Some(blockers) = all_blocked(snapshot, &self.assigned.iter().cloned().collect())
         {
+            verified_blocked = !blockers.is_empty();
             self.blockers = blockers;
-            "BLOCKED"
-        } else if self.occupied >= self.slots as usize {
-            "FULL"
-        } else {
-            "NO_START"
+        }
+        let admitted = crate::plan::authority::coordination::obligation::Role {
+            local_gap: !self.gaps.is_empty(),
+            executing: !self.executing.is_empty() && has_native,
+            all_blocked: verified_blocked,
+            subscribed_capacity: bound
+                && self.governed
+                && self.native_complete
+                && crate::plan::authority::coordination::obligation::subscribed(
+                    &self.program,
+                    &self.lane,
+                    &self.binding.session,
+                ),
+            discharged: !self.assigned.is_empty()
+                && self.remaining == 0
+                && self.native_complete
+                && self.occupied == 0
+                && self.wake_tickets.is_empty()
+                && self.executing.is_empty(),
+            ..Default::default()
         };
+        self.status = admitted.select().as_str();
     }
 }
 
@@ -812,7 +866,6 @@ fn all_blocked(snapshot: &WorkspaceSnapshot, ids: &BTreeSet<String>) -> Option<B
 #[implements("FR-057-AC-14")]
 pub(crate) fn unavailable_status(reason: &str) -> &'static str {
     match reason {
-        "missing assignment" | "no assignment" => "UNASSIGNED",
         "lane paused" => "PAUSED",
         _ => "UNKNOWN",
     }

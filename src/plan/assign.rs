@@ -709,7 +709,7 @@ mod declared_case_tests {
 
 /// A protected assignment has a single M12 epoch/spend owner. Never send a
 /// second ordinary assignment when this route refuses or loses its reply.
-#[implements("FR-061-AC-2")]
+#[implements("FR-1572-AC-1", "FR-061-AC-2")]
 pub fn protected(
     program: &ProgramDefinition,
     actor: &str,
@@ -720,11 +720,8 @@ pub fn protected(
         return None;
     }
     Some((|| {
-        let [ticket] = tickets else {
-            return Err("M12 requires one exact grant member".into());
-        };
         let mut store = program_registry::connect().map_err(|e| e.to_string())?;
-        super::authority::grant::assign(&mut store, program, actor, ticket, lane)
+        super::authority::grant::assign(&mut store, program, actor, tickets, lane)
             .map_err(|e| format!("protected assignment held: {e:?}"))
     })())
 }

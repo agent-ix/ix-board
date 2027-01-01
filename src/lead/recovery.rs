@@ -227,11 +227,34 @@ pub(super) fn wake_request(
         .map_err(|_| "invalid wake request")
 }
 
-#[implements("FR-058-AC-1", "FR-058-AC-2")]
+#[implements("FR-1574-AC-1", "FR-1571-AC-4", "FR-058-AC-1", "FR-058-AC-2")]
 fn request(report: &Report, mode: Mode, key: &str) -> Result<Reply, &'static str> {
+    let receipt = if report.governed && mode != Mode::Observe {
+        Some(
+            crate::plan::authority::coordination::intervention::reminder(
+                &report.program,
+                &report.lane,
+                key,
+                &report.binding.session,
+                crate::work_scope::now_ms(),
+            )
+            .map_err(|_| "M14 original recovery claim unavailable")?,
+        )
+    } else {
+        None
+    };
     let input = request_body(report, report.next.as_deref(), mode, key).to_string();
     if input.len() > 65_536 {
         return Err("recovery request too large");
+    }
+    if let Some(receipt) = receipt {
+        crate::plan::authority::coordination::intervention::recheck(
+            &report.program,
+            &receipt,
+            key,
+            &report.binding.session,
+        )
+        .map_err(|_| "M14 original changed before dispatch")?;
     }
     let output = crate::agents::run_with_output_limit(
         std::process::Command::new("agent-msg").args(["work", "recover"]),
@@ -1196,7 +1219,7 @@ mod tests {
                 })
                 .unwrap();
                 if index == 5 || pass == 0 {
-                    assert_eq!(result.outcome, "NO_START");
+                    assert_eq!(result.outcome, "UNKNOWN");
                 } else {
                     assert_eq!(
                         result.outcome,

@@ -196,6 +196,26 @@ impl OperatingSource {
         Ok((binding, row))
     }
 
+    /// The Board M31 release carries the same source bytes as the accepted
+    /// declaration. Approval of this exact revision is checked by the owner.
+    #[implements("FR-1592-AC-6")]
+    pub(crate) fn installed_m31(source: &SubjectRevision) -> Result<Self, ContractError> {
+        use sha2::{Digest, Sha256};
+        let bytes = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/spec/machines/protected-effect/machine_m31.md"
+        ));
+        if source.subject.issuer != "agent-ix/ix-board"
+            || source.subject.kind != "state_machine"
+            || source.subject.issued_id != "M31"
+            || source.revision != format!("{:x}", Sha256::digest(bytes))
+        {
+            return Err(malformed());
+        }
+        let context = machine_context("spec/machines/protected-effect/machine_m31.md");
+        Self::parse(source, bytes, &context, &RequiredSections::default())
+    }
+
     /// Exact supplied source pin, which must be qualified by the actual declaration owner.
     pub(crate) fn source(&self) -> &SubjectRevision {
         &self.source
@@ -216,6 +236,10 @@ impl OperatingSource {
 
 #[cfg(test)]
 pub(crate) fn test_machine_context(path: &str) -> SemanticContext {
+    machine_context(path)
+}
+
+fn machine_context(path: &str) -> SemanticContext {
     let module = quire_rs::SemanticModule {
         contract_version: "1.0.0".into(),
         package: "agent-ix/ix-board".into(),

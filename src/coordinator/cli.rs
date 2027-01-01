@@ -23,6 +23,49 @@ const HOOK_INPUT_TIMEOUT: Duration = Duration::from_millis(300);
 /// Shared coordinator commands; the hook dispatches before normal network initialization.
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Install an operator-published reader revision by its original identity.
+    EnrollReaders {
+        #[arg(long)]
+        program: String,
+        #[arg(long)]
+        original: String,
+    },
+    /// Claim a due, independently selected M11 intervention by exact action.
+    ClaimDuty {
+        #[arg(long)]
+        program: String,
+        #[arg(long)]
+        subject: String,
+        #[arg(long)]
+        payload: String,
+        #[arg(long)]
+        executor: String,
+    },
+    /// Recheck the live E086 original immediately before executor dispatch.
+    VerifyIntervention {
+        #[arg(long)]
+        program: String,
+        #[arg(long)]
+        claim: String,
+        #[arg(long)]
+        payload: String,
+        #[arg(long)]
+        executor: String,
+    },
+    /// Publish a Board original as the operator-delegated owner of that port.
+    PublishOriginal {
+        #[arg(long)]
+        program: String,
+        #[arg(long)]
+        input: String,
+    },
+    /// Apply an independently retained owner operation to the current program.
+    Advance {
+        #[arg(long)]
+        program: String,
+        #[arg(long)]
+        original: String,
+    },
     /// Refresh scoped evidence and cache the coordinator's current obligations.
     Check {
         /// Registered program; by default the one listing the caller, else the one using its workspace.
@@ -73,6 +116,21 @@ fn parse_timeout(value: &str) -> Result<u64, String> {
     Ok(seconds)
 }
 
+#[implements("FR-054-AC-29")]
+pub(crate) fn published(program: &str) -> Option<Report> {
+    let (config, name, entry) = super::load(program).ok()?;
+    let store = Store::open(&config.state_path).ok()?;
+    published_at(&store, &name, &entry)
+}
+pub(super) fn published_at(store: &Store, name: &str, entry: &super::Program) -> Option<Report> {
+    let report = store.read_current(&entry.coordinator, name).ok()??;
+    (report.scope_revision == entry.scope.report_revision()
+        && (0..=super::CACHE_MAX_AGE_MS)
+            .contains(&super::now_ms().saturating_sub(report.observed_ms))
+        && store.is_published(&report).ok()?)
+    .then_some(report)
+}
+
 /// The named program, else the registered program whose Herdr workspace is the caller's.
 #[implements("FR-055-AC-9")]
 fn program_name(
@@ -120,6 +178,62 @@ fn program_or_exit(explicit: Option<String>, json: bool) -> Result<String, ExitC
 #[implements("FR-054-AC-1", "FR-054-AC-7", "FR-054-AC-8")]
 pub fn run(command: Command, json: bool) -> ExitCode {
     match command {
+        Command::EnrollReaders { program, original } => {
+            match crate::plan::authority::coordination::install_readers(&program, &original) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(hold) => {
+                    eprintln!("enrollment held: {hold:?}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Command::ClaimDuty {
+            program,
+            subject,
+            payload,
+            executor,
+        } => match crate::plan::authority::coordination::intervention::reminder(
+            &program,
+            &subject,
+            &payload,
+            &executor,
+            super::now_ms(),
+        ) {
+            Ok(receipt) => {
+                println!("{receipt}");
+                ExitCode::SUCCESS
+            }
+            Err(_) => ExitCode::FAILURE,
+        },
+        Command::VerifyIntervention {
+            program,
+            claim,
+            payload,
+            executor,
+        } => match crate::plan::authority::coordination::intervention::recheck(
+            &program, &claim, &payload, &executor,
+        ) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        },
+        Command::PublishOriginal { program, input } => {
+            match crate::plan::authority::coordination::ingress::publish(&program, &input) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(hold) => {
+                    eprintln!("publication held {hold:?}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Command::Advance { program, original } => {
+            match crate::plan::authority::coordination::ingress::advance(&program, &original) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(hold) => {
+                    eprintln!("coordination held: {hold:?}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Command::Hook {
             program,
             refresh,
@@ -613,7 +727,7 @@ fn require_completion(
     )
 }
 
-#[implements("FR-054-AC-25", "FR-054-AC-26")]
+#[implements("FR-054-AC-28", "FR-054-AC-25", "FR-054-AC-26")]
 fn require_completion_with_halt_evidence(
     name: &str,
     config: &super::Config,
@@ -680,6 +794,30 @@ fn require_completion_with_halt_evidence(
         let report = cached
             .filter(|report| has_current_evidence(report, now))
             .ok_or_else(|| GuardError::Source("fresh coordinator report unavailable".into()))?;
+        if entry.scope.protected() {
+            let remaining = timeout.saturating_sub(started.elapsed());
+            let mut owner = crate::program_store::RelayStore::connect(remaining)
+                .map_err(|e| GuardError::Source(e.to_string()))?;
+            let program = crate::program_registry::fetch(&mut owner, &entry.scope.program)
+                .map_err(|e| GuardError::Source(e.to_string()))?;
+            if program.scope().report_revision() != caller.revision
+                || !crate::plan::authority::coordination::pass::stop_permitted(
+                    &mut owner,
+                    &program,
+                    caller.session_id,
+                    &report,
+                )
+                .map_err(|_| GuardError::Source("M07 settlement readback unavailable".into()))?
+                || started.elapsed() >= timeout
+            {
+                return Err(GuardError::Source(
+                    "No current settled coordinator pass".into(),
+                ));
+            }
+            if caller.halt.is_none() {
+                return Ok(HookOutput::state(report.result, None));
+            }
+        }
         if let Some(input) = caller.halt {
             let context = crate::halt::Context {
                 program: name,

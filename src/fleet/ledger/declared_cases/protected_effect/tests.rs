@@ -1525,3 +1525,97 @@ fn verify_original_m14_result(
     assert_eq!(replay_count(s, "m31_commit"), 0);
     assert_eq!(replay_count(s, "m31_outbox"), 0);
 }
+
+#[test]
+#[trace(
+    "FR-1572-AC-1",
+    "FR-1572-AC-2",
+    "FR-1572-AC-3",
+    "FR-1592-AC-4",
+    "FR-1592-AC-8"
+)]
+fn board_adoption_and_original_claim_survive_fencing_without_reauthorizing_the_holder() {
+    use crate::plan::authority::coordination::{
+        assignment::tests::{fence_fixture, issued_fixture},
+        ingress::witness,
+        protection::Owner,
+    };
+    use sha2::{Digest, Sha256};
+    for replace in [false, true] {
+        let (_directory, mut store, case) = fixture_store();
+        let (mut db, cut) = issued_fixture();
+        let name = &cut.program.subject.issued_id;
+        let mut i = identity(&case);
+        i.model.revision = format!(
+            "{:x}",
+            Sha256::digest(include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/spec/machines/protected-effect/machine_m31.md"
+            )))
+        );
+        i.decision.key.case = cut.case.clone();
+        i.decision.key.case_kind = cut.declarations.case_kind.subject.clone();
+        i.decision.key.pre_revision = cut.pre_revision.clone();
+        i.decision.scope = cut.clone();
+        i.validate().unwrap();
+        let m = OperatingSource::installed_m31(&i.model).unwrap();
+        let dispatching = to_dispatching(&mut store, &m, &i);
+        let mut f = facts(&i);
+        let claim = native(&dispatching, ClaimDisposition::Spent);
+        f.native_claim = Some(claim.clone());
+        let event = input(&m, &i, "m31_t10_dispatching_1_1", f);
+        let owners = ["Seat", "Dispatch", "Declaration", "Case", "Custody"];
+        witness(&mut db, name, &owners, &(&cut, (&i, &event)));
+        let mut owner = Owner::open(&mut db, &cut).unwrap();
+        // Crash between the Board reservation and the local business write.
+        owner.transition(&i, &event).unwrap();
+        witness(&mut db, name, &owners, &(&cut, (&i, &event)));
+        let mut owner = Owner::open(&mut db, &cut).unwrap();
+        let submitted = accept(&mut store, &mut owner, &i, &event).unwrap();
+        assert_eq!(submitted.claim.as_ref(), Some(&claim));
+        fence_fixture(&mut db, &cut, replace);
+        witness(&mut db, name, &owners, &(&cut, (&i, &event)));
+        let mut owner = Owner::open(&mut db, &cut).unwrap();
+        assert!(owner.transition(&i, &event).is_err());
+        let q = lookup_request(&submitted);
+        assert!(owner.original(&i, &q).is_err());
+        let mut f = facts(&i);
+        f.control = Some(ControlRead {
+            original: evidence("cancel"),
+            binding: binding(&i),
+            kind: ControlKind::Cancel,
+        });
+        let stop = input(&m, &i, "m31_t32_submitted_1_1", f);
+        assert!(accept(&mut store, &mut owner, &i, &stop).is_err());
+        let dispatch =
+            crate::plan::authority::coordination::protection::claim_fixture(&claim.original);
+        witness(&mut db, name, &["Runtime"], &(&i, &stop));
+        witness(&mut db, name, &["Reconciliation"], &(&i, &stop, &dispatch));
+        let mut owner = Owner::open(&mut db, &cut).unwrap();
+        let held = accept(&mut store, &mut owner, &i, &stop).unwrap();
+        assert_eq!(held.state, "Reconciling");
+        assert_eq!(held.claim, submitted.claim);
+        assert_eq!(held.reservation, submitted.reservation);
+        assert_eq!(replay_count(&store, "m31_slot"), 1);
+        let mut source = reconciliation(&held);
+        use crate::plan::authority::coordination::intervention::tests::{
+            assert_debit, reconciliation_fixture,
+        };
+        reconciliation_fixture(&mut db, name, &mut source);
+        reject_premature_m14_result(&mut store, &m, &held, &source);
+        let (accepted, receipt) = accept_original_m14(&mut store, &held, &source);
+        let mut owner = Owner::open(&mut db, &cut).unwrap();
+        owner.verify_claim(&source).unwrap();
+        owner.handoff(&source, &receipt, None).unwrap();
+        let mut f = facts(&i);
+        f.provider = Some(provider(&accepted, ProviderOutcome::Applied));
+        let read = input(&m, &i, "m31_t22_reconciling_1_1", f);
+        witness(&mut db, name, &["Reconciliation"], &(&i, &read, &dispatch));
+        let mut owner = Owner::open(&mut db, &cut).unwrap();
+        let verified = accept(&mut store, &mut owner, &i, &read).unwrap();
+        assert_eq!(verified.state, "Verified");
+        owner.handoff(&source, &receipt, Some(true)).unwrap();
+        assert_debit(&mut db, name, &source);
+        assert_eq!(replay_count(&store, "m31_slot"), 1);
+    }
+}
