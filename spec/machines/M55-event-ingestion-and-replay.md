@@ -57,8 +57,6 @@ relationships:
   - type: raises
     target: ix://agent-ix/ix-board/E238
   - type: raises
-    target: ix://agent-ix/ix-board/E239
-  - type: raises
     target: ix://agent-ix/ix-board/E240
   - type: raises
     target: ix://agent-ix/ix-board/E241
@@ -323,9 +321,7 @@ operating_contract: {
       "permitted_effects": [
         "ix://agent-ix/ix-board/M55-effects"
       ],
-      "emitted_events": [
-        "ix://agent-ix/ix-board/E239"
-      ]
+      "emitted_events": []
     },
     {
       "id": "M55_T17_E228_actor_5_17",
@@ -1993,7 +1989,7 @@ stateDiagram-v2
 | M55-T13 | Folding | E237 `source.cursor_committed` | Ingestion controller | G55.6 stage C: every fact in exact contiguous batch prefix has a durable stage-B disposition | Current | Atomically advance source cursor/checkpoint to that fully disposed prefix; no cursor can outrun a missing projection or refusal checkpoint | E237 |
 | M55-T14 | Folding | process interrupted | Journal recovery | At the next start after interruption at any stage; recovery can read authoritative append/disposition/cursor checkpoints | Current | Resume A only for absent facts, B for appended-but-undisposed facts, C only for fully disposed prefix. A committed move/disposition is never applied twice | none |
 | M55-T15 | Gap | repair read started (M54-T13 or T14) | Ingestion controller | none | Resuming | none | none |
-| M55-T16 | Resuming | E239 `source.resumed` | Ingestion controller | repaired coverage is complete for the missing interval | Reading | Append the resume fact; clear the incomplete mark for the interval; request append, with E240 issued solely by journal stage A | E239 |
+| M55-T16 | Resuming | E239 `source.resumed` | Ingestion controller | authenticated M54 receipt for the original stream, scope, generation, repaired interval and watermark with complete A/B prefix | Reading | Retain the scoped receipt and clear only the matching interval | none |
 | M55-T17 | Resuming | E228 | Source adapter | repair read failed | Gap | Gap stays open and visible | none |
 | M55-T18 | Conflict | E009 `effect.reconciled` | Reconciliation controller (M32) | the conflict has a recorded verified outcome | Resuming | Append the outcome; resume from the conflicting position; request append, with E240 issued solely by journal stage A | none |
 | M55-T19 | Open, Current | E445 `journal.replay_requested` | Operator, qualification harness (M76) or Ingestion controller | interval and model revision pinned; exact operator/M76 request or Board start-up trigger | Replaying | Read the journal only; build a separate projection; no live effect, no intent, no cursor change | none |
@@ -2071,7 +2067,7 @@ T3 6.14 says each existing protocol is kept and translated. This is the translat
 | factory | `intervention_outcome` | E270 or E269/E001 | helped -> E270 helped; did_not -> E270 did_not_help; not_yet_measurable -> E269 if complete measurement evidence, else inert E001; never terminal before declared window |
 | factory | `round_recorded` | E269 or E001 | E269 only per identified measured intervention with complete evidence; otherwise inert E001; never an M07 pass receipt (D081) |
 | log | `source_gap` | E238 | |
-| log | `source_resumed` | E239 | |
+| log | `source_resumed` | Projection of recovery | The aggregate Repo marker alone cannot establish scoped E239 authority. |
 | log | `source_conflict` | E003 | |
 
 **Relay receipts (`relay-core` receipts, ten outcomes):** Queued to E094; AttemptStarted to E096; Delivered to E098; Acknowledged to E102; Acted to E105; TimedOut to E103; Requeued to E100; Redelivered to E100 with the redelivery flag, same original message ID; DeadLettered to E104; Removed to E140.
@@ -2958,7 +2954,7 @@ Pre: Qualified_M55_T15_M55_internal_actor_1_15
 
 ### M55_T16_E239_actor_1_16
 
-Source row M55-T16; event E239; actor Ingestion controller. Full guard: repaired coverage is complete for the missing interval. Effects: Append the resume fact; clear the incomplete mark for the interval; request append, with E240 issued solely by journal stage A. Emission: E239. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M55-T16; event E239; actor Ingestion controller. Full guard: authenticated M54 receipt for the original stream, scope, generation, repaired interval and watermark with complete A/B prefix. Effects: Retain the scoped receipt and clear only the matching interval. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M55_T16_E239_actor_1_16
 
@@ -3464,7 +3460,7 @@ Under T03, admit independently verified positives through the same validation, d
 
 Confirm stage A against the complete admitted batch, including derived markers. Match exact program stream positions and canonical record bytes, including original observation times, after success or a lost reply. Resolve duplicates and repeated conflicts to their original records and positions. A repeated conflict remains unresolved pending M32. Counts, IDs alone and a matching subset cannot establish success. On uncertainty retain pending work, withhold checkpoint and resume, and reconcile the original intent before retry.
 
-For T13–T16, require durable original owner dispositions under T11/T12 for the entire contiguous admitted prefix. An owner's recorded unknown is distinct from an unreadable disposition. Atomically compare the current program scope revision, cut, stream and prior checkpoint with the expected values at commit. On contention reread and revalidate. Because E239 clears Repo program-wide, commit a single resume ordered after all open Repo gaps only when every original interval and facet satisfies G54.3 and its repair facts have completed stages A and B. Include concurrent gaps in that comparison. A legacy gap whose scope cannot be established stays open.
+T14 and T24 recover missing stages. T15 can begin repair while dispositions are incomplete. Require verified stage A and durable original T11/T12 owner dispositions for the contiguous admitted prefix before T13 advances the cursor or T16 publishes recovery. A recorded owner unknown differs from an unreadable disposition. Atomically compare the current program scope revision, cut, stream and prior checkpoint with expected values at commit. On contention reread and revalidate. Consume M54’s E239 only for its authenticated stream and repaired interval.
 
 ## Append receipt input
 

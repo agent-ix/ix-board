@@ -85,6 +85,8 @@ A fact whose `id` is in the log with the same payload is dropped and counted as 
 
 **Partial Repo reads.** Admit independently verified observations alongside an explicit gap. Report Repo unread and name the missing scope, interval and facets, marking unknown coordinates explicitly. Preserve the original fact IDs, event times and time quality, including backfill and late observations. A successful read of a smaller scope cannot recover the program-wide Repo source. The controller applies the [GitHub coverage profile](../machines/M54-incremental-source-cursor.md#github-repo-coverage) and [journal recovery rules](../machines/M55-event-ingestion-and-replay.md#partial-repo-batches) before emitting a resume. Existing valid gap and resume events retain their replay semantics.
 
+Publish one program-wide Repo `source_resumed` marker in replay order after all open gaps. Atomically recheck the scope revision, cut, stream, checkpoint and every open gap including concurrent additions. Each requires authenticated scoped recovery and complete repair dispositions. On contention reread and revalidate. A legacy gap with unknown scope stays open. The aggregate marker confers no scoped recovery authority.
+
 ### Replay
 
 Events are folded in the order of `event_time`, then `observed_time`, then `id`. An event with a null time is folded after those with a time of the same subject, is used for state, and is used for no duration. Replay up to a time `T` (`--at`) takes the events whose `event_time` is not after `T` and whose `observed_time` is not after the cut-off (`--known-at`, default now), so what was known then can be told from what is known now.

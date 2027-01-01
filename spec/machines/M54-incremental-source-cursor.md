@@ -1296,6 +1296,8 @@ stateDiagram-v2
 
 ## GitHub Repo coverage
 
+M54 alone issues E239 for the repaired source stream and interval under T15 and G54.3. Its proof covers that stream’s original missing facets.
+
 For factory ingest, list and probe calls, timeline, checks and statuses, mergeability and push reads across all repositories share the same absolute ten-second deadline through the bounded GitHub runner. Stop at expiry without renewing the budget. A bounded read can establish individual facts even when G54.2 or G54.3 remains unknown.
 
 The ingestion controller durably records the original canonical program and scope revision, provider and credential namespace, immutable repository and pull identities, exact head and base, requested interval and observation bound. Track remaining work and evidence by facet at this cut, separately from the committed watermark. Reuse verified detail only where its identity and proof still apply. Resume unfinished work fairly. A changed binding invalidates reuse under T17 and preserves the original gap and dated history.
