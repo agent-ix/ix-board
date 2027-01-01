@@ -10,6 +10,7 @@ pub mod store;
 mod transition;
 
 use ix_factory_contracts::{identity::QualifiedRef, review::*, scope::OriginalEvidence};
+use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
 /// Stable machine-specific refusal, distinct from unavailable owner evidence.
@@ -114,6 +115,7 @@ pub struct Record {
 }
 impl Record {
     /// Exact joined owner source. Round and local revision cannot alias another round's claims.
+    #[implements("FR-1685-AC-5", "FR-1686-AC-4")]
     pub fn source(&self) -> ix_factory_contracts::identity::SubjectRevision {
         ix_factory_contracts::identity::SubjectRevision {
             subject: self.scope.review.clone(),

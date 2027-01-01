@@ -66,6 +66,7 @@ impl Validate for Subject {
     }
 }
 /// Full lowercase Git object identity.
+#[implements("FR-1685-AC-1")]
 pub fn head(value: &str) -> bool {
     value.len() == 40
         && value
@@ -472,6 +473,7 @@ impl Validate for Command {
     }
 }
 impl Validate for Finding {
+    #[implements("FR-1686-AC-1")]
     fn validate(&self) -> Result<(), ContractError> {
         self.id.validate()?;
         self.author.validate()?;
@@ -490,6 +492,7 @@ impl Validate for Finding {
     }
 }
 impl Validate for Proposal {
+    #[implements("FR-1686-AC-2")]
     fn validate(&self) -> Result<(), ContractError> {
         self.proposer.validate()?;
         if self.revision == 0

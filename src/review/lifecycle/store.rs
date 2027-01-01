@@ -51,6 +51,7 @@ fn key(c: &Command) -> Result<Vec<u8>, ContractError> {
 }
 impl Store {
     /// Open an explicitly configured protected owner file. No discovery or source authority is inferred.
+    #[implements("FR-1685-AC-4", "FR-1686-AC-4")]
     pub fn open(path: &Path) -> Result<Self, ContractError> {
         if path.is_symlink() {
             return Err(failure(
@@ -61,6 +62,7 @@ impl Store {
         Self::from_connection(Connection::open(path).map_err(db)?)
     }
     /// Use an already admitted owner connection, including a per-test temporary database.
+    #[implements("FR-1685-AC-4", "FR-1686-AC-4")]
     pub fn from_connection(connection: Connection) -> Result<Self, ContractError> {
         let tables: Vec<String> = {
             let mut q=connection.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").map_err(db)?;
@@ -104,6 +106,7 @@ impl Store {
         CREATE TABLE IF NOT EXISTS review_rejections (id BLOB PRIMARY KEY, request BLOB NOT NULL, result BLOB NOT NULL);").map_err(db)?;
         Ok(Self { connection })
     }
+    #[implements("FR-1685-AC-4", "FR-1686-AC-4")]
     fn claim_input(&self, c: &Command) -> Result<(), ContractError> {
         self.connection
             .execute(
@@ -125,6 +128,7 @@ impl Store {
         Ok(())
     }
     /// Read only the durable original owner record, never provider applicability inferred from comments.
+    #[implements("FR-1685-AC-4", "FR-1686-AC-4")]
     pub fn read(&self, c: &Command) -> Result<Option<Record>, ContractError> {
         self.connection
             .query_row(
@@ -137,6 +141,7 @@ impl Store {
             .map(|v| decode(&v))
             .transpose()
     }
+    #[implements("FR-1685-AC-4", "FR-1686-AC-4")]
     fn replay(&self, c: &Command) -> Result<Option<Decision>, ContractError> {
         let stored = self
             .connection
@@ -154,6 +159,7 @@ impl Store {
         }
     }
     /// Read exact original outbox bytes. A transport can retry delivery without reissuing an event.
+    #[implements("FR-1685-AC-4", "FR-1686-AC-4")]
     pub fn outbox(&self) -> Result<Vec<Vec<u8>>, ContractError> {
         let mut s = self
             .connection
@@ -402,6 +408,7 @@ impl Store {
         }
         tx.commit().map_err(db)
     }
+    #[implements("FR-1685-AC-5", "FR-1686-AC-4")]
     fn pend(&mut self, c: &Command, r: &Record, p: &mut impl Owners) -> Result<(), ContractError> {
         // The native domain resolver authenticates positive non-enrollment. Unknown is an error.
         let Some(domain) = p.domain(r)? else {
@@ -537,6 +544,7 @@ impl Store {
         }
         result
     }
+    #[implements("FR-1685-AC-3", "FR-1685-AC-4", "FR-1686-AC-4")]
     fn execute_new(&mut self, c: &Command, p: &mut impl Owners) -> Result<Decision, ContractError> {
         let current = self.read(c)?;
         let q = qualify(c, p)?;
@@ -685,6 +693,7 @@ impl Store {
     }
 }
 
+#[implements("FR-1685-AC-4", "FR-1686-AC-2")]
 fn canonical(
     c: &Command,
     d: &Decision,
