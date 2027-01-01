@@ -1231,6 +1231,9 @@ fn exercise_scoped_rebound_wait(test: ScopedWakeTest) {
         .unwrap();
     let fixture = Fixture::delivery(None);
     let mut report = fixture.classify("running");
+    if matches!(test, ScopedWakeTest::GuardedV1 | ScopedWakeTest::GuardedV2) {
+        report.binding.session = "00000000-0000-4000-8000-000000000001".into();
+    }
     let template = fixture.register(&report);
     let now = relay.relay_now_ms().unwrap();
     let registration = |binding: &WorkBinding, tab: &str| relay_core::Registration {

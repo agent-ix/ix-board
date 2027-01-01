@@ -220,6 +220,7 @@ pub(super) fn exercise(
         },
     };
     report.declared_build_route = true;
+    report.program_revision = lease.request.program_revision;
     report.binding.process_id += 1;
     let replacement = work_binding(&report.binding).unwrap();
     assert!(
