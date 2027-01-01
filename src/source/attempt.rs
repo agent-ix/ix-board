@@ -33,6 +33,14 @@ pub(crate) fn migrate(connection: &Connection) -> Result<(), Error> {
         .map_err(Error::Cache)
 }
 
+/// Legacy local callers retain the configured quota gate. A protected request
+/// cannot derive its enrollment from the legacy credential fingerprint.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum Scope {
+    Local,
+    Protected,
+}
+
 pub(crate) struct Proposal<'a> {
     key: String,
     namespace: &'a str,
@@ -49,20 +57,25 @@ impl<'a> Proposal<'a> {
     pub(crate) fn linear(
         namespace: &'a str,
         body: &[u8],
-        production: bool,
+        scope: Scope,
         class: RequestClass,
     ) -> Result<Self, Error> {
         if namespace.is_empty() || body.is_empty() {
             return Err(refused("M53 missing request identity"));
         }
-        if production && class == RequestClass::Background {
+        if scope == Scope::Protected && class == RequestClass::Operator {
+            return Err(refused(
+                "E229: Linear operator has no protected quota identity or policy revision",
+            ));
+        }
+        if scope == Scope::Protected && class == RequestClass::Background {
             return Err(refused(
                 "E229: shared Linear pool lacks an enrolled Relay reservation owner",
             ));
         }
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let sequence = NEXT
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .map_err(|_| refused("M53 attempt identity exhausted"))?;
         Ok(Self {
             key: format!("{}:{sequence}", run_id()),
@@ -278,8 +291,9 @@ mod tests {
         };
         request_runs::begin(&path, &caller, 2).unwrap();
         let gate = QuotaGate::open(&path, &QuotaConfig::default()).unwrap();
-        let proposal =
-            || Proposal::linear("fixture", b"body", false, RequestClass::Background).unwrap();
+        let proposal = || {
+            Proposal::linear("fixture", b"body", Scope::Local, RequestClass::Background).unwrap()
+        };
         let reserve = |attempt: &Proposal<'_>| {
             gate.reserve_attempt(
                 50,
@@ -300,6 +314,7 @@ mod tests {
         gate.dispatch(&first, &sent, None).unwrap();
         assert!(gate.dispatch(&first, &sent, None).is_err());
         request_runs::finish(&path, None).unwrap();
+        assert!(request_runs::begin(&path, &caller, 2).is_err());
         assert!(gate.dispatch(&second, &paused, None).is_err());
         assert_eq!(gate.status().unwrap().requests_used, 1);
         assert_eq!(gate.status().unwrap().complexity_used, 50);
@@ -326,6 +341,17 @@ mod tests {
     #[test]
     #[trace("FR-032-AC-12")]
     fn unowned_background_pool_is_not_a_permit() {
-        assert!(Proposal::linear("shared", b"body", true, RequestClass::Background).is_err());
+        assert!(
+            Proposal::linear(
+                "shared",
+                b"body",
+                Scope::Protected,
+                RequestClass::Background
+            )
+            .is_err()
+        );
+        assert!(
+            Proposal::linear("shared", b"body", Scope::Protected, RequestClass::Operator).is_err()
+        );
     }
 }

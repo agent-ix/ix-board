@@ -1823,7 +1823,7 @@ impl LinearGraphQlSource {
         let attempt = crate::source::attempt::Proposal::linear(
             &self.cache_namespace,
             &body,
-            self.endpoint == ENDPOINT,
+            crate::source::attempt::Scope::Local,
             crate::quota::RequestClass::of(&caller.command),
         )?;
         let budget = self.observation_budget();

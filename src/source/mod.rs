@@ -5,3 +5,5 @@
 
 pub(crate) mod attempt;
 pub(crate) mod refresh;
+#[allow(dead_code)] // Production admission awaits the protected pool and owner binding.
+mod shared;
