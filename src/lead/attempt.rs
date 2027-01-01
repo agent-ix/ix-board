@@ -176,7 +176,10 @@ fn deliver_on(
     let original = read(conn, prefix, program, lane, id)?
         .into_iter()
         .find(|row| {
-            row.phase == Phase::Candidate && !row.session.is_empty() && row.child.is_none()
+            row.phase == Phase::Candidate
+                && !row.session.is_empty()
+                && row.child.is_none()
+                && row.event["decision_point"] == "lead_stop_candidate"
         });
     let Some(original) = original else {
         return Ok(());
@@ -441,7 +444,7 @@ mod tests {
         next.verify(context.session);
         let id = first.id_for(&context).unwrap();
         assert_ne!(next.id_for(&context).unwrap(), id);
-        let original = json!({"answer":"allow"});
+        let original = json!({"decision_point":"lead_stop_candidate","answer":"allow"});
         let timeout = json!({"decision":"block","reason":"guard deadline"});
         deliver_on(
             &mut conn,

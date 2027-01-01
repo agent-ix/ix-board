@@ -1043,21 +1043,23 @@ pub(super) fn inspect_with_native_mode(
         })
         .and_then(|mode| mode.stop_attempt);
     let check_receipt = evaluation_mode == EvaluationMode::Fresh && !stop && row.is_none();
-    let initial_work = (build_only || attempt_intake.is_some() || check_receipt)
+    let initial_work = (build_only || check_receipt)
         .then(|| read_work(target, event.as_ref()))
         .transpose()?;
-    if let Some(stop) = attempt_intake
-        && let Some(work) = initial_work.as_ref()
-        && let Some(event) = event.as_ref()
-        && work.binding.address.eq_ignore_ascii_case(&target.lane)
-        && work.version == relay_work_wire::SNAPSHOT_VERSION
-        && fresh_ms(crate::work_scope::now_ms(), work.observed_at_ms, 10_000)
-    {
-        stop.verify(&event.session_id);
+    let verify_attempt = |work: &Snapshot, event: Option<&Event>| {
+        if let Some(stop) = attempt_intake
+            && let Some(event) = event
+            && work.binding.address.eq_ignore_ascii_case(&target.lane)
+            && work.version == relay_work_wire::SNAPSHOT_VERSION
+            && fresh_ms(crate::work_scope::now_ms(), work.observed_at_ms, 10_000)
+        {
+            stop.verify(&event.session_id);
+        }
+    };
+    if let Some(work) = initial_work.as_ref() {
+        verify_attempt(work, event.as_ref());
     }
-    let declared = if (build_only || check_receipt)
-        && let Some(work) = &initial_work
-    {
+    let declared = if let Some(work) = &initial_work {
         crate::agents::lead_eval::child_dispatch_enabled(&target.program, &work.binding)
             .map_err(|_| "verified native role configuration is unavailable or inconsistent")?
     } else {
@@ -1149,6 +1151,7 @@ pub(super) fn inspect_with_native_mode(
         Some(work) if !refreshed_before_probe => work,
         _ => read_work(target, event.as_ref())?,
     };
+    verify_attempt(&work, event.as_ref());
     let declared = crate::agents::lead_eval::child_dispatch_enabled(&target.program, &work.binding)
         .map_err(|_| "verified native role configuration is unavailable or inconsistent")?;
     if build_only && declared {
@@ -2192,6 +2195,7 @@ fn project_halt_facts(
     };
     for ticket in &report.assigned {
         let item = facts.tickets.entry(ticket.clone()).or_default();
+        item.tracker_requires_creator = report.role == "code-lead";
         let Some(issue) = snapshot
             .issues
             .iter()
@@ -2200,7 +2204,6 @@ fn project_halt_facts(
             item.completion_unavailable = matches!(report.role, "code-lead" | "reviewer");
             continue;
         };
-        item.tracker_requires_creator = report.role == "code-lead";
         if !item.tracker_requires_creator {
             item.record_dependencies(issue, &issues);
         }
@@ -2435,11 +2438,7 @@ impl ScopedStop<'_> {
         {
             return answer;
         }
-        let role_mode = self.declared_role_mode(event.as_ref());
-        let declared_code_lead = role_mode
-            .as_ref()
-            .map(|(enabled, _)| *enabled)
-            .map_err(|reason| *reason);
+        let (declared_code_lead, role_work) = self.declared_role_mode(event.as_ref());
         let check = self.role.and_then(|role| match declared_code_lead {
             Ok(true) => role_stop::Check::read_declared(
                 role,
@@ -2463,10 +2462,7 @@ impl ScopedStop<'_> {
                 event,
                 &self.halt_context(Some(event)),
                 check.scoped_refusal().as_deref(),
-                role_mode
-                    .as_ref()
-                    .ok()
-                    .and_then(|(declared, work)| work.as_ref().map(|work| (*declared, work))),
+                declared_code_lead.ok().zip(role_work.as_ref()),
                 deadline,
                 stop,
             )
@@ -2481,10 +2477,16 @@ impl ScopedStop<'_> {
                 let _ = event.halt.observe(&context);
                 let _ = event.halt.check(&context, None, Some(refusal));
                 if let Some(stop) = stop
-                    && self.verify_role_refusal(event, role_mode.as_ref().ok(), deadline)
+                    && (stop.id_for(&context).is_some()
+                        || self.verify_role_refusal(event, role_work.as_ref(), deadline))
                 {
                     stop.verify(&event.session_id);
-                    stop.candidate(&context, json!({"answer":"refuse","reason":refusal}));
+                    let answer = if declared_code_lead.is_err() {
+                        "cannot_decide"
+                    } else {
+                        "refuse"
+                    };
+                    stop.candidate(&context, json!({"answer":answer,"reason":refusal}));
                 }
             }
             return check.apply(json!({}));
@@ -2518,25 +2520,28 @@ impl ScopedStop<'_> {
     fn declared_role_mode(
         &self,
         event: Option<&Event>,
-    ) -> Result<(bool, Option<Snapshot>), &'static str> {
+    ) -> (Result<bool, &'static str>, Option<Snapshot>) {
         if self.assignment_file.is_some() || self.role != Some(crate::role_state::Role::CodeLead) {
-            return Ok((false, None));
+            return (Ok(false), None);
         }
         let Some(event) = event.filter(|event| event.main_stop()) else {
-            return Ok((false, None));
+            return (Ok(false), None);
         };
-        let work = read_work(self.target, Some(event))?;
+        let work = match read_work(self.target, Some(event)) {
+            Ok(work) => work,
+            Err(reason) => return (Err(reason), None),
+        };
         let enabled =
             crate::agents::lead_eval::child_dispatch_enabled(&self.target.program, &work.binding)
-                .map_err(|_| "verified native role configuration is unavailable or inconsistent")?;
-        Ok((enabled, Some(work)))
+                .map_err(|_| "verified native role configuration is unavailable or inconsistent");
+        (enabled, Some(work))
     }
 
     #[implements("FR-057-AC-32", "FR-057-AC-33")]
     fn verify_role_refusal(
         &self,
         event: &Event,
-        role_mode: Option<&(bool, Option<Snapshot>)>,
+        work: Option<&Snapshot>,
         deadline: std::time::Instant,
     ) -> bool {
         if self.role != Some(crate::role_state::Role::CodeLead) || !event.main_stop() {
@@ -2551,7 +2556,7 @@ impl ScopedStop<'_> {
                     self.assignment_harness.unwrap_or_default(),
                 );
         }
-        let Some((_, Some(work))) = role_mode else {
+        let Some(work) = work else {
             return false;
         };
         if work.version != relay_work_wire::SNAPSHOT_VERSION
