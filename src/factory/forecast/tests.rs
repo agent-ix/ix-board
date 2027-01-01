@@ -440,7 +440,7 @@ fn coding_reserves_only_the_lane_it_uses_and_unknowns_are_visible() {
 }
 
 #[test]
-#[trace("FR-091-AC-4", "FR-091-AC-7")]
+#[trace("FR-091-AC-3", "FR-091-AC-4", "FR-091-AC-7")]
 fn two_runs_fit_the_units_but_wait_for_host_memory() {
     let host = HostName::new("terra").unwrap();
     let event = Event {
@@ -475,7 +475,7 @@ fn two_runs_fit_the_units_but_wait_for_host_memory() {
             subjects: vec![],
             class: None,
             units: 1,
-            memory_bytes: 50,
+            memory_bytes: Some(50),
             queue_position: 0,
         }),
     )
@@ -513,6 +513,46 @@ fn two_runs_fit_the_units_but_wait_for_host_memory() {
             events.push(second);
         }
     }
+
+    let mixed: Plan = serde_json::from_value(json!({"batches":[
+        {"name":"mixed","repository":"o/r","members":[],"status":status,
+         "builds":[{"purpose":"test","targets":["cargo test"],"request":"r1"},
+                   {"purpose":"lint","targets":["cargo clippy"],"request":"r2"}]}
+    ]}))
+    .unwrap();
+    events.truncate(2);
+    events.push(Event {
+        fact: NewEvent::exact(
+            "request-without-memory",
+            Timestamp::EPOCH,
+            build_subject("s", "r2").unwrap(),
+            Payload::BuildQueued(Queued {
+                subjects: vec![],
+                class: None,
+                units: 2,
+                memory_bytes: None,
+                queue_position: 0,
+            }),
+        )
+        .unwrap(),
+        observed_time: Timestamp::EPOCH,
+    });
+    let mut resources = Resources::new(&mixed, &[], &events);
+    let choices = resources.stage("Test", mixed.batches.first(), None, "o/r");
+    assert_eq!(choices[0].len(), 1);
+    assert_eq!(choices[0][0].amount, 2);
+    assert!(
+        resources
+            .report
+            .iter()
+            .any(|r| r.resource == Resource::HostUnits && r.coverage == Coverage::Known(4))
+    );
+    assert!(
+        resources
+            .report
+            .iter()
+            .any(|r| r.resource == Resource::HostMemory && r.coverage == Coverage::Unknown)
+    );
 }
 
 #[test]

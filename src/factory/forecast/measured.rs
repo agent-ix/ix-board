@@ -532,7 +532,7 @@ mod tests {
                     subjects: subjects(),
                     class: None,
                     units: 1,
-                    memory_bytes: 0,
+                    memory_bytes: Some(0),
                     queue_position: 0,
                 }),
             ),

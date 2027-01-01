@@ -1155,7 +1155,7 @@ fn build_queued(id: &str, at: i64, request: &str, subjects: Vec<BuildSubject>) -
             subjects,
             class: None,
             units: 1,
-            memory_bytes: 1,
+            memory_bytes: Some(1),
             queue_position: 0,
         }),
     )
@@ -2314,6 +2314,72 @@ fn build_line(request: &str, at_ms: i64) -> String {
     format!(
         r#"{{"format":"build-event/1","event_id":"s:{request}:queued","store_id":"s","request_id":"{request}","phase":"queued","at_ms":{at_ms},"subjects":[{{"kind":"ticket","id":"T-1","head":"h1"}}],"units":1,"memory_bytes":2,"queue_position":0}}"#
     )
+}
+
+#[trace("FR-088-AC-1", "FR-088-AC-2", "FR-088-AC-3")]
+#[test]
+fn queued_build_memory_may_be_absent_without_losing_the_fact() {
+    // Derived from the pre-change BuildLine projection and Wire field order at 1ec24edd.
+    const LEGACY_NUMERIC_QUEUED: &str = concat!(
+        r#"{"format":"factory-event/1","id":"build:s:numeric:queued","source":"build","kind":"queued","#,
+        r#""subject":{"kind":"build","id":{"store_id":"s","request_id":"numeric"}},"#,
+        r#""related":[{"kind":"change","id":"T-1"}],"event_time":"1970-01-01T00:00:01.000Z","#,
+        r#""time_quality":"exact","observed_time":"1970-01-01T00:00:10.000Z","#,
+        r#""payload":{"subjects":[{"kind":"ticket","id":"T-1","head":"h1"}],"class":null,"#,
+        r#""units":1,"memory_bytes":2,"queue_position":0}}"#,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let log = log_in(dir.path());
+    let program = ProgramId::new("p").unwrap();
+    let numeric = build_line("numeric", 1_000);
+    let omitted = build_line("omitted", 1_000).replace(r#","memory_bytes":2"#, "");
+    let ended = omitted
+        .replace(":queued", ":ended")
+        .replace(r#""phase":"queued""#, r#""phase":"ended""#)
+        .replace(
+            r#""at_ms":1000"#,
+            r#""at_ms":2000,"outcome":"succeeded","ran":false"#,
+        );
+    let unknown =
+        build_line("invalid", 3_000).replace(r#""memory_bytes":2"#, r#""unrecognized":2"#);
+    let adapter = build_file(dir.path(), &[numeric, omitted, ended, unknown]);
+    let adapters: [&dyn Adapter; 1] = [&adapter];
+    let report = run_ingest(&log, &program, &adapters, None, secs(10)).unwrap();
+    assert!(report.unread.is_empty());
+    assert_eq!(report.appended, 3);
+    assert_eq!(report.refused.len(), 1);
+    assert_eq!(report.refused[0].line, 4);
+    assert_eq!(report.refused[0].error, FactoryErrorCode::UnknownField);
+    let report = run_ingest(&log, &program, &adapters, None, secs(11)).unwrap();
+    assert_eq!((report.appended, report.duplicates), (0, 3));
+
+    let events = log.read().unwrap();
+    let legacy = Event::parse(LEGACY_NUMERIC_QUEUED).unwrap();
+    assert_eq!(legacy.line().unwrap(), LEGACY_NUMERIC_QUEUED);
+    assert_eq!(events[0], legacy);
+    let line = events[0].line().unwrap();
+    assert_eq!(line, LEGACY_NUMERIC_QUEUED);
+    let omitted_line = events[1].line().unwrap();
+    assert_eq!(
+        omitted_line.replace("omitted", "numeric").replace(
+            r#""queue_position":0"#,
+            r#""memory_bytes":2,"queue_position":0"#,
+        ),
+        line
+    );
+    assert_eq!(events[1].id.as_str(), "build:s:omitted:queued");
+    assert_eq!(events[1].event_time, Some(secs(1)));
+    assert_eq!(events[1].observed_time, secs(10));
+    let refs = events.iter().collect::<Vec<_>>();
+    let builds = super::view::builds::builds(&Plan::default(), &refs);
+    let missing = builds
+        .requests
+        .iter()
+        .find(|b| b.request.request_id.as_str() == "omitted")
+        .unwrap();
+    assert_eq!(missing.memory_bytes, None);
+    assert_eq!(missing.units, Some(1));
+    assert_eq!(missing.ended, Some(secs(2)));
 }
 
 #[trace("FR-088-AC-1")]
