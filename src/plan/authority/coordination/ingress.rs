@@ -30,6 +30,7 @@ pub(super) enum Command {
     Assess(capacity::Assessment),
     Assignment(Box<assignment::Request>),
     Intervention(Box<intervention::Request>),
+    Handoff(Box<handoff::Request>),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -75,7 +76,17 @@ pub(super) fn require(
 pub(crate) fn advance(name: &str, id: &str) -> Result<(), Hold> {
     let mut db = program_registry::connect().map_err(|_| Hold::Unverified("program store"))?;
     let p = program_registry::fetch(&mut db, name).map_err(|_| Hold::Unverified("M03 program"))?;
-    apply(&mut Journal::recover(&mut db, &p)?, id)
+    let mut journal = Journal::recover(&mut db, &p)?;
+    if let Some((issuer, issued_id)) = id.split_once(':') {
+        let original = Original {
+            issuer: issuer.to_owned(),
+            id: issued_id.to_owned(),
+        };
+        if original.valid() {
+            return apply_qualified(&mut journal, &original, id);
+        }
+    }
+    apply(&mut journal, id)
 }
 
 #[implements("FR-055-AC-29", "FR-1572-AC-5")]
@@ -87,15 +98,50 @@ pub(super) fn apply_with(
     id: &str,
     published: impl FnOnce(&str) -> Option<crate::coordinator::Report>,
 ) -> Result<(), Hold> {
+    apply_selected(j, id, None, published)
+}
+
+pub(super) fn apply_qualified(
+    j: &mut Journal<'_>,
+    original: &Original,
+    literal: &str,
+) -> Result<(), Hold> {
+    if let Some(result) = handoff::advance_retained(j, original) {
+        if let Some(envelope) = controller(j).ok()
+            && envelope.original == *original
+            && let Command::Handoff(request) = envelope.command
+            && handoff::has_external_input(&j.rows, original)
+        {
+            return handoff::accept(j, original, *request);
+        }
+        return result;
+    }
+    apply_selected(
+        j,
+        literal,
+        Some(original),
+        crate::coordinator::cli::published,
+    )
+}
+
+fn controller(j: &mut Journal<'_>) -> Result<Envelope, Hold> {
     let raw = j
         .pin()?
         .sources
         .get("Controller")
         .ok_or(Hold::Unverified("controller original"))?;
-    let envelope: Envelope =
-        serde_json::from_str(raw).map_err(|_| Hold::Unverified("controller original"))?;
+    serde_json::from_str(raw).map_err(|_| Hold::Unverified("controller original"))
+}
+
+fn apply_selected(
+    j: &mut Journal<'_>,
+    id: &str,
+    qualified: Option<&Original>,
+    published: impl FnOnce(&str) -> Option<crate::coordinator::Report>,
+) -> Result<(), Hold> {
+    let envelope = controller(j)?;
     let op = &envelope.original;
-    if !op.valid() || op.id != id {
+    if !op.valid() || (op.id != id && qualified != Some(op)) {
         return Err(Hold::Conflict);
     }
     let fingerprint = digest(&envelope)?;
@@ -108,6 +154,7 @@ pub(super) fn apply_with(
         }
         return match &envelope.command {
             Command::Assignment(request) => assignment::recover_delivery(j, op, request),
+            Command::Handoff(request) => handoff::accept(j, op, *request.clone()),
             _ => Ok(()),
         };
     }
@@ -138,6 +185,7 @@ pub(super) fn apply_with(
         Command::Control(request) => control::accept(j, op, request),
         Command::Assignment(request) => assignment::accept(j, op, *request),
         Command::Intervention(request) => intervention::accept(j, op, *request),
+        Command::Handoff(request) => handoff::accept(j, op, *request),
     }
 }
 

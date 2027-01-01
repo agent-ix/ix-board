@@ -171,6 +171,16 @@ pub(super) struct Ledger {
     held: bool,
 }
 
+impl Ledger {
+    pub(super) fn uptake_seat(&self) -> &Original {
+        &self.lookup
+    }
+
+    pub(super) fn uptake_generation(&self) -> &Original {
+        &self.generation
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) enum Input {
@@ -418,7 +428,7 @@ pub(super) fn missed_uptake(
     deadline: i64,
     request: &Ledger,
 ) -> Result<(), Hold> {
-    let obligation = journal::key("M14", &(id, deadline))?;
+    let obligation = journal::key("M14", condition)?;
     if request.obligation != obligation
         || request.condition != *condition
         || request.next_at != deadline
@@ -1144,7 +1154,7 @@ pub(crate) mod tests {
         let op = journal::key("E084", &(&id, 1, deadline)).unwrap();
         let mut item = observed();
         item.duty = Duty::AdvanceQueuedAssignment;
-        item.obligation = journal::key("M14", &(&id, deadline)).unwrap();
+        item.obligation = journal::key("M14", &op).unwrap();
         item.subject = id.id.clone();
         item.next_at = deadline;
         item.valid_until = i64::MAX;

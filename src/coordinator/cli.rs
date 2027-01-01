@@ -63,6 +63,7 @@ pub enum Command {
     Advance {
         #[arg(long)]
         program: String,
+        /// Owner occurrence as ISSUER:ID, or a bare Controller original ID.
         #[arg(long)]
         original: String,
     },

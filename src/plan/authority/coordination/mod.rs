@@ -78,6 +78,7 @@ fn verify_enrollment(
 pub(crate) mod assignment;
 pub(crate) mod capacity;
 pub(crate) mod control;
+pub(crate) mod handoff;
 pub(crate) mod ingress;
 pub(crate) mod intervention;
 pub(crate) mod obligation;
@@ -141,6 +142,24 @@ enum Movement {
         settlement: Original,
     },
     Change(Box<super::change::assignment::Outcome>),
+    Handoff(Box<handoff::Transition>),
+    AdoptionRefused(Box<handoff::AdoptionRefusal>),
+}
+
+const HANDOFF_CODEC: &str = "board.coordination.handoff.v1";
+
+impl Movement {
+    fn handoff_codec(&self) -> bool {
+        match self {
+            Self::Handoff(_) | Self::AdoptionRefused(_) => true,
+            Self::Assignment(m) => m.uses_handoff_codec(),
+            Self::Transfer {
+                source, successor, ..
+            } => source.uses_handoff_codec() || successor.uses_handoff_codec(),
+            Self::Change(outcome) => outcome.uses_handoff_codec(),
+            _ => false,
+        }
+    }
 }
 
 pub(super) fn activation(p: &ProgramDefinition) -> Result<String, Hold> {
@@ -344,6 +363,8 @@ impl Record {
             "plan.owner-recorded.board",
             "board.coordination.v1",
         ];
+        let handoff_codec = self.movement.handoff_codec()
+            || records(rows).any(|(_, record)| record.movement.handoff_codec());
         if deployment.program != p.name()
             || deployment.activation != activation(p)?
             || deployment.activation != self.activation
@@ -359,6 +380,7 @@ impl Record {
                     || deployment.confirmed.get(id).is_none_or(|reader| {
                         reader.release != *release
                             || required.iter().any(|codec| !reader.codecs.contains(*codec))
+                            || handoff_codec && !reader.codecs.contains(HANDOFF_CODEC)
                     })
             })
         {

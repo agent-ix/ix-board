@@ -32,17 +32,17 @@ enum Route {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Proposal {
-    id: Original,
+pub(super) struct Proposal {
+    pub(super) id: Original,
     program: SubjectRevision,
     pass: (Original, u64, Original),
     actor: String,
-    lane: String,
+    pub(super) lane: String,
     control: u64,
     plan: Original,
     role: SubjectRevision,
     route: Route,
-    members: Vec<Member>,
+    pub(super) members: Vec<Member>,
     slots: BTreeSet<String>,
     reservation: Original,
     capacity: capacity::Capacity,
@@ -85,6 +85,8 @@ struct Issue {
     proposal: Proposal,
     spends: Vec<grant::Spend>,
     changes: Vec<change::assignment::Request>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    offered: Option<Box<handoff::Basis>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -93,6 +95,31 @@ struct Adoption {
     native: Native,
     receipt: OriginalEvidence,
     successors: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    offered: Option<AdoptionCommit>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdoptionCommit {
+    operation: Original,
+    case: SubjectRevision,
+    owner: Original,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CaseAttempt {
+    attempted: SubjectRevision,
+    standalone: Option<StandaloneCaseRead>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StandaloneCaseRead {
+    observed: SubjectRevision,
+    owner: Original,
+    issued: handoff::Issued,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -143,6 +170,8 @@ pub(super) struct Move {
     event: Option<Original>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     uncertain: Option<Original>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    transfer_request: Option<Box<handoff::Origin>>,
 }
 
 fn moves(rows: &[journal::Record]) -> impl DoubleEndedIterator<Item = &Move> {
@@ -184,6 +213,15 @@ impl Proposal {
         self.validate_for(j, None)
     }
     fn validate_for(&self, j: &mut Journal<'_>, prior: Option<&Move>) -> Result<(), Hold> {
+        self.validate_basis(j, prior, false)
+    }
+
+    fn validate_basis(
+        &self,
+        j: &mut Journal<'_>,
+        prior: Option<&Move>,
+        offered: bool,
+    ) -> Result<(), Hold> {
         if !self.id.valid()
             || self.id.issuer != "M12"
             || self.program.subject.issued_id != j.program.name()
@@ -245,14 +283,15 @@ impl Proposal {
             }
             if let Some((case, claim)) = &member.change {
                 if !reservations.insert(&claim.reservation)
-                    || spends(&j.rows).any(|s| {
-                        s.claim.reservation == claim.reservation
-                            || (s.claim.ticket == case.ticket
-                                && s.claim.grant.approval == claim.grant.approval)
-                    })
+                    || !offered
+                        && spends(&j.rows).any(|s| {
+                            s.claim.reservation == claim.reservation
+                                || (s.claim.ticket == case.ticket
+                                    && s.claim.grant.approval == claim.grant.approval)
+                        })
                     || case.program != j.program.name()
                     || case.ticket != claim.ticket
-                    || claim.lane != self.lane
+                    || !offered && claim.lane != self.lane
                     || case.revision.to_string() != member.case.revision
                     || claim.grant.plan != self.plan
                     || if let Some(source) = prior {
@@ -269,7 +308,9 @@ impl Proposal {
                 {
                     return Err(Hold::Stale);
                 }
-                claim.qualify(&j.program, &j.rows)?;
+                if !offered {
+                    claim.qualify(&j.program, &j.rows)?;
+                }
             }
         }
         Ok(())
@@ -286,6 +327,14 @@ impl Proposal {
 }
 
 impl Move {
+    pub(super) fn uses_handoff_codec(&self) -> bool {
+        self.transfer_request.is_some()
+            || self
+                .issue
+                .as_ref()
+                .is_some_and(|issue| issue.offered.is_some())
+    }
+
     #[implements("FR-1572-AC-6")]
     fn missed(&self, now: i64) -> Result<i64, Hold> {
         let deadline = self
@@ -424,6 +473,7 @@ impl Move {
             offered: None,
             event: None,
             uncertain: None,
+            transfer_request: None,
         }
         .save(j, &op, event)
     }
@@ -474,6 +524,7 @@ impl Move {
             proposal: p.clone(),
             spends,
             changes,
+            offered: None,
         });
         self.phase = Phase::Committed;
         self.save(j, &op, event)
@@ -512,6 +563,7 @@ impl Move {
             proposal: delta.clone(),
             spends: vec![],
             changes: vec![],
+            offered: None,
         };
         for member in &delta.members {
             if let Some((case, claim)) = &member.change {
@@ -677,14 +729,14 @@ impl Move {
         self.save(j, &op, None)
     }
     #[implements("FR-1572-AC-2")]
-    fn adopt(mut self, j: &mut Journal<'_>, native: &Native) -> Result<Self, Hold> {
+    fn adoption_guards(&self, j: &Journal<'_>, native: &Native) -> Result<(), Hold> {
         if native.order != self.proposal.id
             || native.revision != self.order
             || native.epochs != self.proposal.epochs()
             || self.uptake.as_ref() != Some(native)
             || self.adopted.is_some()
             || !self.fenced.is_empty()
-            || current(&j.rows, &self.proposal.id) != Some(&self)
+            || current(&j.rows, &self.proposal.id) != Some(self)
         {
             return Err(Hold::Stale);
         }
@@ -701,7 +753,24 @@ impl Move {
                         .is_some_and(|r| r.generation == native.generation) => {}
             _ => return Err(Hold::Unverified("original delivery and E101")),
         }
+        Ok(())
+    }
+
+    fn adopt(self, j: &mut Journal<'_>, native: &Native) -> Result<Self, Hold> {
+        self.adopt_with_case(j, native, None)
+    }
+
+    fn adopt_with_case(
+        mut self,
+        j: &mut Journal<'_>,
+        native: &Native,
+        case: Option<AdoptionCommit>,
+    ) -> Result<Self, Hold> {
+        self.adoption_guards(j, native)?;
         let issue = self.issue.as_ref().ok_or(Hold::Conflict)?;
+        if issue.offered.is_some() != case.is_some() {
+            return Err(Hold::Unverified("M12 offered adoption case compare"));
+        }
         let mut successors = BTreeMap::new();
         for request in self
             .issue
@@ -720,7 +789,10 @@ impl Move {
             &self.consumption,
             &successors,
         );
-        let op = journal::key("E075", &body)?;
+        let op = match &case {
+            Some(case) => journal::key("E075", &(body, case))?,
+            None => journal::key("E075", &body)?,
+        };
         let receipt = OriginalEvidence {
             source: SubjectRevision {
                 subject: QualifiedRef {
@@ -740,6 +812,7 @@ impl Move {
             native: native.clone(),
             receipt,
             successors,
+            offered: case,
         });
         if self.phase != Phase::Active {
             self.phase = Phase::Adopted;
@@ -799,6 +872,10 @@ enum Input {
     Supersede(Receipt, Box<Proposal>, Original),
     Uptake(Box<Native>, Original),
     Adopt(Box<Native>),
+    AdoptOffered {
+        native: Box<Native>,
+        case: Box<CaseAttempt>,
+    },
     Update(Disposition),
     MissedUptake(Box<intervention::Ledger>),
 }
@@ -927,30 +1004,65 @@ pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Re
                 .acknowledge(j, *n.clone(), dispatch)?;
         }
         Input::Adopt(n) => {
-            verify_opening(j, n)?;
             let m = prior.ok_or(Hold::Stale)?;
-            ingress::require(j, "Dispatch", &subject)?;
-            ingress::require(j, "Seat", &subject)?;
-            ingress::require(j, "Declaration", &subject)?;
-            if m.proposal.route == Route::Relay {
-                ingress::require(j, "Relay", &subject)?;
-            }
-            if control::enabled(j, &m.proposal.lane)? != m.proposal.control {
-                return Err(Hold::Stale);
-            }
+            authorize_adoption(j, &m, n, &subject)?;
             m.adopt(j, n)?;
+        }
+        Input::AdoptOffered { native, case } => {
+            let m = prior.ok_or(Hold::Stale)?;
+            authorize_adoption(j, &m, native, &subject)?;
+            m.adopt_offered(j, op, native, case)?;
         }
         Input::MissedUptake(duty) => {
             let m = prior.ok_or(Hold::Stale)?;
-            ingress::require(j, "Dispatch", &subject)?;
+            let deadline = m.missed(crate::work_scope::now_ms())?;
+            let absence = (
+                "E333.complete_absence",
+                &m.proposal.id,
+                m.order,
+                m.proposal.epochs(),
+                &m.proposal.lane,
+                duty.uptake_seat(),
+                duty.uptake_generation(),
+                deadline,
+            );
+            ingress::require(j, "Runtime", &absence)?;
             if m.proposal.route == Route::Relay {
                 ingress::require(j, "Relay", &subject)?;
             }
-            let deadline = m.missed(crate::work_scope::now_ms())?;
-            if &journal::key("E084", &(&m.proposal.id, m.order, deadline))? != op {
+            if &journal::key("E084", &absence)? != op {
                 return Err(Hold::Conflict);
             }
             intervention::missed_uptake(j, op, &m.proposal.id, &m.proposal.actor, deadline, duty)?;
+        }
+        Input::Update(Disposition::FenceOffer(offer)) => {
+            let before = prior.ok_or(Hold::Stale)?;
+            let caller = ingress::require(j, "Operator", &subject)?;
+            ingress::require(j, "Declaration", &subject)?;
+            ingress::require(j, "Case", &subject)?;
+            before.fence_offer(j, op, caller, offer)?;
+        }
+        Input::Update(Disposition::Transfer {
+            settled,
+            successor,
+            offer: Some(acted),
+        }) => {
+            let before = prior.ok_or(Hold::Stale)?;
+            for owner in ["Resource", "Declaration", "Case", "Custody"] {
+                ingress::require(j, owner, &subject)?;
+            }
+            if capacity::exact(&j.rows, &successor.capacity) != Some(&successor.capacity) {
+                return Err(Hold::Unverified("M13 original E081 offer"));
+            }
+            let basis = handoff::qualify_issue(j, op, settled, acted, &before, successor)?;
+            before.transfer_with_basis(
+                j,
+                op,
+                settled,
+                successor,
+                &Some(acted.clone()),
+                Some(basis),
+            )?;
         }
         Input::Update(d) => {
             let owner = match d {
@@ -969,7 +1081,11 @@ pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Re
                     ingress::require(j, "Resource", &subject)?;
                     "Custody"
                 }
-                Disposition::Offer(_) => "Relay",
+                Disposition::Offer(_) | Disposition::FenceOffer(_) => {
+                    return Err(Hold::Refused(
+                        "M12 offered handoff requires owner originals",
+                    ));
+                }
                 Disposition::Transfer { successor, .. } => {
                     for authority in [
                         "Relay",
@@ -999,6 +1115,32 @@ pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Re
             prior.ok_or(Hold::Stale)?.update(j, op, d.clone())?;
         }
         _ => return Err(Hold::Conflict),
+    }
+    Ok(())
+}
+
+fn authorize_adoption(
+    j: &mut Journal<'_>,
+    movement: &Move,
+    native: &Native,
+    subject: &impl Serialize,
+) -> Result<(), Hold> {
+    verify_opening(j, native)?;
+    ingress::require(j, "Dispatch", subject)?;
+    if movement
+        .issue
+        .as_ref()
+        .is_some_and(|issue| issue.offered.is_some())
+    {
+        ingress::require(j, "Runtime", native)?;
+    }
+    ingress::require(j, "Seat", subject)?;
+    ingress::require(j, "Declaration", subject)?;
+    if movement.proposal.route == Route::Relay {
+        ingress::require(j, "Relay", subject)?;
+    }
+    if control::enabled(j, &movement.proposal.lane)? != movement.proposal.control {
+        return Err(Hold::Stale);
     }
     Ok(())
 }
@@ -1059,14 +1201,172 @@ pub(in crate::plan::authority) fn assign(
 }
 
 impl Move {
+    fn fence_offer(
+        mut self,
+        j: &mut Journal<'_>,
+        op: &Original,
+        authority: Original,
+        request: &handoff::TransferRequest,
+    ) -> Result<Self, Hold> {
+        let member = self
+            .proposal
+            .members
+            .iter()
+            .find(|member| member.case.subject == request.member.subject)
+            .ok_or(Hold::Unverified("M12 offered predecessor member"))?;
+        let revision = if let Some((case, _)) = &member.change {
+            self.assigned(j, &case.ticket)?.revision.to_string()
+        } else {
+            member.case.revision.clone()
+        };
+        let id = member.case.subject.issued_id.clone();
+        let cases = BTreeSet::from([id.clone()]);
+        if !request.valid()
+            || request.recipient.declarations != member.declarations
+            || request.member.revision != revision
+            || request.epoch != member.epoch
+            || request.successor == self.proposal.id
+            || request.recipient.lane == self.proposal.lane
+            || j.program.scope().assigner() != Some(request.sender.as_str())
+            || current(&j.rows, &request.successor).is_some()
+            || self.issue.is_none()
+            || &journal::key("E076", &(&self.proposal.id, self.order, request))? != op
+            || self.returned.contains(&id)
+            || self.transferred.contains(&id)
+            || protection::writing(&j.rows, &self.proposal.id)
+        {
+            return Err(Hold::Refused("M12 exact Coordinator transfer request"));
+        }
+        if self.phase == Phase::TransferPending {
+            if self.transfer_request.is_none() || self.fenced != cases {
+                return Err(Hold::Unverified("M12 exact offered predecessor fence"));
+            }
+        } else {
+            if !self.fenced.is_empty()
+                || !matches!(
+                    self.phase,
+                    Phase::Committed
+                        | Phase::DispatchPending
+                        | Phase::Delivered
+                        | Phase::Adopted
+                        | Phase::Active
+                )
+            {
+                return Err(Hold::Stale);
+            }
+            self.previous = Some(self.phase);
+            self.phase = Phase::TransferPending;
+            self.fenced = cases;
+        }
+        self.transfer_request = Some(Box::new(handoff::Origin {
+            operation: op.clone(),
+            authorization: authority,
+            predecessor: self.proposal.id.clone(),
+            predecessor_lane: self.proposal.lane.clone(),
+            order: self.order,
+            request: request.clone(),
+        }));
+        self.save(j, op, None)
+    }
+
+    fn adopt_offered(
+        self,
+        j: &mut Journal<'_>,
+        op: &Original,
+        native: &Native,
+        case: &CaseAttempt,
+    ) -> Result<(), Hold> {
+        self.adoption_guards(j, native)?;
+        let issue = self.issue.as_ref().ok_or(Hold::Stale)?;
+        let basis = issue
+            .offered
+            .as_ref()
+            .ok_or(Hold::Unverified("M12 offered issue"))?;
+        let [member] = self.proposal.members.as_slice() else {
+            return Err(Hold::Unverified("M12 exact offered adoption member"));
+        };
+        if basis.issued.order != self.order
+            || basis.issued.epoch != member.epoch
+            || basis.issued.member != member.case
+            || &journal::key(
+                "M12-AdoptionRequested",
+                &(&basis.issued, native, &case.attempted),
+            )? != op
+        {
+            return Err(Hold::Conflict);
+        }
+        let (expected, observed, owner) = match (issue.changes.as_slice(), &case.standalone) {
+            ([request], None) => {
+                let (expected, _) = change::assignment::historical(j, request)?;
+                let (observed, owner) = change::assignment::current_case(j, &expected)?;
+                let revision = |value: Case| SubjectRevision {
+                    subject: member.case.subject.clone(),
+                    revision: value.revision.to_string(),
+                };
+                (revision(expected), revision(observed), owner)
+            }
+            ([], Some(read))
+                if read.issued == basis.issued
+                    && read.observed.subject == member.case.subject
+                    && read.observed.validate().is_ok()
+                    && read.owner.issuer == member.declarations.task_kind.subject.issuer
+                    && read.owner.valid() =>
+            {
+                let owner =
+                    ingress::require(j, "Case", &(op, read, &member.declarations.task_kind))?;
+                (member.case.clone(), read.observed.clone(), owner)
+            }
+            _ => return Err(Hold::Unverified("M12 exact case owner read")),
+        };
+        if case.attempted != expected {
+            return Err(Hold::Unverified("M12 exact attempted case revision"));
+        }
+        if observed != expected {
+            let refusal = handoff::AdoptionRefusal {
+                occurred_at: crate::work_scope::now_ms(),
+                offer: basis.origin.request.offer.clone(),
+                issued: basis.issued.clone(),
+                adoption: op.clone(),
+                attempted: expected,
+                observed,
+                case_owner: owner,
+            };
+            let event = journal::key("M12-AdoptionCompareRefused", &refusal)?;
+            commit(j, &event, Movement::AdoptionRefused(Box::new(refusal)))?;
+            return Err(Hold::Refused("M12 adoption case revision moved"));
+        }
+        self.adopt_with_case(
+            j,
+            native,
+            Some(AdoptionCommit {
+                operation: op.clone(),
+                case: observed,
+                owner,
+            }),
+        )?;
+        Ok(())
+    }
+
     #[implements("FR-1572-AC-1", "FR-1572-AC-3", "FR-1572-AC-5")]
     fn transfer(
+        self,
+        j: &mut Journal<'_>,
+        op: &Original,
+        settled: &Original,
+        proposal: &Proposal,
+        offer: &Option<Original>,
+    ) -> Result<Self, Hold> {
+        self.transfer_with_basis(j, op, settled, proposal, offer, None)
+    }
+
+    fn transfer_with_basis(
         mut self,
         j: &mut Journal<'_>,
         op: &Original,
         settled: &Original,
         proposal: &Proposal,
         offer: &Option<Original>,
+        basis: Option<handoff::Basis>,
     ) -> Result<Self, Hold> {
         let expected = digest(proposal)?;
         if self.phase != Phase::TransferPending
@@ -1078,7 +1378,7 @@ impl Move {
             || !matches!(op.issuer.as_str(), "M21" | "E106")
             || settled.issuer != "M49"
             || !settled.valid()
-            || self.offered != offer.clone().map(|id| (id, expected))
+            || basis.is_none() && self.offered != offer.clone().map(|id| (id, expected))
             || offer
                 .as_ref()
                 .is_some_and(|o| o.issuer != "E105" || !o.valid())
@@ -1097,14 +1397,31 @@ impl Move {
         {
             return Err(Hold::Unverified("M12 transfer successor, grant or custody"));
         }
-        proposal.validate_for(j, Some(&self))?;
+        proposal.validate_basis(j, Some(&self), basis.is_some())?;
         let mut issue = Issue {
             proposal: proposal.clone(),
             spends: vec![],
             changes: vec![],
+            offered: basis.clone().map(Box::new),
         };
         for member in &proposal.members {
             if let Some((case, claim)) = &member.change {
+                if let Some(basis) = &basis {
+                    let spend = self
+                        .assignment_spend(&case.ticket)
+                        .ok_or(Hold::Unverified("original assignment settlement"))?;
+                    if &spend.claim != claim {
+                        return Err(Hold::Conflict);
+                    }
+                    issue.changes.push(change::assignment::Request::offered(
+                        case,
+                        &proposal.lane,
+                        spend,
+                        member,
+                        &basis.issued.event,
+                    )?);
+                    continue;
+                }
                 if spends(&j.rows).any(|s| {
                     s.claim.ticket == case.ticket && s.claim.grant.approval == claim.grant.approval
                 }) {
@@ -1140,6 +1457,7 @@ impl Move {
             offered: None,
             event: proposal.projection("E073")?,
             uncertain: None,
+            transfer_request: None,
         };
         self.active.retain(|id| !self.fenced.contains(id));
         self.transferred.append(&mut self.fenced);
@@ -1152,10 +1470,14 @@ impl Move {
             previous
         };
         self.revision = self.revision.checked_add(1).ok_or(Hold::Stale)?;
-        self.event = Some(journal::key(
-            "E077",
-            &(op, &self.proposal.id, &self.transferred, proposal, settled),
-        )?);
+        self.event = Some(if let Some(basis) = &basis {
+            basis.issued.event.clone()
+        } else {
+            journal::key(
+                "E077",
+                &(op, &self.proposal.id, &self.transferred, proposal, settled),
+            )?
+        });
         commit(
             j,
             op,
@@ -1168,6 +1490,15 @@ impl Move {
         )?;
         successor.deliver_changes(j)?;
         Ok(self)
+    }
+
+    fn assignment_spend(&self, ticket: &str) -> Option<&grant::Spend> {
+        self.issue
+            .iter()
+            .chain(&self.appends)
+            .flat_map(|issue| &issue.changes)
+            .find(|request| request.ticket() == ticket)
+            .map(change::assignment::Request::retained_spend)
     }
     #[implements("FR-1572-AC-3", "FR-1572-AC-4")]
     fn update(
@@ -1347,6 +1678,7 @@ enum Disposition {
     Activate(String),
     Return(String, Original),
     Fence(BTreeSet<String>),
+    FenceOffer(Box<handoff::TransferRequest>),
     Replace(QualifiedRef),
     Rollback(Original),
     Offer(Box<Proposal>),
@@ -3059,6 +3391,15 @@ pub(in crate::plan::authority) fn transfer_predecessor(
                 .as_ref()
                 .is_some_and(|i| i.changes.contains(req))
         {
+            if let Some(event) = req.offered_issue()
+                && (source.event.as_ref() != Some(event)
+                    || offered_issue(&j.rows, event).is_none_or(|basis| {
+                        basis.issued.assignment != successor.proposal.id
+                            || !is_offer_predecessor(source, &basis.origin)
+                    }))
+            {
+                return Err(Hold::Conflict);
+            }
             if source.assigned(j, &case.ticket)? != *case {
                 return Err(Hold::Stale);
             }
@@ -3084,6 +3425,13 @@ pub(super) fn recover_delivery(
     op: &Original,
     request: &Request,
 ) -> Result<(), Hold> {
+    if matches!(request.input, Input::AdoptOffered { .. })
+        && records(&j.rows).any(|(_, r)| {
+            matches!(&r.movement, Movement::AdoptionRefused(refusal) if refusal.adoption == *op)
+        })
+    {
+        return Err(Hold::Refused("M12 adoption case revision moved"));
+    }
     if !matches!(
         request.input,
         Input::Issue
@@ -3107,4 +3455,187 @@ pub(super) fn recover_delivery(
         })
         .ok_or(Hold::Stale)?;
     issued.deliver_changes(j)
+}
+
+/// Read exactly the authenticated E076 retained by the M12 fence.
+pub(super) fn offer_origin<'a>(
+    rows: &'a [journal::Record],
+    operation: &Original,
+) -> Option<&'a handoff::Origin> {
+    records(rows).find_map(|(id, record)| {
+        let Movement::Assignment(movement) = &record.movement else {
+            return None;
+        };
+        movement
+            .transfer_request
+            .as_deref()
+            .filter(|origin| id == operation && &origin.operation == operation)
+    })
+}
+
+/// The owner cut has a current fence for the exact source member and order.
+pub(super) fn fences_offer(rows: &[journal::Record], origin: &handoff::Origin) -> bool {
+    offer_origin(rows, &origin.operation) == Some(origin)
+        && current(rows, &origin.predecessor).is_some_and(|movement| {
+            movement.phase == Phase::TransferPending
+                && movement.order == origin.order
+                && movement.proposal.lane == origin.predecessor_lane
+                && movement.fenced.len() == 1
+                && movement
+                    .fenced
+                    .contains(&origin.request.member.subject.issued_id)
+                && movement.proposal.members.iter().any(|member| {
+                    member.case.subject == origin.request.member.subject
+                        && member.epoch == origin.request.epoch
+                })
+        })
+}
+
+/// Identify the exact source cut to which an issued successor belongs.
+pub(super) fn is_offer_predecessor(movement: &Move, origin: &handoff::Origin) -> bool {
+    movement.proposal.id == origin.predecessor && movement.order == origin.order
+}
+
+/// Read an offered issuance before its E077 projection has arrived.
+pub(super) fn offered_issue<'a>(
+    rows: &'a [journal::Record],
+    event: &Original,
+) -> Option<&'a handoff::Basis> {
+    records(rows).find_map(|(op, record)| {
+        let Movement::Transfer {
+            source,
+            successor,
+            offer,
+            ..
+        } = &record.movement
+        else {
+            return None;
+        };
+        let basis = successor.issue.as_ref()?.offered.as_deref()?;
+        (source.event.as_ref() == Some(event)
+            && &basis.issued.event == event
+            && &basis.issued.operation == op
+            && basis.issued.assignment == successor.proposal.id
+            && offer.as_ref() == Some(&basis.acceptance.acted))
+        .then_some(basis)
+    })
+}
+
+/// An E077 displaces this exact predecessor only if it was committed after
+/// the authenticated fence and transferred the fenced member's epoch.
+pub(super) fn displaced(
+    rows: &[journal::Record],
+    event: &Original,
+    origin: &handoff::Origin,
+) -> bool {
+    records(rows)
+        .skip_while(|(id, _)| *id != &origin.operation)
+        .any(|(_, record)| {
+            let Movement::Transfer {
+                source, successor, ..
+            } = &record.movement
+            else {
+                return false;
+            };
+            source.event.as_ref() == Some(event)
+                && is_offer_predecessor(source, origin)
+                && source
+                    .transferred
+                    .contains(&origin.request.member.subject.issued_id)
+                && source.proposal.members.iter().any(|member| {
+                    member.case.subject == origin.request.member.subject
+                        && member.epoch == origin.request.epoch
+                })
+                && successor.proposal.members.iter().any(|member| {
+                    member.case.subject == origin.request.member.subject
+                        && member.epoch > origin.request.epoch
+                })
+        })
+}
+
+/// Look up only the original E075, including the independently verified
+/// offered basis in the immutable M12 commit.
+pub(super) fn original_adoption<'a>(
+    rows: &'a [journal::Record],
+    original: &Original,
+) -> Option<&'a handoff::Basis> {
+    records(rows).find_map(|(id, record)| {
+        let Movement::Assignment(movement) = &record.movement else {
+            return None;
+        };
+        let adoption = movement.adopted.as_ref()?;
+        let basis = movement.issue.as_ref()?.offered.as_deref()?;
+        (id == original
+            && original.issuer == "E075"
+            && movement.event.as_ref() == Some(original)
+            && adoption.offered.is_some()
+            && offered_issue(rows, &basis.issued.event) == Some(basis))
+        .then_some(basis)
+    })
+}
+
+/// Compare conflicting input to the immutable adoption content on record.
+pub(super) fn adoption_content(
+    rows: &[journal::Record],
+    event: &Original,
+) -> Result<Option<Original>, Hold> {
+    records(rows)
+        .find_map(|(id, record)| {
+            if id != event {
+                return None;
+            }
+            match &record.movement {
+                Movement::Assignment(movement) => movement.adopted.as_ref(),
+                _ => None,
+            }
+        })
+        .map(|adoption| journal::key("E075-content", adoption))
+        .transpose()
+}
+
+/// Only an actual M12 withdrawal of the exact predecessor or issued
+/// successor may retire this offer.
+pub(super) fn withdrew(
+    rows: &[journal::Record],
+    original: &Original,
+    origin: &handoff::Origin,
+    issued: Option<&handoff::Issued>,
+) -> bool {
+    records(rows).any(|(_, record)| {
+        let Movement::Assignment(movement) = &record.movement else {
+            return false;
+        };
+        movement.event.as_ref() == Some(original)
+            && original.issuer == "E078"
+            && movement.phase == Phase::Cancelled
+            && (is_offer_predecessor(movement, origin)
+                && movement.proposal.members.iter().any(|member| {
+                    member.case.subject == origin.request.member.subject
+                        && member.epoch == origin.request.epoch
+                })
+                || issued.is_some_and(|issue| {
+                    movement.order == issue.order
+                        && movement.proposal.id == issue.assignment
+                        && movement.proposal.members.iter().any(|member| {
+                            member.case == issue.member && member.epoch == issue.epoch
+                        })
+                }))
+    })
+}
+
+/// A transfer approval identity is distinct from ordinary assignment
+/// authority and may appear in only one committed issue.
+pub(super) fn approval_already_settled(rows: &[journal::Record], approval: &QualifiedRef) -> bool {
+    moves(rows).any(|movement| {
+        movement.issue.iter().chain(&movement.appends).any(|issue| {
+            issue.spends.iter().any(|spend| {
+                spend.claim.grant.approval.issuer == approval.issuer
+                    && spend.claim.grant.approval.id == approval.issued_id
+            }) || issue
+                .offered
+                .as_ref()
+                .and_then(|basis| basis.approval.as_ref())
+                .is_some_and(|settlement| settlement.approval.subject == *approval)
+        })
+    })
 }

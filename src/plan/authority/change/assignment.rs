@@ -20,6 +20,8 @@ pub(in crate::plan::authority) struct Request {
     lane: String,
     spend: grant::Spend,
     binding: Member,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    offered_issue: Option<Original>,
 }
 impl Request {
     pub(in crate::plan::authority) fn ticket(&self) -> &str {
@@ -38,7 +40,29 @@ impl Request {
             lane: lane.into(),
             spend: spend.clone(),
             binding: member.clone(),
+            offered_issue: None,
         })
+    }
+
+    pub(in crate::plan::authority) fn offered(
+        case: &Case,
+        lane: &str,
+        spend: &grant::Spend,
+        member: &Member,
+        issue: &Original,
+    ) -> Result<Self, Hold> {
+        let mut request = Self::new(case, lane, spend, member)?;
+        request.key = journal::key("E039", &(case, lane, spend, member, issue))?;
+        request.offered_issue = Some(issue.clone());
+        Ok(request)
+    }
+
+    pub(in crate::plan::authority) fn retained_spend(&self) -> &grant::Spend {
+        &self.spend
+    }
+
+    pub(in crate::plan::authority) fn offered_issue(&self) -> Option<&Original> {
+        self.offered_issue.as_ref()
     }
 }
 
@@ -48,6 +72,12 @@ pub(in crate::plan::authority) struct Outcome {
     request: Request,
     successor: Option<Case>,
     status: Status,
+}
+
+impl Outcome {
+    pub(in crate::plan::authority) fn uses_handoff_codec(&self) -> bool {
+        self.request.offered_issue.is_some()
+    }
 }
 
 #[implements("FR-1572-AC-2", "FR-1572-AC-5")]
@@ -74,7 +104,9 @@ pub(in crate::plan::authority) fn apply(j: &mut Journal<'_>, req: &Request) -> R
     let grant = &spend.claim.grant;
     let plan = &j.program.scope().plan;
     let transfer = assignment::transfer_predecessor(j, req, case)?;
+    let offered = req.offered_issue.is_some();
     if !assignment::issued_change(&j.rows, req)
+        || (offered && !transfer)
         || (!transfer && !governing::includes(&j.rows, &grant.plan, case))
         || !governing::covers_edges(&j.rows, &grant.plan, plan)?
         || !grant::spent(
@@ -85,9 +117,13 @@ pub(in crate::plan::authority) fn apply(j: &mut Journal<'_>, req: &Request) -> R
             &spend.e036,
             &grant.plan,
             &grant.predecessor,
-            &req.lane,
+            if offered {
+                &spend.claim.lane
+            } else {
+                &req.lane
+            },
         )
-        || req.binding.epoch != spend.epoch
+        || !offered && req.binding.epoch != spend.epoch
         || req.binding.eligibility.issuer != "E038"
         || req.binding.change.as_ref() != Some(&(case.clone(), spend.claim.clone()))
     {
@@ -95,7 +131,9 @@ pub(in crate::plan::authority) fn apply(j: &mut Journal<'_>, req: &Request) -> R
             "M06 original issuance, readiness or joint grant",
         ));
     }
-    spend.claim.qualify(&j.program, &j.rows)?;
+    if !offered {
+        spend.claim.qualify(&j.program, &j.rows)?;
+    }
     let mut status = plan.change(&case.ticket).ok_or(Hold::Stale)?.status.clone();
     if status.state != (if transfer { "Assigned" } else { "Ready" }) || status.ended {
         return Err(Hold::Stale);
@@ -110,7 +148,7 @@ pub(in crate::plan::authority) fn apply(j: &mut Journal<'_>, req: &Request) -> R
         status.since_ms = crate::work_scope::now_ms();
         Some(Case {
             revision: case.revision.checked_add(1).ok_or(Hold::Stale)?,
-            epoch: spend.epoch,
+            epoch: req.binding.epoch,
             ..case.clone()
         })
     } else {
@@ -152,23 +190,50 @@ pub(in crate::plan::authority) fn successor(j: &Journal<'_>, req: &Request) -> R
 /// A transfer fences the old epoch before the owner installs its successor.
 /// Only a known prior issue can use this read without current dispatch authority.
 pub(in crate::plan::authority) fn retained(j: &Journal<'_>, req: &Request) -> Result<Case, Hold> {
+    let (case, _) = historical(j, req)?;
+    let (current, _) = current_case(j, &case)?;
+    if current != case {
+        return Err(Hold::Stale);
+    }
+    Ok(case)
+}
+
+/// Read the original committed E039 result independently of current case state.
+pub(in crate::plan::authority) fn historical(
+    j: &Journal<'_>,
+    req: &Request,
+) -> Result<(Case, Original), Hold> {
     let outcome = original(j, req)?.ok_or(Hold::Unverified("M06 original E039"))?;
     let case = outcome.successor.as_ref().ok_or(Hold::Refused("M06-T06"))?;
     if case.revision != req.predecessor.revision.checked_add(1).ok_or(Hold::Stale)?
         || case.epoch != req.binding.epoch
         || outcome.status.state != "Assigned"
         || outcome.status.lane.as_deref() != Some(&req.lane)
-        || j.program
-            .scope()
-            .plan
-            .change(&case.ticket)
-            .is_none_or(|change| change.status != outcome.status)
-        || coordination::change_outcomes(&j.rows)
-            .rev()
-            .find(|o| o.request.predecessor.ticket == case.ticket)
-            != Some(outcome)
     {
         return Err(Hold::Stale);
     }
-    Ok(case.clone())
+    Ok((case.clone(), req.key.clone()))
+}
+
+/// Read the exact current M06 revision on the same Board journal cut.
+pub(in crate::plan::authority) fn current_case(
+    j: &Journal<'_>,
+    expected: &Case,
+) -> Result<(Case, Original), Hold> {
+    let outcome = coordination::change_outcomes(&j.rows)
+        .rev()
+        .find(|o| o.request.predecessor.ticket == expected.ticket && o.successor.is_some())
+        .ok_or(Hold::Unverified("M06 current case"))?;
+    let observed = outcome.successor.as_ref().ok_or(Hold::Stale)?;
+    if observed.program != expected.program
+        || observed.epoch != expected.epoch
+        || j.program
+            .scope()
+            .plan
+            .change(&observed.ticket)
+            .is_none_or(|change| change.status != outcome.status)
+    {
+        return Err(Hold::Unverified("exact M06 current case"));
+    }
+    Ok((observed.clone(), outcome.request.key.clone()))
 }

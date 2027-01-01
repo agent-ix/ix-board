@@ -1,0 +1,995 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! M21 offer decisions and their immutable Board owner records (FR-1584).
+use ix_factory_contracts::{
+    Validate,
+    identity::{QualifiedRef, SubjectRevision},
+    scope::DeclarationBinding,
+};
+
+use super::*;
+
+const OFFER_DEADLINE_MS: Option<i64> = None;
+
+/// An immutable handoff identity and revision.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Binding {
+    pub(super) id: Original,
+    pub(super) revision: String,
+}
+
+/// The distinct recipient and its M16 registration at a qualified cut.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Recipient {
+    pub(super) lane: String,
+    pub(super) session: QualifiedRef,
+    pub(super) generation: QualifiedRef,
+    pub(super) declarations: DeclarationBinding,
+}
+
+impl Recipient {
+    fn valid(&self) -> bool {
+        !self.lane.trim().is_empty()
+            && self.session.validate().is_ok()
+            && self.generation.validate().is_ok()
+            && self.declarations.validate().is_ok()
+    }
+}
+
+/// Independently qualified transfer approval policy. Absence of this
+/// evidence cannot be decoded as permission to omit the approval.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) enum ApprovalRule {
+    NoSeparateApproval,
+    Separate(SubjectRevision),
+}
+
+/// Coordinator request whose scope is committed with the predecessor fence.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TransferRequest {
+    pub(super) offer: Binding,
+    pub(super) sender: String,
+    pub(super) recipient: Recipient,
+    pub(super) successor: Original,
+    pub(super) member: SubjectRevision,
+    pub(super) epoch: u64,
+    pub(super) send: Original,
+    pub(super) approval: ApprovalRule,
+}
+
+impl TransferRequest {
+    pub(super) fn valid(&self) -> bool {
+        self.offer.id.issuer == "M21"
+            && self.offer.id.valid()
+            && !self.offer.revision.trim().is_empty()
+            && !self.sender.trim().is_empty()
+            && self.recipient.valid()
+            && self.successor.issuer == "M12"
+            && self.successor.valid()
+            && self.member.validate().is_ok()
+            && self.epoch > 0
+            && self.send.issuer == "M17"
+            && self.send.valid()
+            && match &self.approval {
+                ApprovalRule::NoSeparateApproval => true,
+                ApprovalRule::Separate(approval) => {
+                    approval.subject.issuer == "M05" && approval.validate().is_ok()
+                }
+            }
+    }
+}
+
+/// The Board owner retains the authenticated E076 and the exact old epoch.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Origin {
+    pub(super) operation: Original,
+    pub(super) authorization: Original,
+    pub(super) predecessor: Original,
+    pub(super) predecessor_lane: String,
+    pub(super) order: u64,
+    pub(super) request: TransferRequest,
+}
+
+/// Offer transport authority. Every receipt locates one original request and
+/// delivery. Consumption and acceptance carry separate originals.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DeliveryScope {
+    send: Original,
+    message: Original,
+    attempt: Original,
+    recipient: Recipient,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) enum Observation {
+    Queued {
+        send: Original,
+        message: Original,
+    },
+    SendRefused {
+        send: Original,
+    },
+    Delivered(DeliveryScope),
+    Consumed {
+        delivery: DeliveryScope,
+        managed: Original,
+    },
+    DeadLetter(DeliveryScope),
+    Acted {
+        delivery: DeliveryScope,
+        read: Original,
+        registration: Recipient,
+    },
+    Declined {
+        delivery: DeliveryScope,
+        reason: String,
+        registration: Recipient,
+    },
+    Rebound {
+        delivery: DeliveryScope,
+        next: Recipient,
+    },
+    Competing {
+        issue: Original,
+    },
+    WaitRequested {
+        recipient: Recipient,
+    },
+    WaitEnded {
+        adoption: Original,
+        binding: Issued,
+    },
+}
+
+impl Observation {
+    fn owner(&self) -> (&'static str, &'static str) {
+        match self {
+            Self::Queued { .. } => ("E094", "Relay"),
+            Self::SendRefused { .. } => ("E095", "Relay"),
+            Self::Delivered(_) => ("E098", "Relay"),
+            Self::Consumed { .. } => ("E101", "Relay"),
+            Self::DeadLetter(_) => ("E104", "Relay"),
+            Self::Acted { .. } => ("E105", "Relay"),
+            Self::Declined { .. } => ("E372", "Relay"),
+            Self::Rebound { .. } => ("E107", "Relay"),
+            Self::Competing { .. } => ("E106", "Relay"),
+            Self::WaitRequested { .. } => ("E121", "Runtime"),
+            Self::WaitEnded { .. } => ("E127", "Runtime"),
+        }
+    }
+}
+
+/// Readback of one authenticated external occurrence or one Board clock.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) enum Request {
+    Observe {
+        offer: Binding,
+        observation: Observation,
+    },
+    Expire {
+        offer: Binding,
+        instance: Original,
+    },
+    AdoptionConflict {
+        original: Original,
+        content: Original,
+        observation: Original,
+    },
+}
+
+/// The original E105 and E101, and the applicable registration at issuance.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Acceptance {
+    pub(super) read: Original,
+    pub(super) acted: Original,
+    pub(super) registration: Recipient,
+    delivery: DeliveryScope,
+    managed: Original,
+}
+
+/// Exact M12 successor reference retained by issuance and adoption.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Issued {
+    pub(super) event: Original,
+    pub(super) operation: Original,
+    pub(super) assignment: Original,
+    pub(super) order: u64,
+    pub(super) member: SubjectRevision,
+    pub(super) epoch: u64,
+}
+
+/// The offered branch of the M12 issued basis.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Basis {
+    pub(super) origin: Origin,
+    pub(super) acceptance: Acceptance,
+    pub(super) registration: Original,
+    pub(super) issued: Issued,
+    pub(super) approval: Option<TransferSettlement>,
+}
+
+/// A distinct transfer-approval spend, committed with the exact issue.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TransferSettlement {
+    pub(super) approval: SubjectRevision,
+    evidence: Original,
+    receipt: Original,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+enum Phase {
+    Offered,
+    DeliveryPending,
+    Delivered,
+    Read,
+    Accepted,
+    Adopted,
+    Declined,
+    Withdrawn,
+    Expired,
+    Superseded,
+}
+
+impl Phase {
+    fn open(self) -> bool {
+        matches!(
+            self,
+            Self::Offered | Self::DeliveryPending | Self::Delivered | Self::Read | Self::Accepted
+        )
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Deadline {
+    instance: Original,
+    defining: Original,
+    due_at_ms: i64,
+}
+
+/// Durable outgoing intent. Publication needs a separate consuming owner.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+enum Intent {
+    Send {
+        version: u8,
+        operation: Original,
+        deduplication_key: Original,
+        origin: Box<Origin>,
+    },
+    Reconcile {
+        operation: Original,
+        cause: Original,
+    },
+    Notify {
+        operation: Original,
+        cause: Original,
+    },
+    Divergence {
+        operation: Original,
+        cause: Original,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Offer {
+    origin: Origin,
+    revision: u64,
+    phase: Phase,
+    recipient: Recipient,
+    deadline: Option<Deadline>,
+    message: Option<Original>,
+    delivered: Option<(Original, DeliveryScope)>,
+    read: Option<(Original, DeliveryScope, Original)>,
+    accepted: Option<Acceptance>,
+    issued: Option<Issued>,
+    adoption: Option<Original>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+enum Row {
+    T01,
+    T02,
+    T03,
+    T04,
+    T05,
+    T06,
+    T07,
+    T08,
+    T09,
+    T10,
+    T11a,
+    T11b,
+    T12,
+    T13,
+    T14,
+    T15,
+    T16,
+    T17,
+    T18,
+}
+
+/// The reducer's recorded input, selected row, resulting projection and intent.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Transition {
+    original: Original,
+    row: Row,
+    offer: Offer,
+    input: Option<Request>,
+    intent: Option<Intent>,
+    expiry: Option<Expiry>,
+}
+
+/// The durable due-time record. The v1 defining reference is an original
+/// occurrence, so E073/E074 are still decodable historical values.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Expiry {
+    version: u8,
+    offer: Binding,
+    deadline: Deadline,
+    observed_at_ms: i64,
+    preceding_revision: u64,
+}
+
+/// Case owner comparison of one offered adoption attempt.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AdoptionRefusal {
+    pub(super) occurred_at: i64,
+    pub(super) offer: Binding,
+    pub(super) issued: Issued,
+    pub(super) adoption: Original,
+    pub(super) attempted: SubjectRevision,
+    pub(super) observed: SubjectRevision,
+    pub(super) case_owner: Original,
+}
+
+fn transitions(rows: &[journal::Record]) -> impl DoubleEndedIterator<Item = &Transition> {
+    records(rows).filter_map(|(_, record)| match &record.movement {
+        Movement::Handoff(transition) => Some(transition.as_ref()),
+        _ => None,
+    })
+}
+
+fn current<'a>(rows: &'a [journal::Record], binding: &Binding) -> Result<&'a Offer, Hold> {
+    transitions(rows)
+        .rev()
+        .find(|step| step.offer.origin.request.offer.id == binding.id)
+        .map(|step| &step.offer)
+        .filter(|offer| offer.origin.request.offer == *binding)
+        .ok_or(Hold::Unverified("original handoff offer"))
+}
+
+impl Offer {
+    fn open(origin: Origin, now: i64, duration: Option<i64>) -> Result<Transition, Hold> {
+        let request = &origin.request;
+        let stable = (
+            &origin.operation,
+            &request.offer,
+            &request.send,
+            &request.sender,
+        );
+        let intent = Intent::Send {
+            version: 1,
+            operation: journal::key("E093", &stable)?,
+            deduplication_key: journal::key("M17", &stable)?,
+            origin: Box::new(origin.clone()),
+        };
+        let deadline = duration
+            .map(|ms| {
+                Ok(Deadline {
+                    instance: journal::key("P20", &(&request.offer, &origin.operation))?,
+                    defining: origin.operation.clone(),
+                    due_at_ms: now
+                        .checked_add(ms)
+                        .filter(|due| *due > now)
+                        .ok_or(Hold::Conflict)?,
+                })
+            })
+            .transpose()?;
+        Ok(Transition {
+            original: origin.operation.clone(),
+            row: Row::T01,
+            offer: Self {
+                recipient: request.recipient.clone(),
+                origin,
+                revision: 1,
+                phase: Phase::Offered,
+                deadline,
+                message: None,
+                delivered: None,
+                read: None,
+                accepted: None,
+                issued: None,
+                adoption: None,
+            },
+            input: None,
+            intent: Some(intent),
+            expiry: None,
+        })
+    }
+
+    fn transport(&self, delivery: &DeliveryScope) -> bool {
+        delivery.send == self.origin.request.send
+            && self.message.as_ref() == Some(&delivery.message)
+            && delivery.attempt.valid()
+            && delivery.recipient == self.recipient
+            && self
+                .delivered
+                .as_ref()
+                .is_none_or(|(_, stored)| stored == delivery)
+    }
+
+    fn registration(&self, recipient: &Recipient) -> bool {
+        recipient.valid()
+            && recipient.lane == self.recipient.lane
+            && recipient.declarations == self.recipient.declarations
+    }
+
+    fn terminal(&mut self, phase: Phase) {
+        self.phase = phase;
+        self.deadline = None;
+    }
+
+    fn transition(&self, original: &Original, row: Row) -> Result<Transition, Hold> {
+        let mut offer = self.clone();
+        offer.revision = self.revision.checked_add(1).ok_or(Hold::Stale)?;
+        Ok(Transition {
+            original: original.clone(),
+            row,
+            offer,
+            input: None,
+            intent: None,
+            expiry: None,
+        })
+    }
+
+    fn observe(&self, original: &Original, observation: &Observation) -> Result<Transition, Hold> {
+        use Observation as Input;
+        use Phase::*;
+        let row = match (self.phase, observation) {
+            (Offered, Input::Queued { send, message })
+                if send == &self.origin.request.send && message.valid() =>
+            {
+                Row::T02
+            }
+            (Offered, Input::SendRefused { send }) if send == &self.origin.request.send => Row::T03,
+            (DeliveryPending, Input::Delivered(scope)) if self.transport(scope) => Row::T04,
+            (DeliveryPending | Delivered, Input::Consumed { delivery, managed })
+                if self.transport(delivery) && managed.issuer == "M20" && managed.valid() =>
+            {
+                Row::T05
+            }
+            (DeliveryPending | Delivered, Input::DeadLetter(scope)) if self.transport(scope) => {
+                Row::T06
+            }
+            (
+                Read | Accepted,
+                Input::Acted {
+                    delivery,
+                    read,
+                    registration,
+                },
+            ) if self.registration(registration)
+                && self
+                    .read
+                    .as_ref()
+                    .is_some_and(|(id, scope, _)| id == read && scope == delivery) =>
+            {
+                if registration != &delivery.recipient {
+                    Row::T17
+                } else if self.phase == Read {
+                    Row::T07
+                } else {
+                    return Err(Hold::Conflict);
+                }
+            }
+            (
+                Read,
+                Input::Declined {
+                    delivery,
+                    reason,
+                    registration,
+                },
+            ) if self.transport(delivery)
+                && registration == &self.recipient
+                && !reason.trim().is_empty() =>
+            {
+                Row::T08
+            }
+            (Delivered | Read | Accepted, Input::Rebound { delivery, next })
+                if self.transport(delivery)
+                    && self.registration(next)
+                    && next.generation != self.recipient.generation =>
+            {
+                Row::T14
+            }
+            (Read, Input::WaitRequested { recipient }) if recipient == &self.recipient => Row::T15,
+            (Adopted, Input::WaitEnded { adoption, binding })
+                if self.adoption.as_ref() == Some(adoption)
+                    && self.issued.as_ref() == Some(binding) =>
+            {
+                Row::T16
+            }
+            (Declined | Withdrawn | Expired | Superseded, Input::Acted { delivery, .. })
+                if self.transport(delivery) =>
+            {
+                Row::T18
+            }
+            _ => {
+                return Err(Hold::Refused(
+                    "M21 occurrence outside its qualified state or scope",
+                ));
+            }
+        };
+        let mut step = self.transition(original, row)?;
+        match observation {
+            Input::Queued { message, .. } => {
+                step.offer.phase = DeliveryPending;
+                step.offer.message = Some(message.clone());
+            }
+            Input::SendRefused { .. } => {
+                step.offer.terminal(Withdrawn);
+                step.intent = Some(reconcile(original)?);
+            }
+            Input::Delivered(scope) => {
+                step.offer.phase = Delivered;
+                step.offer.delivered = Some((original.clone(), scope.clone()));
+            }
+            Input::Consumed { delivery, managed } => {
+                step.offer.phase = Read;
+                step.offer.read = Some((original.clone(), delivery.clone(), managed.clone()));
+            }
+            Input::DeadLetter(_) => step.intent = Some(reconcile(original)?),
+            Input::Acted {
+                delivery,
+                read,
+                registration,
+            } => match row {
+                Row::T07 => {
+                    let (_, _, managed) = self.read.as_ref().ok_or(Hold::Conflict)?;
+                    step.offer.phase = Accepted;
+                    step.offer.accepted = Some(Acceptance {
+                        read: read.clone(),
+                        acted: original.clone(),
+                        registration: registration.clone(),
+                        delivery: delivery.clone(),
+                        managed: managed.clone(),
+                    });
+                }
+                Row::T17 => step.intent = Some(divergence(original)?),
+                Row::T18 => step.intent = Some(notify(original)?),
+                _ => return Err(Hold::Conflict),
+            },
+            Input::Declined { .. } => {
+                step.offer.terminal(Declined);
+                step.intent = Some(reconcile(original)?);
+            }
+            Input::Rebound { next, .. } => {
+                step.offer.phase = DeliveryPending;
+                step.offer.recipient = next.clone();
+                step.offer.delivered = None;
+                step.offer.read = None;
+                step.offer.accepted = None;
+            }
+            Input::WaitRequested { .. } | Input::WaitEnded { .. } => {}
+            Input::Competing { .. } => return Err(Hold::Conflict),
+        }
+        Ok(step)
+    }
+}
+
+fn reconcile(cause: &Original) -> Result<Intent, Hold> {
+    Ok(Intent::Reconcile {
+        operation: journal::key("M14", cause)?,
+        cause: cause.clone(),
+    })
+}
+
+fn divergence(cause: &Original) -> Result<Intent, Hold> {
+    Ok(Intent::Divergence {
+        operation: journal::key("M32", cause)?,
+        cause: cause.clone(),
+    })
+}
+
+fn notify(cause: &Original) -> Result<Intent, Hold> {
+    Ok(Intent::Notify {
+        operation: journal::key("M17", cause)?,
+        cause: cause.clone(),
+    })
+}
+
+fn save(j: &mut Journal<'_>, step: Transition) -> Result<(), Hold> {
+    let operation = journal::key("M21", &(&step.original, &step.offer.origin.request.offer))?;
+    let disposition = step.row;
+    commit(j, &operation, Movement::Handoff(Box::new(step)))?;
+    result(disposition)
+}
+
+/// Resolve a successor and its registration from the same owner cut as the
+/// transfer write. The accepted receipt cannot authorize a different proposal.
+pub(super) fn qualify_issue(
+    j: &mut Journal<'_>,
+    op: &Original,
+    custody: &Original,
+    acted: &Original,
+    predecessor: &assignment::Move,
+    successor: &assignment::Proposal,
+) -> Result<Basis, Hold> {
+    let offer = transitions(&j.rows)
+        .find(|step| step.row == Row::T07 && &step.original == acted)
+        .map(|step| &step.offer.origin.request.offer)
+        .ok_or(Hold::Unverified("M21 original E105"))?;
+    let offer = current(&j.rows, offer)?.clone();
+    let origin = &offer.origin;
+    let accepted = offer
+        .accepted
+        .as_ref()
+        .ok_or(Hold::Unverified("M21 current acceptance"))?;
+    let [member] = successor.members.as_slice() else {
+        return Err(Hold::Refused("M21 exact offered member"));
+    };
+    if offer.phase != Phase::Accepted
+        || &accepted.acted != acted
+        || accepted.registration != offer.recipient
+        || !assignment::fences_offer(&j.rows, origin)
+        || !assignment::is_offer_predecessor(predecessor, origin)
+        || successor.id != origin.request.successor
+        || successor.lane != origin.request.recipient.lane
+        || member.case != origin.request.member
+        || member.epoch <= origin.request.epoch
+        || member.declarations != offer.recipient.declarations
+    {
+        return Err(Hold::Unverified("M21 exact offered issuance cut"));
+    }
+    let registration = ingress::require(j, "Seat", &(origin, &offer.recipient))?;
+    let issued = Issued {
+        event: journal::key("E077", &(op, custody, origin, accepted, successor))?,
+        operation: op.clone(),
+        assignment: successor.id.clone(),
+        order: 1,
+        member: member.case.clone(),
+        epoch: member.epoch,
+    };
+    let approval = match &origin.request.approval {
+        ApprovalRule::NoSeparateApproval => None,
+        ApprovalRule::Separate(approval) => {
+            if assignment::approval_already_settled(&j.rows, &approval.subject) {
+                return Err(Hold::Conflict);
+            }
+            let subject = ("M05.transfer_approval", approval, origin, &issued, custody);
+            let evidence = ingress::require(j, "Planner", &subject)?;
+            Some(TransferSettlement {
+                approval: approval.clone(),
+                evidence,
+                receipt: journal::key("M05", &subject)?,
+            })
+        }
+    };
+    Ok(Basis {
+        origin: origin.clone(),
+        acceptance: accepted.clone(),
+        registration,
+        issued,
+        approval,
+    })
+}
+
+/// Resolve Board originals or prior handoff dispositions without using the
+/// mutable Controller slot. A fresh external input still needs its owner.
+pub(super) fn advance_retained(
+    j: &mut Journal<'_>,
+    original: &Original,
+) -> Option<Result<(), Hold>> {
+    match original.issuer.as_str() {
+        "E076" if assignment::offer_origin(&j.rows, original).is_some() => {
+            return Some(open(j, original));
+        }
+        "E077" | "E078" => return Some(project_m12(j, original)),
+        "E075" if assignment::original_adoption(&j.rows, original).is_some() => {
+            return Some(project_adoption(j, original));
+        }
+        "M12-AdoptionCompareRefused" => return Some(project_refusal(j, original)),
+        _ => {}
+    }
+    transitions(&j.rows)
+        .find(|step| &step.original == original)
+        .map(|step| result(step.row))
+}
+
+pub(super) fn has_external_input(rows: &[journal::Record], original: &Original) -> bool {
+    transitions(rows).any(|step| &step.original == original && step.input.is_some())
+}
+
+fn open(j: &mut Journal<'_>, original: &Original) -> Result<(), Hold> {
+    let origin = assignment::offer_origin(&j.rows, original)
+        .ok_or(Hold::Unverified("M12 authenticated E076"))?;
+    if let Some(prior) = transitions(&j.rows).find(|step| {
+        step.row == Row::T01 && step.offer.origin.request.offer.id == origin.request.offer.id
+    }) {
+        return if prior.offer.origin == *origin {
+            Ok(())
+        } else {
+            Err(Hold::Conflict)
+        };
+    }
+    if j.phase != "Active" || !assignment::fences_offer(&j.rows, origin) {
+        return Err(Hold::Unverified("M12 original predecessor fence"));
+    }
+    let step = Offer::open(
+        origin.clone(),
+        crate::work_scope::now_ms(),
+        OFFER_DEADLINE_MS,
+    )?;
+    save(j, step)
+}
+
+fn project_m12(j: &mut Journal<'_>, original: &Original) -> Result<(), Hold> {
+    let mut candidates = BTreeMap::new();
+    for step in transitions(&j.rows) {
+        candidates.insert(step.offer.origin.request.offer.id.clone(), &step.offer);
+    }
+    let own = assignment::offered_issue(&j.rows, original);
+    let mut steps = Vec::new();
+    for offer in candidates.into_values().filter(|offer| offer.phase.open()) {
+        if let Some(basis) = own.filter(|basis| basis.origin == offer.origin) {
+            if offer.issued.as_ref() == Some(&basis.issued) {
+                continue;
+            }
+            if offer.phase != Phase::Accepted || offer.accepted.as_ref() != Some(&basis.acceptance)
+            {
+                return Err(Hold::Conflict);
+            }
+            let mut step = offer.transition(original, Row::T11a)?;
+            step.offer.issued = Some(basis.issued.clone());
+            step.offer.deadline = None;
+            steps.push(step);
+        } else if original.issuer == "E077"
+            && assignment::displaced(&j.rows, original, &offer.origin)
+        {
+            let mut step = offer.transition(original, Row::T11b)?;
+            step.offer.terminal(Phase::Superseded);
+            steps.push(step);
+        } else if assignment::withdrew(&j.rows, original, &offer.origin, offer.issued.as_ref()) {
+            let mut step = offer.transition(original, Row::T12)?;
+            step.offer.terminal(Phase::Withdrawn);
+            step.intent = Some(notify(original)?);
+            steps.push(step);
+        }
+    }
+    if steps.is_empty() {
+        return if transitions(&j.rows).any(|step| &step.original == original)
+            || own.is_some_and(|basis| {
+                current(&j.rows, &basis.origin.request.offer)
+                    .is_ok_and(|record| record.issued.as_ref() == Some(&basis.issued))
+            }) {
+            Ok(())
+        } else {
+            Err(Hold::Unverified("M12 original issuance or withdrawal"))
+        };
+    }
+    for step in steps {
+        save(j, step)?;
+    }
+    Ok(())
+}
+
+fn project_adoption(j: &mut Journal<'_>, original: &Original) -> Result<(), Hold> {
+    if transitions(&j.rows).any(|step| step.row == Row::T09 && &step.original == original) {
+        return Ok(());
+    }
+    let basis = assignment::original_adoption(&j.rows, original)
+        .ok_or(Hold::Unverified("M12 original adoption"))?;
+    let offer = current(&j.rows, &basis.origin.request.offer)?;
+    if offer.phase != Phase::Accepted
+        || offer.origin != basis.origin
+        || offer.accepted.as_ref() != Some(&basis.acceptance)
+        || offer
+            .issued
+            .as_ref()
+            .is_some_and(|issued| issued != &basis.issued)
+    {
+        return Err(Hold::Conflict);
+    }
+    let mut step = offer.transition(original, Row::T09)?;
+    step.offer.issued = Some(basis.issued.clone());
+    step.offer.adoption = Some(original.clone());
+    step.offer.terminal(Phase::Adopted);
+    save(j, step)
+}
+
+fn project_refusal(j: &mut Journal<'_>, original: &Original) -> Result<(), Hold> {
+    if transitions(&j.rows).any(|step| step.row == Row::T10 && &step.original == original) {
+        return result(Row::T10);
+    }
+    let refusal = records(&j.rows)
+        .find_map(|(id, row)| match &row.movement {
+            Movement::AdoptionRefused(refusal) if id == original => Some(refusal),
+            _ => None,
+        })
+        .ok_or(Hold::Unverified("M12 original adoption compare refusal"))?;
+    let basis = assignment::offered_issue(&j.rows, &refusal.issued.event)
+        .ok_or(Hold::Unverified("M12 original issuance"))?;
+    let offer = current(&j.rows, &refusal.offer)?;
+    if offer.phase != Phase::Accepted
+        || offer.origin != basis.origin
+        || offer.accepted.as_ref() != Some(&basis.acceptance)
+        || basis.issued != refusal.issued
+        || refusal.attempted == refusal.observed
+    {
+        return Err(Hold::Conflict);
+    }
+    let step = offer.transition(original, Row::T10)?;
+    save(j, step)
+}
+
+/// Only the watched Board owner cut can prove that the exact predecessor
+/// remains unissued. A retained issue has already consumed this fence.
+fn require_unissued(j: &mut Journal<'_>, offer: &Offer) -> Result<(), Hold> {
+    j.pin()?;
+    if offer.issued.is_some() || !assignment::fences_offer(&j.rows, &offer.origin) {
+        return Err(Hold::Unverified("M12 exact issuance absence"));
+    }
+    Ok(())
+}
+
+fn expire(
+    j: &mut Journal<'_>,
+    original: &Original,
+    binding: &Binding,
+    instance: &Original,
+    now: i64,
+) -> Result<Transition, Hold> {
+    let offer = current(&j.rows, binding)?.clone();
+    let deadline = offer
+        .deadline
+        .as_ref()
+        .ok_or(Hold::Unverified("M21 approved P20"))?;
+    if !offer.phase.open()
+        || &deadline.instance != instance
+        || original != instance
+        || deadline.defining != offer.origin.operation
+        || deadline.defining.issuer != "E076"
+        || now < deadline.due_at_ms
+    {
+        return Err(Hold::Stale);
+    }
+    require_unissued(j, &offer)?;
+    let expiry = Expiry {
+        version: 1,
+        offer: binding.clone(),
+        deadline: deadline.clone(),
+        observed_at_ms: now,
+        preceding_revision: offer.revision,
+    };
+    let event = journal::key("E373", &(&expiry.offer, &expiry.deadline))?;
+    let mut step = offer.transition(&event, Row::T13)?;
+    step.offer.terminal(Phase::Expired);
+    step.intent = Some(reconcile(&event)?);
+    step.expiry = Some(expiry);
+    Ok(step)
+}
+
+fn observe(
+    j: &mut Journal<'_>,
+    original: &Original,
+    binding: &Binding,
+    observation: &Observation,
+) -> Result<Transition, Hold> {
+    let (issuer, owner) = observation.owner();
+    if original.issuer != issuer || !original.valid() {
+        return Err(Hold::Conflict);
+    }
+    ingress::require(j, owner, &(original, binding, observation))?;
+    let offer = current(&j.rows, binding)?.clone();
+    match observation {
+        Observation::Consumed { delivery, managed } => {
+            ingress::require(j, "Runtime", &(original, binding, delivery, managed))?;
+            ingress::require(j, "Seat", &(binding, &delivery.recipient))?;
+        }
+        Observation::Acted { registration, .. } | Observation::Declined { registration, .. }
+            if offer.phase.open() =>
+        {
+            require_unissued(j, &offer)?;
+            ingress::require(j, "Seat", &(binding, registration))?;
+        }
+        Observation::Rebound { next, .. } => {
+            require_unissued(j, &offer)?;
+            ingress::require(j, "Seat", &(binding, next))?;
+        }
+        Observation::Competing { issue } => {
+            if !offer.phase.open()
+                || !assignment::displaced(&j.rows, issue, &offer.origin)
+                || assignment::offered_issue(&j.rows, issue)
+                    .is_some_and(|b| b.origin == offer.origin)
+            {
+                return Err(Hold::Unverified("M12 independently competing issue"));
+            }
+            let mut step = offer.transition(original, Row::T11b)?;
+            step.offer.terminal(Phase::Superseded);
+            return Ok(step);
+        }
+        _ => {}
+    }
+    offer.observe(original, observation)
+}
+
+/// Commit a new original or compare a repeated externally supplied body.
+pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Result<(), Hold> {
+    let prior = transitions(&j.rows).find(|step| &step.original == op);
+    if let Some(prior) = prior {
+        return if prior.input.as_ref() == Some(&request) {
+            result(prior.row)
+        } else {
+            Err(Hold::Conflict)
+        };
+    }
+    let mut step = match &request {
+        Request::Observe { offer, observation } => observe(j, op, offer, observation)?,
+        Request::Expire { offer, instance } => {
+            if let Some(prior) = transitions(&j.rows).find(|step| {
+                step.expiry
+                    .as_ref()
+                    .is_some_and(|expiry| &expiry.deadline.instance == op)
+            }) {
+                return if prior.input.as_ref() == Some(&request) {
+                    Ok(())
+                } else {
+                    Err(Hold::Conflict)
+                };
+            }
+            expire(j, op, offer, instance, crate::work_scope::now_ms())?
+        }
+        Request::AdoptionConflict {
+            original,
+            content,
+            observation,
+        } => {
+            let basis = assignment::original_adoption(&j.rows, original)
+                .ok_or(Hold::Unverified("M12 original adoption"))?;
+            if observation.issuer != "Board"
+                || !observation.valid()
+                || content.issuer != "E075-content"
+                || !content.valid()
+                || (*op != journal::key("M21-AdoptionConflict", &(original, content))?)
+                || assignment::adoption_content(&j.rows, original)?.as_ref() == Some(content)
+            {
+                return Err(Hold::Conflict);
+            }
+            let binding = basis.origin.request.offer.clone();
+            ingress::require(j, "Case", &(op, &request))?;
+            let mut step = current(&j.rows, &binding)?.transition(op, Row::T17)?;
+            step.intent = Some(divergence(op)?);
+            step
+        }
+    };
+    step.input = Some(request);
+    save(j, step)
+}
+
+fn result(row: Row) -> Result<(), Hold> {
+    match row {
+        Row::T10 => Err(Hold::Refused("M12 adoption case revision moved")),
+        Row::T15 => Err(Hold::Refused("M21 wait needs an adopted case")),
+        Row::T17 => Err(Hold::Conflict),
+        Row::T18 => Err(Hold::Refused("M21 offer is terminal")),
+        _ => Ok(()),
+    }
+}
