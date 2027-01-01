@@ -10,10 +10,9 @@ use relay_core::{
 use sha2::{Digest, Sha256};
 
 use super::*;
-use crate::fleet::contract::ixbuild::{RequestObservation, RequestPhase};
-use crate::lead::{
-    declared_policy::{self, Input, RequestBuildIdentity, Resolution},
-    epochs::AssignmentRevision,
+use crate::{
+    fleet::contract::ixbuild::{RequestObservation, RequestPhase},
+    lead::declared_policy::{self, Input, RequestBuildIdentity, Resolution},
 };
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -520,7 +519,7 @@ fn result(
     row
 }
 
-fn terminal_task(lease: &CodexWakeLeaseV2, completion: &CodexWakeCompletionV2) -> Task {
+pub(super) fn terminal_task(lease: &CodexWakeLeaseV2, completion: &CodexWakeCompletionV2) -> Task {
     Task {
         ticket: lease.request.ticket.clone(),
         action: if completion.terminal_state == "succeeded" {
@@ -569,7 +568,7 @@ fn current_case<'a>(
     lease: &CodexWakeLeaseV2,
     recipient: &WorkBinding,
     accepted: Option<&AcceptedRequestWait>,
-) -> Result<&'a CaseRecord, &'static str> {
+) -> Result<(&'a CaseRecord, AssignmentRevision), &'static str> {
     if lease.request.program != report.program
         || lease.request.program_revision != report.program_revision
         || !lease.request.lane.eq_ignore_ascii_case(&report.lane)
@@ -620,7 +619,7 @@ fn current_case<'a>(
     {
         return Err("declared request no longer matches the protected case and assignment");
     }
-    Ok(case)
+    Ok((case, assignment))
 }
 
 fn register(
@@ -745,41 +744,67 @@ fn ensure_admission(
     Ok(())
 }
 
+#[implements("FR-058-AC-5")]
 fn rebind(
     row: &LaneRow,
     report: &Report,
-    relay: &mut relay_core::Relay,
-    recipient: &WorkBinding,
     source: &RequestObservation,
     lease: &CodexWakeLeaseV2,
     accepted: &AcceptedRequestWait,
+    assignment: &AssignmentRevision,
+    apply: impl FnOnce() -> Result<Option<CodexWakeLeaseV2>, &'static str>,
 ) -> Result<CodexWakeLeaseV2, &'static str> {
+    let recipient =
+        work_binding(&report.binding).ok_or("invalid replacement native Codex binding")?;
     if !accepted.matches(lease)
-        || !same_thread_replacement(&lease.recipient, recipient)
-        || !same_thread_replacement(accepted.recipient(), recipient)
+        || !same_thread_replacement(&lease.recipient, &recipient)
+        || !same_thread_replacement(accepted.recipient(), &recipient)
     {
         return Err("replacement Codex binding differs from the original accepted request wait");
     }
-    let active = replacement_quiescence(row, report, recipient, crate::work_scope::now_ms())
-        .map_err(RebindGap::reason)?;
-    match (&source.phase, active) {
-        (RequestPhase::Terminal { .. }, None) => {}
-        (RequestPhase::Queued | RequestPhase::Admitted, Some((builds, at)))
-            if (builds.running, builds.queued) == (0, 1) && source.observed_at_ms == at => {}
-        (RequestPhase::Running, Some((builds, at)))
-            if (builds.running, builds.queued) == (1, 0) && source.observed_at_ms == at => {}
-        _ => return Err("replacement Codex has work besides the exact accepted request"),
-    }
+    replacement_request_eligibility(
+        row,
+        report,
+        &recipient,
+        source,
+        assignment,
+        crate::work_scope::now_ms(),
+    )?;
     verify_replacement(&report.program, &lease.recipient, &report.binding)?;
     let expected = CodexWakeLeaseV2 {
-        recipient: recipient.clone(),
+        recipient,
         ..lease.clone()
     };
-    relay
-        .rebind_scoped_codex_wake_v2(lease, recipient)
-        .map_err(|_| "request lease rebind unavailable")?
+    apply()?
         .filter(|lease| *lease == expected)
         .ok_or("request lease rebind refused or expired")
+}
+
+#[implements("FR-058-AC-5")]
+pub(super) fn replacement_request_eligibility(
+    row: &LaneRow,
+    report: &Report,
+    recipient: &WorkBinding,
+    source: &RequestObservation,
+    assignment: &AssignmentRevision,
+    now: i64,
+) -> Result<(), &'static str> {
+    let active = replacement_quiescence(row, report, recipient, Some(assignment), now)
+        .map_err(RebindGap::reason)?;
+    match (&source.phase, active) {
+        (RequestPhase::Terminal { .. }, None) => Ok(()),
+        (RequestPhase::Queued | RequestPhase::Admitted, Some((builds, at)))
+            if (builds.running, builds.queued) == (0, 1) && source.observed_at_ms == at =>
+        {
+            Ok(())
+        }
+        (RequestPhase::Running, Some((builds, at)))
+            if (builds.running, builds.queued) == (1, 0) && source.observed_at_ms == at =>
+        {
+            Ok(())
+        }
+        _ => Err("replacement Codex has work besides the exact accepted request"),
+    }
 }
 
 #[implements("FR-058-AC-5")]
@@ -839,10 +864,16 @@ pub(super) fn observe(
     let accepted = saved
         .as_ref()
         .filter(|wait| wait.proof.lease.id == lease.id);
-    let case = current_case(report, &lease, recipient, accepted)?;
+    let (case, assignment) = current_case(report, &lease, recipient, accepted)?;
     if lease.recipient != *recipient {
         let accepted = accepted.ok_or("replacement request wait has no original accepted Stop")?;
-        lease = rebind(row, report, relay, recipient, source, &lease, accepted)?;
+        lease = rebind(row, report, source, &lease, accepted, &assignment, || {
+            guarded_child_wake(report, &assignment, |guard| {
+                relay
+                    .rebind_scoped_codex_wake_v2_guarded(&lease, recipient, guard)
+                    .map_err(|_| "request lease rebind unavailable")
+            })
+        })?;
         if nonterminal(source) {
             return Ok(result(
                 &lease,
@@ -910,7 +941,9 @@ pub(super) fn observe(
             None,
         ));
     }
-    if !recovery::eligible_row(row, report) || report.executing.contains(&lease.request.ticket) {
+    if !governed_idle_delivery(row, report, recipient, &assignment, now)
+        || report.executing.contains(&lease.request.ticket)
+    {
         return Ok(result(
             &lease,
             Some(accepted),
@@ -936,10 +969,11 @@ pub(super) fn observe(
         ],
         EffectResult::Wake,
     )?;
-    let outcome = match relay
-        .recover_codex_wake_v2(&wake, &lease, true, &completion)
-        .map_err(|_| "protected request wake outcome unavailable")?
-    {
+    let outcome = match guarded_child_wake(report, &assignment, |guard| {
+        relay
+            .recover_codex_wake_v2_guarded(&wake, &lease, true, &completion, guard)
+            .map_err(|_| "protected request wake outcome unavailable")
+    })? {
         RecoveryOutcome::Queued => "QUEUED",
         RecoveryOutcome::Duplicate => "DUPLICATE",
         RecoveryOutcome::Refused => "REFUSED",
@@ -1019,8 +1053,9 @@ pub(super) fn read_recipient(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use ix_trace_rs::trace;
+
+    use super::*;
 
     fn queued() -> RequestObservation {
         RequestObservation {

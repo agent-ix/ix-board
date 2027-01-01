@@ -418,19 +418,29 @@ impl<G: GraphQl> FeedbackTracker for LinearTracker<G> {
     fn open_issue_with(&self, project_id: &str, marker: &str) -> Result<Option<IssueRef>, String> {
         let mut nodes = Vec::new();
         let mut after: Option<String> = None;
+        let mut coverage = crate::plan::authority::intake::Search::default();
         for _ in 0..OPEN_ISSUE_PAGES {
             let data: IssueData = decode(self.0.call(
                 OPEN_ISSUE_FIND,
                 json!({"project": project_id, "marker": marker, "after": after}),
             )?)?;
             nodes.extend(data.issues.nodes);
-            match data.issues.page_info {
-                PageInfo {
-                    has_next_page: true,
-                    end_cursor: Some(cursor),
-                } => after = Some(cursor),
-                PageInfo { .. } => break,
+            let PageInfo {
+                has_next_page,
+                end_cursor,
+            } = data.issues.page_info;
+            after = coverage.page(has_next_page, end_cursor)?;
+            if after.is_none() {
+                break;
             }
+        }
+        coverage.finish()?;
+        if nodes.iter().any(|n| {
+            n.id.trim().is_empty()
+                || n.identifier.trim().is_empty()
+                || n.created_at.as_deref().is_none_or(|s| s.trim().is_empty())
+        }) {
+            return Err("incomplete matching issue identity or creation evidence".into());
         }
         // The oldest open ticket is the one every later occurrence links to.
         nodes.sort_by(|a, b| {
@@ -618,6 +628,12 @@ pub fn run(command: Command, json: bool) -> std::process::ExitCode {
 pub fn feedback_project(
     program: &crate::program_registry::ProgramDefinition,
 ) -> Result<&str, ProblemError> {
+    if program.scope().protected() {
+        return Err(ProblemError::new(
+            ProblemCode::Invalid,
+            "M01 requires original M31 filing authority and M69 scoped evidence".to_owned(),
+        ));
+    }
     program.scope().feedback_project.as_deref().ok_or_else(|| {
         ProblemError::new(
             ProblemCode::NoFeedbackProject,
@@ -636,7 +652,11 @@ fn report_live(args: ReportArgs) -> Result<ProblemReportOutcome, ProblemError> {
     let program = crate::program_registry::select_configured(args.program.as_deref())
         .map_err(|e| invalid(e.to_string()))?;
     let scope = program.scope();
-    let project = feedback_project(&program)?;
+    let project = if scope.protected() {
+        None
+    } else {
+        Some(feedback_project(&program)?)
+    };
     let settings = crate::settings_value().map_err(|e| invalid(e.to_string()))?;
     let config = crate::fleet::FleetConfig::from_toml(
         settings.as_ref(),
@@ -654,6 +674,13 @@ fn report_live(args: ReportArgs) -> Result<ProblemReportOutcome, ProblemError> {
         symptom: args.symptom,
         reporter: relay.as_ref().ok().and_then(|(_, caller)| caller.clone()),
     };
+    if scope.protected() {
+        report.validate()?;
+        let mut store = crate::program_registry::connect().map_err(|e| invalid(e.to_string()))?;
+        return crate::plan::authority::intake::file(&mut store, &program, &report)
+            .map_err(|e| invalid(format!("M01 held: {e:?}")));
+    }
+    let project = project.ok_or_else(|| invalid("missing feedback project".into()))?;
     let source = crate::LinearGraphQlSource::from_env()
         .map_err(|e| ProblemError::new(ProblemCode::Tracker, e.to_string()))?;
     let outcome = file(
@@ -884,6 +911,33 @@ mod tests {
             created_team(&[("team-b", "B"), ("team-c", "C")], None),
             None
         );
+    }
+
+    #[test]
+    #[trace("FR-068-AC-3")]
+    fn incomplete_existing_work_search_has_no_tracker_effect() {
+        for pages in [
+            vec![json!({"issues":{"nodes":[],"pageInfo":{"hasNextPage":true,"endCursor":null}}})],
+            vec![issues(json!([]), Some("same")); 2],
+            (0..OPEN_ISSUE_PAGES)
+                .map(|i| issues(json!([]), Some(&i.to_string())))
+                .collect(),
+        ] {
+            let count = pages.len();
+            let tracker = LinearTracker(Script::new(
+                std::iter::once(project_reply()).chain(pages).collect(),
+            ));
+            assert!(file(&tracker, "feedback", Some("EX"), &report("queue paused")).is_err());
+            assert_eq!(tracker.0.operations().len(), count + 1);
+            assert!(
+                tracker
+                    .0
+                    .operations()
+                    .iter()
+                    .skip(1)
+                    .all(|op| op == "ProblemOpenIssue")
+            );
+        }
     }
 
     #[test]

@@ -2168,3 +2168,157 @@ fn a_lane_is_judged_on_its_own_evidence_and_unknown_needs_an_unparked_gap_with_n
         .expect("a parked gap");
     assert_ne!(report.result, ResultKind::Unknown);
 }
+
+fn scoped_collection() -> Program {
+    let mut program = entry(true);
+    program
+        .scope
+        .lanes
+        .push(serde_json::from_value(serde_json::json!({"address":LANE,"slots":1})).unwrap());
+    program
+}
+fn scoped_cut(program: &Program, at: i64) -> Observation {
+    let mut cut = observation(at, vec![lane(ClassKind::Idle, None)], &[]);
+    cut.scope_revision = program.scope.report_revision();
+    cut
+}
+
+#[test]
+#[trace("FR-054-AC-8", "FR-054-AC-25")]
+fn observation_join_has_one_worker_and_one_immutable_cut() {
+    use super::store::Collection;
+    use std::time::Duration;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("guard.db");
+    let mut owner = Store::open(&path).unwrap();
+    let mut other = Store::open(&path).unwrap();
+    let program = scoped_collection();
+    let bound = Duration::from_secs(10);
+    let Collection::Start(id) = owner.collection(&program, PROGRAM, "check", bound).unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        other.collection(&program, PROGRAM, "check", bound).unwrap(),
+        Collection::Join(id.clone())
+    );
+    owner.collecting(&id, &program, PROGRAM).unwrap();
+    assert!(other.collecting(&id, &program, PROGRAM).is_err());
+    let cut = scoped_cut(&program, super::now_ms());
+    let mut partial = cut.clone();
+    partial.lanes.clear();
+    assert!(owner.seal(&id, &program, PROGRAM, &partial).is_err());
+    owner.seal(&id, &program, PROGRAM, &cut).unwrap();
+    assert!(other.seal(&id, &program, PROGRAM, &cut).is_err());
+    assert!(
+        owner
+            .observe_attempt(PROGRAM, &program, partial, &id)
+            .is_err()
+    );
+    let report = owner.observe_attempt(PROGRAM, &program, cut, &id).unwrap();
+    let joined = other.joined(&id, bound).unwrap();
+    assert_eq!(
+        serde_json::to_value(&report).unwrap(),
+        serde_json::to_value(joined).unwrap()
+    );
+    assert_eq!(
+        other
+            .read_current(COORDINATOR, PROGRAM)
+            .unwrap()
+            .unwrap()
+            .generation,
+        Some(id)
+    );
+}
+
+#[test]
+#[trace("FR-054-AC-8", "FR-054-AC-25")]
+fn observation_distinct_deadline_or_kind_keeps_older_result_without_overwrite() {
+    use super::store::Collection;
+    use std::time::Duration;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("guard.db");
+    let mut store = Store::open(&path).unwrap();
+    let program = scoped_collection();
+    let bound = Duration::from_secs(10);
+    let Collection::Start(old) = store.collection(&program, PROGRAM, "check", bound).unwrap()
+    else {
+        panic!()
+    };
+    let Collection::Start(early) = store
+        .collection(&program, PROGRAM, "check", bound / 2)
+        .unwrap()
+    else {
+        panic!()
+    };
+    store.failed(&early).unwrap();
+    assert!(store.joined(&early, bound).is_err());
+    let Collection::Start(new) = store.collection(&program, PROGRAM, "hook", bound).unwrap() else {
+        panic!()
+    };
+    let now = super::now_ms();
+    for (id, at) in [(&new, now), (&old, now - 1)] {
+        store.collecting(id, &program, PROGRAM).unwrap();
+        let cut = scoped_cut(&program, at);
+        store.seal(id, &program, PROGRAM, &cut).unwrap();
+        let report = store.observe_attempt(PROGRAM, &program, cut, id).unwrap();
+        assert_eq!(report.observed_ms, at);
+        assert_eq!(store.joined(id, bound).unwrap().observed_ms, at);
+    }
+    assert_eq!(
+        store
+            .read_current(COORDINATOR, PROGRAM)
+            .unwrap()
+            .unwrap()
+            .generation,
+        Some(new)
+    );
+}
+
+#[test]
+#[trace("FR-054-AC-8")]
+fn observation_publication_failure_preserves_caller_result_and_old_pointer() {
+    use super::store::Collection;
+    use std::time::Duration;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("guard.db");
+    let mut store = Store::open(&path).unwrap();
+    let program = scoped_collection();
+    let now = super::now_ms();
+    store
+        .observe(PROGRAM, &program, scoped_cut(&program, now - 1))
+        .unwrap();
+    let bound = Duration::from_secs(10);
+    let Collection::Start(id) = store.collection(&program, PROGRAM, "check", bound).unwrap() else {
+        panic!()
+    };
+    store.collecting(&id, &program, PROGRAM).unwrap();
+    let cut = scoped_cut(&program, now);
+    store.seal(&id, &program, PROGRAM, &cut).unwrap();
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TRIGGER deny_publish BEFORE UPDATE ON guard_reports BEGIN SELECT RAISE(ABORT,'publication unavailable'); END;").unwrap();
+    assert_eq!(
+        store
+            .observe_attempt(PROGRAM, &program, cut, &id)
+            .unwrap()
+            .observed_ms,
+        now
+    );
+    assert_eq!(store.joined(&id, bound).unwrap().observed_ms, now);
+    assert_eq!(
+        store
+            .read(COORDINATOR, PROGRAM)
+            .unwrap()
+            .unwrap()
+            .observed_ms,
+        now - 1
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT decision FROM guard_collections WHERE generation=?1",
+            [id],
+            |row| row.get::<_, String>(0)
+        )
+        .unwrap(),
+        "failed"
+    );
+}

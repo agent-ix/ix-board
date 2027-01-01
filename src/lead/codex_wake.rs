@@ -10,8 +10,8 @@ use std::{
 
 use ix_trace_rs::implements;
 use relay_core::{
-    CodexWakeCompletion, CodexWakeLease, CodexWakeRegistration, CodexWakeRequest, RecoveryOutcome,
-    config::load_core, work::WorkBinding,
+    CodexWakeChildGuard, CodexWakeCompletion, CodexWakeLease, CodexWakeRegistration,
+    CodexWakeRequest, RecoveryOutcome, config::load_core, work::WorkBinding,
 };
 use relay_work_wire::{Binding, Snapshot};
 use serde::{Deserialize, Serialize};
@@ -21,13 +21,14 @@ use super::{
     declared_lane::{AttemptWaitStop, WaitStop},
     declared_policy::{BuildPhase, EffectResult},
     duty::Task,
+    epochs::AssignmentRevision,
     fresh_ms, inspect_with_native_mode, recovery,
     sources::RunningAttempt,
 };
 use crate::{
     fleet::{
         FleetReport, LaneRow,
-        activity::{NativeQuiescenceGap, native_quiescence},
+        activity::{NativeQuiescenceGap, guarded_native_quiescence, native_quiescence},
         ledger::declared_cases::{CaseRecord, Projection},
         live::caller_lane,
     },
@@ -730,7 +731,7 @@ impl Watch {
                 let expected = rebound_lease(wait, &stored, &recipient)
                     .filter(|lease| same_assignment(lease, &report, watcher, &recipient))
                     .ok_or("replacement Codex lease differs from the accepted wait")?;
-                let (case, _) = declared_case_for_delivery(&report, wait, &expected)?;
+                let (case, assignment) = declared_case_for_delivery(&report, wait, &expected)?;
                 if !report.wake_tickets.contains(&expected.request.ticket)
                     || !resumed_attempt_is_current(builds, wait, &expected, source_time)
                 {
@@ -761,7 +762,7 @@ impl Watch {
                         Some(stored)
                     }
                 } else {
-                    replacement_rebind_eligibility(row, &report, &expected, now)
+                    replacement_rebind_eligibility(row, &report, &expected, Some(&assignment), now)
                         .map_err(RebindGap::reason)?;
                     Some(rebind_from_stored(
                         &stored,
@@ -771,9 +772,11 @@ impl Watch {
                                 .map(|_| ())
                         },
                         |stored, replacement| {
-                            relay
-                                .rebind_scoped_codex_wake(stored, replacement)
-                                .map_err(|_| "replacement Codex wake lease rebind unavailable")
+                            guarded_child_wake(&report, &assignment, |guard| {
+                                relay
+                                    .rebind_scoped_codex_wake_guarded(stored, replacement, guard)
+                                    .map_err(|_| "replacement Codex wake lease rebind unavailable")
+                            })
                         },
                     )?)
                 }
@@ -805,7 +808,7 @@ impl Watch {
         if let Some(lease) = previous
             && let Some(completion) = completion_for(builds, lease, source_time)
         {
-            if declared
+            let assignment = if declared
                 && let Some(wait) = accepted
                     .as_ref()
                     .filter(|wait| accepted_terminal(&report, wait, lease, &completion))
@@ -846,14 +849,40 @@ impl Watch {
                     ],
                     EffectResult::Wake,
                 )?;
-            }
+                Some(assignment)
+            } else {
+                None
+            };
+            let idle = match assignment.as_ref() {
+                Some(assignment) => {
+                    governed_idle_delivery(row, &report, &recipient, assignment, now)
+                }
+                None => !declared && recovery::eligible_row(row, &report),
+            };
             let result = recover(
-                recovery::eligible_row(row, &report),
+                idle,
                 &report,
                 lease,
                 &completion,
                 accepted.as_ref(),
                 |request| {
+                    if declared {
+                        let assignment = assignment
+                            .as_ref()
+                            .ok_or("governed build delivery requires a verified case assignment")?;
+                        return guarded_child_wake(&report, assignment, |guard| {
+                            relay
+                                .recover_codex_wake_guarded(
+                                    request,
+                                    watcher,
+                                    &recipient,
+                                    true,
+                                    &completion,
+                                    guard,
+                                )
+                                .map_err(|_| "protected Codex wake outcome unavailable")
+                        });
+                    }
                     relay
                         .recover_codex_wake(request, watcher, &recipient, true, &completion)
                         .map_err(|_| "protected Codex wake outcome unavailable")
@@ -970,6 +999,7 @@ enum RebindGap {
     Paused,
     LaneEvidence,
     NativeBinding,
+    ChildJournal(&'static str),
     Native(NativeQuiescenceGap),
     RelayInputUnavailable,
     RelayInputPending,
@@ -994,6 +1024,7 @@ impl RebindGap {
             Self::NativeBinding => {
                 "replacement Codex rebind host, pane, or native binding is unverified"
             }
+            Self::ChildJournal(reason) => reason,
             Self::Native(NativeQuiescenceGap::Turn) => {
                 "replacement Codex rebind has an open or unverified native turn"
             }
@@ -1039,10 +1070,11 @@ fn replacement_rebind_eligibility(
     row: &LaneRow,
     report: &Report,
     expected: &CodexWakeLease,
+    assignment: Option<&AssignmentRevision>,
     now: i64,
 ) -> Result<(), RebindGap> {
     let Some((builds, source_time)) =
-        replacement_quiescence(row, report, &expected.recipient, now)?
+        replacement_quiescence(row, report, &expected.recipient, assignment, now)?
     else {
         return Ok(());
     };
@@ -1055,16 +1087,34 @@ fn replacement_rebind_eligibility(
     Ok(())
 }
 
+#[implements("FR-058-AC-2", "FR-058-AC-5")]
+fn governed_idle_delivery(
+    row: &LaneRow,
+    report: &Report,
+    recipient: &WorkBinding,
+    assignment: &AssignmentRevision,
+    now: i64,
+) -> bool {
+    replacement_quiescence(row, report, recipient, Some(assignment), now)
+        .is_ok_and(|active| active.is_none())
+}
+
 /// A rebind needs either ordinary idle evidence or a quiescent waiting lane
 /// whose active producer work is separately accounted for by its exact lease.
 fn replacement_quiescence<'a>(
     row: &'a LaneRow,
     report: &Report,
     recipient: &WorkBinding,
+    assignment: Option<&AssignmentRevision>,
     now: i64,
 ) -> Result<Option<(&'a crate::fleet::activity::Builds, i64)>, RebindGap> {
     if work_binding(&report.binding).as_ref() != Some(recipient) {
         return Err(RebindGap::Recipient);
+    }
+    if report.declared_build_route != assignment.is_some() {
+        return Err(RebindGap::ChildJournal(
+            "governed build wake requires its current case assignment",
+        ));
     }
     let activity = row.activity.as_ref().ok_or(RebindGap::LaneEvidence)?;
     let input = &activity.sources;
@@ -1081,7 +1131,7 @@ fn replacement_quiescence<'a>(
     {
         return Err(RebindGap::ForegroundClient);
     }
-    if recovery::eligible_row(row, report) {
+    if assignment.is_none() && recovery::eligible_row(row, report) {
         return Ok(None);
     }
     if row.pause.is_some() {
@@ -1117,15 +1167,28 @@ fn replacement_quiescence<'a>(
     if queue.queued != 0 || queue.in_flight != 0 {
         return Err(RebindGap::RelayInputPending);
     }
-    native_quiescence(input, now).map_err(RebindGap::Native)?;
-    if row.class != crate::fleet::ClassKind::Waiting {
-        return Err(RebindGap::LaneClass);
+    if let Some(assignment) = assignment {
+        current_child_fence(report)
+            .and_then(|fence| fence.verify_empty_for(&report.program, &report.binding, assignment))
+            .map_err(RebindGap::ChildJournal)?;
+        guarded_native_quiescence(input, now).map_err(RebindGap::Native)?;
+    } else {
+        native_quiescence(input, now).map_err(RebindGap::Native)?;
     }
     let source_time = input
         .builds_observed_at_ms
         .filter(|at| fresh_ms(now, *at, SOURCE_AGE_MS))
         .ok_or(RebindGap::BuildFreshness)?;
-    Ok(Some((builds, source_time)))
+    match row.class {
+        crate::fleet::ClassKind::Idle
+            if assignment.is_some()
+                && (builds.running, builds.queued, builds.processes) == (0, 0, 0) =>
+        {
+            Ok(None)
+        }
+        crate::fleet::ClassKind::Waiting => Ok(Some((builds, source_time))),
+        _ => Err(RebindGap::LaneClass),
+    }
 }
 
 #[implements("FR-058-AC-5")]
@@ -1222,9 +1285,30 @@ fn rebind_from_stored(
         .ok_or("replacement Codex wake lease rebind was refused or the lease expired")
 }
 
-fn declared_work(
+#[implements("FR-058-AC-2", "FR-058-AC-5")]
+fn guarded_child_wake<T>(
     report: &Report,
-) -> Result<(Snapshot, super::epochs::AssignmentRevision), &'static str> {
+    assignment: &AssignmentRevision,
+    effect: impl FnOnce(CodexWakeChildGuard<'_>) -> Result<T, &'static str>,
+) -> Result<T, &'static str> {
+    current_child_fence(report)?.with_wake_guard(
+        &report.program,
+        &report.binding,
+        assignment,
+        effect,
+    )
+}
+
+fn current_child_fence(
+    report: &Report,
+) -> Result<&super::declared_child::JournalFence, &'static str> {
+    report
+        .child_journal_fence
+        .as_ref()
+        .ok_or("governed build wake requires a verified protected child journal fence")
+}
+
+fn declared_work(report: &Report) -> Result<(Snapshot, AssignmentRevision), &'static str> {
     let work = read_declared_work(report)?;
     if work.binding != report.binding
         || work.paused.is_some()

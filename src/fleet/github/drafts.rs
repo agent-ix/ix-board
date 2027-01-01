@@ -95,6 +95,7 @@ impl PullRequestReads {
         repository: &str,
         numbers: &[u64],
     ) -> Result<BTreeMap<u64, DraftChanges>, String> {
+        crate::source::operation::Port::DraftTimeline.admit()?;
         let graphql = self.graphql.as_ref().map_err(Clone::clone)?;
         let (owner, name) = repository_parts(repository)?;
         let mut found = BTreeMap::new();

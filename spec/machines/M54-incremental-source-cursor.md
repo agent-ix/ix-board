@@ -1275,7 +1275,7 @@ stateDiagram-v2
 |---|---|---|---|
 | G54.1 | Remaining page permits and time in the run | `RunBudget` | Stop (T04) |
 | G54.2 | Pages are consistently ordered, the overlap reaches the previous committed interval, and source identities are stable | Page contents and the stored cursor | Gap (T10) |
-| G54.3 | The committed interval is completely covered, including closed, merged, edited and deleted records where the provider reports them | Validator; provider contract tests | Do not advance |
+| G54.3 | The committed interval is completely covered, including closed, merged, edited and deleted records where the provider reports them | Actual selected pages, provider continuation and original read bound | Do not advance |
 
 ## Clocks
 
@@ -1327,7 +1327,7 @@ G54.3 requires evidence spanning the interval for pull membership and lifecycle 
 
 ## Authority dispositions
 
-D084 is a declared provider qualification assumption, with complete conservative behavior here: G54.3 requires ordering/overlap, immutable fact identity and complete interval coverage for the exact queried population, including edits/deletes/filter exits only where the provider contract supplies them. Missing qualification makes only that absence or dependent interval-completion predicate unknown; keep its previous watermark and named gap. Independently observed positive records and a fresh immutable-ID read remain usable for their exact fact. Future implementation qualification must exercise changed records, deleted records, filter exit, repeated/missing cursors, overlap boundaries and out-of-order pages against the declared provider contract. This SPEC does not wait for or authorize that future test execution. The 60 s Linear delta overlap is sourced; an adapter needing another overlap/skew value must declare it before using that interval rule.
+D084 requires no separate provider qualification or activation record for ordinary Board reads. Ordinary cursor reads use the provider’s existing ordering and continuation. A complete interval advances to its original observation bound. Linear overlaps the previous bound by 60 seconds. Repeated or missing cursors, interrupted reads and incomplete coverage preserve the previous watermark and report the gap. Earlier usable records remain available. An omitted record proves deletion or filter exit only when the provider explicitly supplies that coverage. Existing Repo partition, recovery and receipt checks remain in force.
 
 ## Input and output closure
 
@@ -1380,7 +1380,7 @@ M50 transports source work; M51 owns cache generations; M52/M53 own admission/ac
 | canonical_scope | String | 0..1 |  |
 | committed_watermark | String | 0..1 |  |
 | pending_continuation | String | 0..1 |  |
-| provider_semantic_qualification | String | 0..1 |  |
+| provider_semantic_qualification | String | 0..1 | Historical metadata only. Ordinary coverage is evaluated from the read itself. |
 | coverage | JsonObject | 0..1 |  |
 | gap_interval | JsonObject | 0..1 |  |
 | overlap_seconds | Integer | 0..1 | min: 0 |
@@ -2190,7 +2190,7 @@ Published spec-objects-business0.12.0 operating_contract binds every per-event/a
 
 ## Open points
 
-The approved common pin and canonical event namespaces are resolved. Exact logical declarations and qualified local decoding are in EVIDENCE-INTERFACES. D082/D083/D110 provisional rulings are adopted; D102/D105 parameter values are deliberately unset until before the code ticket and do not hold SPEC acceptance. Unsupported actual codec/authority/clock evidence holds only the dependent runtime interpretation. Source/provider conformance checks belong to later implementation qualification, not a circular SPEC wait. EVIDENCE-OPERATIONS contains the closed parsed command/port/caller/scope/ceiling registry; undeclared joins refuse.
+The approved common pin and canonical event namespaces are resolved. Exact logical declarations and qualified local decoding are in EVIDENCE-INTERFACES. D082 uses the ordinary SQLite ledger for Board source reads. D083 and D110 provisional rulings are adopted; D102/D105 parameter values are deliberately unset until before the code ticket and do not hold SPEC acceptance. Unsupported actual codec/authority/clock evidence holds only the dependent runtime interpretation. Source/provider conformance checks belong to later implementation qualification, not a circular SPEC wait. EVIDENCE-OPERATIONS contains the closed parsed command/port/caller/scope/ceiling registry; undeclared joins refuse.
 
 ## Did I fully develop this?
 

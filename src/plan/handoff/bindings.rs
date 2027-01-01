@@ -8,16 +8,13 @@ use std::{
     path::{Component, Path},
 };
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
-
-#[cfg(target_os = "linux")]
-use ix_trace_rs::implements;
 
 use super::{Operation, OperationSubject, Scope};
 use crate::{flow::pack::Trigger, plan::rules::KindRules};
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Effect {
     Assign,
@@ -45,16 +42,19 @@ pub(crate) struct Binding {
     to: String,
     before: Effect,
     evidence: BTreeSet<EvidenceKind>,
+    #[serde(default)]
     checks: Vec<Check>,
     #[serde(skip)]
     observed_by: Vec<Trigger>,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ExecutionRef {
-    role: String,
-    command_or_producer: String,
+    #[serde(rename = "role")]
+    _role: String,
+    #[serde(rename = "command_or_producer")]
+    _command_or_producer: String,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
@@ -74,8 +74,10 @@ enum Check {
         entrypoint: CheckEntry,
     },
     ProtectedRuntime {
-        entrypoint: CheckEntry,
-        execution: Option<ExecutionRef>,
+        #[serde(rename = "entrypoint")]
+        _entrypoint: CheckEntry,
+        #[serde(rename = "execution")]
+        _execution: Option<ExecutionRef>,
     },
 }
 
@@ -90,22 +92,6 @@ impl Binding {
 
     pub(super) fn is_before(&self, effect: Effect) -> bool {
         self.before == effect
-    }
-
-    /// Whether the export has the protected runtime check this operation before `effect`.
-    #[cfg(target_os = "linux")]
-    #[implements("FR-094-AC-5")]
-    pub(super) fn checked_by_runtime(&self, effect: Effect) -> bool {
-        self.is_before(effect)
-            && self.checks.iter().any(|check| {
-                matches!(
-                    check,
-                    Check::ProtectedRuntime {
-                        entrypoint: CheckEntry::CaseReservation,
-                        ..
-                    }
-                )
-            })
     }
 
     pub(crate) fn operation(&self, ticket: &str) -> Operation {
@@ -154,25 +140,6 @@ struct BindingExport {
 #[derive(Deserialize)]
 struct ExecutionExport {
     format: String,
-    lifecycles: BTreeMap<String, ExecutionLifecycle>,
-}
-
-#[derive(Deserialize)]
-struct ExecutionLifecycle {
-    operations: BTreeMap<String, ExecutionOperation>,
-}
-
-#[derive(Deserialize)]
-struct ExecutionOperation {
-    bindings: Vec<ExecutionBinding>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ExecutionBinding {
-    role: String,
-    command_or_producer: String,
-    evidence: String,
 }
 
 pub(crate) struct Bindings {
@@ -246,10 +213,6 @@ impl Bindings {
                 ));
             }
         }
-        let executed = execution
-            .lifecycles
-            .get(&rules.lifecycle.id)
-            .ok_or("lifecycle missing from execution export")?;
         let mut bindings: Vec<_> = export
             .bindings
             .into_iter()
@@ -262,10 +225,6 @@ impl Bindings {
                 .operations
                 .get(&entry.operation)
                 .ok_or("operation missing from flow pack")?;
-            let execution = executed
-                .operations
-                .get(&entry.operation)
-                .ok_or("operation missing from execution export")?;
             if !transitions.insert((&entry.from, &entry.operation, &entry.to))
                 || !rules
                     .lifecycle
@@ -273,7 +232,7 @@ impl Bindings {
                     .any(|step| step.to == entry.to)
                 || entry.evidence.is_empty()
                 || declared.on.is_empty()
-                || !entry.checks_match(execution)
+                || !entry.checks_match()
             {
                 return Err(format!(
                     "invalid handoff binding for {} from {}",
@@ -313,37 +272,21 @@ impl Bindings {
 }
 
 impl Binding {
-    fn checks_match(&self, execution: &ExecutionOperation) -> bool {
-        let (board, runtime, execution_ref) = match (self.subject, self.before) {
-            (OperationSubject::BatchMember, Effect::Dispatch) => {
-                (Some(CheckEntry::BatchAdmission), true, false)
-            }
-            (OperationSubject::Change, Effect::Assign) => {
-                (Some(CheckEntry::PlanAssignment), true, true)
-            }
-            (OperationSubject::Change, Effect::StartBuild) => {
-                (Some(CheckEntry::BuildDispatch), true, true)
-            }
-            (OperationSubject::Change, Effect::Merge) => (None, true, true),
-            (OperationSubject::Change, Effect::Close) => {
-                (Some(CheckEntry::TrackerClose), false, false)
-            }
+    fn checks_match(&self) -> bool {
+        let board = match (self.subject, self.before) {
+            (OperationSubject::BatchMember, Effect::Dispatch) => Some(CheckEntry::BatchAdmission),
+            (OperationSubject::Change, Effect::Assign) => Some(CheckEntry::PlanAssignment),
+            (OperationSubject::Change, Effect::StartBuild) => Some(CheckEntry::BuildDispatch),
+            (OperationSubject::Change, Effect::Merge) => None,
+            (OperationSubject::Change, Effect::Close) => Some(CheckEntry::TrackerClose),
             _ => return false,
         };
-        self.checks.len() == usize::from(board.is_some()) + usize::from(runtime)
-            && board.is_none_or(|expected| self.checks.iter()
-                .filter(|check| matches!(check, Check::Board { entrypoint } if *entrypoint == expected))
-                .count() == 1)
-            && (!runtime || self.checks.iter().any(|check| {
-                matches!(check, Check::ProtectedRuntime { entrypoint: CheckEntry::CaseReservation, execution: named }
-                    if if execution_ref {
-                        named.as_ref().is_some_and(|known| execution.bindings.iter().any(|binding| {
-                            binding.role == known.role && binding.command_or_producer == known.command_or_producer
-                                && !binding.evidence.trim().is_empty()
-                        }))
-                    } else {
-                        named.is_none() && execution.bindings.is_empty()
-                    })
-            }))
+        self.checks
+            .iter()
+            .filter_map(|check| match check {
+                Check::Board { entrypoint } => Some(*entrypoint),
+                Check::ProtectedRuntime { .. } => None,
+            })
+            .eq(board)
     }
 }

@@ -65,6 +65,16 @@ pub enum Cause {
         /// The output.
         output: String,
     },
+    /// Missing or mismatched typed dependency.
+    ReasonUnknown {
+        /// The waiting ticket.
+        ticket: String,
+    },
+    /// Terminal status without a qualified non-cancelling transition.
+    OutcomeUnknown {
+        /// The member lacking an authoritative outcome.
+        ticket: String,
+    },
     /// Nobody has recorded that it is at the level, and no ticket brings it there.
     MarkAwaited,
 }
@@ -89,6 +99,12 @@ impl std::fmt::Display for Gap {
             }
             Cause::Unobserved { output } => {
                 write!(f, "output {output} of {piece} has no current observation")
+            }
+            Cause::ReasonUnknown { ticket } => {
+                write!(f, "{ticket} has no qualified dependency reason for {piece}")
+            }
+            Cause::OutcomeUnknown { ticket } => {
+                write!(f, "{ticket} has no verified closure for {piece}")
             }
             Cause::MarkAwaited => write!(f, "nobody has recorded the level of {piece}"),
         }
@@ -178,6 +194,12 @@ pub struct OpenMilestone {
 pub(crate) enum Held {
     Need(OpenNeed),
     Milestone(OpenMilestone),
+    Dependency {
+        id: String,
+        tickets: Vec<String>,
+        missing: Vec<Gap>,
+        owner: &'static str,
+    },
 }
 
 impl Held {
@@ -185,6 +207,7 @@ impl Held {
         match self {
             Self::Need(need) => &need.tickets,
             Self::Milestone(milestone) => &milestone.tickets,
+            Self::Dependency { tickets, .. } => tickets,
         }
     }
 
@@ -192,6 +215,7 @@ impl Held {
         match self {
             Self::Need(need) => &need.missing,
             Self::Milestone(milestone) => &milestone.missing,
+            Self::Dependency { missing, .. } => missing,
         }
     }
 }
@@ -201,6 +225,7 @@ pub(crate) struct State<'a> {
     plan: &'a Plan,
     /// Present only when a ticket's delivery is shown by a named output.
     outputs: Option<Graph<'a>>,
+    rules: Option<&'a crate::plan::rules::KindRules>,
 }
 
 impl<'a> State<'a> {
@@ -219,7 +244,17 @@ impl<'a> State<'a> {
             });
             Graph::new(plan, &plan.handoffs, None, at)
         });
-        Self { plan, outputs }
+        Self {
+            plan,
+            outputs,
+            rules: None,
+        }
+    }
+
+    #[implements("FR-097-AC-8")]
+    pub(crate) fn with_rules(mut self, rules: Option<&'a crate::plan::rules::KindRules>) -> Self {
+        self.rules = rules;
+        self
     }
 
     fn observed(&self, id: &OutputId) -> Option<i64> {
@@ -236,7 +271,10 @@ impl<'a> State<'a> {
             return self.observed(output);
         }
         let status = &self.plan.change(&entry.ticket)?.status;
-        status.ended.then_some(status.since_ms)
+        (status.ended
+            && super::write::cancelled(self.rules?, status, &entry.ticket, &self.plan.history)
+                == Some(false))
+        .then_some(status.since_ms)
     }
 
     fn entries(&self, piece: Piece<'_>, level: Level) -> Vec<&'a Delivers> {
@@ -324,9 +362,19 @@ impl<'a> State<'a> {
         !parts.is_empty() && parts.into_iter().all(|part| self.reached(part, level))
     }
 
+    #[implements("FR-097-AC-8")]
+    fn dropped(&self, piece: Piece<'_>) -> impl Iterator<Item = &'a Delivers> {
+        self.plan.delivery.delivers.iter().filter(move |entry| {
+            entry.dropped && piece.takes(&entry.deliverable, entry.part.as_ref())
+        })
+    }
+
     /// Whether the piece has reached the level.
-    #[implements("FR-097-AC-2", "FR-097-AC-3")]
+    #[implements("FR-097-AC-2", "FR-097-AC-3", "FR-097-AC-8")]
     pub(crate) fn reached(&self, piece: Piece<'_>, level: Level) -> bool {
+        if self.dropped(piece).next().is_some() {
+            return false;
+        }
         let in_place = self.brought(piece, Level::InPlace);
         match level {
             Level::Agreed => {
@@ -351,9 +399,22 @@ impl<'a> State<'a> {
             .into_iter()
             .find(|level| self.reached(piece, *level))
     }
+    pub(crate) fn satisfies(
+        &self,
+        subject: &crate::factory::model::dependency::DeliverySubject,
+        ticket: &str,
+    ) -> bool {
+        self.unmet(
+            Piece::new(&subject.deliverable, subject.part.as_ref()),
+            subject.level,
+            Some(ticket),
+        )
+        .is_none()
+    }
 
     /// What still has to bring the piece to the level; `None` once it is there. `asker` is the
     /// ticket that waits for it, which cannot bring it by finishing its own work.
+    #[implements("FR-097-AC-8")]
     pub(crate) fn unmet(
         &self,
         piece: Piece<'_>,
@@ -387,10 +448,15 @@ impl<'a> State<'a> {
                         ticket: entry.ticket.clone(),
                     }));
                 } else if ended {
-                    let output = entry.output.as_ref().map(ToString::to_string);
-                    unmet.missing.insert(gap(Cause::Unobserved {
-                        output: output.unwrap_or_default(),
-                    }));
+                    let cause = match &entry.output {
+                        Some(id) => Cause::Unobserved {
+                            output: id.to_string(),
+                        },
+                        None => Cause::OutcomeUnknown {
+                            ticket: entry.ticket.clone(),
+                        },
+                    };
+                    unmet.missing.insert(gap(cause));
                 } else {
                     unmet.tickets.insert(entry.ticket.clone());
                     if certain {
@@ -449,6 +515,13 @@ impl<'a> State<'a> {
                 }
             }
         }
+        // A cancelled contribution at another level also prevents reaching this piece.
+        unmet.missing.extend(self.dropped(piece).map(|entry| Gap {
+            piece: Piece::new(&entry.deliverable, entry.part.as_ref()).to_string(),
+            cause: Cause::Cancelled {
+                ticket: entry.ticket.clone(),
+            },
+        }));
         Some(unmet)
     }
 
@@ -495,6 +568,15 @@ impl<'a> State<'a> {
     /// Whether the ticket says itself what it needs, and so follows that and no milestone.
     #[implements("FR-098-AC-4")]
     pub(crate) fn names_needs(&self, ticket: &str) -> bool {
+        if self
+            .plan
+            .delivery
+            .dependency_edges
+            .iter()
+            .any(|e| e.waiting_task.id == ticket)
+        {
+            return true;
+        }
         self.plan
             .delivery
             .needs
@@ -508,16 +590,32 @@ impl<'a> State<'a> {
                 .any(|usage| usage.operation.change == ticket)
     }
 
-    fn need(&self, need: &Need) -> Option<(OpenNeed, BTreeSet<First>)> {
+    #[implements("FR-097-AC-11", "FR-098-AC-8")]
+    pub(super) fn unmet_need(&self, need: &Need) -> Option<Unmet> {
         let piece = Piece::new(&need.deliverable, need.part.as_ref());
-        let unmet = self.unmet(piece, need.level, Some(&need.ticket))?;
+        if need.qualified(&self.plan.delivery) && self.plan.change(&need.ticket).is_some() {
+            return self.unmet(piece, need.level, Some(&need.ticket));
+        }
+        Some(Unmet {
+            missing: BTreeSet::from([Gap {
+                piece: piece.to_string(),
+                cause: Cause::ReasonUnknown {
+                    ticket: need.ticket.clone(),
+                },
+            }]),
+            ..Unmet::default()
+        })
+    }
+
+    fn need(&self, need: &Need) -> Option<(OpenNeed, BTreeSet<First>)> {
+        let unmet = self.unmet_need(need)?;
         Some((
             OpenNeed {
                 ticket: need.ticket.clone(),
                 deliverable: need.deliverable.clone(),
                 part: need.part.clone(),
                 level: need.level,
-                reason: need.reason.clone(),
+                reason: need.description(),
                 tickets: unmet.tickets.into_iter().collect(),
                 missing: unmet.missing.into_iter().collect(),
             },
@@ -534,6 +632,46 @@ impl<'a> State<'a> {
             .filter_map(|need| self.need(need))
             .map(|(need, certain)| (Held::Need(need), certain))
             .collect();
+        if !delivery.ticket_delivery.is_empty() && !super::anchored(self.plan) {
+            held.push((
+                Held::Dependency {
+                    id: "ticket_delivery".into(),
+                    tickets: vec![],
+                    missing: vec![Gap {
+                        piece: "ticket_delivery".into(),
+                        cause: Cause::ReasonUnknown {
+                            ticket: ticket.into(),
+                        },
+                    }],
+                    owner: "M04 complete ticket delivery declarations",
+                },
+                BTreeSet::new(),
+            ));
+        }
+        for edge in delivery
+            .dependency_edges
+            .iter()
+            .filter(|e| e.waiting_task.id == ticket)
+        {
+            if let Some(owner) = crate::plan::authority::readiness::unresolved(self.plan, edge) {
+                let missing = vec![Gap {
+                    piece: edge.id.clone(),
+                    cause: Cause::ReasonUnknown {
+                        ticket: ticket.to_owned(),
+                    },
+                }];
+                let tickets = edge.producing_task.iter().map(|p| p.id.clone()).collect();
+                held.push((
+                    Held::Dependency {
+                        id: edge.id.clone(),
+                        tickets,
+                        missing,
+                        owner,
+                    },
+                    super::edges::predecessor(edge).into_iter().collect(),
+                ));
+            }
+        }
         if self.names_needs(ticket) {
             return held;
         }

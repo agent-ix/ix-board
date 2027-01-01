@@ -54,9 +54,20 @@ pub trait Harness: Sync {
     }
 }
 struct Claude;
-struct Codex;
+struct Codex {
+    governed_children: bool,
+}
 static CLAUDE: Claude = Claude;
-static CODEX: Codex = Codex;
+static CODEX: Codex = Codex {
+    governed_children: false,
+};
+static GOVERNED_CODEX: Codex = Codex {
+    governed_children: true,
+};
+
+pub(super) fn governed_codex() -> &'static dyn Harness {
+    &GOVERNED_CODEX
+}
 /// Registered filesystem adapter, if this harness is supported.
 pub fn adapter_for(name: &str) -> Option<&'static dyn Harness> {
     match name {
@@ -438,7 +449,7 @@ impl Harness for Codex {
                 call(p, state, at)
             }
             (Some("response_item"), Some("function_call_output" | "custom_tool_call_output")) => {
-                result(p, state, at)
+                result(p, state, at, self.governed_children)
             }
             (Some("event_msg"), Some("item_completed")) => {
                 let item = &p["item"];
@@ -596,7 +607,7 @@ const FAILED_CALL_PREFIXES: [&str; 3] = [
     "collab tool failed:",
 ];
 #[implements("FR-018-AC-31")]
-fn result(p: &Value, state: &mut Lifecycle, at: Option<u64>) {
+fn result(p: &Value, state: &mut Lifecycle, at: Option<u64>, governed_children: bool) {
     let Some(call) = p["call_id"].as_str().and_then(|id| state.calls.remove(id)) else {
         return;
     };
@@ -613,6 +624,9 @@ fn result(p: &Value, state: &mut Lifecycle, at: Option<u64>) {
         call.name.as_str(),
         "spawn_agent" | "list_agents" | "followup_task"
     ) {
+        return;
+    }
+    if governed_children {
         return;
     }
     // Codex reports a lifecycle call that did not run as a plain error string (observed

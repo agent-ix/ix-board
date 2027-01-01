@@ -5,15 +5,11 @@
 
 mod bindings;
 mod graph;
-#[cfg(target_os = "linux")]
-mod protected;
 mod write;
 
-pub(crate) use bindings::{Bindings, Effect};
+pub(crate) use bindings::Bindings;
 pub(crate) use graph::Graph;
 use ix_trace_rs::implements;
-#[cfg(target_os = "linux")]
-pub(crate) use protected::serve;
 use serde::{Deserialize, Serialize};
 pub(crate) use write::{
     Command, Edit, Value as HandoffRecord, apply_activity, is_activity, journal, topology_events,
@@ -83,6 +79,41 @@ impl std::fmt::Display for Hold {
         }
         Ok(())
     }
+}
+
+/// A named close with an unusable trigger cannot fall back to ordinary tracker closure.
+#[implements("FR-075-AC-33")]
+pub(super) fn is_tracker_close(
+    pack: &crate::flow::pack::Pack,
+    operation: &Operation,
+) -> Result<bool, &'static str> {
+    use crate::factory::event::{Empty, Payload};
+
+    let Some(rule) = pack
+        .operations
+        .get(&operation.operation)
+        .filter(|_| operation.subject.is_change())
+    else {
+        return Ok(false);
+    };
+    let payload = Payload::TrackerTicketClosed(Empty {});
+    let event = payload.kind().trigger();
+    let mut close_triggers = rule
+        .on
+        .iter()
+        .filter(|trigger| trigger.event() == event)
+        .peekable();
+    if close_triggers.peek().is_none() {
+        return Ok(false);
+    }
+    if rule.cancels || rule.returns_to_previous {
+        return Err("a named tracker-close operation cannot cancel or return");
+    }
+    let payload = serde_json::json!(payload);
+    if !close_triggers.any(|trigger| trigger.matches(&event, &payload)) {
+        return Err("a named tracker-close trigger cannot match the empty close payload");
+    }
+    Ok(true)
 }
 
 /// At a given cut, the named operations, their dependencies, and their independent release.
@@ -298,7 +329,7 @@ pub(crate) fn record_admission(plan: &mut Plan, batch: &str, applies: impl Fn(&O
 }
 
 /// The member admissions still ahead of `members` that giving them a lane now would rely on.
-#[implements("FR-055-AC-27", "FR-094-AC-6")]
+#[implements("FR-055-AC-27")]
 pub(crate) fn pending_admissions(
     plan: &Plan,
     rules: &Rules,

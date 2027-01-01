@@ -237,6 +237,13 @@ mutation ProjectUpdate($id: String!, $input: ProjectUpdateInput!) {
   }
 }"#;
 
+struct LinearReply {
+    quota: crate::quota::QuotaGate,
+    reservation: crate::quota::Reservation,
+    response: reqwest::blocking::Response,
+    deadline_bound: Option<std::time::Duration>,
+}
+
 /// Linear GraphQL client for structured project/issue reads and scoped project updates.
 #[derive(Clone)]
 pub struct LinearGraphQlSource {
@@ -590,13 +597,12 @@ impl LinearGraphQlSource {
     /// Returns a transport error without including the credential or response body.
     #[implements("FR-050-AC-2")]
     pub fn auth_status(&self) -> Result<u16, Error> {
-        let response = self
-            .client
-            .post(&self.endpoint)
-            .header(reqwest::header::AUTHORIZATION, self.api_key.expose_secret())
-            .json(&serde_json::json!({"query":"query HostCheck { viewer { id } }"}))
-            .send()?;
-        Ok(response.status().as_u16())
+        let reply = self.send_graphql(None, "query HostCheck { viewer { id } }", ())?;
+        let status = reply.response.status().as_u16();
+        reply
+            .quota
+            .observe(reply.reservation, status, reply.response.headers(), None)?;
+        Ok(status)
     }
 
     /// Builds a source with a controlled credential provider and HTTP endpoint.
@@ -1793,15 +1799,14 @@ impl LinearGraphQlSource {
             .map(|(data, _)| data)
     }
 
-    /// Like [`Self::request_within`], with the time Linear gives its answer in the `Date` header,
-    /// in Unix seconds.
+    /// All GraphQL operations, including the host probe, share this physical send fence.
     #[implements("FR-047-AC-9", "FR-066-AC-13", "FR-071-AC-17")]
-    pub(crate) fn request_dated<T: DeserializeOwned, V: Serialize>(
+    fn send_graphql<V: Serialize>(
         &self,
         deadline: Option<&Deadline<'_>>,
         query: &str,
         variables: V,
-    ) -> Result<(T, Option<i64>), Error> {
+    ) -> Result<LinearReply, Error> {
         if let Some(budget) = self.retro_eval_budget.as_ref() {
             budget.admit_request()?;
         }
@@ -1818,34 +1823,36 @@ impl LinearGraphQlSource {
             .request_caller
             .clone()
             .unwrap_or_else(crate::quota::RequestCaller::from_process);
+        let body =
+            serde_json::to_vec(&GraphQlRequest { query, variables }).map_err(Error::CacheEncode)?;
+        let attempt = crate::source::attempt::Proposal::linear(
+            &self.cache_namespace,
+            &body,
+            crate::source::operation::admit(RequestLabel::of(query, self.acting).operation)?,
+        )?;
         let budget = self.observation_budget();
         if let Some(budget) = &budget {
             budget.take()?;
         }
         let reservation = quota
-            .reserve_evaluated_for(
+            .reserve_attempt(
                 ESTIMATED_COMPLEXITY,
                 &caller,
                 RequestLabel::of(query, self.acting),
                 effective_deadline,
+                Some(&attempt),
             )
             .inspect_err(|_| {
                 if let Some(budget) = &budget {
                     budget.give_back();
                 }
             })?;
-        EVAL_REQUESTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.metrics
-            .requests
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.metrics
-            .complexity
-            .fetch_add(ESTIMATED_COMPLEXITY, std::sync::atomic::Ordering::Relaxed);
         let mut request = self
             .client
             .post(&self.endpoint)
             .header(reqwest::header::AUTHORIZATION, self.api_key.expose_secret())
-            .json(&GraphQlRequest { query, variables });
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body);
         let mut timeout = REQUEST_TIMEOUT;
         let mut deadline_bound = None;
         if let Some(deadline) = effective_deadline {
@@ -1870,8 +1877,15 @@ impl LinearGraphQlSource {
             Some(limit) if error.is_timeout() => Error::ReadTimeout { deadline: limit },
             _ => Error::Http(error),
         };
+        quota.dispatch(&attempt, &reservation, effective_deadline)?;
+        EVAL_REQUESTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.metrics
+            .requests
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.metrics
+            .complexity
+            .fetch_add(ESTIMATED_COMPLEXITY, std::sync::atomic::Ordering::Relaxed);
         let response = request.send().map_err(transport_error)?;
-        let status = response.status().as_u16();
         let headers = response.headers().clone();
         if let Some(actual) = headers
             .get("x-complexity")
@@ -1896,6 +1910,37 @@ impl LinearGraphQlSource {
                 );
             }
         }
+        Ok(LinearReply {
+            quota,
+            reservation,
+            response,
+            deadline_bound,
+        })
+    }
+
+    pub(crate) fn request_dated<T: DeserializeOwned, V: Serialize>(
+        &self,
+        deadline: Option<&Deadline<'_>>,
+        query: &str,
+        variables: V,
+    ) -> Result<(T, Option<i64>), Error> {
+        let LinearReply {
+            quota,
+            reservation,
+            response,
+            deadline_bound,
+        } = self.send_graphql(deadline, query, variables)?;
+        let effective_deadline = deadline.or_else(|| {
+            self.retro_eval_budget
+                .as_ref()
+                .map(|budget| &budget.deadline)
+        });
+        let status = response.status().as_u16();
+        let headers = response.headers().clone();
+        let transport_error = |error: reqwest::Error| match deadline_bound {
+            Some(limit) if error.is_timeout() => Error::ReadTimeout { deadline: limit },
+            _ => Error::Http(error),
+        };
         let status_error = response.error_for_status_ref().err();
         let retry_after = rate_limit_delay(response.headers(), std::time::SystemTime::now());
         // Linear deliberately uses HTTP 400 for GraphQL RATELIMITED responses.
@@ -2057,13 +2102,19 @@ impl LinearGraphQlSource {
     ) -> Result<WorkspaceSnapshot, Error> {
         let since = baseline
             .and_then(|snapshot| {
-                chrono::DateTime::from_timestamp(snapshot.fetched_at.saturating_sub(60), 0)
+                chrono::DateTime::from_timestamp(
+                    snapshot
+                        .fetched_at
+                        .saturating_sub(crate::source::LINEAR_OVERLAP),
+                    0,
+                )
             })
             .map(|time| time.to_rfc3339());
         let mut removed_projects = BTreeSet::new();
         let mut removed_issues = BTreeSet::new();
         let mut projects = Vec::new();
         let mut after = None;
+        let mut cursors = BTreeSet::new();
         for page in 0..PAGE_LIMIT {
             let result: ProjectData = self.request_within(
                 deadline,
@@ -2137,12 +2188,11 @@ impl LinearGraphQlSource {
             if !connection.page_info.has_next_page {
                 break;
             }
-            after = Some(
-                connection
-                    .page_info
-                    .end_cursor
-                    .ok_or(Error::MissingCursor)?,
-            );
+            after = Some(crate::source::continuation(
+                &mut cursors,
+                connection.page_info.end_cursor,
+                "workspace",
+            )?);
             if page + 1 == PAGE_LIMIT {
                 return Err(Error::PaginationLimit { pages: PAGE_LIMIT });
             }
@@ -2150,6 +2200,7 @@ impl LinearGraphQlSource {
 
         let mut raw_issues = Vec::new();
         let mut after = None;
+        let mut cursors = BTreeSet::new();
         for page in 0..PAGE_LIMIT {
             let result: IssueData = self.request_within(
                 deadline,
@@ -2179,12 +2230,11 @@ impl LinearGraphQlSource {
             if !connection.page_info.has_next_page {
                 break;
             }
-            after = Some(
-                connection
-                    .page_info
-                    .end_cursor
-                    .ok_or(Error::MissingCursor)?,
-            );
+            after = Some(crate::source::continuation(
+                &mut cursors,
+                connection.page_info.end_cursor,
+                "workspace",
+            )?);
             if page + 1 == PAGE_LIMIT {
                 return Err(Error::PaginationLimit { pages: PAGE_LIMIT });
             }
@@ -4381,6 +4431,13 @@ mod tests {
     pub(crate) fn mock_linear_http(
         responses: Vec<MockResponse>,
     ) -> (String, JoinHandle<Vec<Value>>) {
+        timed_linear(responses, None)
+    }
+
+    fn timed_linear(
+        responses: Vec<MockResponse>,
+        clock: Option<TestClock>,
+    ) -> (String, JoinHandle<Vec<Value>>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock Linear endpoint");
         let endpoint = format!(
             "http://{}/graphql",
@@ -4391,6 +4448,9 @@ mod tests {
             for (status, headers, response) in responses {
                 let (mut stream, _) = listener.accept().expect("accept GraphQL request");
                 requests.push(read_request(&mut stream).0);
+                if let Some(now) = &clock {
+                    now.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
                 let body = serde_json::to_vec(&response).expect("encode GraphQL response");
                 write!(
                     stream,
@@ -4407,6 +4467,90 @@ mod tests {
             requests
         });
         (endpoint, server)
+    }
+
+    #[test]
+    #[trace("FR-088-AC-6", "FR-030-AC-3")]
+    fn repeated_workspace_continuation_keeps_the_last_complete_interval_until_retry() {
+        use serde_json::json;
+        let page =
+            |nodes: Value| json!({"nodes":nodes,"pageInfo":{"hasNextPage":false,"endCursor":null}});
+        let known = json!({"id":"p1","name":"known","description":"Goal","priority":2,"sortOrder":1.0,
+            "updatedAt":"2026-11-20T00:00:00Z","status":{"name":"Started","type":"started"},
+            "teams":page(json!([{"key":"SWM"}])),"projectMilestones":page(json!([])),"initiatives":page(json!([]))});
+        let projects = json!({"data":{"projects":page(json!([]))}});
+        let issues = json!({"data":{"issues":page(json!([]))}});
+        let repeated = json!({"data":{"issues":{"nodes":[],"pageInfo":{"hasNextPage":true,"endCursor":"again"}}}});
+        let clock = TestClock(Arc::new(std::sync::atomic::AtomicI64::new(1_800_000_000)));
+        let replies = vec![
+            json!({"data":{"projects":page(json!([known]))}}),
+            issues.clone(),
+            projects.clone(),
+            repeated.clone(),
+            repeated,
+            projects,
+            issues,
+            json!({"data":{"initiatives":page(json!([]))}}),
+        ];
+        let (endpoint, server) = timed_linear(
+            replies.into_iter().map(|v| (200, vec![], v)).collect(),
+            Some(clock.clone()),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("cache.sqlite");
+        let source = LinearGraphQlSource::with_endpoint("fixture-only", endpoint).unwrap();
+        let mut reader = ReadService::with_clock(source, &db, clock.clone()).unwrap();
+        let before = reader.workspace_snapshot().unwrap();
+        assert_eq!(before.fetched_at, 1_800_000_000);
+        assert_eq!(reader.force_refresh_workspace().unwrap(), before);
+        assert!(reader.cache_freshness().unwrap().stale);
+        assert_eq!(
+            reader.cached_workspace_snapshot().unwrap(),
+            Some(before.clone())
+        );
+        let bound = clock.now_epoch_seconds();
+        let after = reader.force_refresh_workspace().unwrap();
+        assert_eq!(after.projects, before.projects);
+        assert_eq!(after.fetched_at, bound);
+        assert!(clock.now_epoch_seconds() > bound);
+        let requests = server.join().unwrap();
+        assert_eq!(requests[4]["variables"]["after"], "again");
+        let since = chrono::DateTime::from_timestamp(before.fetched_at - 60, 0)
+            .unwrap()
+            .to_rfc3339();
+        for request in &requests[2..] {
+            assert_eq!(request["variables"]["filter"]["updatedAt"]["gte"], since);
+        }
+        let db = rusqlite::Connection::open(db).unwrap();
+        let sends: usize = db
+            .query_row(
+                "SELECT COUNT(*) FROM source_attempts WHERE dispatched IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(sends, requests.len());
+    }
+
+    #[test]
+    #[trace("FR-050-AC-2", "FR-031-AC-8")]
+    fn host_check_is_one_fenced_physical_request() {
+        let (endpoint, server) = mock_linear_http(vec![(401, vec![], serde_json::json!({}))]);
+        let dir = tempfile::tempdir().unwrap();
+        let mut source = LinearGraphQlSource::with_endpoint("fixture-only", endpoint).unwrap();
+        source.quota_path = dir.path().join("quota.sqlite");
+        assert_eq!(source.auth_status().unwrap(), 401);
+        assert_eq!(server.join().unwrap().len(), 1);
+        let db = rusqlite::Connection::open(source.quota_path).unwrap();
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM source_attempt_events WHERE kind IN ('E232','E224')",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+            2
+        );
     }
 
     #[test]

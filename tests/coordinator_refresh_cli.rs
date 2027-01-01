@@ -212,6 +212,7 @@ fn strict_stop_coordinator_hook_resolves_mixed_case_program_from_a_real_roster()
         kind: "codex".into(),
         session_id: Some(session.clone()),
         cwd: None,
+        codex_home: None,
         herdr_pane: Some("w1:p1".parse().expect("fixture pane ID")),
         place: Some(Place {
             workspace: "aidlc".into(),

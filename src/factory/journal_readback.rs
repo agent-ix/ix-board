@@ -551,6 +551,7 @@ impl<S: OriginalSources> JournalReadback<S> {
             return Err(Hold::Prefix);
         }
         let mut chain = self.manifest_chain(&tail, &prior)?;
+        let mut admitted = Vec::new();
         let mut result = DurablePrefix {
             tail,
             manifests: Vec::new(),
@@ -572,12 +573,19 @@ impl<S: OriginalSources> JournalReadback<S> {
                 {
                     return Err(Hold::Mismatch);
                 }
+                admitted.push(fact);
                 result.checkpoints.push(Checkpoint {
                     disposition: original,
                     value: checkpoint.value,
                 });
             }
         }
+        super::advance::replay::replay(
+            request.stream,
+            prior.sequence,
+            &admitted,
+            &result.checkpoints,
+        )?;
         Ok(result)
     }
 

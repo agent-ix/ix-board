@@ -13,9 +13,10 @@ use ix_trace_rs::implements;
 use serde::Deserialize;
 
 use super::{
-    Content, Deliverable, Delivers, Delivery, Level, Mark, Milestone, Need, On, Opens, State,
-    Target, state::Piece,
+    Content, Deliverable, Delivers, Delivery, Level, Mark, Milestone, Need, On, Opens, ReasonKind,
+    State, Target, state::Piece,
 };
+use crate::factory::model::delivery::{DeliveryKey as Key, TicketDelivery};
 use crate::plan::{
     PlanError,
     document::{Kind, Plan, Status},
@@ -32,6 +33,9 @@ pub(crate) enum Command {
         /// The document: lists of deliverables, delivers, needs, milestones and targets, and
         /// under remove the keys to take out.
         file: PathBuf,
+        /// Confirm every reader supports delivery.typed-why, delivery.dependency-edges and delivery.ticket-delivery before recording typed dependencies.
+        #[arg(long)]
+        allow_incompatible_readers: bool,
     },
     /// Record what a ticket delivers.
     Deliver {
@@ -60,9 +64,12 @@ pub(crate) enum Command {
         /// The level it must have reached.
         #[arg(long, value_enum, default_value_t)]
         level: Level,
-        /// Why the ticket needs it.
+        /// JSON with kind, kind_revision, subject and an optional diagnostic note.
         #[arg(long, value_name = "REASON", required_unless_present = "remove")]
         because: Option<String>,
+        /// Confirm every reader supports delivery.typed-why.
+        #[arg(long)]
+        allow_incompatible_readers: bool,
         /// Take the record out.
         #[arg(long, conflicts_with = "because")]
         remove: bool,
@@ -99,21 +106,12 @@ fn output_id(text: &str) -> Result<OutputId, String> {
     }
 }
 
-/// The key of what a ticket delivers or needs.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
-#[serde(deny_unknown_fields)]
-struct Key {
-    ticket: String,
-    deliverable: String,
-    #[serde(default)]
-    part: Option<String>,
-    #[serde(default)]
-    level: Level,
-}
-
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Removals {
+    ticket_delivery: Vec<String>,
+    dependency_edges: Vec<String>,
+    reason_kinds: Vec<KindKey>,
     deliverables: Vec<String>,
     delivers: Vec<Key>,
     needs: Vec<Key>,
@@ -125,6 +123,9 @@ struct Removals {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Input {
+    ticket_delivery: Vec<TicketDelivery>,
+    dependency_edges: Vec<super::DependencyEdge>,
+    reason_kinds: Vec<ReasonKind>,
     deliverables: Vec<Deliverable>,
     delivers: Vec<Delivers>,
     needs: Vec<Need>,
@@ -134,6 +135,40 @@ struct Input {
 }
 
 /// Something a list of the plan holds once per key.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct KindKey {
+    id: String,
+    revision: u64,
+}
+
+impl Keyed for TicketDelivery {
+    type Key = String;
+    const WORD: &'static str = "ticket delivery";
+    fn key(&self) -> String {
+        self.ticket.clone()
+    }
+}
+
+impl Keyed for super::DependencyEdge {
+    type Key = String;
+    const WORD: &'static str = "dependency edge";
+    fn key(&self) -> String {
+        self.id.clone()
+    }
+}
+
+impl Keyed for ReasonKind {
+    type Key = KindKey;
+    const WORD: &'static str = "reason kind";
+    fn key(&self) -> KindKey {
+        KindKey {
+            id: self.id.clone(),
+            revision: self.revision,
+        }
+    }
+}
+
 trait Keyed {
     type Key: PartialEq + std::fmt::Debug;
     const WORD: &'static str;
@@ -170,6 +205,39 @@ macro_rules! by_ticket {
     )*};
 }
 by_ticket!(Delivers => "delivers entry", Need => "need");
+
+fn declaration(delivery: &Delivery, ticket: &str) -> TicketDelivery {
+    let mut row = TicketDelivery {
+        ticket: ticket.to_owned(),
+        delivers: delivery
+            .delivers
+            .iter()
+            .filter(|d| d.ticket == ticket)
+            .map(Keyed::key)
+            .collect(),
+        needs: delivery
+            .needs
+            .iter()
+            .filter(|d| d.ticket == ticket)
+            .map(Keyed::key)
+            .collect(),
+    };
+    row.delivers.sort();
+    row.needs.sort();
+    row
+}
+
+/// The presence of rows alone never proves that the owner declared both sets.
+pub(crate) fn anchored(plan: &Plan) -> bool {
+    let d = &plan.delivery;
+    d.ticket_delivery.len() == plan.changes.len()
+        && plan.changes.iter().all(|change| {
+            let expected = declaration(d, &change.ticket);
+            d.ticket_delivery.contains(&expected)
+        })
+        && d.delivers.iter().all(|r| plan.change(&r.ticket).is_some())
+        && d.needs.iter().all(|r| plan.change(&r.ticket).is_some())
+}
 
 /// Takes out the keys of `remove` and puts in `given`, each in place of the one with its key.
 fn merge<T: Keyed + Clone>(
@@ -234,6 +302,11 @@ fn check_name(what: &str, name: &str) -> Result<(), PlanError> {
 #[implements("FR-097-AC-6")]
 fn check(plan: &Plan) -> Result<(), PlanError> {
     let delivery = &plan.delivery;
+    if !delivery.ticket_delivery.is_empty() && !anchored(plan) {
+        return Err(PlanError::refused(
+            "ticket_delivery must declare each planned ticket and its exact delivers and needs",
+        ));
+    }
     let ticket = |what: &str, id: &str| {
         plan.change(id).map(|_| ()).ok_or_else(|| {
             PlanError::refused(format!(
@@ -280,11 +353,36 @@ fn check(plan: &Plan) -> Result<(), PlanError> {
             )));
         }
     }
+    for edge in &delivery.dependency_edges {
+        check_name("dependency edge", &edge.id)?;
+        if !super::edges::valid(plan, edge) {
+            return Err(PlanError::refused(format!(
+                "invalid dependency edge {} or missing endpoint",
+                edge.id
+            )));
+        }
+        if let crate::factory::model::dependency::Subject::Delivery(subject) = &edge.why.subject {
+            piece(&edge.id, &subject.deliverable, subject.part.as_ref())?;
+        }
+    }
+    for kind in &delivery.reason_kinds {
+        check_name("reason kind", &kind.id)?;
+        if kind.id == "deliverable" || !kind.supports_delivery() {
+            return Err(PlanError::refused(format!(
+                "unsupported reason kind {}@{}",
+                kind.id, kind.revision
+            )));
+        }
+    }
     for need in &delivery.needs {
         let what = format!("what {} needs", need.ticket);
         ticket(&what, &need.ticket)?;
         piece(&what, &need.deliverable, need.part.as_ref())?;
-        refuse_blank(&format!("the reason of {what}"), &need.reason)?;
+        if need.why.is_some() && !need.qualified(delivery) {
+            return Err(PlanError::refused(format!(
+                "invalid typed reason for {what}"
+            )));
+        }
     }
     for milestone in &delivery.milestones {
         check_milestone(plan, milestone, &ticket, &piece)?;
@@ -389,7 +487,9 @@ fn same_waits(one: &Plan, other: &Plan) -> bool {
     };
     let (a, b) = (&one.delivery, &other.delivery);
     let (c, d) = (&one.handoffs, &other.handoffs);
-    a.deliverables == b.deliverables
+    a.dependency_edges == b.dependency_edges
+        && a.reason_kinds == b.reason_kinds
+        && a.deliverables == b.deliverables
         && a.delivers == b.delivers
         && a.needs == b.needs
         && a.milestones == b.milestones
@@ -414,6 +514,23 @@ fn check_cycle(earlier: &Plan, plan: &Plan) -> Result<(), PlanError> {
         ))),
         _ => Ok(()),
     }
+}
+
+pub(crate) fn valid_candidate(plan: &Plan) -> bool {
+    anchored(plan)
+        && super::edges::complete(plan)
+        && check(plan).is_ok()
+        && plan
+            .delivery
+            .needs
+            .iter()
+            .all(|need| need.qualified(&plan.delivery))
+        && plan
+            .delivery
+            .deliverables
+            .iter()
+            .all(|row| row.owner.as_ref().is_some_and(|o| !o.trim().is_empty()))
+        && cycle(plan).is_none()
 }
 
 fn cycle(plan: &Plan) -> Option<String> {
@@ -452,7 +569,23 @@ impl Command {
         let upper = crate::plan::cli::id;
         match self {
             Self::Show { .. } => Ok(()),
-            Self::Apply { file } => put(editor, &read(file)?),
+            Self::Apply {
+                file,
+                allow_incompatible_readers,
+            } => {
+                let input = read(file)?;
+                if !input.needs.is_empty()
+                    || !input.ticket_delivery.is_empty()
+                    || !input.remove.ticket_delivery.is_empty()
+                    || !input.reason_kinds.is_empty()
+                    || !input.dependency_edges.is_empty()
+                    || !input.remove.dependency_edges.is_empty()
+                    || !input.remove.reason_kinds.is_empty()
+                {
+                    check_readers(*allow_incompatible_readers)?;
+                }
+                put(editor, &input, None)
+            }
             Self::Deliver {
                 ticket,
                 piece,
@@ -475,22 +608,31 @@ impl Command {
                 } else {
                     input.delivers.push(entry);
                 }
-                put(editor, &input)
+                put(editor, &input, Some(upper(ticket)))
             }
             Self::Need {
                 ticket,
                 piece,
                 level,
                 because,
+                allow_incompatible_readers,
                 remove,
             } => {
                 let (deliverable, part) = piece_of(piece);
+                if !remove {
+                    check_readers(*allow_incompatible_readers)?;
+                }
                 let entry = Need {
                     ticket: upper(ticket),
                     deliverable,
                     part,
                     level: *level,
-                    reason: because.clone().unwrap_or_default(),
+                    why: because
+                        .as_deref()
+                        .map(serde_json::from_str)
+                        .transpose()
+                        .map_err(|e| PlanError::refused(format!("expected a typed reason: {e}")))?,
+                    historical_reason: None,
                 };
                 let mut input = Input::default();
                 if *remove {
@@ -498,7 +640,7 @@ impl Command {
                 } else {
                     input.needs.push(entry);
                 }
-                put(editor, &input)
+                put(editor, &input, Some(upper(ticket)))
             }
             Self::Mark {
                 piece,
@@ -518,7 +660,26 @@ impl Command {
     }
 }
 
-fn put(editor: &mut Editor<'_>, input: &Input) -> Result<(), PlanError> {
+#[implements("FR-097-CON-1")]
+fn check_readers(confirmed: bool) -> Result<(), PlanError> {
+    if !confirmed {
+        return Err(PlanError::refused(
+            "confirm delivery.typed-why, delivery.dependency-edges and delivery.ticket-delivery on all readers before using --allow-incompatible-readers",
+        ));
+    }
+    Ok(())
+}
+
+fn put(editor: &mut Editor<'_>, input: &Input, update: Option<String>) -> Result<(), PlanError> {
+    if input
+        .needs
+        .iter()
+        .any(|need| need.why.is_none() || need.historical_reason.is_some())
+    {
+        return Err(PlanError::refused(
+            "a new need requires a typed reason with its deliverable, part and level",
+        ));
+    }
     let before = editor.plan.delivery.clone();
     if input.delivers.iter().any(|entry| entry.dropped) {
         return Err(PlanError::refused(
@@ -526,9 +687,19 @@ fn put(editor: &mut Editor<'_>, input: &Input) -> Result<(), PlanError> {
         ));
     }
     if !input.delivers.is_empty() {
-        check_endings(editor, &before, &input.delivers)?;
+        check_endings(editor, &input.delivers)?;
     }
     let next = &mut editor.plan.delivery;
+    merge(
+        &mut next.dependency_edges,
+        &input.dependency_edges,
+        &input.remove.dependency_edges,
+    )?;
+    merge(
+        &mut next.reason_kinds,
+        &input.reason_kinds,
+        &input.remove.reason_kinds,
+    )?;
     merge(
         &mut next.deliverables,
         &input.deliverables,
@@ -536,6 +707,31 @@ fn put(editor: &mut Editor<'_>, input: &Input) -> Result<(), PlanError> {
     )?;
     merge(&mut next.delivers, &input.delivers, &input.remove.delivers)?;
     merge(&mut next.needs, &input.needs, &input.remove.needs)?;
+    merge(
+        &mut next.ticket_delivery,
+        &input.ticket_delivery,
+        &input.remove.ticket_delivery,
+    )?;
+    if let Some(ticket) = update
+        && let Some(index) = next
+            .ticket_delivery
+            .iter()
+            .position(|row| row.ticket == ticket)
+    {
+        next.ticket_delivery[index] = declaration(next, &ticket);
+    }
+    if !before.ticket_delivery.is_empty()
+        && next.ticket_delivery.is_empty()
+        && !editor.plan.changes.is_empty()
+    {
+        return Err(PlanError::refused(
+            "cannot remove ticket_delivery from a planned ticket",
+        ));
+    }
+    for row in &mut next.ticket_delivery {
+        row.delivers.sort();
+        row.needs.sort();
+    }
     merge(
         &mut next.milestones,
         &input.milestones,
@@ -591,7 +787,8 @@ fn mark(
             let piece = Piece::new(&deliverable, part.as_ref());
             // What another host saw is not undone by a clock that is behind that host's.
             let seen = editor.plan.handoffs.observations.iter().map(|o| o.at_ms);
-            let state = State::new(&editor.plan, seen.chain([event.at_ms]).max());
+            let state = State::new(&editor.plan, seen.chain([event.at_ms]).max())
+                .with_rules(editor.rules().of(Kind::Change).ok());
             if !state.reached(piece, Level::InPlace) {
                 return Err(PlanError::refused(format!(
                     "{name} is not in place, so it cannot be proven yet"
@@ -634,22 +831,24 @@ fn mark(
 
 /// Whether a ticket in this final state was cancelled; `None` where the lifecycle reaches the state
 /// by cancelling and by other moves or not at all, so that the state alone does not say.
-pub(super) fn cancelled(rules: &KindRules, status: &Status) -> Option<bool> {
+#[implements("FR-097-AC-8")]
+pub(super) fn cancelled(
+    rules: &KindRules,
+    status: &Status,
+    ticket: &str,
+    history: &[crate::plan::document::Event],
+) -> Option<bool> {
     if !status.ended {
         return Some(false);
     }
-    if rules.lifecycle.id != status.lifecycle || untold_endings(rules).is_some() {
+    if rules.lifecycle.id != status.lifecycle
+        || !rules.lifecycle.is_final(&status.state)
+        || untold_endings(rules).is_some()
+    {
         return None;
     }
-    let cancels: BTreeSet<_> = rules
-        .lifecycle
-        .operations_into(&status.state)
-        .map(|operation| {
-            let declared = rules.pack.operations.get(operation);
-            declared.is_some_and(|declared| declared.cancels)
-        })
-        .collect();
-    (cancels.len() == 1).then(|| cancels.contains(&true))
+    crate::plan::authority::terminal(rules, status, ticket, history)
+        .map(|outcome| outcome == crate::plan::authority::Terminal::Cancelled)
 }
 
 /// Why the pack cannot tell a cancelled ticket from a done one, when it cannot.
@@ -677,21 +876,17 @@ fn untold_endings(rules: &KindRules) -> Option<PlanError> {
 
 /// Refuses to record what a ticket delivers where nobody could tell later, or now, whether the ticket
 /// was done or cancelled: only the change pack says so.
-fn check_endings(
-    editor: &Editor<'_>,
-    before: &Delivery,
-    given: &[Delivers],
-) -> Result<(), PlanError> {
+#[implements("FR-097-AC-8")]
+fn check_endings(editor: &Editor<'_>, given: &[Delivers]) -> Result<(), PlanError> {
     let rules = editor.rules().of(Kind::Change)?;
     if let Some(error) = untold_endings(rules) {
         return Err(error);
     }
     for entry in given {
-        let unknown = editor
-            .plan
-            .status(&entry.ticket)
-            .is_some_and(|status| cancelled(rules, status).is_none());
-        if unknown && !before.delivers.iter().any(|old| old.ticket == entry.ticket) {
+        let unknown = editor.plan.status(&entry.ticket).is_some_and(|status| {
+            cancelled(rules, status, &entry.ticket, &editor.plan.history).is_none()
+        });
+        if unknown {
             return Err(PlanError::refused(format!(
                 "{} is over, and lifecycle {} does not say whether it was done or cancelled",
                 entry.ticket, rules.lifecycle.id
@@ -723,7 +918,9 @@ fn drop_cancelled(editor: &mut Editor<'_>, before: &Delivery, now: &BTreeSet<Str
                 || rules
                     .as_ref()
                     .zip(status)
-                    .and_then(|(rules, status)| cancelled(rules, status))
+                    .and_then(|(rules, status)| {
+                        cancelled(rules, status, &entry.ticket, &plan.history)
+                    })
                     .unwrap_or_else(was));
     }
 }
@@ -746,6 +943,10 @@ fn works_on(plan: &Plan, ticket: &str, lane: &str) -> bool {
 /// Checks the records as a whole and journals what changed.
 fn finish(editor: &mut Editor<'_>, before: &Delivery) -> Result<(), PlanError> {
     let next = &mut editor.plan.delivery;
+    next.dependency_edges.sort_by(|a, b| a.id.cmp(&b.id));
+    next.ticket_delivery.sort_by(|a, b| a.ticket.cmp(&b.ticket));
+    next.reason_kinds
+        .sort_by(|a, b| (&a.id, a.revision).cmp(&(&b.id, b.revision)));
     next.deliverables.sort_by(|a, b| a.name.cmp(&b.name));
     next.milestones.sort_by(|a, b| a.name.cmp(&b.name));
     next.targets.sort_by(|a, b| a.name.cmp(&b.name));
@@ -820,9 +1021,29 @@ fn differences(before: &Delivery, after: &Delivery) -> Vec<Edit> {
             }
         };
     }
+    diff!(dependency_edges, one, id, DependencyEdge);
+    diff!(reason_kinds, all, id, ReasonKinds);
     diff!(deliverables, one, name, Deliverable);
-    diff!(delivers, all, ticket, Delivers);
-    diff!(needs, all, ticket, Needs);
+    if before.ticket_delivery.is_empty() && after.ticket_delivery.is_empty() {
+        diff!(delivers, all, ticket, Delivers);
+        diff!(needs, all, ticket, Needs);
+    } else {
+        for ticket in keys(&before.ticket_delivery, &after.ticket_delivery, |row| {
+            &row.ticket
+        }) {
+            let record = |d: &Delivery| HandoffRecord::TicketDelivery {
+                key: ticket.clone(),
+                value: one(&d.ticket_delivery, ticket, |r| &r.ticket),
+                delivers: all(&d.delivers, ticket, |r| &r.ticket),
+                needs: all(&d.needs, ticket, |r| &r.ticket),
+            };
+            let old = record(before);
+            let new = record(after);
+            if old != new {
+                edits.push((old, new));
+            }
+        }
+    }
     diff!(milestones, one, name, Milestone);
     diff!(targets, one, name, Target);
     diff!(marks, all, deliverable, Marks);
@@ -874,6 +1095,20 @@ pub(crate) fn settle(earlier: &Plan, editor: &mut Editor<'_>) -> Result<(), Plan
         .collect();
     let batches = &editor.plan.batches;
     let mut next = before.clone();
+    if !before.ticket_delivery.is_empty() {
+        for change in &editor.plan.changes {
+            if earlier.change(&change.ticket).is_none()
+                && !next
+                    .ticket_delivery
+                    .iter()
+                    .any(|r| r.ticket == change.ticket)
+            {
+                next.ticket_delivery
+                    .push(declaration(&next, &change.ticket));
+            }
+        }
+        next.ticket_delivery.sort_by(|a, b| a.ticket.cmp(&b.ticket));
+    }
     for milestone in &mut next.milestones {
         let mut opens: Vec<Opens> = Vec::new();
         for entry in &milestone.opens {

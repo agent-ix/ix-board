@@ -166,11 +166,11 @@ fn review(
         .strip_prefix("https://github.com/")?
         .strip_suffix(&format!("/pull/{}", pr.number))?;
     if !current.fresh(now)
-        || current.state != "OPEN"
         || current.draft != pr.draft
         || !matches!(
-            pr.status,
-            PullRequestStatus::Open | PullRequestStatus::Draft
+            (current.state.as_str(), pr.status),
+            ("OPEN", PullRequestStatus::Open | PullRequestStatus::Draft)
+                | ("MERGED", PullRequestStatus::Merged)
         )
         || repo.split_once('/')?.1 != pr.repo
     {
@@ -190,13 +190,13 @@ fn review(
         return None;
     }
     let failed = latest.values().any(|(_, a)| *a == "RESOLVE_FINDINGS");
-    if !failed
-        && (current.review.as_deref() == Some("CHANGES_REQUESTED")
-            || matches!(current.checks.as_deref(), Some("FAILURE" | "ERROR")))
-    {
-        return None;
-    }
-    Some(failed)
+    (failed || clean_review_compatible(current)).then_some(failed)
+}
+
+#[implements("FR-057-AC-18", "FR-064-AC-1")]
+fn clean_review_compatible(pull: &evidence::Pull) -> bool {
+    pull.review.as_deref() != Some("CHANGES_REQUESTED")
+        && !matches!(pull.checks.as_deref(), Some("FAILURE" | "ERROR"))
 }
 
 #[implements("FR-064-AC-2")]
@@ -265,7 +265,7 @@ enum Signal {
 }
 
 #[derive(serde::Serialize, Deserialize)]
-struct Observation {
+pub(super) struct Observation {
     at: i64,
     session: String,
     binding: serde_json::Value,
@@ -283,10 +283,62 @@ fn key(prefix: &str, program: &str, lane: &str, scope: i64) -> String {
 
 #[implements("FR-064-AC-4")]
 fn cached(program: &str, lane: &str, scope: i64, now: i64) -> Option<Observation> {
+    cached_with(program, lane, scope, now, load_cached)
+}
+
+pub(super) fn load_cached(key: &str) -> Option<String> {
     let (prefix, mut conn) = super::sources::journal::connect()?;
-    let data: String = redis::Commands::get(&mut conn, key(&prefix, program, lane, scope)).ok()?;
+    redis::Commands::get(&mut conn, format!("{prefix}{key}")).ok()
+}
+
+#[implements("FR-064-AC-4")]
+fn cached_with(
+    program: &str,
+    lane: &str,
+    scope: i64,
+    now: i64,
+    load: impl FnOnce(&str) -> Option<String>,
+) -> Option<Observation> {
+    let data = load(&key("", program, lane, scope))?;
     let observation: Observation = serde_json::from_str(&data).ok()?;
     fresh_ms(now, observation.at, 59_999).then_some(observation)
+}
+
+impl Observation {
+    #[implements("FR-057-AC-18", "FR-064-AC-4")]
+    pub(super) fn verifies_stop(
+        &self,
+        ticket: &str,
+        pr: &PullRequestFact,
+        pull: &evidence::Pull,
+        epoch: i64,
+        now: i64,
+        require_clean: bool,
+    ) -> bool {
+        matches!(self.entries.get(ticket), Some(Signal::Review { since, url, head, failed })
+            if *since == epoch && *url == pr.url && *head == pull.head
+                && (!require_clean || !failed) && (*failed || clean_review_compatible(pull)))
+            && fresh_ms(now, self.at, 59_999)
+            && pull.fresh(now)
+    }
+}
+
+#[implements("FR-057-AC-18", "FR-064-AC-4")]
+pub(super) fn cached_for_stop(
+    program: &ProgramScope,
+    work: &Snapshot,
+    now: i64,
+    load: impl FnOnce(&str) -> Option<String>,
+) -> Option<Observation> {
+    let lane = &work.binding.address;
+    let entry = program
+        .lanes
+        .iter()
+        .find(|entry| entry.address.eq_ignore_ascii_case(lane))?;
+    let scope = work.scope.as_ref()?;
+    cached_with(&program.program, lane, scope.set_at_ms, now, load).filter(|observation| {
+        observation.session == work.binding.session && observation.binding == json!(entry.binding)
+    })
 }
 
 #[implements("FR-064-AC-4")]
@@ -348,9 +400,7 @@ fn review_label(
         )
         && p.head == head
         && p.draft == pr.draft
-        && (failed
-            || (p.review.as_deref() != Some("CHANGES_REQUESTED")
-                && !matches!(p.checks.as_deref(), Some("FAILURE" | "ERROR")))))
+        && (failed || clean_review_compatible(p)))
     .then(|| {
         format!(
             "Review {} #{}",
@@ -574,7 +624,13 @@ fn ready_tasks(
     Ok((tasks, label))
 }
 
-#[implements("FR-064-AC-1", "FR-064-AC-2", "FR-064-AC-3", "FR-064-AC-4")]
+#[implements(
+    "FR-057-AC-18",
+    "FR-064-AC-1",
+    "FR-064-AC-2",
+    "FR-064-AC-3",
+    "FR-064-AC-4"
+)]
 pub(super) fn read(
     source: Option<&LinearGraphQlSource>,
     program: &ProgramScope,
@@ -601,11 +657,15 @@ pub(super) fn read(
     };
     let members = plan.members(snapshot);
     let train = queue(entry);
+    let review_binding = entry
+        .binding
+        .as_ref()
+        .filter(|b| matches!(b.role, DutyRole::CodeLead | DutyRole::Reviewer));
     if work.paused.is_some()
         || !fresh_ms(now, work.observed_at_ms, 10_000)
         || !(0..=crate::CACHE_TTL_SECONDS)
             .contains(&(now / 1000).saturating_sub(snapshot.fetched_at))
-        || entry.binding.is_some() && train.is_none()
+        || entry.binding.is_some() && train.is_none() && review_binding.is_none()
         || scope
             .refs
             .iter()
@@ -617,7 +677,10 @@ pub(super) fn read(
         .issues
         .iter()
         .filter(|i| {
-            i.state_type == WorkflowStateType::Started
+            (i.state_type == WorkflowStateType::Started
+                || entry.binding.as_ref().is_none_or(|binding| binding.role == DutyRole::CodeLead)
+                    && i.state_type == WorkflowStateType::Completed
+                    && matches!(i.pull_requests.as_slice(), [pr] if pr.status == PullRequestStatus::Merged))
                 && i.attachments_complete
                 && scope
                     .refs
@@ -628,9 +691,16 @@ pub(super) fn read(
                         r.scope_set_at_ms == scope.set_at_ms
                             && r.ticket.eq_ignore_ascii_case(&i.identifier)
                     }),
-                    None => {
-                        i.pull_requests.len() == 1 && pulls.contains_key(&i.pull_requests[0].url)
-                    }
+                    None => matches!(i.pull_requests.as_slice(), [pr]
+                        if pulls.contains_key(&pr.url)
+                            && review_binding.is_none_or(|binding| {
+                                binding.request.as_ref().is_some_and(|request| {
+                                    request.scope_set_at_ms == scope.set_at_ms
+                                        && request.ticket.eq_ignore_ascii_case(&i.identifier)
+                                        && request.pr == Some(pr.number)
+                                        && pr.url == format!("https://github.com/{}/pull/{}", binding.domain, pr.number)
+                                })
+                            })),
                 }
         })
         .map(|i| {
@@ -685,7 +755,7 @@ pub(super) fn read(
                 head,
                 failed,
                 since: epoch,
-            }) if train.is_none()
+            }) if entry.binding.is_none()
                 && since == *epoch
                 && i.pull_requests[0].url == *url
                 && review_label(&i.pull_requests[0], pulls, head, *failed, now).is_some() =>

@@ -2023,6 +2023,7 @@ T3 6.14 says each existing protocol is kept and translated. This is the translat
 |---|---|---|---|
 | plan | `item_added` | E026 `plan.item_added` | |
 | plan | `activity_recorded` | E001 `evidence.observed` | fact key `plan.activity`; it records a fact and moves nothing |
+| plan | `owner_recorded` | Retained M01 intake, M03 program, M04 validation or governing disposition, M05 claim or joint spend, or M06 Change original | The typed owner record and its exact ProgramStore reference publish atomically. Only the matching owner can issue it. An observation, ordinary activity, plan document or replay cannot grant authority or synthesize an original. The program pins the ordered owner record digest. Dispatch follows durable intent and recovery reads the original under the same key. Emission requires compatible program and journal readers. |
 | plan | `handoff_recorded` | E001 | typed before/after is evidence; action/adoption mapping remains unqualified (D079) |
 | plan | `moved` | original E161 `turn.move_recorded` readback only | Require exact original M29 decision/commit/outbox identity. A historic name/target state alone remains inert E001 until its actual owning legacy codec/receipt is qualified; never reconstruct or publish E161/E038–E049 |
 | plan | `assigned` | E039 `change.assigned` | |
@@ -3445,7 +3446,7 @@ Published spec-objects-business0.12.0 operating_contract binds every per-event/a
 
 ## Open points
 
-The approved common pin and canonical event namespaces are resolved. Exact logical declarations and qualified local decoding are in EVIDENCE-INTERFACES. D082/D083/D110 provisional rulings are adopted; D102/D105 parameter values are deliberately unset until before the code ticket and do not hold SPEC acceptance. Unsupported actual codec/authority/clock evidence holds only the dependent runtime interpretation. Source/provider conformance checks belong to later implementation qualification, not a circular SPEC wait. EVIDENCE-OPERATIONS contains the closed parsed command/port/caller/scope/ceiling registry; undeclared joins refuse.
+The approved common pin and canonical event namespaces are resolved. Exact logical declarations and qualified local decoding are in EVIDENCE-INTERFACES. D082 uses the ordinary SQLite ledger for Board source reads. D083 and D110 provisional rulings are adopted; D102/D105 parameter values are deliberately unset until before the code ticket and do not hold SPEC acceptance. Unsupported actual codec/authority/clock evidence holds only the dependent runtime interpretation. Source/provider conformance checks belong to later implementation qualification, not a circular SPEC wait. EVIDENCE-OPERATIONS contains the closed parsed command/port/caller/scope/ceiling registry; undeclared joins refuse.
 
 ## Did I fully develop this?
 

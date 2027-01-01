@@ -15,18 +15,17 @@ use std::{
 };
 
 use ix_trace_rs::implements;
-use relay_work_wire::{Binding, Snapshot};
+use relay_core::CodexWakeChildGuard;
+use relay_work_wire::{AssignmentEpochs, Binding, Snapshot};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{
-    attempt::{self, Phase},
     epochs::{AssignmentRevision, Epochs},
     native,
 };
-use crate::agents::lead_eval::NativeChildHookCaller;
-use crate::program_registry;
+use crate::{agents::lead_eval::NativeChildHookCaller, program_registry};
 
 #[cfg(test)]
 #[path = "../../tests/support/relay.rs"]
@@ -39,6 +38,11 @@ const MAX_TASK_BYTES: usize = 24 * 1024;
 const MAX_TRANSCRIPT_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_BINDINGS: usize = 512;
 const RECORD_TTL_SECONDS: usize = 7 * 24 * 60 * 60;
+
+pub(super) mod callback;
+pub(super) mod coverage;
+mod journal;
+mod store;
 
 /// The bounded declaration passed to a native `spawn_agent` call.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -152,6 +156,242 @@ pub(crate) struct Projection {
     pub(super) terminal_bindings: Vec<DeclaredBinding>,
     /// Exact active direct worker IDs that lack a valid current declaration.
     pub(crate) unbound_child_ids: Vec<String>,
+    /// Protected occupancy includes live children whose ticket bindings remain provisional.
+    pub(super) occupied_slots: Option<usize>,
+    pub(super) provisional: bool,
+    pub(super) fence: Option<JournalFence>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct JournalFence {
+    cut: store::Cut,
+    parent: Parent,
+}
+
+/// Bounded diagnostic for a protected journal observation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub(crate) enum ObservationError {
+    #[error("{0}")]
+    Unavailable(&'static str),
+    #[error("protected child journal coverage is missing")]
+    Missing,
+    #[error("protected child journal is malformed")]
+    Malformed,
+    #[error("protected child journal has an unresolved native operation")]
+    Pending,
+    #[error("protected child journal contains conflicting evidence")]
+    Conflict,
+    #[error("protected child journal version {0} is unsupported")]
+    Unsupported(u64),
+}
+
+impl From<&'static str> for ObservationError {
+    fn from(reason: &'static str) -> Self {
+        Self::Unavailable(reason)
+    }
+}
+
+impl From<ObservationError> for String {
+    fn from(error: ObservationError) -> Self {
+        error.to_string()
+    }
+}
+
+impl From<journal::Error> for ObservationError {
+    fn from(error: journal::Error) -> Self {
+        match error {
+            journal::Error::Malformed => Self::Malformed,
+            journal::Error::Pending => Self::Pending,
+            journal::Error::Conflict | journal::Error::Replay => Self::Conflict,
+            journal::Error::Unsupported(version) => Self::Unsupported(version),
+            journal::Error::Capacity => {
+                Self::Unavailable("protected child journal capacity exhausted")
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) fn encode_empty_wake_journal_fixture(
+    program: &str,
+    binding: &Binding,
+    hook_digest: &str,
+) -> Result<String, String> {
+    journal::Journal::new(journal::Coverage {
+        program: program.to_owned(),
+        binding: binding.clone(),
+        hook_digest: hook_digest.to_owned(),
+        established_at_ms: 1,
+    })
+    .encode()
+    .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+pub(super) fn encode_occupied_wake_journal_fixture(
+    program: &str,
+    binding: &Binding,
+    assignment: &AssignmentRevision,
+    hook_digest: &str,
+) -> String {
+    let raw = encode_empty_wake_journal_fixture(program, binding, hook_digest).unwrap();
+    let mut journal = journal::Journal::decode(&raw).unwrap();
+    let parent = Parent {
+        program: program.to_owned(),
+        binding: binding.clone(),
+        assignment: assignment.clone(),
+    };
+    let call = Call {
+        session_id: binding.session.clone(),
+        turn_id: "turn".into(),
+        tool_use_id: "spawn".into(),
+    };
+    let operation = journal::Operation::Spawn {
+        dispatch: Dispatch {
+            kind: Kind::Delivery,
+            tickets: assignment.tickets.keys().cloned().collect(),
+        },
+        envelope_digest: "b".repeat(64),
+    };
+    journal
+        .reserve(parent.clone(), call.clone(), operation.clone(), 2)
+        .unwrap();
+    journal
+        .complete(
+            &parent,
+            &call,
+            &operation,
+            journal::Observation {
+                outcome: journal::Outcome::Spawned {
+                    child: "00000000-0000-4000-8000-000000000002".into(),
+                },
+                observed_at_ms: 3,
+            },
+        )
+        .unwrap();
+    journal.encode().unwrap()
+}
+
+#[cfg(test)]
+pub(super) fn load_wake_fence_fixture(
+    connection: &mut redis::Connection,
+    prefix: &str,
+    program: &str,
+    binding: &Binding,
+    assignment: &AssignmentRevision,
+    hook_digest: &str,
+) -> Result<JournalFence, ObservationError> {
+    let cut = store::load(connection, prefix, program, binding, hook_digest)?;
+    Ok(JournalFence {
+        cut,
+        parent: Parent {
+            program: program.to_owned(),
+            binding: binding.clone(),
+            assignment: assignment.clone(),
+        },
+    })
+}
+
+pub(super) fn verify_empty_journal(
+    conn: &mut redis::Connection,
+    prefix: &str,
+    program: &str,
+    binding: &Binding,
+) -> Result<(), &'static str> {
+    let role = coverage::role(program, binding)
+        .map_err(|_| "verified native child role is unavailable")?;
+    let cut = store::load(conn, prefix, program, binding, &role.digest)
+        .map_err(|_| "protected native child journal is unavailable")?;
+    if !cut
+        .journal
+        .occupancy()
+        .map_err(|_| "protected child journal is pending or conflicting")?
+        .is_empty()
+    {
+        return Err("protected child journal has a live child");
+    }
+    Ok(())
+}
+
+#[implements("FR-057-AC-30")]
+pub(super) fn occupancy(program: &str, binding: &Binding) -> Result<usize, ObservationError> {
+    let role = coverage::role(program, binding)
+        .map_err(|_| "protected child Fleet role is unavailable")?;
+    let (prefix, mut conn) = connect()?;
+    let cut = store::load(&mut conn, &prefix, program, binding, &role.digest)?;
+    Ok(cut.occupancy()?.len())
+}
+
+impl JournalFence {
+    /// Qualify this cut as known empty for its current parent and assignment.
+    #[implements("FR-058-AC-2", "FR-058-AC-5")]
+    pub(super) fn verify_empty_for(
+        &self,
+        program: &str,
+        binding: &Binding,
+        assignment: &AssignmentRevision,
+    ) -> Result<(), &'static str> {
+        if self.parent.program != program
+            || &self.parent.binding != binding
+            || &self.parent.assignment != assignment
+        {
+            return Err("protected child wake journal does not match the current assignment");
+        }
+        if !self
+            .cut
+            .journal
+            .occupancy()
+            .map_err(|_| "protected child wake journal is pending or conflicting")?
+            .is_empty()
+        {
+            return Err("protected child wake journal has a live child");
+        }
+        Ok(())
+    }
+
+    /// Use the cut's exact bytes only for its current parent and assignment.
+    #[implements("FR-058-AC-2", "FR-058-AC-5")]
+    pub(super) fn with_wake_guard<T>(
+        &self,
+        program: &str,
+        binding: &Binding,
+        assignment: &AssignmentRevision,
+        effect: impl FnOnce(CodexWakeChildGuard<'_>) -> Result<T, &'static str>,
+    ) -> Result<T, &'static str> {
+        self.verify_empty_for(program, binding, assignment)?;
+        let scope = AssignmentEpochs {
+            revision: assignment.revision.clone(),
+            set_at_ms: assignment.set_at_ms,
+            tickets: assignment.tickets.clone(),
+        };
+        effect(CodexWakeChildGuard {
+            journal_json: self.cut.raw(),
+            scope: &scope,
+        })
+    }
+
+    #[implements("FR-057-AC-31")]
+    pub(crate) fn watch(
+        &self,
+        connection: &mut redis::Connection,
+        prefix: &str,
+        program_revision: u64,
+    ) -> Result<(), &'static str> {
+        let key = format!("{prefix}program:{}", self.parent.program);
+        redis::cmd("WATCH")
+            .arg(&key)
+            .exec(connection)
+            .map_err(|_| "protected child Stop program authority is unavailable")?;
+        let revision: Option<u64> = redis::cmd("HGET")
+            .arg(key)
+            .arg("revision")
+            .query(connection)
+            .map_err(|_| "protected child Stop program authority is unavailable")?;
+        if revision != Some(program_revision) {
+            return Err("protected child Stop program authority changed");
+        }
+        self.cut.watch(connection, prefix, &self.parent)
+    }
 }
 
 impl Projection {
@@ -186,7 +426,7 @@ pub(super) fn handle_hook(
 /// The raw input must be the event passed by the managed native hook. The
 /// function rereads the verified role rollout and checks that the exact call
 /// already exists in the active parent turn before reserving it.
-#[implements("FR-057-AC-22", "FR-057-AC-33", "FR-057-AC-36")]
+#[implements("FR-057-AC-22")]
 pub(super) fn prepare(
     program: &str,
     work: &Snapshot,
@@ -201,31 +441,8 @@ pub(super) fn prepare(
     let message = spawn_input(&event)?;
     let (parent, scope_tickets) = verified_parent(program, work, epochs, true)?;
     let call = call_from(&event, work)?;
+    let (dispatch, envelope_sha256) = parse_envelope(message, &scope_tickets)?;
     verify_parent_call(work, &call, message, None, true)?;
-    let (prefix, mut conn) = connect()?;
-    callback.check_current()?;
-    let (dispatch, envelope_sha256) = match parse_envelope(message, &scope_tickets) {
-        Ok(parsed) => parsed,
-        Err(reason) => {
-            let refusal = child_phase(
-                &parent,
-                &call,
-                Phase::Admission,
-                None,
-                json!({"decision_point":"native_child_dispatch","result":"refuse",
-                    "resolution":reason,"envelope_sha256":digest(message.as_bytes())}),
-            )?;
-            watch_assignment(&mut conn, &prefix, &parent)?;
-            if attempt::watch_phase(&mut conn, &prefix, &refusal)?.is_none() {
-                let mut pipe = redis::pipe();
-                pipe.atomic();
-                attempt::index(&mut pipe, &prefix, &refusal)?;
-                attempt::recent(&mut pipe, &prefix, &refusal)?;
-                exec_watched::<()>(&mut conn, &pipe)?;
-            }
-            return Err(reason);
-        }
-    };
     let prepared = Prepared {
         schema: 1,
         parent,
@@ -233,12 +450,14 @@ pub(super) fn prepare(
         dispatch,
         envelope_sha256,
     };
+    let (prefix, mut conn) = connect()?;
+    callback.check_current()?;
     reserve(&mut conn, &prefix, &prepared)?;
     Ok(json!({"reserved":true,"envelope_sha256":prepared.envelope_sha256}))
 }
 
 /// Complete a paired native PostToolUse call and atomically store its full ticket set.
-#[implements("FR-057-AC-22", "FR-057-AC-33", "FR-057-AC-36")]
+#[implements("FR-057-AC-22")]
 pub(super) fn complete(
     program: &str,
     work: &Snapshot,
@@ -280,7 +499,8 @@ pub(super) fn complete(
     };
     let (prefix, mut conn) = connect()?;
     callback.check_current()?;
-    commit(&mut conn, &prefix, &prepared, &binding)
+    commit(&mut conn, &prefix, &prepared, &binding)?;
+    Ok(binding)
 }
 
 /// Repair one already-live direct child with a fresh, explicit declaration.
@@ -296,10 +516,12 @@ pub(super) fn repair(
     now_ms: i64,
 ) -> Result<DeclaredBinding, &'static str> {
     let (parent, scope_tickets) = verified_parent(program, work, epochs, true)?;
-    native::direct_live_child(sample, work, child_id, now_ms)?;
+    if !sample.matches(work, now_ms) {
+        return Err("native child repair parent is unavailable");
+    }
     let (dispatch, envelope_sha256) = parse_envelope(message, &scope_tickets)?;
     let binding = DeclaredBinding {
-        schema: 1,
+        schema: 2,
         parent,
         child_id: child_id.to_owned(),
         kind: dispatch.kind,
@@ -310,14 +532,140 @@ pub(super) fn repair(
         committed_at_ms: now_ms,
     };
     let (prefix, mut conn) = connect()?;
-    commit_repair(&mut conn, &prefix, &binding)?;
-    Ok(binding)
+    let role = coverage::role(program, &work.binding)
+        .map_err(|_| "protected repair role is unavailable")?;
+    let cut = store::load(&mut conn, &prefix, program, &work.binding, &role.digest)
+        .map_err(|_| "protected repair journal is unavailable")?;
+    let occupancy = cut
+        .journal
+        .occupancy()
+        .map_err(|_| "protected repair inventory is unavailable")?;
+    let origin = occupancy
+        .get(child_id)
+        .ok_or("protected repair requires a live child")?;
+    let original = native_spawn_binding(child_id, origin)?;
+    let records = read_parent_records(&role.rollout)?;
+    if !confirmed_original(&original, &records)? {
+        return Err("protected repair requires exact native spawn output");
+    }
+    let mut next = cut.journal.clone();
+    let repaired = next
+        .repair(binding)
+        .map_err(|_| "protected child repair conflicts")?;
+    cut.replace(&mut conn, &prefix, &repaired.parent, &next, || {
+        let fresh =
+            coverage::role(program, &work.binding).map_err(|_| "protected repair role changed")?;
+        if fresh.digest != role.digest
+            || fresh.rollout != role.rollout
+            || !confirmed_original(&original, &read_parent_records(&fresh.rollout)?)?
+        {
+            return Err("protected repair authority changed");
+        }
+        Ok(())
+    })
+    .map_err(|_| "protected child repair commit refused")?;
+    Ok(repaired)
 }
 
 /// Read all declarations for the exact current parent assignment and reconcile
 /// them against complete native direct-child evidence.
-#[implements("FR-057-AC-22", "FR-057-AC-24")]
+#[implements("FR-057-AC-22", "FR-057-AC-24", "FR-057-AC-30")]
 pub(crate) fn project(
+    program: &str,
+    work: &Snapshot,
+    sample: &native::Evidence,
+    now_ms: i64,
+    _stop_child: Option<&str>,
+) -> Result<Projection, ObservationError> {
+    if !sample.matches(work, now_ms) {
+        return Err("native child inventory parent identity is unavailable".into());
+    }
+    let epochs = sample.epochs_for_declared_child(work)?;
+    let (parent, _) = verified_parent(program, work, &epochs, false)?;
+    let role = coverage::role(program, &work.binding)
+        .map_err(|_| "native child role coverage is unavailable")?;
+    let (prefix, mut conn) = connect()?;
+    let cut = store::load(&mut conn, &prefix, program, &work.binding, &role.digest)?;
+    let live = cut.occupancy()?;
+    let mut projection = Projection {
+        occupied_slots: Some(live.len()),
+        fence: Some(JournalFence {
+            cut: cut.clone(),
+            parent: parent.clone(),
+        }),
+        ..Projection::default()
+    };
+    if live.is_empty() {
+        return Ok(projection);
+    }
+    let records = read_parent_records(&role.rollout)?;
+    for (id, receipt) in live {
+        if receipt.recovered {
+            projection.unbound_child_ids.push(id.to_owned());
+            continue;
+        }
+        let binding = native_spawn_binding(id, receipt)?;
+        if !confirmed_original(&binding, &records)? {
+            projection.provisional = true;
+            continue;
+        }
+        if let Some(repaired) = cut.journal.repair_for(&parent, id) {
+            projection.bindings.push(repaired.clone());
+            continue;
+        }
+        if receipt.parent.assignment != parent.assignment {
+            projection.unbound_child_ids.push(id.to_owned());
+            continue;
+        }
+        projection.bindings.push(binding);
+    }
+    Ok(projection)
+}
+
+fn native_spawn_binding(
+    id: &str,
+    receipt: &journal::Receipt,
+) -> Result<DeclaredBinding, &'static str> {
+    let journal::Operation::Spawn {
+        dispatch,
+        envelope_digest,
+    } = &receipt.operation
+    else {
+        return Err("protected child journal has conflicting spawn evidence");
+    };
+    Ok(DeclaredBinding {
+        schema: 2,
+        parent: receipt.parent.clone(),
+        child_id: id.to_owned(),
+        kind: dispatch.kind,
+        tickets: dispatch.tickets.clone(),
+        source: Source::NativeSpawn,
+        call: Some(receipt.call.clone()),
+        envelope_sha256: envelope_digest.clone(),
+        committed_at_ms: receipt
+            .result
+            .as_ref()
+            .ok_or("protected native spawn is unresolved")?
+            .observed_at_ms,
+    })
+}
+
+fn confirmed_original(binding: &DeclaredBinding, records: &[Value]) -> Result<bool, &'static str> {
+    let mut allowed = binding.tickets.clone();
+    allowed.extend(
+        binding
+            .parent
+            .assignment
+            .tickets
+            .keys()
+            .filter(|id| !binding.tickets.contains(id))
+            .cloned(),
+    );
+    binding_confirmed(binding, records, &allowed)
+}
+
+#[cfg(test)]
+fn project_legacy_fixture(
     program: &str,
     work: &Snapshot,
     sample: &native::Evidence,
@@ -679,8 +1027,9 @@ fn verify_role_manifest(
 
 #[cfg(target_os = "linux")]
 pub(super) fn read_role_manifest(path: &Path) -> Result<Value, &'static str> {
-    use rustix::fs::{Mode, OFlags, open};
     use std::{fs::File, os::unix::fs::MetadataExt};
+
+    use rustix::fs::{Mode, OFlags, open};
 
     let before = std::fs::symlink_metadata(path).map_err(|_| "role manifest unavailable")?;
     if !before.is_file()
@@ -830,8 +1179,9 @@ fn matching_parent_call(
 }
 
 pub(super) fn read_parent_records(path: &Path) -> Result<Vec<Value>, &'static str> {
-    use rustix::fs::{Mode, OFlags, open};
     use std::{fs::File, os::unix::fs::MetadataExt};
+
+    use rustix::fs::{Mode, OFlags, open};
 
     let before =
         std::fs::symlink_metadata(path).map_err(|_| "native parent rollout unavailable")?;
@@ -997,31 +1347,6 @@ fn exec_watched<T: redis::FromRedisValue>(
         .ok_or("Relay scope data changed during the child ledger write")
 }
 
-fn finish_watched_read(conn: &mut redis::Connection) -> Result<(), &'static str> {
-    let mut pipe = redis::pipe();
-    pipe.atomic().cmd("PING").ignore();
-    exec_watched(conn, &pipe)
-}
-
-fn child_phase(
-    parent: &Parent,
-    call: &Call,
-    phase: Phase,
-    child: Option<&str>,
-    event: Value,
-) -> Result<attempt::Record, &'static str> {
-    let id = attempt::Id::parse(&format!("spawn-{}", call_key(parent, call)?))
-        .ok_or("native spawn attempt ID is invalid")?;
-    let context = crate::halt::Context {
-        program: &parent.program,
-        lane: &parent.binding.address,
-        session: &call.session_id,
-        child,
-    };
-    Ok(attempt::Record::new(&context, &id, phase, event))
-}
-
-#[implements("FR-057-AC-33", "FR-057-AC-36")]
 fn reserve(
     conn: &mut redis::Connection,
     prefix: &str,
@@ -1032,145 +1357,65 @@ fn reserve(
     if encoded.len() > MAX_HOOK_BYTES {
         return Err("native reservation exceeds its bound");
     }
-    let admission = child_phase(
-        &prepared.parent,
-        &prepared.call,
-        Phase::Admission,
-        None,
-        json!({"decision_point":"native_child_dispatch","result":"allow","resolution":"reserved",
-            "envelope_sha256":prepared.envelope_sha256,"assignment":prepared.parent.assignment,
-            "call":prepared.call,"dispatch":prepared.dispatch}),
-    )?;
     watch_assignment(conn, prefix, &prepared.parent)?;
-    if let Some(original) = attempt::watch_phase(conn, prefix, &admission)? {
-        if original.event == admission.event {
-            return finish_watched_read(conn);
-        }
-        return Err("native spawn tuple already has a different admission");
-    }
-    redis::cmd("WATCH")
-        .arg(&key)
-        .exec(conn)
-        .map_err(|_| "native child reservation unavailable")?;
-    let existing: Option<String> = redis::cmd("GET")
-        .arg(&key)
-        .query(conn)
-        .map_err(|_| "native child reservation unavailable")?;
-    if existing
-        .as_ref()
-        .is_some_and(|existing| existing != &encoded)
-    {
-        return Err("native spawn tuple is already reserved by a different declaration");
-    }
     let mut pipe = redis::pipe();
-    pipe.atomic();
-    if existing.is_none() {
-        pipe.cmd("SET")
-            .arg(&key)
-            .arg(&encoded)
-            .arg("EX")
-            .arg(RECORD_TTL_SECONDS)
-            .ignore();
+    pipe.atomic()
+        .cmd("SET")
+        .arg(&key)
+        .arg(&encoded)
+        .arg("NX")
+        .arg("EX")
+        .arg(RECORD_TTL_SECONDS)
+        .get(&key);
+    let (inserted, existing): (Option<String>, Option<String>) = exec_watched(conn, &pipe)?;
+    if inserted.is_some() || existing.as_deref() == Some(encoded.as_str()) {
+        Ok(())
+    } else {
+        Err("native spawn tuple is already reserved by a different declaration")
     }
-    attempt::index(&mut pipe, prefix, &admission)?;
-    attempt::recent(&mut pipe, prefix, &admission)?;
-    exec_watched(conn, &pipe)
 }
 
-#[implements("FR-057-AC-33", "FR-057-AC-36")]
+const COMMIT: &str = r#"
+local prior = redis.call('GET', KEYS[1])
+local existing = redis.call('HGET', KEYS[2], ARGV[2])
+if prior == ARGV[3] then
+  if existing == ARGV[3] then return 2 else return -2 end
+end
+if prior ~= ARGV[1] then return -1 end
+if existing and existing ~= ARGV[3] then return -2 end
+if not existing and redis.call('HLEN', KEYS[2]) >= tonumber(ARGV[4]) then return -3 end
+redis.call('HSET', KEYS[2], ARGV[2], ARGV[3])
+redis.call('SET', KEYS[1], ARGV[3], 'EX', ARGV[5])
+return 1
+"#;
+
 fn commit(
     conn: &mut redis::Connection,
     prefix: &str,
     prepared: &Prepared,
     binding: &DeclaredBinding,
-) -> Result<DeclaredBinding, &'static str> {
+) -> Result<(), &'static str> {
     let call = reservation_key(prefix, prepared)?;
     let children = children_key(prefix, &prepared.parent)?;
     let prepared_json =
         serde_json::to_string(prepared).map_err(|_| "native reservation is invalid")?;
     let binding_json =
         serde_json::to_string(binding).map_err(|_| "declared child binding is invalid")?;
-    let identity = digest(
-        &serde_json::to_vec(&(prepared, &binding.child_id))
-            .map_err(|_| "native outcome identity is invalid")?,
-    );
-    let outcome = child_phase(
-        &prepared.parent,
-        &prepared.call,
-        Phase::Outcome,
-        Some(&binding.child_id),
-        json!({"decision_point":"native_child_dispatch","result":"allow","resolution":"bound",
-            "identity":identity,"binding":binding}),
-    )?;
     watch_assignment(conn, prefix, &prepared.parent)?;
-    if let Some(original) = attempt::watch_phase(conn, prefix, &outcome)? {
-        if original.event["identity"].as_str() != Some(identity.as_str()) {
-            return Err("native child already has a conflicting outcome");
-        }
-        let original = serde_json::from_value(original.event["binding"].clone())
-            .map_err(|_| "original native child binding is invalid")?;
-        finish_watched_read(conn)?;
-        return Ok(original);
-    }
-    let admission = child_phase(
-        &prepared.parent,
-        &prepared.call,
-        Phase::Admission,
-        None,
-        Value::Null,
-    )?;
-    if let Some(original) = attempt::watch_phase(conn, prefix, &admission)?
-        && (original.event["result"] != "allow"
-            || original.event["envelope_sha256"] != prepared.envelope_sha256)
-    {
-        return Err("native PostToolUse does not match an accepted PreToolUse");
-    }
-    redis::cmd("WATCH")
-        .arg(&[&call, &children])
-        .exec(conn)
-        .map_err(|_| "native child ledger unavailable")?;
-    let (prior, child, count): (Option<String>, Option<String>, usize) = redis::pipe()
-        .get(&call)
-        .hget(&children, &binding.child_id)
-        .hlen(&children)
-        .query(conn)
-        .map_err(|_| "native child ledger unavailable")?;
-    if let Some(original) = prior
-        .as_deref()
-        .filter(|prior| Some(*prior) == child.as_deref())
-    {
-        let original: DeclaredBinding = serde_json::from_str(original)
-            .map_err(|_| "original native child binding is invalid")?;
-        let mut candidate = binding.clone();
-        candidate.committed_at_ms = original.committed_at_ms;
-        if original == candidate {
-            finish_watched_read(conn)?;
-            return Ok(original);
-        }
-    }
-    if prior.as_deref() != Some(prepared_json.as_str()) {
-        return Err("native PostToolUse does not match its reserved PreToolUse");
-    }
-    if child.is_some() {
-        return Err("native child already has a conflicting declaration");
-    }
-    if count >= MAX_BINDINGS {
-        return Err("declared child ledger is full");
-    }
     let mut pipe = redis::pipe();
     pipe.atomic()
-        .hset(children, &binding.child_id, &binding_json)
-        .ignore()
-        .cmd("SET")
+        .cmd("EVAL")
+        .arg(COMMIT)
+        .arg(2)
         .arg(call)
+        .arg(children)
+        .arg(prepared_json)
+        .arg(&binding.child_id)
         .arg(&binding_json)
-        .arg("EX")
-        .arg(RECORD_TTL_SECONDS)
-        .ignore();
-    attempt::index(&mut pipe, prefix, &outcome)?;
-    attempt::recent(&mut pipe, prefix, &outcome)?;
-    exec_watched::<()>(conn, &pipe)?;
-    Ok(binding.clone())
+        .arg(MAX_BINDINGS)
+        .arg(RECORD_TTL_SECONDS);
+    let (result,): (i32,) = exec_watched(conn, &pipe)?;
+    script_result(result)
 }
 
 const REPAIR: &str = r#"
@@ -1214,9 +1459,10 @@ fn script_result(result: i32) -> Result<(), &'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use ix_trace_rs::trace;
     use redis::Commands;
+
+    use super::*;
 
     fn assigned() -> Vec<String> {
         vec!["SWM-1389".into(), "SWM-1474".into(), "SWM-1308".into()]
@@ -1430,7 +1676,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-057-AC-24", "FR-057-AC-33", "FR-057-AC-36")]
+    #[trace("FR-057-AC-24")]
     fn native_callback_ledger_rejects_missing_stale_and_concurrent_revisions() {
         let relay = test_relay::TestRelay::with_programs([]);
         let client = redis::Client::open(relay.url.as_str()).unwrap();
@@ -1452,16 +1698,6 @@ mod tests {
         let children = children_key(prefix, &prepared.parent).unwrap();
         let scope = super::super::epochs::scope_versions_key(prefix);
         let lane = &prepared.parent.binding.address;
-        let scope_label = &prepared.parent.program;
-        let attempt_id = child_phase(
-            &prepared.parent,
-            &prepared.call,
-            Phase::Admission,
-            None,
-            Value::Null,
-        )
-        .unwrap()
-        .attempt;
         let epoch = format!("epoch:{lane}");
         let set_revision = |writer: &mut redis::Connection, version: &str| {
             let mut record = serde_json::to_value(&prepared.parent.assignment).unwrap();
@@ -1478,36 +1714,17 @@ mod tests {
 
         assert!(reserve(&mut conn, prefix, &prepared).is_err());
         assert!(!conn.exists::<_, bool>(&call).unwrap());
-        assert!(
-            attempt::read(&mut conn, prefix, scope_label, lane, &attempt_id)
-                .unwrap()
-                .is_empty()
-        );
         set_revision(&mut writer, "2");
         assert!(reserve(&mut conn, prefix, &prepared).is_err());
         assert!(!conn.exists::<_, bool>(&call).unwrap());
         set_revision(&mut writer, "1");
         reserve(&mut conn, prefix, &prepared).unwrap();
-        assert_eq!(
-            attempt::read(&mut conn, prefix, scope_label, lane, &attempt_id)
-                .unwrap()
-                .iter()
-                .map(|row| row.phase)
-                .collect::<Vec<_>>(),
-            [Phase::Admission]
-        );
         let reserved = conn.get::<_, String>(&call).unwrap();
 
         set_revision(&mut writer, "2");
         assert!(commit(&mut conn, prefix, &prepared, &binding).is_err());
         assert_eq!(conn.get::<_, String>(&call).unwrap(), reserved);
         assert!(!conn.exists::<_, bool>(&children).unwrap());
-        assert_eq!(
-            attempt::read(&mut conn, prefix, scope_label, lane, &attempt_id)
-                .unwrap()
-                .len(),
-            1
-        );
 
         // A scope write after the matching read must abort the atomic write too.
         set_revision(&mut writer, "1");
@@ -1520,20 +1737,6 @@ mod tests {
 
         set_revision(&mut writer, "1");
         commit(&mut conn, prefix, &prepared, &binding).unwrap();
-        let mut replay = binding.clone();
-        replay.committed_at_ms += 1;
-        assert_eq!(
-            commit(&mut conn, prefix, &prepared, &replay).unwrap(),
-            binding
-        );
-        replay.child_id = "a different child".into();
-        assert!(commit(&mut conn, prefix, &prepared, &replay).is_err());
-        let phases = attempt::read(&mut conn, prefix, scope_label, lane, &attempt_id).unwrap();
-        assert_eq!(
-            phases.iter().map(|row| row.phase).collect::<Vec<_>>(),
-            [Phase::Admission, Phase::Outcome]
-        );
-        assert_eq!(phases[1].event["binding"]["child_id"], binding.child_id);
         assert!(
             conn.hexists::<_, _, bool>(&children, &binding.child_id)
                 .unwrap()

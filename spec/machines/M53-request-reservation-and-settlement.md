@@ -648,10 +648,10 @@ stateDiagram-v2
 | Row | From | Event | Actor | Guard | To | Permitted effects | Emitted |
 |---|---|---|---|---|---|---|---|
 | M53-T01 | (none) | E222 `source.requested` (per request or page) | Source layer | G53.1 | Proposed | Compute cost estimate per dimension | none |
-| M53-T02 | Proposed | E232 `quota.reserved` | Quota gate | G53.2, G53.3 for every applicable dimension | Reserved | One SQLite transaction: decrement run budget, insert reservation; for shared-production-credential background work also an atomic Relay Redis reservation keyed by real quota identity, dimension and reset generation (D082/T1 8.5); operator work retains the server-evidence path without a background Redis reservation | E232 |
+| M53-T02 | Proposed | E232 `quota.reserved` | Quota gate | G53.2, G53.3 for every applicable dimension | Reserved | One SQLite transaction debits the run budget and records the unique physical attempt and quota reservation under the ordinary rate limiter | E232 |
 | M53-T03 | Proposed | E233 `quota.held` | Quota gate | G53.3 false for any dimension | Refused | Record hold reason and retry time; nothing dispatched | E233 |
 | M53-T04 | Proposed | E229 `source.deferred` | Budget controller | G53.2 false (command ceiling or run deadline) | Deferred | Record `CommandLimit`; unfinished work retained | E229 |
-| M53-T05 | Proposed | E229 | Quota gate | cross-host reservation store unavailable and caller is background | Deferred | Shared-production-credential background work defers while its atomic Relay Redis reservation is unavailable; operator work retains M52 server-evidence admission and no background-store bypass is granted | E229 |
+| M53-T05 | Proposed | E229 | Quota gate | ordinary reservation ledger unavailable for background work | Deferred | Defer without sending or debiting a second store. Operator work still requires M52 admission and an ordinary reservation | E229 |
 | M53-T06 | Reserved | E224 `source.fetch_started` | Source adapter | G53.4 and exact live owner at atomic before-send fence | Dispatched | Before any provider call, atomically consume reservation and commit Dispatched with immutable invocation fence, owner and original deadline; only that fenced worker may invoke once. Sending follows the committed fence, never precedes it | E224 |
 | M53-T07 | Reserved | E442 `quota.reservation_expired` | Reservation clock | Run ended; authoritative reservation store proves no before-send fence ever committed; owner fenced/gone so no later dispatch can occur | Expired | Expire/refund only the verified unconsumed reservation; missing or unreadable evidence does not prove absence | E442 |
 | M53-T08 | Dispatched | E225 `source.page_received` | Provider adapter | response received (success or 304) | Answered | Record actual complexity and server evidence | E231 |
@@ -666,7 +666,7 @@ stateDiagram-v2
 
 Mutations (purpose Mutation) use the same rows. A lost mutation response is Uncertain here and `CommitUnknown` in M31; this machine never repeats the request.
 
-| M53-T17 | Proposed | E229 policy missing | Quota gate | current provisional D082/D083 policy binding or superseding owner override unresolved, mismatched or unknown | Deferred | No shared-credential spend, including operator bypass; name missing policy | E229 |
+| M53-T17 | Proposed | E229 policy missing | Quota gate | ordinary quota configuration is invalid or unavailable | Deferred | Keep the attempt unsent and report the missing quota configuration | E229 |
 | M53-T18 | any terminal | E234 repeated | Quota gate | exact settlement identity and content already recorded | unchanged | Return recorded settlement; no second refund | none |
 
 ## Guards
@@ -683,7 +683,6 @@ Mutations (purpose Mutation) use the same rows. A lost mutation response is Unce
 | Clock | Owner | Expiry produces |
 |---|---|---|
 | Reservation lifetime (bounded by the run deadline) | M53 | E442 |
-| Cross-host background reservation lifetime in Redis | M53 | E442 |
 
 ## Behavioral invariants
 
@@ -713,7 +712,7 @@ Mutations (purpose Mutation) use the same rows. A lost mutation response is Unce
 
 ## Authority dispositions
 
-D082 provisionally adopts T1 second-level shared-production-credential reservation: background work reserves atomically in existing Relay Redis by actual quota identity/dimension/reset generation in addition to local run accounting. Unavailable shared reservation defers that background work; operator work retains M52 server-evidence admission, including common reserve/backoff, and does not require a background Redis reservation. D083 provisionally supplies250/500 request reserves and60s evidence horizon; an explicit owner override supersedes the captured policy revision. Credentials from unrelated quota pools are never combined. D086 leaves protected mutation success to M31.
+The ordinary Board path supersedes the former D-082 cross-host reservation and enrollment requirements for T02, T05 and T17. No activation record is required. Board source reads use one SQLite quota decision and run ledger. Every physical request, including each page, spends once at the send fence. A missing reply retains the debit. Only an attempt conclusively excluded from dispatch may be refunded. Existing unresolved external reservations remain held. D083 defines reserve and reset behavior. M31 retains protected mutation authority.
 
 ## Input and output closure
 
@@ -985,7 +984,7 @@ Pre: Qualified_M53_T01_E222_actor_1_0
 
 ### M53_T02_E232_actor_2_1
 
-Source row M53-T02; event E232; actor Quota gate. Full guard: G53.2, G53.3 for every applicable dimension. Effects: One SQLite transaction: decrement run budget, insert reservation; for shared-production-credential background work also an atomic Relay Redis reservation keyed by real quota identity, dimension and reset generation (D082/T1 8.5); operator work retains the server-evidence path without a background Redis reservation. Emission: E232. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M53-T02; event E232; actor Quota gate. Full guard: G53.2, G53.3 for every applicable dimension. Effects: One SQLite transaction debits the run budget and records the unique physical attempt and quota reservation under the ordinary rate limiter. Emission: E232. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M53_T02_E232_actor_2_1
 
@@ -1003,7 +1002,7 @@ Pre: Qualified_M53_T04_E229_actor_3_3
 
 ### M53_T05_E229_actor_2_4
 
-Source row M53-T05; event E229; actor Quota gate. Full guard: cross-host reservation store unavailable and caller is background. Effects: Shared-production-credential background work defers while its atomic Relay Redis reservation is unavailable; operator work retains M52 server-evidence admission and no background-store bypass is granted. Emission: E229. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M53-T05; event E229; actor Quota gate. Full guard: ordinary reservation ledger unavailable for background work. Effects: Defer without sending or debiting a second store. Operator work still requires M52 admission and an ordinary reservation. Emission: E229. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M53_T05_E229_actor_2_4
 
@@ -1081,7 +1080,7 @@ Pre: Qualified_M53_T16_M53_internal_actor_9_17
 
 ### M53_T17_E229_actor_2_18
 
-Source row M53-T17; event E229; actor Quota gate. Full guard: current provisional D082/D083 policy binding or superseding owner override unresolved, mismatched or unknown. Effects: No shared-credential spend, including operator bypass; name missing policy. Emission: E229. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M53-T17; event E229; actor Quota gate. Full guard: ordinary quota configuration is invalid or unavailable. Effects: Keep the attempt unsent and report the missing quota configuration. Emission: E229. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M53_T17_E229_actor_2_18
 
@@ -1156,7 +1155,7 @@ Published spec-objects-business0.12.0 operating_contract binds every per-event/a
 
 ## Open points
 
-The approved common pin and canonical event namespaces are resolved. Exact logical declarations and qualified local decoding are in EVIDENCE-INTERFACES. D082/D083/D110 provisional rulings are adopted; D102/D105 parameter values are deliberately unset until before the code ticket and do not hold SPEC acceptance. Unsupported actual codec/authority/clock evidence holds only the dependent runtime interpretation. Source/provider conformance checks belong to later implementation qualification, not a circular SPEC wait. EVIDENCE-OPERATIONS contains the closed parsed command/port/caller/scope/ceiling registry; undeclared joins refuse.
+The approved common pin and canonical event namespaces are resolved. Exact logical declarations and qualified local decoding are in EVIDENCE-INTERFACES. D082 uses the ordinary SQLite ledger for Board source reads. D083 and D110 provisional rulings are adopted; D102/D105 parameter values are deliberately unset until before the code ticket and do not hold SPEC acceptance. Unsupported actual codec/authority/clock evidence holds only the dependent runtime interpretation. Source/provider conformance checks belong to later implementation qualification, not a circular SPEC wait. EVIDENCE-OPERATIONS contains the closed parsed command/port/caller/scope/ceiling registry; undeclared joins refuse.
 
 ## Did I fully develop this?
 

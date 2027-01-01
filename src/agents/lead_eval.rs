@@ -48,10 +48,18 @@ pub(crate) fn parent_files(binding: &Binding) -> Result<(PathBuf, PathBuf, PathB
 }
 
 pub(crate) fn native_interval(binding: &Binding) -> Result<Probe, String> {
+    collect_native_interval(binding, false)
+}
+
+pub(crate) fn governed_native_interval(binding: &Binding) -> Result<Probe, String> {
+    collect_native_interval(binding, true)
+}
+
+fn collect_native_interval(binding: &Binding, governed_children: bool) -> Result<Probe, String> {
     let (process, owner_home, home, socket) = configured_role(binding)?;
     let role = RoleHomeScope::verified_environment(home, socket, binding.address.clone());
     let (parent, _) = evaluation_rollouts(&owner_home, &role, &binding.session, false)?;
-    let probe = evaluation_interval(&parent, &binding.session)?;
+    let probe = evaluation_interval(&parent, &binding.session, governed_children)?;
     if !process.still_current() {
         return Err("verified Codex process changed during native interval collection".into());
     }
@@ -514,7 +522,7 @@ fn cache_identity(configured: &Path) -> Result<(PathBuf, (u64, u64)), String> {
     Ok((path, (metadata.dev(), metadata.ino())))
 }
 
-fn read_role_json(path: &Path, limit: u64) -> Result<Value, String> {
+pub(crate) fn read_role_json(path: &Path, limit: u64) -> Result<Value, String> {
     let metadata =
         fs::symlink_metadata(path).map_err(|_| "generated role configuration is unavailable")?;
     if !metadata.is_file()

@@ -190,8 +190,11 @@ fn refresh(program: &str, timeout: Duration) -> Result<Report, GuardError> {
     let (config, name, entry) = super::load(program)?;
     let attempt = std::env::var("IX_BOARD_COORDINATOR_ATTEMPT")
         .map_err(|_| GuardError::Source("check worker has no refresh generation".into()))?;
+    let mut store = Store::open(&config.state_path)?;
+    store.collecting(&attempt, &entry, &name)?;
     let observation = super::live::collect(&name, &entry, worker_budget(timeout))?;
-    Store::open(&config.state_path)?.observe_attempt(&name, &entry, observation, &attempt)
+    store.seal(&attempt, &entry, &name, &observation)?;
+    store.observe_attempt(&name, &entry, observation, &attempt)
 }
 
 #[implements("FR-054-AC-6")]
@@ -1126,18 +1129,43 @@ fn supervise_with_caller(
 ) -> Result<Report, GuardError> {
     let started = Instant::now();
     let (config, name, entry) = super::load_within(program, timeout)?;
-    let attempt = Store::begin_refresh(&config.state_path, &entry.coordinator, &name)?;
+    let kind = if request_caller.is_some() {
+        "hook"
+    } else {
+        "check"
+    };
+    let mut store = Store::open(&config.state_path)?;
+    let attempt = match store.collection(
+        &entry,
+        &name,
+        kind,
+        timeout.saturating_sub(started.elapsed()),
+    )? {
+        super::store::Collection::Start(id) => id,
+        super::store::Collection::Join(id) => {
+            return store.joined(&id, timeout.saturating_sub(started.elapsed()));
+        }
+    };
     let executable =
         std::env::current_exe().map_err(|error| GuardError::Source(error.to_string()))?;
     let timeout = timeout.saturating_sub(started.elapsed());
     if timeout < Duration::from_secs(1) {
+        store.failed(&attempt)?;
         return Err(GuardError::Source(
             "check deadline exhausted before source worker launch".into(),
         ));
     }
     let mut command = worker_command(executable, program, timeout, request_caller);
-    command.env("IX_BOARD_COORDINATOR_ATTEMPT", attempt);
-    supervise_command(command, timeout)
+    command.env("IX_BOARD_COORDINATOR_ATTEMPT", &attempt);
+    let outcome = supervise_command(command, timeout);
+    if outcome.as_ref().is_err()
+        || outcome
+            .as_ref()
+            .is_ok_and(|report| report.generation.as_ref() != Some(&attempt))
+    {
+        store.failed(&attempt)?;
+    }
+    outcome
 }
 
 fn worker_command(

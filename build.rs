@@ -10,10 +10,13 @@ mod conformance;
 mod engine;
 
 #[cfg(not(feature = "declared-lead-policy"))]
-fn main() {}
+fn main() {
+    source_registry();
+}
 
 #[cfg(feature = "declared-lead-policy")]
 fn main() {
+    source_registry();
     if let Err(error) = verify_and_embed() {
         eprintln!("declared lead policy build refused: {error}");
         std::process::exit(1);
@@ -105,4 +108,74 @@ fn input(variable: &str) -> Result<Vec<u8>, String> {
         return Err(format!("{variable} is too large"));
     }
     Ok(bytes)
+}
+
+/// Compile the repository-owned closed command table. A malformed, duplicate
+/// or unsupported row is a build failure, never an implicit permission.
+fn source_registry() {
+    use std::{collections::BTreeSet, env, fs, path::PathBuf};
+    const CONTRACT: &str = "spec/contracts/EVIDENCE-OPERATIONS.md";
+    println!("cargo:rerun-if-changed={CONTRACT}");
+    let text = fs::read_to_string(CONTRACT).expect("read source operation contract");
+    let (_, section) = text
+        .split_once("## Exact parsed coverage")
+        .expect("M50 exact command coverage");
+    let (table, _) = section
+        .split_once("## Closed provider profiles")
+        .expect("M50 profile section");
+    let mut rows = BTreeSet::new();
+    let mut generated = String::from("const COMMANDS:&[(&str,Profile,RequestClass,bool)]=&[\n");
+    for line in table.lines().filter(|line| line.starts_with('|')).skip(2) {
+        let cells: Vec<_> = line
+            .strip_prefix('|')
+            .and_then(|s| s.strip_suffix('|'))
+            .expect("closed M50 command row")
+            .split('|')
+            .map(str::trim)
+            .collect();
+        let [leaf, profile, class, parser, platform] = cells.as_slice() else {
+            panic!("invalid M50 row {line}")
+        };
+        assert!(
+            rows.insert(*leaf) && !leaf.is_empty() && parser.starts_with("src/"),
+            "invalid or duplicate M50 command {line}"
+        );
+        let profile = match *profile {
+            "W" => "Workspace",
+            "S" => "Summary",
+            "LOCAL" => "Local",
+            "HOST" => "Host",
+            "PROBLEM" => "Problem",
+            "PROJECT" => "Project",
+            "PLAN" => "Plan",
+            "CONTROL" => "Control",
+            "FLEET" => "Fleet",
+            "HISTORY" => "History",
+            "CADENCE" => "Cadence",
+            "REVIEW" => "Review",
+            "LEAD" => "Lead",
+            "INGEST" => "Ingest",
+            "FLOW" => "Flow",
+            "METRICS" => "Metrics",
+            _ => panic!("unknown M50 profile {line}"),
+        };
+        let class = match *class {
+            "operator" => "Operator",
+            "background" => "Background",
+            _ => panic!("unknown M50 class {line}"),
+        };
+        let platform = match *platform {
+            "Linux only" => "cfg!(target_os=\"linux\")",
+            "all supported platforms" | "hidden native" => "true",
+            _ => panic!("unknown M50 platform {line}"),
+        };
+        generated.push_str(&format!(
+            "({leaf:?},Profile::{profile},RequestClass::{class},{platform}),\n"
+        ));
+    }
+    assert!(!rows.is_empty(), "missing M50 command rows");
+    generated.push_str("];\n");
+    let path = PathBuf::from(env::var_os("OUT_DIR").expect("cargo output directory"))
+        .join("source_commands.rs");
+    fs::write(path, generated).expect("write M50 source registry");
 }

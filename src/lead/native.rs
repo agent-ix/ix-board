@@ -81,13 +81,21 @@ impl Stamp {
     #[implements("FR-057-AC-9")]
     pub(crate) fn capture(probe: &Probe, session: &str, pane: &str, harness: &str) -> Option<Self> {
         let files = probe.sessions.get(session)?;
+        if !files.lifecycle_availability.complete
+            || !files.lifecycle_availability.reasons.is_empty()
+        {
+            return None;
+        }
+        Self::capture_parent(probe, session, pane, harness)
+    }
+
+    fn capture_parent(probe: &Probe, session: &str, pane: &str, harness: &str) -> Option<Self> {
+        let files = probe.sessions.get(session)?;
         let parent = &files.parent_lifecycle;
         if session.is_empty()
             || pane.is_empty()
             || probe.started_at == 0
             || probe.started_at > probe.finished_at
-            || !files.lifecycle_availability.complete
-            || !files.lifecycle_availability.reasons.is_empty()
             || !files.transcript_availability.complete
             || !files.transcript_availability.reasons.is_empty()
             || !parent.issues.is_empty()
@@ -217,7 +225,8 @@ impl Stamp {
 }
 
 pub(crate) struct Evidence {
-    pub(super) declared_children: Option<Result<super::declared_child::Projection, &'static str>>,
+    pub(super) declared_children:
+        Option<Result<super::declared_child::Projection, super::declared_child::ObservationError>>,
     pub(super) guarded: Vec<String>,
     pub(super) builds: Option<Vec<super::sources::Build>>,
     pub(super) epochs: super::epochs::Epochs,
@@ -264,6 +273,24 @@ pub(crate) fn direct_live_child<'a>(
 }
 
 impl Evidence {
+    pub(crate) fn case_journal_fence(
+        &self,
+    ) -> Result<Option<&super::declared_child::JournalFence>, &'static str> {
+        self.declared_children
+            .as_ref()
+            .map(|view| {
+                let view = view
+                    .as_ref()
+                    .map_err(|_| "protected child inventory is unavailable")?;
+                if view.provisional {
+                    return Err("protected child ticket binding remains provisional");
+                }
+                view.fence
+                    .as_ref()
+                    .ok_or("protected child journal fence is missing")
+            })
+            .transpose()
+    }
     /// Attach declared child evidence from the native sample used for decisions.
     #[implements("FR-057-AC-22")]
     pub(crate) fn with_declared_children(
@@ -330,6 +357,23 @@ impl Evidence {
             && super::fresh_ms(now_ms, self.started_ms, SAMPLE_AGE_MS)
             && super::fresh_ms(now_ms, self.finished_ms, SAMPLE_AGE_MS)
     }
+}
+
+pub(super) fn case_sample(
+    program: &str,
+    work: &Snapshot,
+    deadline: Option<Instant>,
+) -> Result<Evidence, &'static str> {
+    let declared = crate::agents::lead_eval::child_dispatch_enabled(program, &work.binding)
+        .map_err(|_| "native child role is unavailable")?;
+    let sample = if declared {
+        observe_governed(work, deadline)
+    } else {
+        observe(work, false, false, deadline).ok_or("target native session unavailable")?
+    };
+    Ok(sample
+        .with_epochs(work)
+        .with_declared_children(program, work, declared, None))
 }
 
 #[cfg(test)]
@@ -419,6 +463,30 @@ pub(crate) fn needs_observation(work: &Snapshot) -> bool {
     work.paused.is_none()
         && work.scope.is_some()
         && matches!(work.binding.kind.as_str(), "codex" | "claude")
+}
+
+/// Collect independent parent evidence without deriving child lifecycle from the rollout.
+#[implements("FR-057-AC-30")]
+pub(crate) fn observe_governed(work: &Snapshot, deadline: Option<Instant>) -> Evidence {
+    #[cfg(target_os = "linux")]
+    {
+        let binding = &work.binding;
+        let current = || deadline.is_none_or(|limit| Instant::now() < limit);
+        if current()
+            && let Ok(probe) = crate::agents::lead_eval::governed_native_interval(binding)
+            && current()
+            && let Some(stamp) =
+                Stamp::capture_parent(&probe, &binding.session, &binding.pane, "codex")
+            && let Ok(sample) = stamp
+                .with_process_id(Some(binding.process_id))
+                .bind(work, &[])
+        {
+            return sample;
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = deadline;
+    Evidence::missing(work, "governed native parent is unavailable")
 }
 
 #[implements("FR-057-AC-9")]

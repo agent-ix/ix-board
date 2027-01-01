@@ -88,7 +88,7 @@ pub struct RepoEvents {
 }
 
 impl RepoEvents {
-    /// Reads the named owner/repository pairs with the authenticated `gh` client.
+    /// Reads the named owner/repository pairs with the bounded GitHub reader.
     #[must_use]
     pub fn new(repositories: Vec<Repository>, issues: Vec<crate::Issue>) -> Self {
         Self {
@@ -195,20 +195,40 @@ impl RepoEvents {
     }
 }
 
+use crate::fleet::github::selected::Selection;
+mod projection;
+#[cfg(test)]
 type GitHubCommand<'a> = dyn Fn(&[String], Instant) -> Result<Vec<u8>, String> + 'a;
 type PushRead<'a> = dyn Fn(&str, &str) -> Result<Vec<Push>, String> + 'a;
 
+enum SourceRead<'a> {
+    Live(&'a PullRequestReads),
+    #[cfg(test)]
+    Fixture(&'a GitHubCommand<'a>),
+}
 struct Scan<'a> {
-    command: &'a GitHubCommand<'a>,
+    command: SourceRead<'a>,
     pushes: &'a PushRead<'a>,
     deadline: Instant,
 }
 
 impl Scan<'_> {
     #[implements("FR-088-AC-28")]
-    fn run(&self, args: &[&str]) -> Result<Vec<u8>, String> {
-        let args = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
-        (self.command)(&args, self.deadline)
+    fn run(&self, repository: &Repository, selected: Selection<'_>) -> Result<Vec<u8>, String> {
+        match self.command {
+            SourceRead::Live(reads) => projection::decode(
+                selected,
+                reads.selected(repository.as_str(), selected, self.deadline)?,
+            ),
+            #[cfg(test)]
+            SourceRead::Fixture(f) => {
+                let endpoint = match selected {
+                    Selection::Checks(head) => format!("repos/{repository}/commits/{head}/status"),
+                    _ => selected.endpoint(repository.as_str(), 1)?,
+                };
+                f(&[format!("{selected:?}"), endpoint], self.deadline)
+            }
+        }
     }
 }
 
@@ -325,7 +345,7 @@ impl RepoEvents {
             return Ok(self.observe_partition(
                 since,
                 &Scan {
-                    command: command.as_ref(),
+                    command: SourceRead::Fixture(command.as_ref()),
                     deadline: Instant::now() + Duration::from_secs(10),
                     pushes: &|_, _| panic!("fixture has no head repository"),
                 },
@@ -337,7 +357,7 @@ impl RepoEvents {
             since,
             &Scan {
                 deadline: github.deadline(),
-                command: &crate::reconcile::github_command_until,
+                command: SourceRead::Live(&github),
                 pushes: &|repo, branch| github.pushes(repo, branch),
             },
             work,
@@ -550,8 +570,7 @@ impl Partition {
             if done.contains(pin) {
                 continue;
             }
-            let endpoint = format!("repos/{repository}/pulls/{number}");
-            let mut rows = read_pulls(scan, repository, &endpoint, false)?;
+            let mut rows = read_pulls(scan, repository, Selection::Pull(*number))?;
             let pull = rows
                 .pop()
                 .filter(|p| {
@@ -570,33 +589,35 @@ fn read_pull_page(
     repository: &Repository,
     endpoint: &str,
 ) -> Result<Vec<GitHubPull>, Unreadable> {
-    read_pulls(scan, repository, endpoint, true)
+    let page = endpoint
+        .rsplit_once("&page=")
+        .and_then(|(_, p)| p.parse().ok())
+        .unwrap_or(1);
+    let selected = [
+        Selection::Oldest,
+        Selection::Probe,
+        Selection::Recent {
+            page,
+            ordered: true,
+        },
+        Selection::Recent {
+            page,
+            ordered: false,
+        },
+    ]
+    .into_iter()
+    .find(|s| s.endpoint(repository.as_str(), 1).as_deref() == Ok(endpoint))
+    .ok_or_else(|| Unreadable("undeclared Repo page or exhausted budget".into()))?;
+    read_pulls(scan, repository, selected)
 }
 
 fn read_pulls(
     scan: &Scan<'_>,
     repository: &Repository,
-    endpoint: &str,
-    list: bool,
+    selection: Selection<'_>,
 ) -> Result<Vec<GitHubPull>, Unreadable> {
-    const FIELDS: &str = "{
-        number,state,draft,created_at,updated_at,title,closed_at,merged_at,merge_commit_sha,
-        repository_id:.base.repo.node_id,pull_id:.node_id,base_sha:.base.sha,
-        head:{sha:.head.sha,ref:.head.ref,repo:(
-            if .head.repo == null then null else {full_name:.head.repo.full_name} end
-        )}
-    }";
     let output = scan
-        .run(&[
-            "api",
-            "--jq",
-            &if list {
-                format!(".[] | {FIELDS}")
-            } else {
-                FIELDS.to_owned()
-            },
-            endpoint,
-        ])
+        .run(repository, selection)
         .map_err(|error| Unreadable(format!("gh pull requests for {repository}: {error}")))?;
     let text = String::from_utf8(output)
         .map_err(|error| Unreadable(format!("gh pull requests for {repository}: {error}")))?;
@@ -761,12 +782,8 @@ fn read_mergeability(
     repository: &Repository,
     number: u64,
 ) -> Result<Option<(bool, CommitId, CommitId)>, Unreadable> {
-    let output = scan.run(&[
-            "api",
-            "--jq",
-            "{mergeable,base:(if .base == null then null else {sha:.base.sha} end),head:(if .head == null then null else {sha:.head.sha} end)}",
-            &format!("repos/{}/pulls/{number}", repository.as_str()),
-        ])
+    let output = scan
+        .run(repository, Selection::Mergeability(number))
         .map_err(|error| {
             Unreadable(format!(
                 "gh mergeability for {repository} pull {number}: {error}"
@@ -798,16 +815,7 @@ fn read_pull_events(
     number: u64,
 ) -> Result<Vec<GitHubPullEvent>, Unreadable> {
     let output = scan
-        .run(&[
-            "api",
-            "--paginate",
-            "--jq",
-            ".[] | {event,created_at}",
-            &format!(
-                "repos/{}/issues/{number}/events?per_page=100",
-                repository.as_str()
-            ),
-        ])
+        .run(repository, Selection::Events(number))
         .map_err(|error| {
             Unreadable(format!("gh events for {repository} pull {number}: {error}"))
         })?;
@@ -827,16 +835,7 @@ fn read_checks(
     head: &CommitId,
 ) -> Result<Option<(ChecksState, Timestamp, &'static str)>, Unreadable> {
     let output = scan
-        .run(&[
-            "api",
-            "--jq",
-            "{state,statuses:[.statuses[] | {updated_at}]}",
-            &format!(
-                "repos/{}/commits/{}/status",
-                repository.as_str(),
-                head.as_str()
-            ),
-        ])
+        .run(repository, Selection::Checks(head.as_str()))
         .map_err(|error| {
             Unreadable(format!("gh checks for {repository} pull {number}: {error}"))
         })?;
@@ -1222,11 +1221,11 @@ mod tests {
         let scan = Scan {
             deadline: Instant::now() + Duration::from_secs(10),
             pushes: &|_, _| panic!("wrong facet"),
-            command: &|args, _| {
+            command: SourceRead::Fixture(&|args, _| {
                 assert_eq!(args.last().unwrap(), "repos/o/r/pulls/237");
-                assert!(!args[2].starts_with(".[]"));
+                assert_eq!(args[0], "Pull(237)");
                 Ok(br#"{"repository_id":"node","pull_id":"pull-237","base_sha":"base","number":237,"state":"closed","draft":false,"created_at":"2025-12-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","closed_at":"2026-01-01T00:00:00Z","title":"work","head":{"sha":"head","ref":"branch","repo":null}}"#.to_vec())
-            },
+            }),
         };
         let read = source.observe_partition(None, &scan, Some(&partition));
         assert!(
@@ -1282,7 +1281,7 @@ mod tests {
         let calls = std::cell::Cell::new(0);
         let scan = Scan {
             deadline,
-            command: &|args, end| {
+            command: SourceRead::Fixture(&|args, end| {
                 assert_eq!(end, deadline);
                 calls.set(calls.get() + 1);
                 let url = args.last().unwrap();
@@ -1300,7 +1299,7 @@ mod tests {
                 }
                 assert!(url.ends_with("/pulls/7"));
                 Ok(br#"{"mergeable":null}"#.to_vec())
-            },
+            }),
             pushes: &|repo, branch| {
                 assert_eq!((repo, branch), ("agent-ix/first", "branch"));
                 Ok(vec![Push {
@@ -1365,7 +1364,7 @@ mod tests {
         let source = RepoEvents::new(vec![Repository::new("o/r").unwrap()], vec![]);
         let scan = Scan {
             deadline: Instant::now() + Duration::from_secs(10),
-            command: &|args, _| {
+            command: SourceRead::Fixture(&|args, _| {
                 let url = args.last().unwrap();
                 if url.contains("pulls?") {
                     return Ok(br#"{"number":7,"state":"open","draft":false,"created_at":"2020-01-01T00:00:00Z","updated_at":"2020-01-01T00:00:00Z","title":"work","head":{"sha":"head","ref":"branch","repo":{"full_name":"o/r"}}}"#.to_vec());
@@ -1375,7 +1374,7 @@ mod tests {
                 }
                 assert!(url.ends_with("/pulls/7"));
                 Ok(br#"{"mergeable":null}"#.to_vec())
-            },
+            }),
             pushes: &|_, _| {
                 Ok(vec![Push {
                     at: 1_767_225_600,

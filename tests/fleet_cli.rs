@@ -127,6 +127,7 @@ fn registration_notice_and_source_defects_keep_cli_stdout_as_json() {
             kind: "codex".into(),
             session_id: Some("swm674-closed-session".parse().unwrap()),
             cwd: None,
+            codex_home: None,
             herdr_pane: Some("wZZ:pZZ".parse().unwrap()),
             place: None,
             last_seen_ms: 1,

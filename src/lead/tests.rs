@@ -502,7 +502,14 @@ fn bound_coder_stop_accepts_an_exact_dependency_without_an_operator_pause() {
     let role = role_stop::Check::read(crate::role_state::Role::Coder, Some(&event), false).unwrap();
     assert!(role.refusal().is_none());
 
-    report.halt = Some(halt_facts(&program, &work, &data, &report, None, NOW));
+    report.halt = Some(halt_facts(
+        &program,
+        &work,
+        &data,
+        &report,
+        &StopReviews::Protected(None),
+        NOW,
+    ));
     let result = Ok(report);
     let assignment = halt_assignment(&result);
     assert_eq!(

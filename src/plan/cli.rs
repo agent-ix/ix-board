@@ -742,6 +742,9 @@ pub struct NextReport {
 /// The result of a command that changed the plan.
 #[derive(Debug, Serialize)]
 pub struct Changed {
+    /// Exact retained M04-CommitSatisfaction identity, including on read-only replay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub satisfaction: Option<String>,
     /// `plan-change/1`.
     pub format: &'static str,
     /// The program.
@@ -1082,6 +1085,7 @@ pub(crate) fn write_plan_checked(
             }),
         ) => Ok(Changed {
             format: "plan-change/1",
+            satisfaction: None,
             program: program.name().to_owned(),
             revision: program.revision(),
             events,
@@ -1283,6 +1287,7 @@ fn write_at(
     }
     let mut scope = current.scope().clone();
     let events = edit(store, &mut scope, revision + 1).map_err(failed)?;
+    program_registry::lifecycle::ordinary_edit(store, &current, &scope).map_err(failed)?;
     let body = scope.to_body().map_err(|error| failed(error.to_string()))?;
     match store.put_with_events(write.program, Some(revision), &body, write.by, &events) {
         Ok(record) => Ok(ProgramDefinition::new(record.revision, scope)),
@@ -1500,6 +1505,7 @@ pub(super) fn idle_controller(
     }
     Ok(Some(Changed {
         format: "plan-change/1",
+        satisfaction: None,
         program: program.name().to_owned(),
         revision: program.revision(),
         events: Vec::new(),
@@ -1554,6 +1560,57 @@ pub(super) fn controller_transaction(
     events: &[crate::factory::event::Event],
 ) -> Result<Changed, PlanError> {
     use super::controller::{CLOSE_AUTHORIZED, close_deadline};
+    let advanced;
+    let (program, revision) = if program.scope().lifecycle.is_some()
+        && !program.scope().plan.is_empty()
+        && program
+            .scope()
+            .originals
+            .as_ref()
+            .is_none_or(|index| index.terminal_count() < program.scope().plan.changes.len())
+    {
+        if write.revision.is_some_and(|r| r != program.revision()) {
+            return Err(PlanError::refused("stale controller revision"));
+        }
+        advanced = match super::authority::change::review(store, program)
+            .map_err(|hold| PlanError::refused(format!("M06 held: {hold:?}")))?
+        {
+            Some(next) => next,
+            None => super::authority::governing::controller(store, program)
+                .map_err(|hold| PlanError::refused(format!("M04 held: {hold:?}")))?,
+        };
+        (&advanced, Some(advanced.revision()))
+    } else {
+        (program, write.revision)
+    };
+    if let Some((revision, id)) =
+        super::authority::satisfaction::controller(store, program, revision)?
+    {
+        return Ok(Changed {
+            format: "plan-change/1",
+            program: program.name().to_owned(),
+            revision,
+            satisfaction: Some(id),
+            events: Vec::new(),
+            cannot_tell: Vec::new(),
+            skipped: Vec::new(),
+            requests: Vec::new(),
+            deferred: None,
+        });
+    }
+    if program.scope().lifecycle.is_some() {
+        return Ok(Changed {
+            format: "plan-change/1",
+            program: program.name().into(),
+            revision: program.revision(),
+            satisfaction: None,
+            events: vec![],
+            cannot_tell: vec![],
+            skipped: vec![],
+            requests: vec![],
+            deferred: None,
+        });
+    }
     if let Some(report) = idle_controller(program, rules, write, events)? {
         return Ok(report);
     }
@@ -1629,13 +1686,6 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
         let line = super::build_state::read(request).map_err(PlanError::refused)?;
         println!("{line}");
         return Ok(());
-    }
-    #[cfg(target_os = "linux")]
-    if let Action::Handoff {
-        action: super::handoff::Command::ProtectedProvider { config },
-    } = &command.action
-    {
-        return super::handoff::serve(config, &command.packs);
     }
     let mut store = program_registry::connect()?;
     let program = match &command.target.program {

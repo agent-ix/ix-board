@@ -16,6 +16,7 @@ use crate::fleet::observed::Observed;
 use crate::fleet::pr_identity::contains_ticket;
 use crate::fleet::{ClassKind, FleetConfig, FleetReport, Sources, live};
 use crate::program_review::ProgramScope;
+use crate::reconcile::InventoryRequest;
 use crate::reconcile::{ReconcileEvidence, ReconcilePullRequest, RepositoryReads, TicketBranches};
 use crate::{LinearGraphQlSource, ReadPolicy, ReadService, WorkflowStateType};
 
@@ -751,8 +752,9 @@ fn inventory(
     )
 }
 
-/// Runs one `gh` invocation that is killed at the given deadline.
-type DeadlinedGithub<'a> = dyn Fn(&[String], Instant) -> Result<Vec<u8>, String> + Sync + 'a;
+/// Run the selected GitHub operation under the stage deadline.
+type DeadlinedGithub<'a> =
+    dyn Fn(InventoryRequest<'_>, Instant) -> Result<Vec<u8>, String> + Sync + 'a;
 
 /// The GitHub reads of one stage: each request has its own limit, and none outlives the stage.
 /// A hung repository therefore frees its reader and leaves the later stages their time.
@@ -761,7 +763,7 @@ fn github_stage<'a>(
     github: &'a DeadlinedGithub<'a>,
     stage_end: Instant,
     per_request: Duration,
-) -> impl Fn(&[String]) -> Result<Vec<u8>, String> + Sync + 'a {
+) -> impl Fn(InventoryRequest<'_>) -> Result<Vec<u8>, String> + Sync + 'a {
     move |arguments| github(arguments, stage_end.min(Instant::now() + per_request))
 }
 
@@ -1250,6 +1252,9 @@ mod tests {
             initiatives: Vec::new(),
         };
         let scope = ProgramScope {
+            originals: None,
+            owner_tip: None,
+            lifecycle: None,
             automation: Default::default(),
             factory: Default::default(),
             plan: Default::default(),
@@ -1428,21 +1433,19 @@ mod tests {
     /// as the GraphQL `refs(query:)` argument does. Listing all branches is refused.
     fn fake_github(
         branches: &[String],
-        arguments: &[String],
+        arguments: InventoryRequest<'_>,
         calls: &std::sync::atomic::AtomicUsize,
     ) -> Result<Vec<u8>, String> {
         calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        if arguments
-            .iter()
-            .any(|argument| argument.ends_with("/pulls"))
-        {
+        let crate::fleet::github::selected::Selection::Branches(tickets) = arguments.selection
+        else {
+            assert!(matches!(
+                arguments.selection,
+                crate::fleet::github::selected::Selection::Open
+            ));
             return Ok(b"[]".to_vec());
-        }
-        assert_eq!(arguments[1], "graphql", "no branch listing: {arguments:?}");
-        let query = arguments
-            .iter()
-            .find_map(|argument| argument.strip_prefix("query="))
-            .expect("query argument");
+        };
+        let query = crate::reconcile::branch_search_query(tickets).unwrap();
         let mut refs = serde_json::Map::new();
         for (index, part) in query.split(",query:\"").skip(1).enumerate() {
             let term = part.split('"').next().expect("search term").to_lowercase();
@@ -1546,10 +1549,8 @@ mod tests {
             Ok(snapshot)
         };
         let demo_reads = std::sync::atomic::AtomicUsize::new(0);
-        let github = |arguments: &[String], deadline: Instant| {
-            let slow = arguments
-                .iter()
-                .any(|argument| argument.contains(SLOW) || argument == "name=slow");
+        let github = |arguments: InventoryRequest<'_>, deadline: Instant| {
+            let slow = arguments.repository == SLOW;
             if !slow {
                 return fake_github(&[], arguments, &demo_reads);
             }
@@ -1756,7 +1757,10 @@ mod tests {
                 Ok(snapshot)
             },
             &|arguments, deadline| {
-                if !arguments.iter().any(|argument| argument == "graphql") {
+                if matches!(
+                    arguments.selection,
+                    crate::fleet::github::selected::Selection::Open
+                ) {
                     return fake_github(&[], arguments, &calls);
                 }
                 let mut command = std::process::Command::new("sleep");
