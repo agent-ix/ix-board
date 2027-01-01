@@ -15,7 +15,7 @@ use super::super::event::{
 use super::super::model::{
     CommitId, PullRequestRef, Repository, Source, Subject, Ticket, TimeQuality, Timestamp,
 };
-use super::{Adapter, Facts, Unreadable};
+use super::{Adapter, Facts, ReadGap, Unreadable};
 use crate::fleet::github::{PullRequestReads, Push};
 
 /// Reads pull request facts from the configured GitHub repositories.
@@ -154,14 +154,17 @@ impl RepoEvents {
                 },
             );
             if let Err(error) = result {
-                facts.gap = Some(format!("{repository} since {since:?}: {}", error.0));
+                facts.gap = Some(ReadGap::Interrupted(format!(
+                    "{repository} since {since:?}: {}",
+                    error.0
+                )));
                 break;
             }
         }
         if !self.repositories.is_empty() && facts.gap.is_none() {
-            facts.gap = Some(format!(
+            facts.gap = Some(ReadGap::Snapshot(format!(
                 "GitHub since {since:?}: snapshots cannot prove membership, timeline, push, status or mergeability history"
-            ));
+            )));
         }
         facts
     }
@@ -260,8 +263,7 @@ fn older_open_heads(
 }
 
 /// Read pull history in descending update order up to and including the cutoff.
-#[implements("FR-088-AC-11")]
-#[implements("FR-088-AC-29")]
+#[implements("FR-088-AC-11", "FR-088-AC-29")]
 fn visit_recent_pulls(
     repository: &Repository,
     since: Option<Timestamp>,
@@ -755,7 +757,9 @@ mod tests {
         };
         let read = source.observe(None, &scan);
         assert_eq!(calls.get(), 5);
-        let reason = read.gap.as_deref().unwrap();
+        let Some(ReadGap::Interrupted(reason)) = &read.gap else {
+            panic!("interruption expected")
+        };
         assert!(reason.contains("second") && reason.contains("deadline"));
         let program = ProgramId::new("p").unwrap();
         let mut store = crate::program_store::MemoryStore::default();
@@ -829,7 +833,9 @@ mod tests {
             Some(Timestamp::parse("2025-01-01T00:00:00Z").unwrap()),
             &scan,
         );
-        assert!(read.gap.unwrap().contains("history"));
+        assert!(
+            matches!(read.gap, Some(ReadGap::Snapshot(message)) if message.contains("history"))
+        );
         assert!(
             read.facts
                 .iter()

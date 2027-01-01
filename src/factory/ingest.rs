@@ -42,11 +42,20 @@ const BUILD_EVENT_FORMAT: &str = "build-event/1";
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Unreadable(pub String);
 
+/// Why the positives from this read cannot establish coverage on their own.
+#[derive(Clone, Debug)]
+pub enum ReadGap {
+    /// A requested operation failed. Its interval must remain open.
+    Interrupted(String),
+    /// All snapshot requests returned, but independent history evidence is required.
+    Snapshot(String),
+}
+
 /// What an adapter read.
 #[derive(Clone, Debug, Default)]
 pub struct Facts {
     /// Read-specific reason for incomplete coverage alongside verified facts.
-    pub gap: Option<String>,
+    pub gap: Option<ReadGap>,
     /// The facts, each with the time the source gave it.
     pub facts: Vec<NewEvent>,
     /// Lines of the source that were refused.
@@ -366,6 +375,9 @@ pub fn ingest(
     let mut unread = Vec::new();
     let mut required_unread = Vec::new();
     let mut repo_request = None;
+    let mut repo_refused = false;
+    let mut snapshot = false;
+    let mut interrupted = false;
     for adapter in adapters {
         let source = adapter.source();
         if source == Source::Repo {
@@ -373,9 +385,23 @@ pub fn ingest(
         }
         match adapter.read(since) {
             Ok(read) => {
+                if source == Source::Repo {
+                    repo_refused |= !read.refused.is_empty();
+                }
                 report.refused.extend(read.refused);
                 facts.extend(read.facts);
-                if let Some(reason) = read.gap.as_deref().or_else(|| adapter.gap()) {
+                let reason = match &read.gap {
+                    Some(ReadGap::Interrupted(reason)) => {
+                        interrupted |= source == Source::Repo;
+                        Some(reason.as_str())
+                    }
+                    Some(ReadGap::Snapshot(reason)) => {
+                        snapshot |= source == Source::Repo;
+                        Some(reason.as_str())
+                    }
+                    None => adapter.gap(),
+                };
+                if let Some(reason) = reason {
                     eprintln!("factory ingest: {source} was partially read: {reason}");
                     unread.push(source);
                     required_unread.push(source);
@@ -384,6 +410,7 @@ pub fn ingest(
                 }
             }
             Err(Unreadable(reason)) => {
+                interrupted |= source == Source::Repo;
                 eprintln!("factory ingest: {source} was not read: {reason}");
                 unread.push(source);
                 if adapter.required() && !required_unread.contains(&source) {
@@ -402,15 +429,21 @@ pub fn ingest(
             }
             unique
         });
+    // History for a snapshot can only come from the independent scoped producer.
+    if snapshot
+        && !interrupted
+        && repo_request
+            .as_ref()
+            .is_some_and(|request| log.covers_snapshot(request, now))
+    {
+        report.unread.retain(|source| *source != Source::Repo);
+        readable.push(Source::Repo);
+    }
+    let mut unresolved = false;
     let written = log.append_derived(&facts, now, |held| {
         // A bounded observation supplies no authenticated interval-repair receipt.
         // Recheck on every retry, including a gap opened by a competing writer.
-        if readable.contains(&Source::Repo)
-            && gap_open(held, Source::Repo)
-            && !report.unread.contains(&Source::Repo)
-        {
-            report.unread.push(Source::Repo);
-        }
+        unresolved = readable.contains(&Source::Repo) && gap_open(held, Source::Repo);
         source_changes(
             held,
             program,
@@ -420,6 +453,9 @@ pub fn ingest(
             repo_request.as_ref(),
         )
     })?;
+    if unresolved && !report.unread.contains(&Source::Repo) {
+        report.unread.push(Source::Repo);
+    }
     let Appended {
         appended,
         duplicates,
@@ -432,8 +468,11 @@ pub fn ingest(
     report.refused.extend(refused);
     if readable.contains(&Source::Repo)
         && report.unread.contains(&Source::Repo)
-        && report.conflicts.is_empty()
-        && report.refused.is_empty()
+        && !repo_refused
+        && !report
+            .conflicts
+            .iter()
+            .any(|id| id.as_str().starts_with("repo:"))
         && let Some(request) = repo_request.as_ref()
         && log.settle_repo(request, now)?
     {
@@ -457,12 +496,19 @@ pub(super) fn source_changes(
     for &source in unreadable {
         let repo = repo_request.filter(|_| source == Source::Repo);
         let additional_scope = repo.is_some_and(|request| {
+            let last_resume = held
+                .iter()
+                .filter(|e| {
+                    matches!(&e.payload,
+                Payload::LogSourceResumed(r) if r.source == Source::Repo)
+                })
+                .map(super::fold::sort_key)
+                .max();
             !held.iter().any(|event| matches!(&event.payload,
                 Payload::LogSourceGap(SourceGap { source: Source::Repo, repo: Some(original), .. })
                 if event.subject == Subject::Program(program.clone())
-                    && original.revision == request.revision
-                    && original.repositories == request.repositories
-                    && original.since <= request.since
+                    && last_resume.is_none_or(|end| super::fold::sort_key(event) > end)
+                    && original == request
             ))
         });
         if !gap_open(held, source) || additional_scope {

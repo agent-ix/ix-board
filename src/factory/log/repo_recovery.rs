@@ -46,7 +46,11 @@ pub(super) struct QualifiedRecovery {
     revision: u64,
     current: BTreeMap<Repository, Stream>,
     repairs: BTreeMap<(EventId, Repository), ScopedReceipt>,
-    prefix: Vec<Disposition>,
+    /// Whole program log for the atomic compare, including unrelated streams.
+    prefix: Vec<String>,
+    /// Journal admission sequence mapped to positions in the program log.
+    admitted: Vec<usize>,
+    dispositions: BTreeMap<usize, Disposition>,
 }
 
 impl QualifiedRecovery {
@@ -65,16 +69,19 @@ impl QualifiedRecovery {
         {
             return None;
         }
-        let mut held = self
-            .prefix
-            .iter()
-            .map(|record| {
-                if record.checkpoint.trim().is_empty() {
-                    return None;
-                }
-                Event::parse(&record.line).ok()
-            })
-            .collect::<Option<Vec<_>>>()?;
+        if self.admitted.is_empty()
+            || self.admitted.len() != self.dispositions.len()
+            || self.admitted.windows(2).any(|pair| pair[0] >= pair[1])
+        {
+            return None;
+        }
+        for position in &self.admitted {
+            let record = self.dispositions.get(position)?;
+            if record.checkpoint.trim().is_empty() || self.prefix.get(*position)? != &record.line {
+                return None;
+            }
+        }
+        let mut held = parse_log(program.as_str(), &self.prefix).ok()?;
         held.sort_by(|a, b| super::super::fold::sort_key(a).cmp(&super::super::fold::sort_key(b)));
         let mut references = BTreeSet::new();
         for event in held.iter().rev() {
@@ -128,6 +135,20 @@ impl QualifiedRecovery {
 }
 
 impl FactoryLog<'_> {
+    #[implements("FR-088-AC-31")]
+    pub(in crate::factory) fn covers_snapshot(&self, request: &RepoGap, now: Timestamp) -> bool {
+        self.repo_recovery.as_ref().is_some_and(|proof| {
+            proof.receipts(&self.program, request, now).is_some()
+                && request.repositories.iter().all(|repo| {
+                    proof.repairs.iter().any(|((_, name), receipt)| {
+                        name == repo
+                            && receipt.request.since <= request.since
+                            && receipt.watermark >= request.through
+                    })
+                })
+        })
+    }
+
     /// The stream comparison includes every disposed record and every open
     /// gap. A concurrent writer invalidates this admission, even at equal length.
     #[implements("FR-088-AC-30", "FR-088-AC-31")]
@@ -153,7 +174,7 @@ impl FactoryLog<'_> {
             }),
         )?;
         let candidate = candidate(&marker, now)?;
-        let prefix: Vec<_> = proof.prefix.into_iter().map(|record| record.line).collect();
+        let prefix = proof.prefix;
         let program = self.program.as_str();
         match self
             .store
@@ -237,15 +258,15 @@ mod tests {
         let mut proof = QualifiedRecovery {
             program,
             revision: 1,
-            prefix: store
-                .event_lines("p")
-                .unwrap()
-                .into_iter()
-                .map(|line| Disposition {
-                    line,
+            prefix: store.event_lines("p").unwrap(),
+            admitted: vec![0],
+            dispositions: BTreeMap::from([(
+                0,
+                Disposition {
+                    line: store.event_lines("p").unwrap()[0].clone(),
                     checkpoint: "owner-1".into(),
-                })
-                .collect(),
+                },
+            )]),
             current: BTreeMap::new(),
             repairs: BTreeMap::new(),
         };
@@ -303,9 +324,105 @@ mod tests {
 
     #[trace("FR-088-AC-31")]
     #[test]
+    fn qualified_history_can_settle_a_snapshot_but_never_an_interruption() {
+        struct Snapshot(Read, bool);
+        impl Adapter for Snapshot {
+            fn source(&self) -> Source {
+                Source::Repo
+            }
+            fn repo_request(
+                &self,
+                since: Option<Timestamp>,
+                through: Timestamp,
+            ) -> Option<RepoGap> {
+                self.0.repo_request(since, through)
+            }
+            fn read(&self, _: Option<Timestamp>) -> Result<Facts, Unreadable> {
+                use crate::factory::ingest::ReadGap;
+                Ok(Facts {
+                    gap: Some(if self.1 {
+                        ReadGap::Interrupted("deadline".into())
+                    } else {
+                        ReadGap::Snapshot("history".into())
+                    }),
+                    ..Facts::default()
+                })
+            }
+        }
+        for interrupted in [false, true] {
+            let (mut store, read, proof) = fixture();
+            let program = proof.program.clone();
+            let mut log = FactoryLog::new(&mut store, &program);
+            log.repo_recovery = Some(proof);
+            let report = ingest(
+                &mut log,
+                &program,
+                &[&Snapshot(read, interrupted)],
+                None,
+                time(3),
+            )
+            .unwrap();
+            assert_eq!(report.unread.contains(&Source::Repo), interrupted);
+            assert_eq!(
+                matches!(log.read().unwrap()[1].payload, Payload::LogSourceResumed(_)),
+                !interrupted
+            );
+        }
+    }
+
+    #[trace("FR-088-AC-31")]
+    #[test]
+    fn unrelated_program_position_needs_no_repo_owner_disposition() {
+        let (mut store, read, mut proof) = fixture();
+        let program = proof.program.clone();
+        let extra = source_changes(&[], &program, time(3), &[Source::Build], &[], None).unwrap();
+        FactoryLog::new(&mut store, &program)
+            .append(extra, time(3))
+            .unwrap();
+        proof.prefix = store.event_lines("p").unwrap();
+        let mut log = FactoryLog::new(&mut store, &program);
+        log.repo_recovery = Some(proof);
+        let report = ingest(&mut log, &program, &[&read], None, time(4)).unwrap();
+        assert_eq!(report.appended, 1);
+        assert!(report.unread.is_empty());
+    }
+
+    #[trace("FR-088-AC-31")]
+    #[test]
+    fn exact_open_request_deduplicates_but_new_interval_is_retained() {
+        let (mut store, read, proof) = fixture();
+        let program = proof.program.clone();
+        let mut log = FactoryLog::new(&mut store, &program);
+        let held = log.read().unwrap();
+        let derive = |events: &[Event], request: &RepoGap| {
+            source_changes(
+                events,
+                &program,
+                request.through,
+                &[Source::Repo],
+                &[],
+                Some(request),
+            )
+            .unwrap()
+        };
+        assert!(derive(&held, &read.0).is_empty());
+        let later = RepoGap {
+            through: time(3),
+            ..read.0.clone()
+        };
+        assert_eq!(derive(&held, &later).len(), 1);
+        log.repo_recovery = Some(proof);
+        assert!(log.settle_repo(&read.0, time(4)).unwrap());
+        assert_eq!(derive(&log.read().unwrap(), &read.0).len(), 1);
+    }
+
+    #[trace("FR-088-AC-31")]
+    #[test]
     fn repo_repair_holds_on_missing_or_mismatched_original_evidence() {
         let cases: &[fn(&mut QualifiedRecovery)] = &[
-            |p| p.prefix[0].checkpoint.clear(),
+            |p| p.dispositions.get_mut(&0).unwrap().checkpoint.clear(),
+            |p| p.dispositions.clear(),
+            |p| p.admitted.push(1),
             |p| p.prefix.clear(),
             |p| p.current.values_mut().next().unwrap().account.push('x'),
             |p| {
