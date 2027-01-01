@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! M54-T09 committed observations and M54-T15 scoped repair receipts.
+//! M54-T15 protected cursor commit and immutable E239 readback.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -449,62 +449,6 @@ pub(crate) struct WorkCut {
     pub(crate) credential_namespace: String,
     pub(crate) model_revision: String,
     pub(crate) original_cut: String,
-}
-
-/// Original M54-T09 controller readback. No wire decoder or constructor
-/// accepts a CLI-provided seal, timestamp, or a scoped E239 as this record.
-#[derive(Clone)]
-pub(crate) struct CommittedCut {
-    pub(crate) work: WorkCut,
-    pub(crate) boundary: super::event::RepoBaseline,
-    pub(crate) streams: BTreeMap<Repository, crate::program_store::RepoStream>,
-    pub(crate) originals: BTreeMap<EventId, String>,
-    pub(crate) canonical: super::journal_readback::StoredValue,
-    pub(crate) grants: Vec<super::journal_readback::StoredValue>,
-}
-
-impl CommittedCut {
-    #[ix_trace_rs::implements("FR-088-AC-32")]
-    pub(crate) fn verifies(&self, stream: &super::journal_readback::StreamCut, cut: &str) -> bool {
-        let work = &self.work;
-        let boundary = &self.boundary;
-        let mut ids = BTreeSet::new();
-        work.request.program == stream.program
-            && work.request.scope_revision == stream.scope_revision
-            && work.program_instance == stream.program_instance
-            && work.stream == stream.stream
-            && work.generation == stream.generation
-            && work.generation > 0
-            && work.original_cut == cut
-            && boundary.cut == cut
-            && boundary.instance == work.program_instance
-            && boundary.taken <= boundary.start
-            && boundary.start <= boundary.through
-            && boundary.through == work.request.through
-            && work.request.since == Some(boundary.start)
-            && !boundary.dispositions.is_empty()
-            && !self.grants.is_empty()
-            && !self.streams.is_empty()
-            && self.streams.keys().eq(&work.request.repositories)
-            && self.streams.values().all(|s| {
-                s.generation == work.generation
-                    && s.account == work.account
-                    && s.namespace == work.credential_namespace
-                    && !s.issuer.trim().is_empty()
-                    && !s.repository_id.trim().is_empty()
-                    && ids.insert(&s.repository_id)
-            })
-            && [
-                &work.model_revision,
-                &work.account,
-                &work.credential_namespace,
-                &boundary.seal,
-            ]
-            .iter()
-            .all(|v| !v.trim().is_empty())
-            && self.canonical.identity == boundary.seal
-            && !self.canonical.bytes.is_empty()
-    }
 }
 
 /// Original durable claim. Its identity is the non-reused owner revision within the cut.

@@ -6,7 +6,7 @@
 use super::{
     event::EventId,
     model::ProgramId,
-    source_cursor::{CommittedCut, Issuer, RepairKey, ResumeReceipt},
+    source_cursor::{Issuer, RepairKey, ResumeReceipt},
 };
 
 /// Per-stream prefix identity, independent of the raw program stream CAS.
@@ -92,7 +92,6 @@ pub(crate) struct AdmissionTail {
     pub(crate) end: AdmissionCursor,
     pub(crate) current: StoredValue,
     pub(crate) required_repairs: Vec<RequiredRepair>,
-    pub(crate) required_commit: Option<String>,
 }
 
 /// Original RepairKey and E239 identity named by the authoritative current owner.
@@ -112,34 +111,18 @@ pub(crate) struct ScopedReceipt {
 
 /// Original protected owner publication witness. No SQLite owner can supply this port.
 #[derive(Clone)]
-pub(crate) struct CommitAdmission {
-    /// Exact program-log input at which M55 admitted the separate controller seal.
-    pub(crate) original: FactKey,
-    pub(crate) value: StoredValue,
-}
-
-#[derive(Clone)]
 pub(crate) struct PublicationRecord {
     pub(crate) relay_domain: String,
     pub(crate) tail: AdmissionTail,
     pub(crate) manifests: Vec<StoredValue>,
     pub(crate) checkpoints: Vec<StoredValue>,
     pub(crate) receipts: Vec<ScopedReceipt>,
-    pub(crate) admitted_commit: Option<CommitAdmission>,
 }
 
 /// Opaque expected owner values for Tools to compare with the program/raw stream atomically.
-pub(crate) struct PublicationFence(
-    PublicationRecord,
-    Vec<Checkpoint>,
-    Option<(CommittedCut, StoredValue)>,
-);
+pub(crate) struct PublicationFence(PublicationRecord, Vec<Checkpoint>);
 
 impl PublicationFence {
-    pub(crate) fn committed(&self) -> Option<(&CommittedCut, &StoredValue, &StoredValue)> {
-        let (cut, checkpoint) = self.2.as_ref()?;
-        Some((cut, &self.0.admitted_commit.as_ref()?.value, checkpoint))
-    }
     /// The original checkpoints verified against the publication, without a second read.
     pub(crate) fn checkpoints(&self) -> &[Checkpoint] {
         &self.1
@@ -161,9 +144,6 @@ impl PublicationFence {
         std::iter::once(&self.0.tail.current)
             .chain(&self.0.manifests)
             .chain(&self.0.checkpoints)
-            .chain(self.0.admitted_commit.iter().map(|a| &a.value))
-            .chain(self.2.iter().map(|(cut, _)| &cut.canonical))
-            .chain(self.2.iter().flat_map(|(cut, _)| &cut.grants))
             .chain(self.0.receipts.iter().map(|receipt| &receipt.value))
     }
 
@@ -377,10 +357,6 @@ mod owner {
     pub trait Sealed {}
 }
 pub(crate) trait OriginalSources: owner::Sealed {
-    /// Independent M54 controller readback, never the journal projection.
-    fn committed(&self, _: &AdmissionTail) -> Result<CommittedCut, Hold> {
-        Err(Hold::OwnerUnavailable)
-    }
     fn authorize_reader(&self, stream: &StreamCut) -> Result<(), Hold>;
     fn admitted(&self, stream: &StreamCut, position: u64) -> Result<FactKey, Hold>;
     fn owner(&self, original: &FactKey) -> Result<OwnerRecord, Hold>;
@@ -661,35 +637,7 @@ impl<S: OriginalSources> JournalReadback<S> {
         {
             return Err(Hold::PublicationUnavailable);
         }
-        let committed = match (&record.tail.required_commit, &record.admitted_commit) {
-            (None, None) if !record.receipts.is_empty() => None,
-            (Some(seal), Some(admitted)) => {
-                let cut = self.sources.committed(&record.tail)?;
-                let mut matches = prefix.checkpoints.iter().filter(|checkpoint| {
-                    &checkpoint.disposition().original().source_record == seal
-                });
-                let checkpoint = matches.next().ok_or(Hold::CheckpointUnavailable)?;
-                let fact = checkpoint.disposition().original();
-                if matches.next().is_some()
-                    || !cut.verifies(request.stream, request.original_cut)
-                    || &cut.canonical.identity != seal
-                    || cut.canonical.bytes != admitted.value.bytes
-                    || fact != &admitted.original
-                    || fact.evidence_cut != request.original_cut
-                    || fact.model_revision != cut.work.model_revision
-                    || checkpoint.disposition().owner.outcome != OwnerResult::Observed
-                    || record
-                        .receipts
-                        .iter()
-                        .any(|r| r.receipt.event_ref() == seal)
-                {
-                    return Err(Hold::Mismatch);
-                }
-                Some((cut, checkpoint.value.clone()))
-            }
-            _ => return Err(Hold::PublicationUnavailable),
-        };
-        let fence = PublicationFence(record, prefix.checkpoints, committed);
+        let fence = PublicationFence(record, prefix.checkpoints);
         let mut identities = std::collections::BTreeSet::new();
         if fence.owner_values().any(|value| {
             value.identity.trim().is_empty()
@@ -703,7 +651,7 @@ impl<S: OriginalSources> JournalReadback<S> {
 }
 
 fn qualified_repairs(tail: &AdmissionTail, receipts: &[ScopedReceipt]) -> bool {
-    if tail.required_repairs.len() != receipts.len() {
+    if tail.required_repairs.is_empty() || tail.required_repairs.len() != receipts.len() {
         return false;
     }
     let mut originals = std::collections::BTreeMap::new();
@@ -765,4 +713,4 @@ fn present<'a>(references: impl IntoIterator<Item = &'a String>) -> bool {
 
 #[cfg(test)]
 #[path = "journal_readback/tests.rs"]
-pub(super) mod tests;
+mod tests;
