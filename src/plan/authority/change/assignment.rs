@@ -222,7 +222,7 @@ pub(in crate::plan::authority) fn current_case(
 ) -> Result<(Case, Original), Hold> {
     let outcome = coordination::change_outcomes(&j.rows)
         .rev()
-        .find(|o| o.request.predecessor.ticket == expected.ticket && o.successor.is_some())
+        .find(|o| o.request.predecessor.ticket == expected.ticket)
         .ok_or(Hold::Unverified("M06 current case"))?;
     let observed = outcome.successor.as_ref().ok_or(Hold::Stale)?;
     if observed.program != expected.program

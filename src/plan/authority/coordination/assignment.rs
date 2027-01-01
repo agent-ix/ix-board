@@ -1025,6 +1025,9 @@ pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Re
         Input::MissedUptake(duty) => {
             let m = prior.ok_or(Hold::Stale)?;
             let deadline = m.missed(crate::work_scope::now_ms())?;
+            if !duty.uptake_seat().valid() || duty.uptake_seat().issuer != "M27" {
+                return Err(Hold::Unverified("M27 exact missed uptake seat"));
+            }
             let absence = (
                 "E333.complete_absence",
                 &m.proposal.id,
@@ -1035,14 +1038,22 @@ pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Re
                 duty.uptake_generation(),
                 deadline,
             );
-            ingress::require(j, "Runtime", &absence)?;
+            let readback = ingress::require(j, "Runtime", &absence)?;
             if m.proposal.route == Route::Relay {
                 ingress::require(j, "Relay", &subject)?;
             }
             if &journal::key("E084", &absence)? != op {
                 return Err(Hold::Conflict);
             }
-            intervention::missed_uptake(j, op, &m.proposal.id, &m.proposal.actor, deadline, duty)?;
+            intervention::missed_uptake(
+                j,
+                op,
+                &m.proposal.id,
+                &m.proposal.actor,
+                deadline,
+                duty,
+                &readback,
+            )?;
         }
         Input::Update(Disposition::FenceOffer(offer)) => {
             let before = prior.ok_or(Hold::Stale)?;
@@ -1237,20 +1248,30 @@ impl Move {
             || request.epoch != member.epoch
             || request.successor == self.proposal.id
             || request.recipient.lane == self.proposal.lane
-            || j.program.scope().assigner() != Some(request.sender.as_str())
+            || j.program.scope().assigner() != Some(request.coordinator.as_str())
+            || (request.sender != request.coordinator && request.sender != self.proposal.lane)
             || current(&j.rows, &request.successor).is_some()
             || self.issue.is_none()
             || &journal::key("E076", &(&self.proposal.id, self.order, request))? != op
             || self.returned.contains(&id)
             || self.transferred.contains(&id)
             || protection::writing(&j.rows, &self.proposal.id)
+            || moves(&j.rows).any(|movement| {
+                movement
+                    .transfer_request
+                    .as_ref()
+                    .is_some_and(|old| old.request.send == request.send && &old.operation != op)
+            })
         {
             return Err(Hold::Refused("M12 exact Coordinator transfer request"));
         }
-        if self.phase == Phase::TransferPending {
-            if self.transfer_request.is_none() || self.fenced != cases {
-                return Err(Hold::Unverified("M12 exact offered predecessor fence"));
-            }
+        let fence = if self.phase == Phase::TransferPending {
+            let existing = self
+                .transfer_request
+                .as_ref()
+                .filter(|_| self.fenced == cases)
+                .ok_or(Hold::Unverified("M12 exact offered predecessor fence"))?;
+            existing.fence.clone()
         } else {
             if !self.fenced.is_empty()
                 || !matches!(
@@ -1267,9 +1288,11 @@ impl Move {
             self.previous = Some(self.phase);
             self.phase = Phase::TransferPending;
             self.fenced = cases;
-        }
+            op.clone()
+        };
         self.transfer_request = Some(Box::new(handoff::Origin {
             operation: op.clone(),
+            fence,
             authorization: authority,
             predecessor: self.proposal.id.clone(),
             predecessor_lane: self.proposal.lane.clone(),
@@ -1347,7 +1370,10 @@ impl Move {
         let observed = read.observed.clone();
         if observed != expected {
             let refusal = handoff::AdoptionRefusal {
-                occurred_at: crate::work_scope::now_ms(),
+                occurred_at: crate::factory::model::Timestamp::from_millis(
+                    crate::work_scope::now_ms(),
+                )
+                .map_err(|_| Hold::Stale)?,
                 offer: basis.origin.request.offer.clone(),
                 issued: basis.issued.clone(),
                 adoption: op.clone(),
@@ -1657,6 +1683,7 @@ impl Move {
                 self.phase = self.previous.take().ok_or(Hold::Conflict)?;
                 self.fenced.clear();
                 self.offered = None;
+                self.transfer_request = None;
             }
             Disposition::Offer(proposal)
                 if op.issuer == "E105"
@@ -2657,10 +2684,18 @@ pub(crate) mod tests {
                     revision: "1".into(),
                 },
                 sender: source.proposal.actor.clone(),
+                coordinator: source.proposal.actor.clone(),
                 recipient: handoff::Recipient {
                     lane: target.lane.clone(),
                     session: reference("offer-session"),
                     generation: reference("offer-generation"),
+                    registration: SubjectRevision {
+                        subject: QualifiedRef {
+                            issuer: "M16".into(),
+                            ..reference("registration")
+                        },
+                        revision: "1".into(),
+                    },
                     declarations: target.members[0].declarations.clone(),
                 },
                 successor: target.id.clone(),
@@ -2696,10 +2731,19 @@ pub(crate) mod tests {
             let raw = self.db.enrollments.get_mut(&self.name).unwrap();
             let mut deployment: Deployment = serde_json::from_str(raw).unwrap();
             deployment.revision += 1;
+            deployment.operator = journal::key("Operator", &deployment.revision).unwrap();
             for reader in deployment.confirmed.values_mut() {
                 reader.codecs.insert(HANDOFF_CODEC.into());
             }
-            *raw = serde_json::to_string(&deployment).unwrap();
+            let candidate = serde_json::to_string(&deployment).unwrap();
+            assert!(verify_enrollment(
+                &self.name,
+                &deployment.activation,
+                &deployment.operator.id,
+                Some(raw),
+                &candidate
+            ));
+            *raw = candidate;
         }
 
         fn stage_assignment(&mut self, op: &Original, request: Request, owners: &[&str]) {
@@ -2796,8 +2840,9 @@ pub(crate) mod tests {
 
         fn accept_offer(&mut self) -> Original {
             let delivery = self.delivery();
+            let occurrence = |kind| journal::key(kind, &delivery.send).unwrap();
             self.observe(
-                &key("E094"),
+                &occurrence("E094"),
                 handoff::Observation::Queued {
                     send: delivery.send.clone(),
                     message: delivery.message.clone(),
@@ -2805,11 +2850,11 @@ pub(crate) mod tests {
             )
             .unwrap();
             self.observe(
-                &key("E098"),
+                &occurrence("E098"),
                 handoff::Observation::Delivered(delivery.clone()),
             )
             .unwrap();
-            let read = key("E101");
+            let read = occurrence("E101");
             self.observe(
                 &read,
                 handoff::Observation::Consumed {
@@ -2818,7 +2863,7 @@ pub(crate) mod tests {
                 },
             )
             .unwrap();
-            let acted = key("E105");
+            let acted = occurrence("E105");
             self.observe(
                 &acted,
                 handoff::Observation::Acted {
@@ -2836,7 +2881,7 @@ pub(crate) mod tests {
             let j = Journal::open(&mut self.db, &p).unwrap();
             let source = current(&j.rows, &self.source.proposal.id).unwrap();
             let origin = offer_origin(&j.rows, &self.original).unwrap().clone();
-            let op = key("M21");
+            let op = journal::key("M21", &(&self.request.offer, &self.request.successor)).unwrap();
             let request = Request {
                 assignment: source.proposal.id.clone(),
                 revision: source.revision,
@@ -2977,6 +3022,8 @@ pub(crate) mod tests {
         f.db.owner_sources.insert("Case".into(), case);
         f.db.conflicts = 1;
         assert_eq!(f.run(&op), Err(Hold::Stale));
+        assert_eq!(f.run(&op), Err(Hold::Unverified("Dispatch")));
+        assert_eq!(f.stage_adopt(&uptake, &native, true), op);
         assert_eq!(
             f.run(&op),
             Err(Hold::Refused("M12 adoption case revision moved"))
@@ -3020,6 +3067,16 @@ pub(crate) mod tests {
     #[test]
     fn m21_ticket_offer_retains_grant_and_replays_adoption_with_no_controller_slot() {
         let mut f = HandoffFixture::new(false, Route::Native);
+        let raw = f.db.enrollments.get_mut(&f.name).unwrap();
+        let mut enrollment: Deployment = serde_json::from_str(raw).unwrap();
+        let mut upgraded = enrollment.confirmed["board"].clone();
+        upgraded.release = "r2".into();
+        upgraded.codecs.insert(HANDOFF_CODEC.into());
+        enrollment
+            .installed
+            .insert("second-board".into(), upgraded.release.clone());
+        enrollment.confirmed.insert("second-board".into(), upgraded);
+        *raw = serde_json::to_string(&enrollment).unwrap();
         f.stage_fence();
         let original = f.original.clone();
         assert_eq!(
@@ -3034,8 +3091,17 @@ pub(crate) mod tests {
         let seat = f.db.owner_sources.remove("Seat").unwrap();
         assert_eq!(f.run(&issue), Err(Hold::Unverified("Seat")));
         f.db.owner_sources.insert("Seat".into(), seat);
-        f.db.lose_owner_reply = true;
-        f.run(&issue).unwrap();
+        let p = f.fetch();
+        let mut lost_reply_store = ConcurrentOwnerWrite {
+            store: f.db,
+            winner: None,
+            lose_change_reply: true,
+            lost_change_replies: 0,
+        };
+        let mut j = Journal::open(&mut lost_reply_store, &p).unwrap();
+        ingress::apply(&mut j, &issue.id).unwrap();
+        assert_eq!(lost_reply_store.lost_change_replies, 1);
+        f.db = lost_reply_store.store;
         let issued = f.issued();
         let issued_event = issued
             .issue
@@ -3051,11 +3117,28 @@ pub(crate) mod tests {
         let (uptake, native) = f.take_up(issued, false);
         let adoption = f.stage_adopt(&uptake, &native, false);
         f.run(&adoption).unwrap();
-        let e075 = f.issued().event.unwrap();
+        let adopted = f.issued();
+        let e075 = adopted.event.unwrap();
         f.db.owner_sources.clear();
         f.run(&e075).unwrap();
+        let mut recipient = f.request.recipient.clone();
+        recipient.session = native.session;
+        recipient.generation = native.generation;
+        let wait = key("E127");
+        f.observe(
+            &wait,
+            handoff::Observation::WaitEnded {
+                adoption: e075.clone(),
+                binding: adopted.issue.unwrap().offered.unwrap().issued,
+                recipient,
+            },
+        )
+        .unwrap();
+        assert_eq!(f.projection().last(), Some(&("T16", wait.clone())));
         let after = f.fetch().revision();
+        f.db.owner_sources.clear();
         f.run(&e075).unwrap();
+        f.run(&wait).unwrap();
         f.run(&issued_event).unwrap();
         f.run(&acted).unwrap();
         assert_eq!(f.fetch().revision(), after);
@@ -3072,11 +3155,600 @@ pub(crate) mod tests {
             }),
             Err(Hold::Conflict)
         );
+        let changed = journal::key("E075-content", &"changed-case").unwrap();
+        let conflict = journal::key("M21-AdoptionConflict", &(&e075, &changed)).unwrap();
+        let request = handoff::Request::AdoptionConflict {
+            original: e075.clone(),
+            content: changed,
+            observation: key("Board"),
+        };
+        ingress::stage(
+            &mut f.db,
+            &conflict,
+            ingress::Command::Handoff(Box::new(request.clone())),
+        );
+        assert_eq!(f.run(&conflict), Err(Hold::Unverified("Case")));
+        ingress::witness(&mut f.db, &f.name, &["Case"], &(&conflict, &request));
+        assert_eq!(f.run(&conflict), Err(Hold::Conflict));
+        f.db.owner_sources.clear();
+        assert_eq!(f.run(&conflict), Err(Hold::Conflict));
+        f.run(&e075).unwrap();
         let p = f.fetch();
         let j = Journal::open(&mut f.db, &p).unwrap();
         assert_eq!(spends(&j.rows).count(), 1);
         assert_eq!(change_outcomes(&j.rows).count(), 2);
-        assert_eq!(f.projection().last(), Some(&("T09", e075)));
+        assert!(f.projection().contains(&("T09", e075)));
+        assert_eq!(f.projection().last(), Some(&("T17", conflict)));
+    }
+
+    #[test]
+    fn m21_distinct_approval_is_qualified_and_settled_once_at_issue() {
+        let mut f = HandoffFixture::new(false, Route::Relay);
+        let mut approval = version("distinct-transfer-approval");
+        approval.subject.issuer = "M05".into();
+        f.request.approval = handoff::ApprovalRule::Separate(approval.clone());
+        f.original =
+            journal::key("E076", &(&f.source.proposal.id, f.source.order, &f.request)).unwrap();
+        f.upgrade();
+        f.fence_and_open();
+        let acted = f.accept_offer();
+        let issue = f.stage_issue(&acted);
+        let custody = key("M49");
+        let wrong = version("another-approval");
+        handoff::witness_approval(
+            &mut f.db,
+            &f.name,
+            (&issue, &custody, &f.request.offer),
+            &f.target,
+            &wrong,
+        );
+        assert_eq!(f.run(&issue), Err(Hold::Unverified("Planner")));
+        handoff::witness_approval(
+            &mut f.db,
+            &f.name,
+            (&issue, &custody, &f.request.offer),
+            &f.target,
+            &approval,
+        );
+        f.run(&issue).unwrap();
+        f.run(&issue).unwrap();
+        let issued = f.issued();
+        let basis = issued.issue.as_ref().unwrap().offered.as_ref().unwrap();
+        assert_eq!(basis.approval.as_ref().unwrap().approval, approval);
+        f.run(&basis.issued.event).unwrap();
+        let (uptake, native) = f.take_up(issued, true);
+        let adoption = f.stage_adopt(&uptake, &native, false);
+        f.run(&adoption).unwrap();
+        let event = f.issued().event.unwrap();
+        for _ in 0..2 {
+            f.run(&event).unwrap();
+        }
+        let p = f.fetch();
+        let j = Journal::open(&mut f.db, &p).unwrap();
+        assert!(approval_already_settled(&j.rows, &approval.subject));
+        assert_eq!(spends(&j.rows).count(), 1);
+        assert_eq!(
+            records(&j.rows)
+                .filter(|(_, r)| matches!(&r.movement, Movement::Transfer { .. }))
+                .count(),
+            1
+        );
+        assert_eq!(change_outcomes(&j.rows).count(), 2);
+    }
+
+    #[test]
+    fn m21_direct_orders_require_overdue_authoritative_uptake_absence() {
+        for standalone in [false, true] {
+            for deadline in [None, Some(i64::MAX), Some(1)] {
+                let (mut db, p) = governing::Record::ready_fixture();
+                enroll(&mut db, &p);
+                let name = p.name().to_owned();
+                let mut j = Journal::open(&mut db, &p).unwrap();
+                let mut proposal = setup(&mut j, Route::Native);
+                proposal.members.truncate(1);
+                if standalone {
+                    proposal.members[0].case = version("standalone");
+                    proposal.members[0].change = None;
+                }
+                set_kind(&mut proposal);
+                proposal.deadline = deadline;
+                let issued = reach(&mut j, proposal, "Committed");
+                let id = &issued.proposal.id;
+                let deadline_ms = deadline.unwrap_or(1);
+                let (template, _) = intervention::tests::uptake_duty(
+                    id,
+                    &key("E084"),
+                    &issued.proposal.actor,
+                    deadline_ms,
+                );
+                let absence = (
+                    "E333.complete_absence",
+                    id,
+                    issued.order,
+                    issued.proposal.epochs(),
+                    &issued.proposal.lane,
+                    template.uptake_seat(),
+                    template.uptake_generation(),
+                    deadline_ms,
+                );
+                let op = journal::key("E084", &absence).unwrap();
+                let (duty, observation) =
+                    intervention::tests::uptake_duty(id, &op, &issued.proposal.actor, deadline_ms);
+                let request = Request {
+                    assignment: id.clone(),
+                    revision: issued.revision,
+                    input: Input::MissedUptake(Box::new(duty)),
+                };
+                drop(j);
+                ingress::stage(
+                    &mut db,
+                    &op,
+                    ingress::Command::Assignment(Box::new(request)),
+                );
+                ingress::witness(&mut db, &name, &["Case", "Seat"], &(&op, &observation));
+                let apply = |db: &mut crate::program_store::MemoryStore| {
+                    let p = crate::program_registry::fetch(db, &name).unwrap();
+                    let mut j = Journal::open(db, &p).unwrap();
+                    ingress::apply(&mut j, &op.id)
+                };
+                assert!(apply(&mut db).is_err());
+                ingress::witness(&mut db, &name, &["Runtime"], &native(&issued));
+                assert!(
+                    apply(&mut db).is_err(),
+                    "owner-retained E333 precedes uptake projection"
+                );
+                ingress::witness(&mut db, &name, &["Runtime"], &absence);
+                assert_eq!(apply(&mut db).is_ok(), deadline == Some(1));
+                assert_eq!(apply(&mut db).is_ok(), deadline == Some(1));
+                let p = crate::program_registry::fetch(&mut db, &name).unwrap();
+                let j = Journal::open(&mut db, &p).unwrap();
+                assert_eq!(
+                    records(&j.rows)
+                        .filter(|(_, r)| matches!(&r.movement, Movement::Intervention(_)))
+                        .count(),
+                    usize::from(deadline == Some(1))
+                );
+                assert!(records(&j.rows).all(|(_, r)| !r.movement.handoff_codec()));
+                assert_eq!(current(&j.rows, id), Some(&issued));
+            }
+        }
+    }
+
+    struct ConcurrentOwnerWrite {
+        store: crate::program_store::MemoryStore,
+        winner: Option<crate::program_store::MemoryStore>,
+        lose_change_reply: bool,
+        lost_change_replies: usize,
+    }
+
+    impl ProgramStore for ConcurrentOwnerWrite {
+        fn get(
+            &mut self,
+            name: &str,
+        ) -> Result<Option<crate::program_store::ProgramRecord>, crate::program_store::StoreError>
+        {
+            self.store.get(name)
+        }
+
+        fn list(
+            &mut self,
+        ) -> Result<crate::program_store::Listing, crate::program_store::StoreError> {
+            self.store.list()
+        }
+
+        fn put(
+            &mut self,
+            name: &str,
+            expected: Option<u64>,
+            body: &serde_json::Value,
+            by: &str,
+        ) -> Result<crate::program_store::ProgramRecord, crate::program_store::StoreError> {
+            self.store.put(name, expected, body, by)
+        }
+
+        fn put_with_events(
+            &mut self,
+            name: &str,
+            expected: Option<u64>,
+            body: &serde_json::Value,
+            by: &str,
+            batch: &crate::factory::stream::EventBatch,
+        ) -> Result<crate::program_store::ProgramRecord, crate::program_store::StoreError> {
+            self.store.put_with_events(name, expected, body, by, batch)
+        }
+
+        fn event_lines(
+            &mut self,
+            name: &str,
+        ) -> Result<Vec<String>, crate::program_store::StoreError> {
+            self.store.event_lines(name)
+        }
+
+        fn coordination_snapshot(
+            &mut self,
+            name: &str,
+        ) -> Result<crate::program_store::CoordinationSnapshot, crate::program_store::StoreError>
+        {
+            self.store.coordination_snapshot(name)
+        }
+
+        fn put_coordination(
+            &mut self,
+            write: &crate::program_store::CoordinationWrite<'_>,
+        ) -> Result<crate::program_store::ProgramRecord, crate::program_store::StoreError> {
+            use crate::factory::event::{Event, OwnerOriginal, Payload};
+            if let Some(winner) = self.winner.take() {
+                self.store = winner;
+            }
+            if self.lose_change_reply && write.batch.events.iter().any(|candidate| {
+                Event::parse(&candidate.line).is_ok_and(|event| {
+                    matches!(event.payload, Payload::PlanOwnerRecorded(owner)
+                        if matches!(&owner.original, OwnerOriginal::Board(row) if row.stage == "E039"))
+                })
+            }) {
+                self.lose_change_reply = false;
+                self.lost_change_replies += 1;
+                self.store.lose_owner_reply = true;
+            }
+            self.store.put_coordination(write)
+        }
+    }
+
+    #[test]
+    fn m21_board_compare_excludes_issuance_and_expiry_in_both_orders() {
+        for issue_first in [true, false] {
+            let mut f = HandoffFixture::new(true, Route::Native);
+            f.upgrade();
+            f.stage_fence();
+            let original = f.original.clone();
+            f.run(&original).unwrap();
+            let p = f.fetch();
+            let mut j = Journal::open(&mut f.db, &p).unwrap();
+            let clock = handoff::open_with_test_deadline(&mut j, &original);
+            let acted = f.accept_offer();
+            let issue = f.stage_issue(&acted);
+            let p = f.fetch();
+            let mut winner = f.db.clone();
+            let mut winning_journal = Journal::open(&mut winner, &p).unwrap();
+            let due = handoff::Request::Expire {
+                offer: f.request.offer.clone(),
+                instance: clock.clone(),
+            };
+            if issue_first {
+                ingress::apply(&mut winning_journal, &issue.id).unwrap();
+            } else {
+                handoff::accept(&mut winning_journal, &clock, due.clone()).unwrap();
+            }
+            let mut store = ConcurrentOwnerWrite {
+                store: f.db,
+                winner: Some(winner),
+                lose_change_reply: false,
+                lost_change_replies: 0,
+            };
+            let mut stale = Journal::open(&mut store, &p).unwrap();
+            let result = if issue_first {
+                handoff::accept(&mut stale, &clock, due.clone())
+            } else {
+                ingress::apply(&mut stale, &issue.id)
+            };
+            assert_eq!(
+                result,
+                Err(Hold::Stale),
+                "losing action qualified on the original cut and reached CAS"
+            );
+            assert!(store.winner.is_none());
+            f.db = store.store;
+            if issue_first {
+                assert!(f.projection().iter().all(|(row, _)| *row != "T11a"));
+                let p = f.fetch();
+                let mut fresh = Journal::open(&mut f.db, &p).unwrap();
+                assert_eq!(
+                    handoff::accept(&mut fresh, &clock, due),
+                    Err(Hold::Unverified("M12 exact issuance absence"))
+                );
+                let binding = f.issued().issue.unwrap().offered.unwrap().issued;
+                f.run(&binding.event).unwrap();
+                assert_eq!(f.projection().last(), Some(&("T11a", binding.event)));
+            } else {
+                assert!(
+                    f.run(&issue).is_err(),
+                    "stale E105 cannot issue after expiry"
+                );
+                let steps = f.projection();
+                let (row, expiry) = steps.last().unwrap();
+                assert_eq!((*row, expiry.issuer.as_str()), ("T13", "E373"));
+                let revision = f.fetch().revision();
+                f.run(expiry).unwrap();
+                f.run(&clock).unwrap();
+                assert_eq!(f.fetch().revision(), revision);
+            }
+        }
+    }
+
+    #[test]
+    fn m21_transport_receipts_progress_independently_and_decline_refuses_late_action() {
+        let mut f = HandoffFixture::new(true, Route::Native);
+        f.upgrade();
+        f.fence_and_open();
+        let delivery = f.delivery();
+        let read = key("E101");
+        let consumed = handoff::Observation::Consumed {
+            delivery: delivery.clone(),
+            managed: key("M20"),
+        };
+        assert!(f.observe(&read, consumed.clone()).is_err());
+        assert!(
+            f.observe(
+                &key("E095"),
+                handoff::Observation::SendRefused {
+                    send: key("other-request")
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            f.observe(
+                &key("E094"),
+                handoff::Observation::Queued {
+                    send: delivery.send.clone(),
+                    message: delivery.message.clone(),
+                }
+            )
+            .is_ok()
+        );
+        let dead = key("E104");
+        f.observe(&dead, handoff::Observation::DeadLetter(delivery.clone()))
+            .unwrap();
+        assert_eq!(f.projection().last(), Some(&("T06", dead)));
+        f.observe(
+            &key("E098"),
+            handoff::Observation::Delivered(delivery.clone()),
+        )
+        .unwrap();
+        f.observe(&read, consumed).unwrap();
+        assert_eq!(
+            f.observe(
+                &key("E121"),
+                handoff::Observation::WaitRequested {
+                    recipient: delivery.recipient.clone(),
+                }
+            ),
+            Err(Hold::Refused("M21 wait needs an adopted case"))
+        );
+        let mut other = delivery.clone();
+        other.recipient.lane = "other-lane".into();
+        assert!(
+            f.observe(
+                &key("E105"),
+                handoff::Observation::Acted {
+                    delivery: other,
+                    registration: delivery.recipient.clone(),
+                    read: read.clone(),
+                }
+            )
+            .is_err()
+        );
+        f.observe(
+            &key("E372"),
+            handoff::Observation::Declined {
+                delivery: delivery.clone(),
+                registration: delivery.recipient.clone(),
+                reason: "cannot take the case".into(),
+            },
+        )
+        .unwrap();
+        let late = key("E105");
+        let acted = handoff::Observation::Acted {
+            registration: delivery.recipient.clone(),
+            delivery,
+            read,
+        };
+        assert_eq!(
+            f.observe(&late, acted.clone()),
+            Err(Hold::Refused("M21 offer declined"))
+        );
+        let revision = f.fetch().revision();
+        assert_eq!(
+            f.observe(&late, acted),
+            Err(Hold::Refused("M21 offer declined"))
+        );
+        assert_eq!(f.fetch().revision(), revision);
+        assert_eq!(
+            f.projection()
+                .iter()
+                .map(|(row, _)| *row)
+                .collect::<Vec<_>>(),
+            ["T01", "T02", "T06", "T04", "T05", "T15", "T08", "T18"]
+        );
+
+        let mut f = HandoffFixture::new(true, Route::Native);
+        f.upgrade();
+        f.fence_and_open();
+        let refused = key("E095");
+        f.observe(
+            &refused,
+            handoff::Observation::SendRefused {
+                send: f.request.send.clone(),
+            },
+        )
+        .unwrap();
+        assert_eq!(f.projection().last(), Some(&("T03", refused)));
+    }
+
+    #[test]
+    fn m21_only_an_independent_committed_competitor_supersedes_the_other_offer() {
+        let mut f = HandoffFixture::new(true, Route::Native);
+        f.upgrade();
+        f.fence_and_open();
+        f.accept_offer();
+        let first = f.request.offer.clone();
+        let p = f.fetch();
+        let j = Journal::open(&mut f.db, &p).unwrap();
+        f.source = current(&j.rows, &f.source.proposal.id).unwrap().clone();
+        f.request.offer.id = journal::key("M21", &"second-offer").unwrap();
+        f.request.send = journal::key("M17", &"second-send").unwrap();
+        f.target.id = journal::key("M12", &"second-successor").unwrap();
+        f.request.successor = f.target.id.clone();
+        f.original =
+            journal::key("E076", &(&f.source.proposal.id, f.source.order, &f.request)).unwrap();
+        f.fence_and_open();
+        let acted = f.accept_offer();
+        let issue = f.stage_issue(&acted);
+        f.run(&issue).unwrap();
+        let issued = f.issued().issue.unwrap().offered.unwrap().issued;
+        let fake = key("E077");
+        assert_eq!(
+            f.observe(
+                &key("E106"),
+                handoff::Observation::Competing { issue: fake }
+            ),
+            Err(Hold::Unverified("M12 independently competing issue"))
+        );
+        f.run(&issued.event).unwrap();
+        assert_eq!(f.projection().last(), Some(&("T11a", issued.event.clone())));
+        let p = f.fetch();
+        let j = Journal::open(&mut f.db, &p).unwrap();
+        assert_eq!(
+            handoff::witness_rows(&j.rows, &first).last(),
+            Some(&("T11b", issued.event))
+        );
+    }
+
+    #[test]
+    fn m21_rebind_and_issue_race_against_the_same_owner_prefix() {
+        for issue_first in [true, false] {
+            let mut f = HandoffFixture::new(true, Route::Native);
+            f.upgrade();
+            f.fence_and_open();
+            let acted = f.accept_offer();
+            let issue = f.stage_issue(&acted);
+            let issue_store = f.db.clone();
+            let delivery = f.delivery();
+            let mut next = delivery.recipient.clone();
+            next.registration.revision = "2".into();
+            next.session = reference("successor-session");
+            next.generation = reference("successor-generation");
+            let op = key("E107");
+            let inbound = handoff::Observation::Rebound {
+                delivery,
+                next: next.clone(),
+            };
+            let binding = f.request.offer.clone();
+            let rebind = handoff::Request::Observe {
+                offer: binding.clone(),
+                observation: inbound.clone(),
+            };
+            ingress::witness(&mut f.db, &f.name, &["Relay"], &(&op, &binding, &inbound));
+            ingress::witness(&mut f.db, &f.name, &["Seat"], &(&binding, &next));
+            let p = f.fetch();
+            let (mut winner, loser) = if issue_first {
+                (issue_store, f.db)
+            } else {
+                (f.db, issue_store)
+            };
+            let mut winning = Journal::open(&mut winner, &p).unwrap();
+            if issue_first {
+                ingress::apply(&mut winning, &issue.id).unwrap();
+            } else {
+                handoff::accept(&mut winning, &op, rebind.clone()).unwrap();
+            }
+            let mut store = ConcurrentOwnerWrite {
+                store: loser,
+                winner: Some(winner),
+                lose_change_reply: false,
+                lost_change_replies: 0,
+            };
+            let mut stale = Journal::open(&mut store, &p).unwrap();
+            let outcome = if issue_first {
+                handoff::accept(&mut stale, &op, rebind.clone())
+            } else {
+                ingress::apply(&mut stale, &issue.id)
+            };
+            assert_eq!(outcome, Err(Hold::Stale));
+            assert!(store.winner.is_none());
+            f.db = store.store;
+            if issue_first {
+                let issued = f.issued().issue.unwrap().offered.unwrap().issued;
+                assert!(
+                    f.projection()
+                        .iter()
+                        .all(|(row, _)| *row != "T11a" && *row != "T14")
+                );
+                let p = f.fetch();
+                ingress::witness(&mut f.db, &f.name, &["Relay"], &(&op, &binding, &inbound));
+                ingress::witness(&mut f.db, &f.name, &["Seat"], &(&binding, &next));
+                let mut j = Journal::open(&mut f.db, &p).unwrap();
+                assert_eq!(
+                    handoff::accept(&mut j, &op, rebind),
+                    Err(Hold::Unverified("M12 exact issuance absence"))
+                );
+                f.run(&issued.event).unwrap();
+                assert_eq!(f.projection().last(), Some(&("T11a", issued.event)));
+            } else {
+                assert_eq!(f.projection().last(), Some(&("T14", op)));
+                f.stage_issue(&acted);
+                assert_eq!(
+                    f.run(&issue),
+                    Err(Hold::Unverified("M21 current acceptance"))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn m21_legacy_fence_has_no_opening_authority_and_exact_withdrawal_closes() {
+        let mut legacy = HandoffFixture::new(true, Route::Native);
+        let original = key("E076");
+        let member = legacy.source.proposal.members[0]
+            .case
+            .subject
+            .issued_id
+            .clone();
+        let request = Request {
+            assignment: legacy.source.proposal.id.clone(),
+            revision: legacy.source.revision,
+            input: Input::Update(Disposition::Fence([member].into())),
+        };
+        legacy.stage_assignment(&original, request, &["Operator"]);
+        let p = legacy.fetch();
+        let mut j = Journal::open(&mut legacy.db, &p).unwrap();
+        ingress::apply(&mut j, &original.id).unwrap();
+        assert_eq!(
+            legacy.run(&original),
+            Err(Hold::Unverified("M12 authenticated E076"))
+        );
+        assert!(legacy.projection().is_empty());
+
+        let mut f = HandoffFixture::new(true, Route::Native);
+        f.upgrade();
+        f.fence_and_open();
+        f.accept_offer();
+        let p = f.fetch();
+        let j = Journal::open(&mut f.db, &p).unwrap();
+        let fenced = current(&j.rows, &f.source.proposal.id).unwrap().clone();
+        let roll_back = key("M21");
+        let request = Request {
+            assignment: fenced.proposal.id.clone(),
+            revision: fenced.revision,
+            input: Input::Update(Disposition::Rollback(key("M49"))),
+        };
+        f.stage_assignment(&roll_back, request, &["Custody", "Relay"]);
+        f.run(&roll_back).unwrap();
+        let withdraw = journal::key("M49", &"withdraw").unwrap();
+        let request = Request {
+            assignment: fenced.proposal.id.clone(),
+            revision: fenced.revision + 1,
+            input: Input::Update(Disposition::Withdraw),
+        };
+        f.stage_assignment(&withdraw, request, &["Custody"]);
+        f.run(&withdraw).unwrap();
+        assert_eq!(
+            f.run(&key("E078")),
+            Err(Hold::Unverified("M12 original issuance or withdrawal"))
+        );
+        let event = journal::key("E078", &withdraw).unwrap();
+        f.run(&event).unwrap();
+        assert_eq!(f.projection().last(), Some(&("T12", event)));
     }
 
     fn receipt(m: &Move, event: &str) -> Receipt {
@@ -3923,10 +4595,7 @@ pub(super) fn recover_delivery(
     op: &Original,
     request: &Request,
 ) -> Result<(), Hold> {
-    if matches!(request.input, Input::AdoptOffered { .. })
-        && records(&j.rows).any(|(_, r)| {
-            matches!(&r.movement, Movement::AdoptionRefused(refusal) if refusal.adoption == *op)
-        })
+    if matches!(request.input, Input::AdoptOffered { .. }) && retained_adoption_refusal(&j.rows, op)
     {
         return Err(Hold::Refused("M12 adoption case revision moved"));
     }
@@ -3955,6 +4624,13 @@ pub(super) fn recover_delivery(
     issued.deliver_changes(j)
 }
 
+/// The original qualified compare result is independent of the Controller slot.
+pub(super) fn retained_adoption_refusal(rows: &[journal::Record], op: &Original) -> bool {
+    records(rows).any(|(_, r)| {
+        matches!(&r.movement, Movement::AdoptionRefused(refusal) if refusal.adoption == *op)
+    })
+}
+
 /// Read exactly the authenticated E076 retained by the M12 fence.
 pub(super) fn offer_origin<'a>(
     rows: &'a [journal::Record],
@@ -3976,6 +4652,10 @@ pub(super) fn fences_offer(rows: &[journal::Record], origin: &handoff::Origin) -
     offer_origin(rows, &origin.operation) == Some(origin)
         && current(rows, &origin.predecessor).is_some_and(|movement| {
             movement.phase == Phase::TransferPending
+                && movement
+                    .transfer_request
+                    .as_ref()
+                    .is_some_and(|current| current.fence == origin.fence)
                 && movement.order == origin.order
                 && movement.proposal.lane == origin.predecessor_lane
                 && movement.fenced.len() == 1

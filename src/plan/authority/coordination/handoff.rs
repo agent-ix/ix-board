@@ -27,6 +27,7 @@ pub(super) struct Recipient {
     pub(super) lane: String,
     pub(super) session: QualifiedRef,
     pub(super) generation: QualifiedRef,
+    pub(super) registration: SubjectRevision,
     pub(super) declarations: DeclarationBinding,
 }
 
@@ -35,6 +36,8 @@ impl Recipient {
         !self.lane.trim().is_empty()
             && self.session.validate().is_ok()
             && self.generation.validate().is_ok()
+            && self.registration.subject.issuer == "M16"
+            && self.registration.validate().is_ok()
             && self.declarations.validate().is_ok()
     }
 }
@@ -53,6 +56,7 @@ pub(super) enum ApprovalRule {
 #[serde(deny_unknown_fields)]
 pub(super) struct TransferRequest {
     pub(super) offer: Binding,
+    pub(super) coordinator: String,
     pub(super) sender: String,
     pub(super) recipient: Recipient,
     pub(super) successor: Original,
@@ -69,6 +73,7 @@ impl TransferRequest {
             && self.offer.id.valid()
             && !self.offer.revision.trim().is_empty()
             && !self.sender.trim().is_empty()
+            && !self.coordinator.trim().is_empty()
             && self.recipient.valid()
             && self.successor.issuer == "M12"
             && self.successor.valid()
@@ -90,6 +95,7 @@ impl TransferRequest {
 #[serde(deny_unknown_fields)]
 pub(super) struct Origin {
     pub(super) operation: Original,
+    pub(super) fence: Original,
     pub(super) authorization: Original,
     pub(super) predecessor: Original,
     pub(super) predecessor_lane: String,
@@ -364,17 +370,86 @@ pub(super) struct Transition {
 #[serde(deny_unknown_fields)]
 struct Expiry {
     version: u8,
-    offer: Binding,
+    payload: ExpiredV1,
     deadline: Deadline,
-    observed_at_ms: i64,
     preceding_revision: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExpiredV1 {
+    occurred_at: crate::factory::model::Timestamp,
+    handoff: QualifiedRef,
+    offer_revision: String,
+    deadline: ClockInstanceV1,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_receipt: Option<QualifiedRef>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClockInstanceV1 {
+    rule: ClockRule,
+    clock_domain: String,
+    instance_id: String,
+    defining_event: DefiningEventV1,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+enum ClockRule {
+    P20,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DefiningEventV1 {
+    kind: EventReferenceKind,
+    event_kind: DefiningEventKind,
+    issuer: String,
+    issued_id: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum EventReferenceKind {
+    Event,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+enum DefiningEventKind {
+    #[serde(rename = "ix://agent-ix/ix-board/E073")]
+    E073,
+    #[serde(rename = "ix://agent-ix/ix-board/E074")]
+    E074,
+    #[serde(rename = "ix://agent-ix/ix-board/E076")]
+    E076,
+}
+
+impl Expiry {
+    fn original(&self) -> Result<Original, Hold> {
+        let payload = &self.payload;
+        let clock = &payload.deadline;
+        if self.version != 1
+            || clock.defining_event.event_kind != DefiningEventKind::E076
+            || clock.defining_event.issued_id != self.deadline.defining.id
+            || clock.instance_id != self.deadline.instance.id
+            || self.deadline.defining.issuer != "E076"
+            || payload.occurred_at.millis() < self.deadline.due_at_ms
+        {
+            return Err(Hold::Unverified("M21 exact live E373 due-time record"));
+        }
+        journal::key(
+            "E373",
+            &(&payload.handoff, &payload.offer_revision, &self.deadline),
+        )
+    }
 }
 
 /// Case owner comparison of one offered adoption attempt.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct AdoptionRefusal {
-    pub(super) occurred_at: i64,
+    pub(super) occurred_at: crate::factory::model::Timestamp,
     pub(super) offer: Binding,
     pub(super) issued: Issued,
     pub(super) adoption: Original,
@@ -651,8 +726,9 @@ fn notify(cause: &Original) -> Result<Intent, Hold> {
 fn save(j: &mut Journal<'_>, step: Transition) -> Result<(), Hold> {
     let operation = journal::key("M21", &(&step.original, &step.offer.origin.request.offer))?;
     let disposition = step.row;
+    let phase = step.offer.phase;
     commit(j, &operation, Movement::Handoff(Box::new(step)))?;
-    result(disposition)
+    result(disposition, phase)
 }
 
 /// Resolve a successor and its registration from the same owner cut as the
@@ -678,7 +754,8 @@ pub(super) fn qualify_issue(
     let [member] = successor.members.as_slice() else {
         return Err(Hold::Refused("M21 exact offered member"));
     };
-    if offer.phase != Phase::Accepted
+    if op.issuer != "M21"
+        || offer.phase != Phase::Accepted
         || &accepted.acted != acted
         || accepted.registration != offer.recipient
         || !assignment::fences_offer(&j.rows, origin)
@@ -693,14 +770,7 @@ pub(super) fn qualify_issue(
         return Err(Hold::Unverified("M21 exact offered issuance cut"));
     }
     let registration = ingress::require(j, "Seat", &(origin, &offer.recipient))?;
-    let issued = Issued {
-        event: journal::key("E077", &(op, custody, origin, accepted, successor))?,
-        operation: op.clone(),
-        assignment: successor.id.clone(),
-        order: 1,
-        member: member.case.clone(),
-        epoch: member.epoch,
-    };
+    let issued = issued_binding(op, custody, origin, accepted, successor, member)?;
     let approval = match &origin.request.approval {
         ApprovalRule::NoSeparateApproval => None,
         ApprovalRule::Separate(approval) => {
@@ -723,6 +793,63 @@ pub(super) fn qualify_issue(
         issued,
         approval,
     })
+}
+
+fn issued_binding(
+    op: &Original,
+    custody: &Original,
+    origin: &Origin,
+    accepted: &Acceptance,
+    proposal: &assignment::Proposal,
+    member: &assignment::Member,
+) -> Result<Issued, Hold> {
+    Ok(Issued {
+        event: journal::key("E077", &(op, custody, origin, accepted, proposal))?,
+        operation: op.clone(),
+        assignment: proposal.id.clone(),
+        order: 1,
+        member: member.case.clone(),
+        epoch: member.epoch,
+    })
+}
+
+#[cfg(test)]
+pub(super) fn witness_approval(
+    db: &mut crate::program_store::MemoryStore,
+    name: &str,
+    movement: (&Original, &Original, &Binding),
+    proposal: &assignment::Proposal,
+    approval: &SubjectRevision,
+) {
+    let (op, custody, binding) = movement;
+    let p = crate::program_registry::fetch(db, name).unwrap();
+    let j = Journal::open(db, &p).unwrap();
+    let offer = current(&j.rows, binding).unwrap();
+    let issued = issued_binding(
+        op,
+        custody,
+        &offer.origin,
+        offer.accepted.as_ref().unwrap(),
+        proposal,
+        &proposal.members[0],
+    )
+    .unwrap();
+    let origin = offer.origin.clone();
+    ingress::witness(
+        db,
+        name,
+        &["Planner"],
+        &("M05.transfer_approval", approval, &origin, &issued, custody),
+    );
+}
+
+#[cfg(test)]
+pub(super) fn open_with_test_deadline(j: &mut Journal<'_>, operation: &Original) -> Original {
+    let origin = assignment::offer_origin(&j.rows, operation).unwrap();
+    let step = Offer::open(origin.clone(), 10, Some(10)).unwrap();
+    let instance = step.offer.deadline.as_ref().unwrap().instance.clone();
+    save(j, step).unwrap();
+    instance
 }
 
 #[cfg(test)]
@@ -769,11 +896,17 @@ pub(super) fn advance_retained(
         "E076" if assignment::offer_origin(&j.rows, original).is_some() => {
             return Some(open(j, original));
         }
+        "E076" if j.get(original, "coordination.v1").is_some() => {
+            return Some(Err(Hold::Unverified("M12 authenticated E076")));
+        }
         "E077" | "E078" => return Some(project_m12(j, original)),
         "E075" if assignment::original_adoption(&j.rows, original).is_some() => {
             return Some(project_adoption(j, original));
         }
         "M12-AdoptionCompareRefused" => return Some(project_refusal(j, original)),
+        "M12-AdoptionRequested" if assignment::retained_adoption_refusal(&j.rows, original) => {
+            return Some(result(Row::T10, Phase::Accepted));
+        }
         _ => {}
     }
     transitions(&j.rows)
@@ -784,7 +917,33 @@ pub(super) fn advance_retained(
                     .as_ref()
                     .is_some_and(|e| &e.deadline.instance == original)
         })
-        .map(|step| result(step.row))
+        .map(|step| replay(j, step))
+}
+
+fn replay(j: &Journal<'_>, step: &Transition) -> Result<(), Hold> {
+    if let Some(expiry) = &step.expiry
+        && (expiry.original()? != step.original
+            || expiry.payload.deadline.clock_domain != j.program.name()
+            || expiry.deadline.defining != step.offer.origin.operation
+            || expiry.payload.handoff.issued_id != step.offer.origin.request.offer.id.id
+            || expiry.payload.handoff.issuer != step.offer.origin.request.offer.id.issuer
+            || expiry.payload.offer_revision != step.offer.origin.request.offer.revision)
+    {
+        return Err(Hold::Conflict);
+    }
+    if step.row == Row::T07 {
+        let head = current(&j.rows, &step.offer.origin.request.offer)?;
+        if head.phase == Phase::Adopted {
+            let event = head.adoption.as_ref().ok_or(Hold::Conflict)?;
+            let basis = assignment::original_adoption(&j.rows, event).ok_or(Hold::Conflict)?;
+            if basis.acceptance.acted != step.original
+                || step.offer.accepted.as_ref() != Some(&basis.acceptance)
+            {
+                return Err(Hold::Conflict);
+            }
+        }
+    }
+    result(step.row, step.offer.phase)
 }
 
 pub(super) fn has_external_input(rows: &[journal::Record], original: &Original) -> bool {
@@ -890,7 +1049,7 @@ fn project_adoption(j: &mut Journal<'_>, original: &Original) -> Result<(), Hold
 
 fn project_refusal(j: &mut Journal<'_>, original: &Original) -> Result<(), Hold> {
     if transitions(&j.rows).any(|step| step.row == Row::T10 && &step.original == original) {
-        return result(Row::T10);
+        return result(Row::T10, Phase::Accepted);
     }
     let refusal = records(&j.rows)
         .find_map(|(id, row)| match &row.movement {
@@ -945,14 +1104,38 @@ fn expire(
         return Err(Hold::Stale);
     }
     require_unissued(j, &offer)?;
+    let payload = ExpiredV1 {
+        occurred_at: crate::factory::model::Timestamp::from_millis(now).map_err(|_| Hold::Stale)?,
+        handoff: QualifiedRef {
+            kind: "handoff".into(),
+            issuer: binding.id.issuer.clone(),
+            issued_id: binding.id.id.clone(),
+        },
+        offer_revision: binding.revision.clone(),
+        deadline: ClockInstanceV1 {
+            rule: ClockRule::P20,
+            clock_domain: j.program.name().into(),
+            instance_id: deadline.instance.id.clone(),
+            defining_event: DefiningEventV1 {
+                kind: EventReferenceKind::Event,
+                event_kind: DefiningEventKind::E076,
+                issuer: "Board".into(),
+                issued_id: deadline.defining.id.clone(),
+            },
+        },
+        last_receipt: offer.accepted.as_ref().map(|receipt| QualifiedRef {
+            kind: "provider_receipt".into(),
+            issuer: "Relay".into(),
+            issued_id: receipt.acted.id.clone(),
+        }),
+    };
     let expiry = Expiry {
         version: 1,
-        offer: binding.clone(),
+        payload,
         deadline: deadline.clone(),
-        observed_at_ms: now,
         preceding_revision: offer.revision,
     };
-    let event = journal::key("E373", &(&expiry.offer, &expiry.deadline))?;
+    let event = expiry.original()?;
     let mut step = offer.transition(&event, Row::T13)?;
     step.offer.terminal(Phase::Expired);
     step.intent = Some(reconcile(&event)?);
@@ -1008,6 +1191,28 @@ fn observe(
         }
         _ => {}
     }
+    if let Observation::Acted {
+        delivery,
+        read,
+        registration,
+    } = observation
+        && matches!(offer.phase, Phase::Read | Phase::Accepted)
+        && delivery.recipient != *registration
+        && offer.registration(registration)
+        && transitions(&j.rows).any(|step| {
+            step.offer.origin == offer.origin
+                && step.row == Row::T05
+                && step
+                    .offer
+                    .read
+                    .as_ref()
+                    .is_some_and(|(id, scope, _)| id == read && scope == delivery)
+        })
+    {
+        let mut step = offer.transition(original, Row::T17)?;
+        step.intent = Some(divergence(original)?);
+        return Ok(step);
+    }
     offer.observe(original, observation)
 }
 
@@ -1016,7 +1221,7 @@ pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Re
     let prior = transitions(&j.rows).find(|step| &step.original == op);
     if let Some(prior) = prior {
         return if prior.input.as_ref() == Some(&request) {
-            result(prior.row)
+            replay(j, prior)
         } else {
             Err(Hold::Conflict)
         };
@@ -1064,12 +1269,83 @@ pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Re
     save(j, step)
 }
 
-fn result(row: Row) -> Result<(), Hold> {
+fn result(row: Row, phase: Phase) -> Result<(), Hold> {
     match row {
         Row::T10 => Err(Hold::Refused("M12 adoption case revision moved")),
         Row::T15 => Err(Hold::Refused("M21 wait needs an adopted case")),
         Row::T17 => Err(Hold::Conflict),
-        Row::T18 => Err(Hold::Refused("M21 offer is terminal")),
+        Row::T18 => Err(Hold::Refused(match phase {
+            Phase::Declined => "M21 offer declined",
+            Phase::Withdrawn => "M21 offer withdrawn",
+            Phase::Expired => "M21 offer expired",
+            Phase::Superseded => "M21 offer superseded",
+            _ => return Err(Hold::Conflict),
+        })),
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn m21_e373_v1_decodes_legacy_origins_and_only_e076_can_be_live() {
+        let timestamp = crate::factory::model::Timestamp::from_millis(30).unwrap();
+        let instance = journal::key("P20", &"offer-one").unwrap();
+        let mut payload = ExpiredV1 {
+            occurred_at: timestamp,
+            handoff: QualifiedRef {
+                kind: "handoff".into(),
+                issuer: "M21".into(),
+                issued_id: "offer-one".into(),
+            },
+            offer_revision: "1".into(),
+            deadline: ClockInstanceV1 {
+                rule: ClockRule::P20,
+                clock_domain: "program".into(),
+                instance_id: instance.id.clone(),
+                defining_event: DefiningEventV1 {
+                    kind: EventReferenceKind::Event,
+                    event_kind: DefiningEventKind::E076,
+                    issuer: "Board".into(),
+                    issued_id: "transfer-one".into(),
+                },
+            },
+            last_receipt: None,
+        };
+        let deadline = Deadline {
+            instance,
+            defining: Original {
+                issuer: "E076".into(),
+                id: "transfer-one".into(),
+            },
+            due_at_ms: 20,
+        };
+        for (kind, live) in [
+            (DefiningEventKind::E073, false),
+            (DefiningEventKind::E074, false),
+            (DefiningEventKind::E076, true),
+        ] {
+            payload.deadline.defining_event.event_kind = kind;
+            let bytes = serde_json::to_vec(&payload).unwrap();
+            let decoded = serde_json::from_slice::<ExpiredV1>(&bytes).unwrap();
+            assert_eq!(decoded, payload);
+            let record = Expiry {
+                version: 1,
+                payload: decoded,
+                deadline: deadline.clone(),
+                preceding_revision: 1,
+            };
+            assert_eq!(record.original().is_ok(), live);
+        }
+        payload.occurred_at = crate::factory::model::Timestamp::from_millis(19).unwrap();
+        let early = Expiry {
+            version: 1,
+            payload,
+            deadline,
+            preceding_revision: 1,
+        };
+        assert!(early.original().is_err());
     }
 }

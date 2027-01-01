@@ -427,6 +427,7 @@ pub(super) fn missed_uptake(
     executor: &str,
     deadline: i64,
     request: &Ledger,
+    runtime_absence: &Original,
 ) -> Result<(), Hold> {
     let obligation = journal::key("M14", condition)?;
     if request.obligation != obligation
@@ -435,25 +436,47 @@ pub(super) fn missed_uptake(
         || request.subject != id.id
         || request.executor != executor
         || request.duty != Duty::AdvanceQueuedAssignment
+        || runtime_absence.issuer != "Runtime"
+        || !runtime_absence.valid()
     {
         return Err(Hold::Conflict);
     }
     if let Some(Fact::Coordination(record)) = j.get(condition, "coordination.v1") {
-        return if matches!(&record.movement,Movement::Intervention(old) if old.as_ref()==request) {
+        let mut expected = request.clone();
+        expected.evidence.push(runtime_absence.clone());
+        return if matches!(&record.movement,Movement::Intervention(old) if old.as_ref()==&expected)
+        {
             Ok(())
         } else {
             Err(Hold::Conflict)
         };
     }
-    accept(j, condition, Request::Observe(Box::new(request.clone())))
+    accept_with_uptake(
+        j,
+        condition,
+        Request::Observe(Box::new(request.clone())),
+        Some(runtime_absence),
+    )
 }
 
 #[implements("FR-1574-AC-1", "FR-1574-AC-2", "FR-1574-AC-3")]
 pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Result<(), Hold> {
+    accept_with_uptake(j, op, request, None)
+}
+
+fn accept_with_uptake(
+    j: &mut Journal<'_>,
+    op: &Original,
+    request: Request,
+    uptake_absence: Option<&Original>,
+) -> Result<(), Hold> {
     let now = crate::work_scope::now_ms();
     let subject = (op, &request);
     match &request {
         Request::Observe(m) => {
+            if m.duty == Duty::AdvanceQueuedAssignment && uptake_absence.is_none() {
+                return Err(Hold::Unverified("M12 overdue uptake absence"));
+            }
             ingress::require(j, "Case", &subject)?;
             ingress::require(j, "Seat", &subject)?;
             if let Some(choice) = &m.choice {
@@ -489,7 +512,9 @@ pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Re
             {
                 return Err(Hold::Conflict);
             }
-            commit(j, op, Movement::Intervention(m.clone()))
+            let mut observation = m.clone();
+            observation.evidence.extend(uptake_absence.cloned());
+            commit(j, op, Movement::Intervention(observation))
         }
         Request::Advance {
             obligation,
@@ -724,6 +749,27 @@ pub(crate) mod tests {
             evidence: vec![key("E084")],
             held: false,
         }
+    }
+
+    pub(in crate::plan::authority) fn uptake_duty(
+        order: &Original,
+        condition: &Original,
+        executor: &str,
+        deadline: i64,
+    ) -> (Ledger, Request) {
+        let record = Ledger {
+            obligation: journal::key("M14", condition).unwrap(),
+            duty: Duty::AdvanceQueuedAssignment,
+            subject: order.id.clone(),
+            executor: executor.into(),
+            lookup: key("M27"),
+            condition: condition.clone(),
+            valid_until: i64::MAX,
+            next_at: deadline,
+            evidence: vec![condition.clone()],
+            ..observed()
+        };
+        (record.clone(), Request::Observe(Box::new(record)))
     }
     pub(crate) fn tick_fixture() -> (crate::program_store::MemoryStore, String) {
         let (mut db, p) = enrolled();
@@ -1167,12 +1213,14 @@ pub(crate) mod tests {
             &(&op, Request::Observe(Box::new(item.clone()))),
         );
         let mut j = Journal::open(&mut db, &p).unwrap();
+        let readback = key("Runtime");
         for _ in 0..2 {
-            missed_uptake(&mut j, &op, &id, "coord", deadline, &item).unwrap();
+            missed_uptake(&mut j, &op, &id, "coord", deadline, &item, &readback).unwrap();
         }
         assert_eq!(records(&j.rows).count(), 1);
+        item.evidence.push(readback.clone());
         assert_eq!(current(&j, &item.obligation), Some(&item));
-        assert!(missed_uptake(&mut j, &op, &id, "coord", deadline + 1, &item).is_err());
+        assert!(missed_uptake(&mut j, &op, &id, "coord", deadline + 1, &item, &readback).is_err());
     }
 }
 
