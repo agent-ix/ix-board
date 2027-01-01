@@ -22,6 +22,7 @@ pub(crate) fn install_readers(name: &str, operation: &str) -> Result<(), Hold> {
     let active = activation(&p)?;
     let (rows, _) = journal::retained_prefix(&mut store, &p)?;
     let handoff = requires_handoff_codec(&rows);
+    let divergence = records(&rows).any(|(_, r)| matches!(r.movement, Movement::Divergence(_) | Movement::Investigation(_) | Movement::DivergentChange { .. }));
     store
         .install_readers(name, p.revision(), |prior, raw| {
             verify_enrollment(name, &active, operation, prior, raw)
@@ -29,6 +30,7 @@ pub(crate) fn install_readers(name: &str, operation: &str) -> Result<(), Hold> {
                     || serde_json::from_str::<Deployment>(raw).is_ok_and(|deployment| {
                         deployment.revoked || deployment.supports(&[HANDOFF_CODEC])
                     }))
+                && (!divergence || serde_json::from_str::<Deployment>(raw).is_ok_and(|d| d.revoked || d.supports(&[divergence::CODEC])))
         })
         .map_err(|_| Hold::Unverified("operator enrollment"))
 }
@@ -84,6 +86,7 @@ fn verify_enrollment(
 pub(crate) mod assignment;
 pub(crate) mod capacity;
 pub(crate) mod control;
+pub(crate) mod divergence;
 pub(crate) mod handoff;
 pub(crate) mod ingress;
 pub(crate) mod intervention;
@@ -166,6 +169,12 @@ enum Movement {
     ChangeRevision(Box<super::change::assignment::Revision>),
     Handoff(Box<handoff::Transition>),
     AdoptionRefused(Box<handoff::AdoptionRefusal>),
+    Divergence(Box<divergence::Transition>),
+    Investigation(Box<intervention::Investigation>),
+    DivergentChange {
+        change: Box<super::change::assignment::Revision>,
+        divergence: Box<divergence::Transition>,
+    },
 }
 
 const HANDOFF_CODEC: &str = "board.coordination.handoff.v1";
@@ -216,6 +225,7 @@ pub(super) fn change_revisions(
 ) -> impl DoubleEndedIterator<Item = &super::change::assignment::Revision> {
     records(rows).filter_map(|(_, record)| match &record.movement {
         Movement::ChangeRevision(revision) => Some(revision.as_ref()),
+        Movement::DivergentChange { change, .. } => Some(change.as_ref()),
         _ => None,
     })
 }
@@ -226,6 +236,14 @@ pub(super) fn change_revision(
     revision: super::change::assignment::Revision,
 ) -> Result<(), Hold> {
     commit(j, event, Movement::ChangeRevision(Box::new(revision)))
+}
+
+#[implements("FR-1593-AC-1", "FR-1593-AC-3")]
+pub(super) fn change_with_divergence(
+    j: &mut Journal<'_>, event: &Original, change: super::change::assignment::Revision,
+    divergence: divergence::Transition,
+) -> Result<(), Hold> {
+    commit(j, event, Movement::DivergentChange { change: Box::new(change), divergence: Box::new(divergence) })
 }
 
 pub(super) fn change_fact(
@@ -408,6 +426,8 @@ impl Record {
             "board.coordination.v1",
         ];
         let handoff_codec = self.movement.handoff_codec() || requires_handoff_codec(rows);
+        let divergence_codec = matches!(self.movement, Movement::Divergence(_) | Movement::Investigation(_) | Movement::DivergentChange { .. })
+            || records(rows).any(|(_, r)| matches!(r.movement, Movement::Divergence(_) | Movement::Investigation(_) | Movement::DivergentChange { .. }));
         if deployment.program != p.name()
             || deployment.activation != activation(p)?
             || deployment.activation != self.activation
@@ -417,6 +437,7 @@ impl Record {
             || deployment.operator.issuer != "Operator"
             || !deployment.supports(&required)
             || handoff_codec && !deployment.supports(&[HANDOFF_CODEC])
+            || divergence_codec && !deployment.supports(&[divergence::CODEC])
         {
             return Err(Hold::Unverified("installed coordination readers"));
         }
@@ -472,6 +493,7 @@ fn enroll(db: &mut crate::program_store::MemoryStore, p: &ProgramDefinition) {
             "program.owner-tip",
             "plan.owner-recorded.board",
             "board.coordination.v1",
+            divergence::CODEC,
         ]
         .map(String::from)
         .into(),

@@ -88,6 +88,7 @@ pub(in crate::plan::authority) struct PrematureClosure {
     pub(in crate::plan::authority) current: Case,
     pub(in crate::plan::authority) prior: Original,
     pub(in crate::plan::authority) tracker_receipt: Original,
+    pub(in crate::plan::authority) investigation: Box<coordination::divergence::Request>,
 }
 
 /// An Assigned-to-Assigned owner revision preserves the assignment epoch.
@@ -132,19 +133,18 @@ pub(in crate::plan::authority) fn retain_closure(
         revision: current.revision.checked_add(1).ok_or(Hold::Stale)?,
         ..current
     };
-    coordination::change_revision(
-        j,
-        op,
-        Revision {
+    let divergence = coordination::divergence::prepare_change(j, op, &request, &successor)?;
+    let (occurrence, investigation) = divergence.identities();
+    let revision = Revision {
             event: op.clone(),
             before: request,
             successor,
             tracker,
             incomplete_delivery,
-            divergence: journal::key("M32", op)?,
-            reconciliation: journal::key("M14", op)?,
-        },
-    )
+            divergence: occurrence,
+            reconciliation: investigation,
+        };
+    coordination::change_with_divergence(j, op, revision, divergence)
 }
 
 #[implements("FR-1572-AC-2", "FR-1572-AC-5")]

@@ -3436,13 +3436,17 @@ pub(crate) mod tests {
             let p = f.fetch();
             let j = Journal::open(&mut f.db, &p).unwrap();
             let (current, prior) = change::assignment::historical(&j, req).unwrap();
+            let successor = change::Case { revision: current.revision + 1, ..current.clone() };
+            let tracker_receipt = key("Linear");
+            let investigation = divergence::tests::closure_fixture(&successor, &tracker_receipt);
             let request = change::assignment::PrematureClosure {
                 current,
                 prior,
-                tracker_receipt: key("Linear"),
+                tracker_receipt,
+                investigation: Box::new(investigation),
             };
             let e205 = key("E205");
-            ingress::witness(&mut f.db, &f.name, &["Case"], &(&e205, &request));
+            ingress::witness(&mut f.db, &f.name, &["Case", "Seat"], &(&e205, &request));
             ingress::witness(
                 &mut f.db,
                 &f.name,

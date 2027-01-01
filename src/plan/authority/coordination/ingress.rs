@@ -32,6 +32,8 @@ pub(super) enum Command {
     Intervention(Box<intervention::Request>),
     Handoff(Box<handoff::Request>),
     ChangeRevision(Box<super::super::change::assignment::PrematureClosure>),
+    Divergence(Box<divergence::Request>),
+    Investigation(Box<intervention::InvestigationDisposition>),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -200,6 +202,8 @@ fn apply_selected(
         Command::Assignment(request) => assignment::accept(j, op, *request),
         Command::Intervention(request) => intervention::accept(j, op, *request),
         Command::Handoff(request) => handoff::accept(j, op, *request),
+        Command::Divergence(request) => divergence::accept(j, op, *request),
+        Command::Investigation(request) => intervention::apply_investigation_disposition(j, op, *request),
         Command::ChangeRevision(request) => {
             super::super::change::assignment::retain_closure(j, op, *request)
         }

@@ -1247,6 +1247,10 @@ impl Input {
         assignment: Result<&Facts, &str>,
         open_obligation: Option<&str>,
     ) -> Option<String> {
+        let membership = crate::plan::authority::coordination::divergence::stop_membership(context.program);
+        let open_obligation = if membership.is_err() {
+            Some("protected M32 investigation membership is active or unavailable")
+        } else { open_obligation };
         self.check_with_journal(context, assignment, open_obligation, |events| {
             append(context, events)
         })
@@ -1516,6 +1520,20 @@ fn append_connected(
     connection: &mut redis::Connection,
     fenced_scope: bool,
 ) -> Result<RefusalAppend, &'static str> {
+    let allow = events.iter().any(|event| event["decision_point"] == "stop_legitimacy" && event["action"] == "allow");
+    let membership_fenced = if allow {
+        use crate::plan::authority::coordination::divergence;
+        match divergence::stop_membership(context.program).map_err(|_| "protected M32 investigation membership is active or unavailable")? {
+            None => false,
+            Some(revision) => {
+                let key = format!("{prefix}program:{}", context.program);
+                redis::cmd("WATCH").arg(&key).exec(connection).map_err(|_| "M32 Stop program fence unavailable")?;
+                let current: Option<u64> = redis::cmd("HGET").arg(&key).arg("revision").query(connection).map_err(|_| "M32 Stop program fence unavailable")?;
+                if current != Some(revision) { return Err("M32 Stop membership changed before append"); }
+                true
+            }
+        }
+    } else { false };
     static ATTEMPT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let attempt = ATTEMPT.get_or_init(|| {
         let host = relay_core::machine_name()
@@ -1570,7 +1588,7 @@ fn append_connected(
             .arg(payload)
             .ignore();
     }
-    if fenced_request_stop || fenced_scope {
+    if fenced_request_stop || fenced_scope || membership_fenced {
         let result = pipe
             .query::<Option<()>>(connection)
             .map_err(|_| "halt event journal unavailable")?;
