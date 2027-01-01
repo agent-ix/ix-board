@@ -59,8 +59,11 @@ assignment generation, parent thread and turn, call and operation before
 accepting the receipt. To settle an orphaned operation, declared reconciliation
 verifies that original receipt and independently compares the current assignment
 and journal in the settlement commit. Exact replay preserves the first result.
-Recovery grants no current ticket binding. Missing or conflicting evidence,
-a changed current fence and raw rollout data leave the operation held.
+Verified same-thread SessionStart Resume invokes declared reconciliation
+against already-retained receipts. Operations without a receipt stay pending.
+Recovery grants no current ticket binding. Missing or conflicting evidence
+and a changed current fence leave the operation held. Raw rollout data alone
+cannot settle an operation.
 
 For the declared Codex build-only wait, verify the exact protected case, current
 Relay scope and ticket epochs, native session, live attributed attempt, and
