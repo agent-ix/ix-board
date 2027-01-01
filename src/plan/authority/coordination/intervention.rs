@@ -86,6 +86,7 @@ impl Investigation {
         Ok(())
     }
 
+    #[implements("FR-1593-AC-3")]
     pub(super) fn active(&self) -> bool {
         !matches!(
             self.disposition.as_ref().map(|d| &d.outcome),
@@ -241,6 +242,7 @@ pub(super) fn record_deadline_at(
     Ok(original)
 }
 
+#[implements("FR-1593-AC-4")]
 pub(super) fn investigation_deadline<'a>(
     rows: &'a [journal::Record],
     id: &Original,

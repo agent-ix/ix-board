@@ -393,6 +393,7 @@ fn originals(
     })
 }
 
+#[implements("FR-1593-AC-1")]
 pub(super) fn current<'a>(
     rows: &'a [journal::Record],
     occurrence: &Original,
