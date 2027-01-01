@@ -334,6 +334,17 @@ fn contention_wrong_original_unknown_and_both_cancellation_branches_preserve_cus
     unknown.authority = None;
     unknown.native_claim = Some(native(&r, ClaimDisposition::Spent));
     assert!(
+        reduce(
+            &m,
+            &r,
+            &input(&m, &i, "m31_t10_dispatching_1_1", unknown.clone()),
+            competing_on(&s.connection, &i).unwrap(),
+        )
+        .is_ok(),
+        "original native permission remains known when the later independent read is missing"
+    );
+    unknown.native_claim.as_mut().unwrap().permission = None;
+    assert!(
         apply(
             &mut s,
             &m,
