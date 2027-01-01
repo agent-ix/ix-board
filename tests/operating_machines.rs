@@ -36,7 +36,7 @@ fn operating_cli_requires_qualified_sources_before_any_record_or_outbox_is_creat
             },
             bytes: b"synthetic original".to_vec(),
         },
-        action: Action::Release(release::Action::ObserveSource),
+        action: Action::Release(release::Action::ObserveSource.into()),
     };
     std::fs::write(&input, serde_json::to_vec(&c).unwrap()).unwrap();
     assert_cmd::Command::new(assert_cmd::cargo::cargo_bin!("ix-board"))

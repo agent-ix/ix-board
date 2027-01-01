@@ -67,7 +67,7 @@ impl Qualified {
     pub(crate) fn authority(&self, c: &Command, cap: Capability) -> Result<&Authority, Refusal> {
         let a = self.fact(|f| {
             if let Fact::Authority(v) = f {
-                Some(v)
+                Some(v.as_ref())
             } else {
                 None
             }

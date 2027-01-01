@@ -25,7 +25,7 @@ fn result(
         c,
         q,
         row,
-        r.map(OwnerRecord::Measurement),
+        r.map(|record| OwnerRecord::Measurement(Box::new(record))),
         refusal,
         events,
         effects,
@@ -48,7 +48,7 @@ fn claim(c: &Command, q: &Qualified, r: &Record) -> Result<Claim, Refusal> {
     q.authority(c, Capability::Collect)?;
     let v = q.fact(|f| {
         if let Fact::MeasurementClaim(v) = f {
-            Some(v)
+            Some(v.as_ref())
         } else {
             None
         }
@@ -95,6 +95,7 @@ pub(crate) fn select(
     let Operation::Measurement(action) = &c.action else {
         return Err(Refusal::WrongScope);
     };
+    let action = action.as_ref();
     if let Action::Declare { declaration: d } = action {
         q.authority(c, Capability::DeclareSeries)?;
         if old.is_some() {
@@ -102,7 +103,7 @@ pub(crate) fn select(
         }
         if q.fact(|f| {
             if let Fact::Series(v) = f {
-                Some(v)
+                Some(v.as_ref())
             } else {
                 None
             }
@@ -142,7 +143,7 @@ pub(crate) fn select(
     {
         let actual = q.fact(|f| {
             if let Fact::MeasurementClaim(v) = f {
-                Some(v)
+                Some(v.as_ref())
             } else {
                 None
             }
@@ -208,7 +209,7 @@ pub(crate) fn select(
             }
             if q.fact(|f| {
                 if let Fact::Sample(v) = f {
-                    Some(v)
+                    Some(v.as_ref())
                 } else {
                     None
                 }
@@ -351,7 +352,7 @@ pub(crate) fn select(
             }
             let target = q.fact(|f| {
                 if let Fact::MeasurementTarget(v) = f {
-                    Some(v)
+                    Some(v.as_ref())
                 } else {
                     None
                 }
@@ -366,7 +367,7 @@ pub(crate) fn select(
             r.publication = Some(target.clone());
             let journal = q.fact(|f| {
                 if let Fact::Journal(v) = f {
-                    Some(v)
+                    Some(v.as_ref())
                 } else {
                     None
                 }
@@ -419,7 +420,7 @@ pub(crate) fn select(
             q.authority(c, Capability::MeasurementClock)?;
             let clock = q.fact(|f| {
                 if let Fact::Clock(v) = f {
-                    Some(v)
+                    Some(v.as_ref())
                 } else {
                     None
                 }

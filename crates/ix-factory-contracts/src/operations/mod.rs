@@ -57,7 +57,7 @@ pub enum AuthorityBasis {
     /// Autonomous native producer declaration and exact positive no-assignment proof.
     Native {
         declaration: SubjectRevision,
-        no_assignment: OriginalEvidence,
+        no_assignment: Box<OriginalEvidence>,
     },
 }
 
@@ -106,9 +106,9 @@ pub struct Clock {
     deny_unknown_fields
 )]
 pub enum Action {
-    Cadence(cadence::Action),
-    Measurement(measurement::Action),
-    Release(release::Action),
+    Cadence(Box<cadence::Action>),
+    Measurement(Box<measurement::Action>),
+    Release(Box<release::Action>),
 }
 
 /// One immutable original command against an expected owner revision.
@@ -156,28 +156,28 @@ pub struct Recovery {
     deny_unknown_fields
 )]
 pub enum Fact {
-    Authority(Authority),
-    Clock(Clock),
-    Job(cadence::Declaration),
-    Due(cadence::DueEvaluation),
-    Run(cadence::Run),
-    Completion(cadence::Completion),
-    Supervisor(cadence::Loss),
-    Deferral(cadence::Deferral),
-    Series(measurement::Declaration),
-    Sample(measurement::Sample),
-    MeasurementClaim(measurement::Claim),
-    MeasurementTarget(measurement::TargetReceipt),
-    Journal(measurement::JournalReceipt),
-    Candidate(release::Candidate),
-    Assessment(release::Assessment),
-    ReleaseAuthority(release::Authorization),
-    ReleaseClaim(release::Dispatch),
-    ReleaseProvider(release::ProviderReceipt),
-    DecisionRoute(release::DecisionRoute),
-    Duty(release::Duty),
-    ReleaseResume(release::Resume),
-    ReleaseAbsence(release::Absence),
+    Authority(Box<Authority>),
+    Clock(Box<Clock>),
+    Job(Box<cadence::Declaration>),
+    Due(Box<cadence::DueEvaluation>),
+    Run(Box<cadence::Run>),
+    Completion(Box<cadence::Completion>),
+    Supervisor(Box<cadence::Loss>),
+    Deferral(Box<cadence::Deferral>),
+    Series(Box<measurement::Declaration>),
+    Sample(Box<measurement::Sample>),
+    MeasurementClaim(Box<measurement::Claim>),
+    MeasurementTarget(Box<measurement::TargetReceipt>),
+    Journal(Box<measurement::JournalReceipt>),
+    Candidate(Box<release::Candidate>),
+    Assessment(Box<release::Assessment>),
+    ReleaseAuthority(Box<release::Authorization>),
+    ReleaseClaim(Box<release::Dispatch>),
+    ReleaseProvider(Box<release::ProviderReceipt>),
+    DecisionRoute(Box<release::DecisionRoute>),
+    Duty(Box<release::Duty>),
+    ReleaseResume(Box<release::Resume>),
+    ReleaseAbsence(Box<release::Absence>),
 }
 
 /// Original bytes independently authenticated against their typed decoded fact.
@@ -213,9 +213,9 @@ pub struct Readback {
     deny_unknown_fields
 )]
 pub enum Record {
-    Cadence(cadence::Record),
-    Measurement(measurement::Record),
-    Release(release::Record),
+    Cadence(Box<cadence::Record>),
+    Measurement(Box<measurement::Record>),
+    Release(Box<release::Record>),
 }
 
 /// Attributable original publication committed with its owner disposition.
@@ -238,9 +238,6 @@ pub struct Publication {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Effect {
-    Execute {
-        run: cadence::Run,
-    },
     PublishMeasurement {
         attempt: measurement::Attempt,
     },

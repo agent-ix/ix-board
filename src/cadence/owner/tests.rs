@@ -233,7 +233,7 @@ fn authorization() -> r::Authorization {
         record: rev("standing-authority"),
         issuer: id("policy-issuer"),
         evaluator: id("evaluator"),
-        valid_until: clock("authority-validity", 1000, 100),
+        valid_until: clock("authority-validity", 1000, 100).into(),
         reason_evidence: candidate().reason_evidence,
     }
 }
@@ -383,16 +383,19 @@ fn command(action: Action, subject: &str) -> Command {
 fn qualified(c: &Command, facts: Vec<Fact>) -> Qualified {
     let mut observations = vec![Observation {
         original: original("authority"),
-        fact: Fact::Authority(Authority {
-            principal: c.actor.clone(),
-            subject: c.subject.clone(),
-            revision: c.revision,
-            capabilities: caps(),
-            basis: AuthorityBasis::Native {
-                declaration: rev("actual-native-service"),
-                no_assignment: original("positive-no-assignment"),
-            },
-        }),
+        fact: Fact::Authority(
+            Authority {
+                principal: c.actor.clone(),
+                subject: c.subject.clone(),
+                revision: c.revision,
+                capabilities: caps(),
+                basis: AuthorityBasis::Native {
+                    declaration: rev("actual-native-service"),
+                    no_assignment: original("positive-no-assignment").into(),
+                },
+            }
+            .into(),
+        ),
     }];
     observations.extend(facts.into_iter().map(|fact| Observation {
         original: original("actual-owning-source"),
@@ -487,26 +490,32 @@ fn operating_m57_source_rows_select_exact_state_events_and_refusals() {
                 if n == 2 {
                     d.execution_bound = 0
                 }
-                facts.push(Fact::Job(d.clone()));
+                facts.push(Fact::Job(d.clone().into()));
                 j::Action::Declare { declaration: d }
             }
             4 => {
                 r.dues.clear();
                 r.current_due = None;
                 r.run = None;
-                facts.push(Fact::Due(j::DueEvaluation::Window {
-                    due: due(),
-                    previous_receipt: None,
-                    observed: 100,
-                }));
+                facts.push(Fact::Due(
+                    j::DueEvaluation::Window {
+                        due: due(),
+                        previous_receipt: None,
+                        observed: 100,
+                    }
+                    .into(),
+                ));
                 j::Action::EvaluateDue
             }
             5 => {
-                facts.push(Fact::Due(j::DueEvaluation::Unknown {
-                    operation: id("evaluation"),
-                    missing: rev("clock-read"),
-                    failure: original("actual-failed-read"),
-                }));
+                facts.push(Fact::Due(
+                    j::DueEvaluation::Unknown {
+                        operation: id("evaluation"),
+                        missing: rev("clock-read"),
+                        failure: original("actual-failed-read"),
+                    }
+                    .into(),
+                ));
                 j::Action::EvaluateDue
             }
             6 | 7 | 11 => {
@@ -517,21 +526,26 @@ fn operating_m57_source_rows_select_exact_state_events_and_refusals() {
                 } else {
                     r.run = None
                 }
-                facts.push(Fact::Run(sourced));
-                j::Action::Claim { run: proposed }
+                facts.push(Fact::Run(sourced.into()));
+                j::Action::Claim {
+                    run: proposed.into(),
+                }
             }
             8 => {
                 let mut v = r.deferral.clone().unwrap();
                 v.retry.observed = 100;
-                facts.push(Fact::Deferral(v));
+                facts.push(Fact::Deferral(v.into()));
                 j::Action::Defer
             }
             9 => {
-                facts.push(Fact::Deferral(r.deferral.clone().unwrap()));
-                facts.push(Fact::Due(j::DueEvaluation::Original {
-                    due: due(),
-                    publication: Some(original("original-outbox-ack")),
-                }));
+                facts.push(Fact::Deferral(r.deferral.clone().unwrap().into()));
+                facts.push(Fact::Due(
+                    j::DueEvaluation::Original {
+                        due: due(),
+                        publication: Some(original("original-outbox-ack")),
+                    }
+                    .into(),
+                ));
                 j::Action::RetryDue
             }
             10 | 22 => {
@@ -540,7 +554,7 @@ fn operating_m57_source_rows_select_exact_state_events_and_refusals() {
                     v.outcome = j::RunOutcome::Failed;
                     r.completions.push(v)
                 }
-                facts.push(Fact::Clock(clock("due-timer", 120, 120)));
+                facts.push(Fact::Clock(clock("due-timer", 120, 120).into()));
                 j::Action::Overdue
             }
             12 => {
@@ -552,15 +566,18 @@ fn operating_m57_source_rows_select_exact_state_events_and_refusals() {
                 d.due_at = 200;
                 d.clock = clock("next-period-timer", 220, 200);
                 d.prior = Some(due().period);
-                facts.push(Fact::Due(j::DueEvaluation::Window {
-                    due: d,
-                    previous_receipt: None,
-                    observed: 200,
-                }));
+                facts.push(Fact::Due(
+                    j::DueEvaluation::Window {
+                        due: d,
+                        previous_receipt: None,
+                        observed: 200,
+                    }
+                    .into(),
+                ));
                 j::Action::SuccessorDue
             }
             13 => {
-                facts.push(Fact::Run(run()));
+                facts.push(Fact::Run(run().into()));
                 j::Action::Start {
                     run: id("run"),
                     claim: id("claim"),
@@ -576,16 +593,19 @@ fn operating_m57_source_rows_select_exact_state_events_and_refusals() {
                     run().execution_clock
                 };
                 timer.observed = timer.deadline;
-                facts.push(Fact::Supervisor(j::Loss {
-                    run: id("run"),
-                    claim: id("claim"),
-                    state: if n == 19 {
-                        j::WorkerState::Unknown
-                    } else {
-                        j::WorkerState::Gone
-                    },
-                    clock: timer,
-                }));
+                facts.push(Fact::Supervisor(
+                    j::Loss {
+                        run: id("run"),
+                        claim: id("claim"),
+                        state: if n == 19 {
+                            j::WorkerState::Unknown
+                        } else {
+                            j::WorkerState::Gone
+                        },
+                        clock: timer,
+                    }
+                    .into(),
+                ));
                 j::Action::Lost
             }
             15 | 16 | 17 => {
@@ -596,7 +616,7 @@ fn operating_m57_source_rows_select_exact_state_events_and_refusals() {
                 if n == 17 {
                     v.outcome = j::RunOutcome::Failed
                 }
-                facts.push(Fact::Completion(v.clone()));
+                facts.push(Fact::Completion(v.clone().into()));
                 j::Action::Finish { completion: v }
             }
             20 => {
@@ -634,10 +654,13 @@ fn operating_m57_source_rows_select_exact_state_events_and_refusals() {
             24 => j::Action::Control { enabled: true },
             26 => {
                 r.run = None;
-                facts.push(Fact::Due(j::DueEvaluation::Original {
-                    due: due(),
-                    publication: None,
-                }));
+                facts.push(Fact::Due(
+                    j::DueEvaluation::Original {
+                        due: due(),
+                        publication: None,
+                    }
+                    .into(),
+                ));
                 j::Action::RecoverDue
             }
             30 | 31 => {
@@ -649,7 +672,7 @@ fn operating_m57_source_rows_select_exact_state_events_and_refusals() {
             }
             _ => panic!("unhandled source row {}", binding.id),
         };
-        let mut c = command(Action::Cadence(action), "job");
+        let mut c = command(Action::Cadence(action.into()), "job");
         if n == 28 {
             c.actor = id("scheduler");
         }
@@ -726,9 +749,12 @@ fn operating_m64_source_rows_select_exact_state_events_and_refusals() {
         if n == 24 {
             let r = measurement(measurement_state(&row.from));
             let c = command(
-                Action::Measurement(m::Action::Annotate {
-                    event: m::Event::E244,
-                }),
+                Action::Measurement(
+                    m::Action::Annotate {
+                        event: m::Event::E244,
+                    }
+                    .into(),
+                ),
                 "period",
             );
             let q = qualified(&c, vec![]);
@@ -788,13 +814,13 @@ fn operating_m64_source_rows_select_exact_state_events_and_refusals() {
         let mut facts = vec![];
         let action = match n {
             1 => {
-                facts.push(Fact::Series(series()));
+                facts.push(Fact::Series(series().into()));
                 m::Action::Declare {
                     declaration: series(),
                 }
             }
             2 | 3 | 21 => {
-                facts.push(Fact::MeasurementClaim(measurement_claim()));
+                facts.push(Fact::MeasurementClaim(measurement_claim().into()));
                 m::Action::Start {
                     event: event.unwrap(),
                 }
@@ -808,7 +834,7 @@ fn operating_m64_source_rows_select_exact_state_events_and_refusals() {
                 if n == 6 {
                     s.collected_at = None;
                 }
-                facts.push(Fact::Sample(s.clone()));
+                facts.push(Fact::Sample(s.clone().into()));
                 m::Action::Collect {
                     event: event.unwrap(),
                     sample: s,
@@ -819,7 +845,7 @@ fn operating_m64_source_rows_select_exact_state_events_and_refusals() {
                 if n == 8 {
                     r.samples.clear()
                 }
-                facts.push(Fact::MeasurementClaim(measurement_claim()));
+                facts.push(Fact::MeasurementClaim(measurement_claim().into()));
                 m::Action::Seal {
                     event: event.unwrap(),
                 }
@@ -829,7 +855,7 @@ fn operating_m64_source_rows_select_exact_state_events_and_refusals() {
                 if row.to == "Partial" {
                     r.samples.clear()
                 }
-                facts.push(Fact::MeasurementClaim(measurement_claim()));
+                facts.push(Fact::MeasurementClaim(measurement_claim().into()));
                 m::Action::Finish {
                     outcome: if n == 9 {
                         m::Finish::Failed
@@ -850,8 +876,8 @@ fn operating_m64_source_rows_select_exact_state_events_and_refusals() {
                 m::Action::Publish { attempt: a }
             }
             14 => {
-                facts.push(Fact::MeasurementTarget(target()));
-                facts.push(Fact::Journal(journal()));
+                facts.push(Fact::MeasurementTarget(target().into()));
+                facts.push(Fact::Journal(journal().into()));
                 m::Action::ObservePublication
             }
             15 | 16 => m::Action::PublicationFailed {
@@ -862,7 +888,7 @@ fn operating_m64_source_rows_select_exact_state_events_and_refusals() {
                 },
             },
             17 | 18 | 19 => {
-                facts.push(Fact::Clock(clock("series-expiry", 250, 250)));
+                facts.push(Fact::Clock(clock("series-expiry", 250, 250).into()));
                 m::Action::Expire
             }
             20 => m::Action::Annotate {
@@ -872,14 +898,14 @@ fn operating_m64_source_rows_select_exact_state_events_and_refusals() {
                 let mut claim = measurement_claim();
                 claim.run.id = id("second-live-run");
                 claim.run.claim = id("second-claim");
-                facts.push(Fact::MeasurementClaim(claim));
+                facts.push(Fact::MeasurementClaim(claim.into()));
                 m::Action::Start {
                     event: event.unwrap(),
                 }
             }
             23 => m::Action::ObservePublication,
             25 => {
-                facts.push(Fact::MeasurementClaim(measurement_claim()));
+                facts.push(Fact::MeasurementClaim(measurement_claim().into()));
                 m::Action::Finish {
                     outcome: m::Finish::Cancelled,
                 }
@@ -889,7 +915,7 @@ fn operating_m64_source_rows_select_exact_state_events_and_refusals() {
             },
             _ => panic!("unhandled {}", binding.id),
         };
-        let c = command(Action::Measurement(action), "period");
+        let c = command(Action::Measurement(action.into()), "period");
         let q = qualified(&c, facts);
         let d = crate::measurement::select(&c, if n == 1 { None } else { Some(&r) }, &q)
             .unwrap_or_else(|e| panic!("{}: {e:?}", binding.id));
@@ -1031,14 +1057,17 @@ fn operating_m74_all_typed_edges_keep_exact_candidate_and_effect_custody() {
                     v.reason_evidence.clear();
                     expected_refusal = Some(Refusal::InvalidDeclaration);
                 }
-                facts.push(Fact::Candidate(v.clone()));
+                facts.push(Fact::Candidate(v.clone().into()));
                 let mut duty = duty_request();
                 duty.candidate = v.clone();
-                r::Action::Open { candidate: v, duty }
+                r::Action::Open {
+                    candidate: v,
+                    duty: duty.into(),
+                }
             }
             "m74_bind_evidence" => {
                 r.dispatch = None;
-                facts.push(Fact::Candidate(r.candidate.clone()));
+                facts.push(Fact::Candidate(r.candidate.clone().into()));
                 r::Action::Freeze {
                     candidate: r.candidate.clone(),
                 }
@@ -1052,7 +1081,7 @@ fn operating_m74_all_typed_edges_keep_exact_candidate_and_effect_custody() {
                     actor = a.assessor.clone();
                     expected_refusal = Some(Refusal::NotIndependent);
                 }
-                facts.push(Fact::Assessment(a));
+                facts.push(Fact::Assessment(a.into()));
                 r::Action::Assess
             }
             "m74_hold_assessment" | "m74_hold_release" => r::Action::Hold,
@@ -1067,30 +1096,39 @@ fn operating_m74_all_typed_edges_keep_exact_candidate_and_effect_custody() {
                     r.publications.push(provider())
                 }
                 if r.state == r::State::Held {
-                    facts.push(Fact::ReleaseResume(r::Resume {
-                        candidate: r.candidate.revision.clone(),
-                        hold: r.hold.clone().unwrap(),
-                        clearance: original("actual-hold-clearance"),
-                    }));
+                    facts.push(Fact::ReleaseResume(
+                        r::Resume {
+                            candidate: r.candidate.revision.clone(),
+                            hold: r.hold.clone().unwrap(),
+                            clearance: original("actual-hold-clearance"),
+                        }
+                        .into(),
+                    ));
                 }
-                facts.push(Fact::ReleaseAuthority(if operation.ends_with("owner") {
-                    owner_order(&r.candidate)
-                } else {
-                    authorization()
-                }));
-                facts.push(Fact::Assessment(r.assessment.clone().unwrap()));
+                facts.push(Fact::ReleaseAuthority(
+                    if operation.ends_with("owner") {
+                        owner_order(&r.candidate)
+                    } else {
+                        authorization()
+                    }
+                    .into(),
+                ));
+                facts.push(Fact::Assessment(r.assessment.clone().unwrap().into()));
                 r::Action::Authorize
             }
             "m74_request_owner_order" | "m74_request_held_owner_order" => {
                 r.candidate.reason = r::Reason::OwnerOrdered;
                 r.candidate.ticket = Some(id("real-reason-ticket"));
-                facts.push(Fact::DecisionRoute(r::DecisionRoute {
-                    candidate: r.candidate.revision.clone(),
-                    ticket: id("real-reason-ticket"),
-                    absence: original("complete-current-order-absence"),
-                    route: rev("qualified-M23-route"),
-                    request: id("one-order-request"),
-                }));
+                facts.push(Fact::DecisionRoute(
+                    r::DecisionRoute {
+                        candidate: r.candidate.revision.clone(),
+                        ticket: id("real-reason-ticket"),
+                        absence: original("complete-current-order-absence"),
+                        route: rev("qualified-M23-route"),
+                        request: id("one-order-request"),
+                    }
+                    .into(),
+                ));
                 r::Action::RequestOrder
             }
             "m74_hold_owner_admission" => {
@@ -1099,15 +1137,15 @@ fn operating_m74_all_typed_edges_keep_exact_candidate_and_effect_custody() {
             }
             "m74_record_dispatch" => {
                 r.dispatch = None;
-                facts.push(Fact::ReleaseAuthority(authorization()));
-                facts.push(Fact::ReleaseClaim(dispatch()));
-                facts.push(Fact::Assessment(assessment()));
+                facts.push(Fact::ReleaseAuthority(authorization().into()));
+                facts.push(Fact::ReleaseClaim(dispatch().into()));
+                facts.push(Fact::Assessment(assessment().into()));
                 r::Action::ObserveClaim
             }
             "m74_refuse_dispatch" => {
                 let mut d = dispatch();
                 d.executor = id("wrong-lane");
-                facts.push(Fact::ReleaseClaim(d));
+                facts.push(Fact::ReleaseClaim(d.into()));
                 expected_refusal = Some(Refusal::WrongScope);
                 r::Action::ObserveDispatch
             }
@@ -1127,7 +1165,7 @@ fn operating_m74_all_typed_edges_keep_exact_candidate_and_effect_custody() {
                     r.candidate.entries[0].pins = vec![rev("required-pin")];
                     p.entry = r.candidate.entries[0].clone();
                 }
-                facts.push(Fact::ReleaseProvider(p));
+                facts.push(Fact::ReleaseProvider(p.into()));
                 if operation.contains("pin_readback") {
                     r::Action::ObservePins
                 } else {
@@ -1135,22 +1173,22 @@ fn operating_m74_all_typed_edges_keep_exact_candidate_and_effect_custody() {
                 }
             }
             "m74_record_uncertainty" | "m74_retain_held_uncertainty" => {
-                facts.push(Fact::ReleaseClaim(dispatch()));
-                facts.push(Fact::Clock(dispatch().clock));
+                facts.push(Fact::ReleaseClaim(dispatch().into()));
+                facts.push(Fact::Clock(dispatch().clock.into()));
                 r::Action::Uncertain
             }
             "m74_read_applied" | "m74_read_held_applied" => {
-                facts.push(Fact::ReleaseProvider(provider()));
+                facts.push(Fact::ReleaseProvider(provider().into()));
                 r::Action::Reconcile
             }
             "m74_read_no_effect" => {
                 let mut p = provider();
                 p.outcome = ProviderOutcome::Absent;
-                facts.push(Fact::ReleaseProvider(p));
+                facts.push(Fact::ReleaseProvider(p.into()));
                 r::Action::Reconcile
             }
             "m74_hold_provider_refusal" => {
-                facts.push(Fact::ReleaseClaim(dispatch()));
+                facts.push(Fact::ReleaseClaim(dispatch().into()));
                 r::Action::Refused
             }
             "m74_record_confirmation" | "m74_confirm_release" | "m74_record_wrong_publication" => {
@@ -1164,17 +1202,20 @@ fn operating_m74_all_typed_edges_keep_exact_candidate_and_effect_custody() {
                     p.entry.commit = "b".repeat(40);
                     expected_refusal = Some(Refusal::WrongScope);
                 }
-                facts.push(Fact::ReleaseProvider(p));
+                facts.push(Fact::ReleaseProvider(p.into()));
                 r::Action::Confirm
             }
             "m74_withdraw_prepublication" => {
                 r.dispatch = None;
-                facts.push(Fact::Candidate(r.candidate.clone()));
-                facts.push(Fact::ReleaseAbsence(r::Absence {
-                    candidate: r.candidate.revision.clone(),
-                    entries: r.candidate.entries.clone(),
-                    original: original("complete-provider-no-effect-readback"),
-                }));
+                facts.push(Fact::Candidate(r.candidate.clone().into()));
+                facts.push(Fact::ReleaseAbsence(
+                    r::Absence {
+                        candidate: r.candidate.revision.clone(),
+                        entries: r.candidate.entries.clone(),
+                        original: original("complete-provider-no-effect-readback"),
+                    }
+                    .into(),
+                ));
                 r::Action::Withdraw
             }
             "m74_refuse_partial_withdrawal" => {
@@ -1188,9 +1229,11 @@ fn operating_m74_all_typed_edges_keep_exact_candidate_and_effect_custody() {
             | "m74_observe_catalogue_status" => r::Action::ObservePlugin,
             _ => panic!("unhandled accepted operation {operation}"),
         };
-        let mut c = command(Action::Release(action), "release");
+        let mut c = command(Action::Release(action.into()), "release");
         c.actor = actor;
-        if let Action::Release(r::Action::Open { duty, .. }) = &mut c.action {
+        if let Action::Release(action) = &mut c.action
+            && let r::Action::Open { duty, .. } = action.as_mut()
+        {
             duty.opening = c.original.clone();
         }
         let q = qualified(&c, facts);
@@ -1444,16 +1487,16 @@ fn operating_cadence_due_claim_disable_completion_and_original_outbox_recovery()
     let mut p = Sources::default();
     let declare = named(
         command(
-            Action::Cadence(j::Action::Declare { declaration: job() }),
+            Action::Cadence(j::Action::Declare { declaration: job() }.into()),
             "job",
         ),
         "declare",
         0,
     );
-    let d = apply(&mut s, &mut p, &declare, vec![Fact::Job(job())]);
+    let d = apply(&mut s, &mut p, &declare, vec![Fact::Job(job().into())]);
     assert_eq!(d.row, "M57-T01");
     let evaluate = named(
-        command(Action::Cadence(j::Action::EvaluateDue), "job"),
+        command(Action::Cadence(j::Action::EvaluateDue.into()), "job"),
         "evaluate",
         1,
     );
@@ -1461,26 +1504,32 @@ fn operating_cadence_due_claim_disable_completion_and_original_outbox_recovery()
         &mut s,
         &mut p,
         &evaluate,
-        vec![Fact::Due(j::DueEvaluation::Window {
-            due: due(),
-            previous_receipt: None,
-            observed: 100,
-        })],
+        vec![Fact::Due(
+            j::DueEvaluation::Window {
+                due: due(),
+                previous_receipt: None,
+                observed: 100,
+            }
+            .into(),
+        )],
     );
     assert_eq!(d.row, "M57-T04");
     let outbox = s.outbox().unwrap();
     assert_eq!(outbox.len(), 1);
     assert_eq!(outbox[0].id, due().event);
     let claim = named(
-        command(Action::Cadence(j::Action::Claim { run: run() }), "job"),
+        command(
+            Action::Cadence(j::Action::Claim { run: run().into() }.into()),
+            "job",
+        ),
         "claim",
         2,
     );
-    let d = apply(&mut s, &mut p, &claim, vec![Fact::Run(run())]);
+    let d = apply(&mut s, &mut p, &claim, vec![Fact::Run(run().into())]);
     assert_eq!(d.row, "M57-T06");
     let disable = named(
         command(
-            Action::Cadence(j::Action::Control { enabled: false }),
+            Action::Cadence(j::Action::Control { enabled: false }.into()),
             "job",
         ),
         "disable",
@@ -1494,21 +1543,27 @@ fn operating_cadence_due_claim_disable_completion_and_original_outbox_recovery()
     assert_eq!(r.state, j::State::Claimed);
     let start = named(
         command(
-            Action::Cadence(j::Action::Start {
-                run: id("run"),
-                claim: id("claim"),
-            }),
+            Action::Cadence(
+                j::Action::Start {
+                    run: id("run"),
+                    claim: id("claim"),
+                }
+                .into(),
+            ),
             "job",
         ),
         "start",
         d.revision,
     );
-    let d = apply(&mut s, &mut p, &start, vec![Fact::Run(run())]);
+    let d = apply(&mut s, &mut p, &start, vec![Fact::Run(run().into())]);
     let finish = named(
         command(
-            Action::Cadence(j::Action::Finish {
-                completion: completion(),
-            }),
+            Action::Cadence(
+                j::Action::Finish {
+                    completion: completion(),
+                }
+                .into(),
+            ),
             "job",
         ),
         "finish",
@@ -1518,10 +1573,10 @@ fn operating_cadence_due_claim_disable_completion_and_original_outbox_recovery()
         &mut s,
         &mut p,
         &finish,
-        vec![Fact::Completion(completion())],
+        vec![Fact::Completion(completion().into())],
     );
     let projection = named(
-        command(Action::Cadence(j::Action::ProjectCompletion), "job"),
+        command(Action::Cadence(j::Action::ProjectCompletion.into()), "job"),
         "completion-projection",
         d.revision,
     );
@@ -1535,7 +1590,7 @@ fn operating_cadence_due_claim_disable_completion_and_original_outbox_recovery()
     let mut s = store::Store::open(&path).unwrap();
     assert_eq!(s.execute(&finish, &mut ports::Closed).unwrap(), d);
     let recovery = named(
-        command(Action::Cadence(j::Action::RecoverDue), "job"),
+        command(Action::Cadence(j::Action::RecoverDue.into()), "job"),
         "recover-old-due",
         done.revision,
     );
@@ -1543,10 +1598,13 @@ fn operating_cadence_due_claim_disable_completion_and_original_outbox_recovery()
         &mut s,
         &mut p,
         &recovery,
-        vec![Fact::Due(j::DueEvaluation::Original {
-            due: due(),
-            publication: None,
-        })],
+        vec![Fact::Due(
+            j::DueEvaluation::Original {
+                due: due(),
+                publication: None,
+            }
+            .into(),
+        )],
     );
     assert_eq!(
         recovered.publications,
@@ -1582,20 +1640,26 @@ fn operating_measurement_public_route_requires_exact_target_and_journal_preservi
     let mut p = Sources::default();
     let c = named(
         command(
-            Action::Measurement(m::Action::Declare {
-                declaration: series(),
-            }),
+            Action::Measurement(
+                m::Action::Declare {
+                    declaration: series(),
+                }
+                .into(),
+            ),
             "period",
         ),
         "declare-series",
         0,
     );
-    let d = apply(&mut s, &mut p, &c, vec![Fact::Series(series())]);
+    let d = apply(&mut s, &mut p, &c, vec![Fact::Series(series().into())]);
     let c = named(
         command(
-            Action::Measurement(m::Action::Start {
-                event: m::Event::E246,
-            }),
+            Action::Measurement(
+                m::Action::Start {
+                    event: m::Event::E246,
+                }
+                .into(),
+            ),
             "period",
         ),
         "start-collector",
@@ -1605,25 +1669,31 @@ fn operating_measurement_public_route_requires_exact_target_and_journal_preservi
         &mut s,
         &mut p,
         &c,
-        vec![Fact::MeasurementClaim(measurement_claim())],
+        vec![Fact::MeasurementClaim(measurement_claim().into())],
     );
     let c = named(
         command(
-            Action::Measurement(m::Action::Collect {
-                event: m::Event::E260,
-                sample: sample(),
-            }),
+            Action::Measurement(
+                m::Action::Collect {
+                    event: m::Event::E260,
+                    sample: sample(),
+                }
+                .into(),
+            ),
             "period",
         ),
         "sample",
         d.revision,
     );
-    let d = apply(&mut s, &mut p, &c, vec![Fact::Sample(sample())]);
+    let d = apply(&mut s, &mut p, &c, vec![Fact::Sample(sample().into())]);
     let c = named(
         command(
-            Action::Measurement(m::Action::Seal {
-                event: m::Event::E482,
-            }),
+            Action::Measurement(
+                m::Action::Seal {
+                    event: m::Event::E482,
+                }
+                .into(),
+            ),
             "period",
         ),
         "seal",
@@ -1633,13 +1703,13 @@ fn operating_measurement_public_route_requires_exact_target_and_journal_preservi
         &mut s,
         &mut p,
         &c,
-        vec![Fact::MeasurementClaim(measurement_claim())],
+        vec![Fact::MeasurementClaim(measurement_claim().into())],
     );
     let mut a = attempt();
     a.sealed_revision = d.revision;
     let c = named(
         command(
-            Action::Measurement(m::Action::Publish { attempt: a.clone() }),
+            Action::Measurement(m::Action::Publish { attempt: a.clone() }.into()),
             "period",
         ),
         "publish",
@@ -1652,9 +1722,12 @@ fn operating_measurement_public_route_requires_exact_target_and_journal_preservi
     );
     let uncertain = named(
         command(
-            Action::Measurement(m::Action::PublicationFailed {
-                outcome: m::Failure::Uncertain,
-            }),
+            Action::Measurement(
+                m::Action::PublicationFailed {
+                    outcome: m::Failure::Uncertain,
+                }
+                .into(),
+            ),
             "period",
         ),
         "uncertain",
@@ -1669,7 +1742,7 @@ fn operating_measurement_public_route_requires_exact_target_and_journal_preservi
     );
     let rewrite = named(
         command(
-            Action::Measurement(m::Action::Publish { attempt: a.clone() }),
+            Action::Measurement(m::Action::Publish { attempt: a.clone() }.into()),
             "period",
         ),
         "forbidden-second-write",
@@ -1684,7 +1757,10 @@ fn operating_measurement_public_route_requires_exact_target_and_journal_preservi
     t.attempt = a.clone();
     t.current_ordering = 200;
     let observe = named(
-        command(Action::Measurement(m::Action::ObservePublication), "period"),
+        command(
+            Action::Measurement(m::Action::ObservePublication.into()),
+            "period",
+        ),
         "target-only",
         d.revision,
     );
@@ -1692,7 +1768,7 @@ fn operating_measurement_public_route_requires_exact_target_and_journal_preservi
         &mut s,
         &mut p,
         &observe,
-        vec![Fact::MeasurementTarget(t.clone())],
+        vec![Fact::MeasurementTarget(t.clone().into())],
     );
     assert_eq!(d.refusal, Some(Refusal::UnknownEvidence));
     assert!(matches!(
@@ -1703,13 +1779,19 @@ fn operating_measurement_public_route_requires_exact_target_and_journal_preservi
     j.attempt = a.id.clone();
     j.target_receipt = t.receipt.clone();
     let observe = named(
-        command(Action::Measurement(m::Action::ObservePublication), "period"),
+        command(
+            Action::Measurement(m::Action::ObservePublication.into()),
+            "period",
+        ),
         "journal-readback",
         d.revision,
     );
     p.allow(
         &observe,
-        vec![Fact::MeasurementTarget(t.clone()), Fact::Journal(j)],
+        vec![
+            Fact::MeasurementTarget(t.clone().into()),
+            Fact::Journal(j.into()),
+        ],
     );
     let file = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(file.path(), serde_json::to_vec(&observe).unwrap()).unwrap();
@@ -1745,7 +1827,7 @@ fn operating_missing_tampered_stale_or_changed_sources_create_no_authority() {
     let mut s = store::Store::from_connection(Connection::open_in_memory().unwrap()).unwrap();
     let c = named(
         command(
-            Action::Cadence(j::Action::Declare { declaration: job() }),
+            Action::Cadence(j::Action::Declare { declaration: job() }.into()),
             "job",
         ),
         "declaration",
@@ -1757,7 +1839,7 @@ fn operating_missing_tampered_stale_or_changed_sources_create_no_authority() {
     );
     assert!(s.read(&c.subject).unwrap().is_none());
     let mut p = Sources::default();
-    p.allow(&c, vec![Fact::Job(job())]);
+    p.allow(&c, vec![Fact::Job(job().into())]);
     p.tamper = true;
     assert_eq!(
         s.execute(&c, &mut p).unwrap_err().code,
@@ -1773,7 +1855,9 @@ fn operating_missing_tampered_stale_or_changed_sources_create_no_authority() {
     p.changed = false;
     let d = s.execute(&c, &mut p).unwrap();
     let mut conflict = c.clone();
-    if let Action::Cadence(j::Action::Declare { declaration }) = &mut conflict.action {
+    if let Action::Cadence(action) = &mut conflict.action
+        && let j::Action::Declare { declaration } = action.as_mut()
+    {
         declaration.execution_bound += 1;
     }
     assert_eq!(
@@ -1782,7 +1866,7 @@ fn operating_missing_tampered_stale_or_changed_sources_create_no_authority() {
     );
     let stale = named(
         command(
-            Action::Cadence(j::Action::Control { enabled: false }),
+            Action::Cadence(j::Action::Control { enabled: false }.into()),
             "job",
         ),
         "stale-control",
@@ -1856,13 +1940,13 @@ fn operating_source_fence_keeps_uncertain_native_pend_and_blocks_other_writer_an
     let mut p = Sources::default();
     let c = named(
         command(
-            Action::Cadence(j::Action::Declare { declaration: job() }),
+            Action::Cadence(j::Action::Declare { declaration: job() }.into()),
             "job",
         ),
         "declare",
         0,
     );
-    apply(&mut s, &mut p, &c, vec![Fact::Job(job())]);
+    apply(&mut s, &mut p, &c, vec![Fact::Job(job().into())]);
     let request = registration(&c.subject);
     p.domain = Some(domain(&request));
     let original = s.enroll(&request, &mut p).unwrap();
@@ -1870,7 +1954,7 @@ fn operating_source_fence_keeps_uncertain_native_pend_and_blocks_other_writer_an
     assert_eq!(p.register_calls, 1);
     let control = named(
         command(
-            Action::Cadence(j::Action::Control { enabled: false }),
+            Action::Cadence(j::Action::Control { enabled: false }.into()),
             "job",
         ),
         "disable",
@@ -1893,7 +1977,7 @@ fn operating_source_fence_keeps_uncertain_native_pend_and_blocks_other_writer_an
     let mut second = store::Store::open(&path).unwrap();
     let other = named(
         command(
-            Action::Cadence(j::Action::Control { enabled: false }),
+            Action::Cadence(j::Action::Control { enabled: false }.into()),
             "job",
         ),
         "second-writer",
@@ -1945,20 +2029,20 @@ fn operating_original_pend_recovers_with_current_handler_after_originating_grant
     let mut p = Sources::default();
     let declare = named(
         command(
-            Action::Cadence(j::Action::Declare { declaration: job() }),
+            Action::Cadence(j::Action::Declare { declaration: job() }.into()),
             "job",
         ),
         "declare-before-grant-end",
         0,
     );
-    apply(&mut s, &mut p, &declare, vec![Fact::Job(job())]);
+    apply(&mut s, &mut p, &declare, vec![Fact::Job(job().into())]);
     let registration = registration(&declare.subject);
     p.domain = Some(domain(&registration));
     s.enroll(&registration, &mut p).unwrap();
 
     let denied = named(
         command(
-            Action::Cadence(j::Action::Control { enabled: false }),
+            Action::Cadence(j::Action::Control { enabled: false }.into()),
             "job",
         ),
         "unprivileged-source-write",
@@ -1986,7 +2070,7 @@ fn operating_original_pend_recovers_with_current_handler_after_originating_grant
 
     let control = named(
         command(
-            Action::Cadence(j::Action::Control { enabled: false }),
+            Action::Cadence(j::Action::Control { enabled: false }.into()),
             "job",
         ),
         "original-admitted-source-write",
@@ -2075,28 +2159,31 @@ fn operating_pending_source_fence_survives_a_new_failed_source_read() {
     let mut p = Sources::default();
     let declare = named(
         command(
-            Action::Cadence(j::Action::Declare { declaration: job() }),
+            Action::Cadence(j::Action::Declare { declaration: job() }.into()),
             "job",
         ),
         "declare-before-unknown-cut",
         0,
     );
-    apply(&mut s, &mut p, &declare, vec![Fact::Job(job())]);
+    apply(&mut s, &mut p, &declare, vec![Fact::Job(job().into())]);
     let registration = registration(&declare.subject);
     p.domain = Some(domain(&registration));
     s.enroll(&registration, &mut p).unwrap();
     let evaluate = named(
-        command(Action::Cadence(j::Action::EvaluateDue), "job"),
+        command(Action::Cadence(j::Action::EvaluateDue.into()), "job"),
         "admitted-original-due",
         1,
     );
     p.allow(
         &evaluate,
-        vec![Fact::Due(j::DueEvaluation::Window {
-            due: due(),
-            previous_receipt: None,
-            observed: 100,
-        })],
+        vec![Fact::Due(
+            j::DueEvaluation::Window {
+                due: due(),
+                previous_receipt: None,
+                observed: 100,
+            }
+            .into(),
+        )],
     );
     p.lose_pend = true;
     assert_eq!(
@@ -2112,7 +2199,7 @@ fn operating_pending_source_fence_survives_a_new_failed_source_read() {
     assert!(s.execute(&evaluate, &mut p).is_err());
     let competing = named(
         command(
-            Action::Cadence(j::Action::Control { enabled: false }),
+            Action::Cadence(j::Action::Control { enabled: false }.into()),
             "job",
         ),
         "writer-after-failed-original-read",
@@ -2146,19 +2233,29 @@ fn operating_release_public_route_requires_assessment_original_claim_provider_an
     let mut p = Sources::default();
     let mut opening = named(
         command(
-            Action::Release(r::Action::Open {
-                candidate: candidate(),
-                duty: duty_request(),
-            }),
+            Action::Release(
+                r::Action::Open {
+                    candidate: candidate(),
+                    duty: duty_request().into(),
+                }
+                .into(),
+            ),
             "release",
         ),
         "E508-open",
         0,
     );
-    if let Action::Release(r::Action::Open { duty, .. }) = &mut opening.action {
+    if let Action::Release(action) = &mut opening.action
+        && let r::Action::Open { duty, .. } = action.as_mut()
+    {
         duty.opening = opening.original.clone();
     }
-    let d = apply(&mut s, &mut p, &opening, vec![Fact::Candidate(candidate())]);
+    let d = apply(
+        &mut s,
+        &mut p,
+        &opening,
+        vec![Fact::Candidate(candidate().into())],
+    );
     assert_eq!(d.row, "M74-T01");
     let overlap_subject = id("overlapping-release");
     let mut overlap_candidate = candidate();
@@ -2167,19 +2264,24 @@ fn operating_release_public_route_requires_assessment_original_claim_provider_an
     overlap_duty.candidate = overlap_candidate.clone();
     let mut overlap = named(
         command(
-            Action::Release(r::Action::Open {
-                candidate: overlap_candidate.clone(),
-                duty: overlap_duty,
-            }),
+            Action::Release(
+                r::Action::Open {
+                    candidate: overlap_candidate.clone(),
+                    duty: overlap_duty.into(),
+                }
+                .into(),
+            ),
             "overlapping-release",
         ),
         "overlap-E508",
         0,
     );
-    if let Action::Release(r::Action::Open { duty, .. }) = &mut overlap.action {
+    if let Action::Release(action) = &mut overlap.action
+        && let r::Action::Open { duty, .. } = action.as_mut()
+    {
         duty.opening = overlap.original.clone();
     }
-    p.allow(&overlap, vec![Fact::Candidate(overlap_candidate)]);
+    p.allow(&overlap, vec![Fact::Candidate(overlap_candidate.into())]);
     assert_eq!(
         s.execute(&overlap, &mut p).unwrap_err().code,
         ErrorCode::ConflictingOriginals
@@ -2190,24 +2292,35 @@ fn operating_release_public_route_requires_assessment_original_claim_provider_an
     );
     let freeze = named(
         command(
-            Action::Release(r::Action::Freeze {
-                candidate: candidate(),
-            }),
+            Action::Release(
+                r::Action::Freeze {
+                    candidate: candidate(),
+                }
+                .into(),
+            ),
             "release",
         ),
         "E300-freeze",
         d.revision,
     );
-    let d = apply(&mut s, &mut p, &freeze, vec![Fact::Candidate(candidate())]);
+    let d = apply(
+        &mut s,
+        &mut p,
+        &freeze,
+        vec![Fact::Candidate(candidate().into())],
+    );
     let premature = named(
-        command(Action::Release(r::Action::Authorize), "release"),
+        command(Action::Release(r::Action::Authorize.into()), "release"),
         "premature-authority",
         d.revision,
     );
-    p.allow(&premature, vec![Fact::ReleaseAuthority(authorization())]);
+    p.allow(
+        &premature,
+        vec![Fact::ReleaseAuthority(authorization().into())],
+    );
     assert!(s.execute(&premature, &mut p).is_err());
     let mut assess = named(
-        command(Action::Release(r::Action::Assess), "release"),
+        command(Action::Release(r::Action::Assess.into()), "release"),
         "E301-assess",
         d.revision,
     );
@@ -2216,10 +2329,10 @@ fn operating_release_public_route_requires_assessment_original_claim_provider_an
         &mut s,
         &mut p,
         &assess,
-        vec![Fact::Assessment(assessment())],
+        vec![Fact::Assessment(assessment().into())],
     );
     let authorize = named(
-        command(Action::Release(r::Action::Authorize), "release"),
+        command(Action::Release(r::Action::Authorize.into()), "release"),
         "E302-authorize",
         d.revision,
     );
@@ -2228,8 +2341,8 @@ fn operating_release_public_route_requires_assessment_original_claim_provider_an
         &mut p,
         &authorize,
         vec![
-            Fact::ReleaseAuthority(authorization()),
-            Fact::Assessment(assessment()),
+            Fact::ReleaseAuthority(authorization().into()),
+            Fact::Assessment(assessment().into()),
         ],
     );
     assert!(matches!(
@@ -2237,7 +2350,7 @@ fn operating_release_public_route_requires_assessment_original_claim_provider_an
         [Effect::ReleaseOperation { index: 0, .. }]
     ));
     let claim = named(
-        command(Action::Release(r::Action::ObserveClaim), "release"),
+        command(Action::Release(r::Action::ObserveClaim.into()), "release"),
         "claim-readback-without-E005",
         d.revision,
     );
@@ -2246,9 +2359,9 @@ fn operating_release_public_route_requires_assessment_original_claim_provider_an
         &mut p,
         &claim,
         vec![
-            Fact::ReleaseClaim(dispatch()),
-            Fact::ReleaseAuthority(authorization()),
-            Fact::Assessment(assessment()),
+            Fact::ReleaseClaim(dispatch().into()),
+            Fact::ReleaseAuthority(authorization().into()),
+            Fact::Assessment(assessment().into()),
         ],
     );
     let Some(Record::Release(r)) = &d.next else {
@@ -2256,7 +2369,7 @@ fn operating_release_public_route_requires_assessment_original_claim_provider_an
     };
     assert_eq!(r.dispatch.as_ref().unwrap().clock, dispatch().clock);
     let unknown = named(
-        command(Action::Release(r::Action::Uncertain), "release"),
+        command(Action::Release(r::Action::Uncertain.into()), "release"),
         "E008-original-uncertainty",
         d.revision,
     );
@@ -2265,8 +2378,8 @@ fn operating_release_public_route_requires_assessment_original_claim_provider_an
         &mut p,
         &unknown,
         vec![
-            Fact::ReleaseClaim(dispatch()),
-            Fact::Clock(dispatch().clock),
+            Fact::ReleaseClaim(dispatch().into()),
+            Fact::Clock(dispatch().clock.into()),
         ],
     );
     assert_eq!(
@@ -2276,7 +2389,7 @@ fn operating_release_public_route_requires_assessment_original_claim_provider_an
         }]
     );
     let again = named(
-        command(Action::Release(r::Action::ObserveClaim), "release"),
+        command(Action::Release(r::Action::ObserveClaim.into()), "release"),
         "second-conflicting-attempt",
         d.revision,
     );
@@ -2286,14 +2399,14 @@ fn operating_release_public_route_requires_assessment_original_claim_provider_an
     p.allow(
         &again,
         vec![
-            Fact::ReleaseClaim(second_claim),
-            Fact::ReleaseAuthority(authorization()),
-            Fact::Assessment(assessment()),
+            Fact::ReleaseClaim(second_claim.into()),
+            Fact::ReleaseAuthority(authorization().into()),
+            Fact::Assessment(assessment().into()),
         ],
     );
     assert!(s.execute(&again, &mut p).is_err());
     let recovered = named(
-        command(Action::Release(r::Action::Reconcile), "release"),
+        command(Action::Release(r::Action::Reconcile.into()), "release"),
         "E009-applied",
         d.revision,
     );
@@ -2301,12 +2414,15 @@ fn operating_release_public_route_requires_assessment_original_claim_provider_an
         &mut s,
         &mut p,
         &recovered,
-        vec![Fact::ReleaseProvider(provider())],
+        vec![Fact::ReleaseProvider(provider().into())],
     );
     assert_eq!(d.row, "M74-T17");
     assert!(d.effects.is_empty());
     let published = named(
-        command(Action::Release(r::Action::ObservePublication), "release"),
+        command(
+            Action::Release(r::Action::ObservePublication.into()),
+            "release",
+        ),
         "E303-publication",
         d.revision,
     );
@@ -2314,11 +2430,11 @@ fn operating_release_public_route_requires_assessment_original_claim_provider_an
         &mut s,
         &mut p,
         &published,
-        vec![Fact::ReleaseProvider(provider())],
+        vec![Fact::ReleaseProvider(provider().into())],
     );
     assert_eq!(d.row, "M74-T15");
     let mut confirm = named(
-        command(Action::Release(r::Action::Confirm), "release"),
+        command(Action::Release(r::Action::Confirm.into()), "release"),
         "E304-confirm",
         d.revision,
     );
@@ -2327,7 +2443,7 @@ fn operating_release_public_route_requires_assessment_original_claim_provider_an
         &mut s,
         &mut p,
         &confirm,
-        vec![Fact::ReleaseProvider(provider())],
+        vec![Fact::ReleaseProvider(provider().into())],
     );
     let Some(Record::Release(r)) = &done.next else {
         panic!("wrong owner")
@@ -2351,11 +2467,16 @@ fn operating_release_public_route_requires_assessment_original_claim_provider_an
         settlement: Some(original("independent-M68-acceptance-and-custody-ack")),
     };
     let read = named(
-        command(Action::Release(r::Action::ReadDuty), "release"),
+        command(Action::Release(r::Action::ReadDuty.into()), "release"),
         "original-M68-settlement",
         done.revision,
     );
-    let d = apply(&mut s, &mut p, &read, vec![Fact::Duty(admitted.clone())]);
+    let d = apply(
+        &mut s,
+        &mut p,
+        &read,
+        vec![Fact::Duty(admitted.clone().into())],
+    );
     let Some(Record::Release(r)) = &d.next else {
         panic!("wrong owner")
     };
@@ -2371,17 +2492,17 @@ fn operating_release_public_route_requires_assessment_original_claim_provider_an
 fn operating_release_guards_hold_on_missing_current_assessment_wrong_timer_or_unproved_absence() {
     let mut r = release(r::State::Accepted);
     r.dispatch = None;
-    let c = command(Action::Release(r::Action::Authorize), "release");
-    let q = qualified(&c, vec![Fact::ReleaseAuthority(authorization())]);
+    let c = command(Action::Release(r::Action::Authorize.into()), "release");
+    let q = qualified(&c, vec![Fact::ReleaseAuthority(authorization().into())]);
     assert_eq!(
         crate::release::select(&c, Some(&r), &q),
         Err(Refusal::UnknownEvidence),
         "stored earlier acceptance cannot substitute for current owner readback"
     );
     r.state = r::State::Authorized;
-    let mut c = command(Action::Release(r::Action::ObserveClaim), "release");
+    let mut c = command(Action::Release(r::Action::ObserveClaim.into()), "release");
     c.actor = id("current-native-handler");
-    let mut q = qualified(&c, vec![Fact::ReleaseClaim(dispatch())]);
+    let mut q = qualified(&c, vec![Fact::ReleaseClaim(dispatch().into())]);
     if let Fact::Authority(a) = &mut q.cut.observations[0].fact {
         a.capabilities = BTreeSet::from([Capability::NativeHandle]);
     }
@@ -2393,10 +2514,16 @@ fn operating_release_guards_hold_on_missing_current_assessment_wrong_timer_or_un
     let Some(Record::Release(publishing)) = d.next else {
         panic!("wrong machine")
     };
-    let c = command(Action::Release(r::Action::Uncertain), "release");
+    let c = command(Action::Release(r::Action::Uncertain.into()), "release");
     let mut wrong = dispatch().clock;
     wrong.deadline += 1;
-    let q = qualified(&c, vec![Fact::ReleaseClaim(dispatch()), Fact::Clock(wrong)]);
+    let q = qualified(
+        &c,
+        vec![
+            Fact::ReleaseClaim(dispatch().into()),
+            Fact::Clock(wrong.into()),
+        ],
+    );
     assert_eq!(
         crate::release::select(&c, Some(&publishing), &q),
         Err(Refusal::WrongScope),
@@ -2404,12 +2531,12 @@ fn operating_release_guards_hold_on_missing_current_assessment_wrong_timer_or_un
     );
     let mut held = release(r::State::Held);
     held.dispatch = None;
-    let c = command(Action::Release(r::Action::Authorize), "release");
+    let c = command(Action::Release(r::Action::Authorize.into()), "release");
     let q = qualified(
         &c,
         vec![
-            Fact::ReleaseAuthority(authorization()),
-            Fact::Assessment(assessment()),
+            Fact::ReleaseAuthority(authorization().into()),
+            Fact::Assessment(assessment().into()),
         ],
     );
     assert_eq!(
@@ -2417,8 +2544,8 @@ fn operating_release_guards_hold_on_missing_current_assessment_wrong_timer_or_un
         Err(Refusal::UnknownEvidence),
         "current authority alone cannot clear an unverified hold cause"
     );
-    let c = command(Action::Release(r::Action::Withdraw), "release");
-    let q = qualified(&c, vec![Fact::Candidate(candidate())]);
+    let c = command(Action::Release(r::Action::Withdraw.into()), "release");
+    let q = qualified(&c, vec![Fact::Candidate(candidate().into())]);
     assert_eq!(
         crate::release::select(&c, Some(&held), &q),
         Err(Refusal::UnknownEvidence),
@@ -2429,12 +2556,15 @@ fn operating_release_guards_hold_on_missing_current_assessment_wrong_timer_or_un
     replacement.revision.revision = "2".into();
     replacement.entries[0].commit = "b".repeat(40);
     let c = command(
-        Action::Release(r::Action::Freeze {
-            candidate: replacement.clone(),
-        }),
+        Action::Release(
+            r::Action::Freeze {
+                candidate: replacement.clone(),
+            }
+            .into(),
+        ),
         "release",
     );
-    let q = qualified(&c, vec![Fact::Candidate(replacement)]);
+    let q = qualified(&c, vec![Fact::Candidate(replacement.into())]);
     assert_eq!(
         crate::release::select(&c, Some(&held), &q),
         Err(Refusal::Conflict),
@@ -2475,13 +2605,13 @@ fn operating_approved_workflow_bindings_use_the_existing_case_cut_without_native
     let mut p = Sources::default();
     let declaration = named(
         command(
-            Action::Cadence(j::Action::Declare { declaration: job() }),
+            Action::Cadence(j::Action::Declare { declaration: job() }.into()),
             "job",
         ),
         "workflow-declaration",
         0,
     );
-    p.allow(&declaration, vec![Fact::Job(job())]);
+    p.allow(&declaration, vec![Fact::Job(job().into())]);
     let cut = p.cuts.get_mut(&declaration.id).unwrap();
     let observation = &mut cut.observations[0];
     let Fact::Authority(authority) = &mut observation.fact else {
@@ -2497,17 +2627,20 @@ fn operating_approved_workflow_bindings_use_the_existing_case_cut_without_native
     let d = s.execute(&declaration, &mut p).unwrap();
     assert_eq!(d.row, "M57-T01");
     let due_command = named(
-        command(Action::Cadence(j::Action::EvaluateDue), "job"),
+        command(Action::Cadence(j::Action::EvaluateDue.into()), "job"),
         "workflow-scheduler",
         d.revision,
     );
     p.allow(
         &due_command,
-        vec![Fact::Due(j::DueEvaluation::Window {
-            due: due(),
-            previous_receipt: None,
-            observed: 100,
-        })],
+        vec![Fact::Due(
+            j::DueEvaluation::Window {
+                due: due(),
+                previous_receipt: None,
+                observed: 100,
+            }
+            .into(),
+        )],
     );
     let cut = p.cuts.get_mut(&due_command.id).unwrap();
     let observation = &mut cut.observations[0];
@@ -2525,13 +2658,19 @@ fn operating_approved_workflow_bindings_use_the_existing_case_cut_without_native
     let mut r = job_record(j::State::Running);
     r.enabled = false;
     let mut completion_command = command(
-        Action::Cadence(j::Action::Finish {
-            completion: completion(),
-        }),
+        Action::Cadence(
+            j::Action::Finish {
+                completion: completion(),
+            }
+            .into(),
+        ),
         "job",
     );
     completion_command.actor = id("current-native-completion-handler");
-    let mut q = qualified(&completion_command, vec![Fact::Completion(completion())]);
+    let mut q = qualified(
+        &completion_command,
+        vec![Fact::Completion(completion().into())],
+    );
     let Fact::Authority(authority) = &mut q.cut.observations[0].fact else {
         panic!("missing authority")
     };

@@ -34,7 +34,15 @@ fn result(
     refusal: Option<Refusal>,
     events: &[&str],
 ) -> Result<Decision, Refusal> {
-    output(c, q, row, r.map(Record::Cadence), refusal, events, vec![])
+    output(
+        c,
+        q,
+        row,
+        r.map(|record| Record::Cadence(Box::new(record))),
+        refusal,
+        events,
+        vec![],
+    )
 }
 #[implements("FR-1693-AC-3")]
 fn due(r: &JobRecord) -> Result<&Due, Refusal> {
@@ -84,9 +92,16 @@ pub(super) fn select(
     let Action::Cadence(action) = &c.action else {
         return Err(Refusal::WrongScope);
     };
+    let action = action.as_ref();
     if let JobAction::Declare { declaration: d } = action {
         let authorized = q.authority(c, Capability::DeclareJob);
-        let sourced = q.fact(|f| if let Fact::Job(v) = f { Some(v) } else { None });
+        let sourced = q.fact(|f| {
+            if let Fact::Job(v) = f {
+                Some(v.as_ref())
+            } else {
+                None
+            }
+        });
         if authorized.is_err()
             || sourced != Ok(d)
             || d.owner != c.actor
@@ -147,7 +162,13 @@ pub(super) fn select(
     match action {
         JobAction::Declare { .. } => Err(Refusal::WrongPhase),
         JobAction::EvaluateDue | JobAction::SuccessorDue => {
-            let e = q.fact(|f| if let Fact::Due(v) = f { Some(v) } else { None })?;
+            let e = q.fact(|f| {
+                if let Fact::Due(v) = f {
+                    Some(v.as_ref())
+                } else {
+                    None
+                }
+            })?;
             if matches!(e, DueEvaluation::Unknown { .. }) {
                 q.authority(c, Capability::NativeHandle)?;
                 return result(c, q, 5, Some(r), Some(Refusal::UnknownEvidence), &["E464"]);
@@ -221,7 +242,13 @@ pub(super) fn select(
             let DueEvaluation::Original {
                 due: d,
                 publication,
-            } = q.fact(|f| if let Fact::Due(v) = f { Some(v) } else { None })?
+            } = q.fact(|f| {
+                if let Fact::Due(v) = f {
+                    Some(v.as_ref())
+                } else {
+                    None
+                }
+            })?
             else {
                 return Err(Refusal::UnknownEvidence);
             };
@@ -257,7 +284,7 @@ pub(super) fn select(
             let original = r.deferral.as_ref().ok_or(Refusal::UnknownEvidence)?;
             let read = q.fact(|f| {
                 if let Fact::Deferral(v) = f {
-                    Some(v)
+                    Some(v.as_ref())
                 } else {
                     None
                 }
@@ -270,8 +297,13 @@ pub(super) fn select(
             {
                 return Err(Refusal::WrongScope);
             }
-            let DueEvaluation::Original { due: d, .. } =
-                q.fact(|f| if let Fact::Due(v) = f { Some(v) } else { None })?
+            let DueEvaluation::Original { due: d, .. } = q.fact(|f| {
+                if let Fact::Due(v) = f {
+                    Some(v.as_ref())
+                } else {
+                    None
+                }
+            })?
             else {
                 return Err(Refusal::UnknownEvidence);
             };
@@ -282,6 +314,7 @@ pub(super) fn select(
             result(c, q, 9, Some(r), None, &[])
         }
         JobAction::Claim { run } => {
+            let run = run.as_ref();
             q.authority(c, Capability::Schedule)?;
             if live(&r) {
                 return result(c, q, 7, Some(r), Some(Refusal::AlreadyClaimed), &[]);
@@ -289,7 +322,13 @@ pub(super) fn select(
             if !r.enabled || !matches!(r.state, State::Due | State::Overdue) {
                 return Err(Refusal::WrongPhase);
             }
-            let sourced = q.fact(|f| if let Fact::Run(v) = f { Some(v) } else { None })?;
+            let sourced = q.fact(|f| {
+                if let Fact::Run(v) = f {
+                    Some(v.as_ref())
+                } else {
+                    None
+                }
+            })?;
             if sourced != run {
                 return result(c, q, 7, Some(r), Some(Refusal::AlreadyClaimed), &[]);
             }
@@ -336,7 +375,7 @@ pub(super) fn select(
             }
             let d = q.fact(|f| {
                 if let Fact::Deferral(v) = f {
-                    Some(v)
+                    Some(v.as_ref())
                 } else {
                     None
                 }
@@ -355,7 +394,7 @@ pub(super) fn select(
             q.authority(c, Capability::Schedule)?;
             let clock = q.fact(|f| {
                 if let Fact::Clock(v) = f {
-                    Some(v)
+                    Some(v.as_ref())
                 } else {
                     None
                 }
@@ -389,7 +428,13 @@ pub(super) fn select(
             if r.state != State::Claimed {
                 return Err(Refusal::WrongPhase);
             }
-            let sourced = q.fact(|f| if let Fact::Run(v) = f { Some(v) } else { None })?;
+            let sourced = q.fact(|f| {
+                if let Fact::Run(v) = f {
+                    Some(v.as_ref())
+                } else {
+                    None
+                }
+            })?;
             if r.run.as_ref() != Some(sourced) {
                 return Err(Refusal::WrongScope);
             }
@@ -418,7 +463,7 @@ pub(super) fn select(
             }
             if q.fact(|f| {
                 if let Fact::Completion(v) = f {
-                    Some(v)
+                    Some(v.as_ref())
                 } else {
                     None
                 }
@@ -457,7 +502,7 @@ pub(super) fn select(
             }
             let loss = q.fact(|f| {
                 if let Fact::Supervisor(v) = f {
-                    Some(v)
+                    Some(v.as_ref())
                 } else {
                     None
                 }

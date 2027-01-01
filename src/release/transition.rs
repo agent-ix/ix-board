@@ -26,7 +26,7 @@ fn result(
         c,
         q,
         row,
-        r.map(OwnerRecord::Release),
+        r.map(|record| OwnerRecord::Release(Box::new(record))),
         refusal,
         events,
         effects,
@@ -128,7 +128,7 @@ fn authority(r: &Record, a: &Authorization) -> Result<(), Refusal> {
 fn current_assessment(r: &Record, q: &Qualified) -> Result<(), Refusal> {
     let current = q.fact(|f| {
         if let Fact::Assessment(v) = f {
-            Some(v)
+            Some(v.as_ref())
         } else {
             None
         }
@@ -294,6 +294,7 @@ pub(crate) fn select(
     let Operation::Release(action) = &c.action else {
         return Err(Refusal::WrongScope);
     };
+    let action = action.as_ref();
     if let Action::Open { candidate, duty } = action {
         q.authority(c, Capability::OpenRelease)?;
         if old.is_some() {
@@ -305,7 +306,7 @@ pub(crate) fn select(
             || duty.opening != c.original
             || q.fact(|f| {
                 if let Fact::Candidate(v) = f {
-                    Some(v)
+                    Some(v.as_ref())
                 } else {
                     None
                 }
@@ -345,7 +346,7 @@ pub(crate) fn select(
                 publications: vec![],
                 confirmations: vec![],
                 decisions: vec![],
-                duty_request: duty.clone(),
+                duty_request: duty.as_ref().clone(),
                 duty: None,
                 hold: None,
                 terminal: None,
@@ -377,7 +378,7 @@ pub(crate) fn select(
                 || candidate.revision.subject != r.candidate.revision.subject
                 || q.fact(|f| {
                     if let Fact::Candidate(v) = f {
-                        Some(v)
+                        Some(v.as_ref())
                     } else {
                         None
                     }
@@ -417,7 +418,7 @@ pub(crate) fn select(
             }
             let a = q.fact(|f| {
                 if let Fact::Assessment(v) = f {
-                    Some(v)
+                    Some(v.as_ref())
                 } else {
                     None
                 }
@@ -458,7 +459,7 @@ pub(crate) fn select(
             }
             let a = q.fact(|f| {
                 if let Fact::ReleaseAuthority(v) = f {
-                    Some(v)
+                    Some(v.as_ref())
                 } else {
                     None
                 }
@@ -469,7 +470,7 @@ pub(crate) fn select(
             if r.state == State::Held {
                 let resume = q.fact(|f| {
                     if let Fact::ReleaseResume(v) = f {
-                        Some(v)
+                        Some(v.as_ref())
                     } else {
                         None
                     }
@@ -502,7 +503,7 @@ pub(crate) fn select(
             let row = if r.state == State::Held { 30 } else { 11 };
             let route = q.fact(|f| {
                 if let Fact::DecisionRoute(v) = f {
-                    Some(v)
+                    Some(v.as_ref())
                 } else {
                     None
                 }
@@ -560,7 +561,7 @@ pub(crate) fn select(
             )?;
             let d = q.fact(|f| {
                 if let Fact::ReleaseClaim(v) = f {
-                    Some(v)
+                    Some(v.as_ref())
                 } else {
                     None
                 }
@@ -577,7 +578,7 @@ pub(crate) fn select(
             q.authority(c, Capability::NativeHandle)?;
             let d = q.fact(|f| {
                 if let Fact::ReleaseClaim(v) = f {
-                    Some(v)
+                    Some(v.as_ref())
                 } else {
                     None
                 }
@@ -604,7 +605,7 @@ pub(crate) fn select(
             }
             let p = q.fact(|f| {
                 if let Fact::ReleaseProvider(v) = f {
-                    Some(v)
+                    Some(v.as_ref())
                 } else {
                     None
                 }
@@ -655,7 +656,7 @@ pub(crate) fn select(
             }
             let d = q.fact(|f| {
                 if let Fact::ReleaseClaim(v) = f {
-                    Some(v)
+                    Some(v.as_ref())
                 } else {
                     None
                 }
@@ -665,7 +666,7 @@ pub(crate) fn select(
             }
             let timer = q.fact(|f| {
                 if let Fact::Clock(v) = f {
-                    Some(v)
+                    Some(v.as_ref())
                 } else {
                     None
                 }
@@ -695,7 +696,7 @@ pub(crate) fn select(
             }
             let p = q.fact(|f| {
                 if let Fact::ReleaseProvider(v) = f {
-                    Some(v)
+                    Some(v.as_ref())
                 } else {
                     None
                 }
@@ -738,7 +739,7 @@ pub(crate) fn select(
             }
             let original = q.fact(|f| {
                 if let Fact::ReleaseClaim(v) = f {
-                    Some(v)
+                    Some(v.as_ref())
                 } else {
                     None
                 }
@@ -761,7 +762,7 @@ pub(crate) fn select(
             }
             let p = q.fact(|f| {
                 if let Fact::ReleaseProvider(v) = f {
-                    Some(v)
+                    Some(v.as_ref())
                 } else {
                     None
                 }
@@ -829,7 +830,7 @@ pub(crate) fn select(
             }
             let current = q.fact(|f| {
                 if let Fact::Candidate(v) = f {
-                    Some(v)
+                    Some(v.as_ref())
                 } else {
                     None
                 }
@@ -839,7 +840,7 @@ pub(crate) fn select(
             }
             let absence = q.fact(|f| {
                 if let Fact::ReleaseAbsence(v) = f {
-                    Some(v)
+                    Some(v.as_ref())
                 } else {
                     None
                 }
@@ -878,7 +879,13 @@ pub(crate) fn select(
         }
         Action::ReadDuty => {
             q.authority(c, Capability::NativeHandle)?;
-            let duty = q.fact(|f| if let Fact::Duty(v) = f { Some(v) } else { None })?;
+            let duty = q.fact(|f| {
+                if let Fact::Duty(v) = f {
+                    Some(v.as_ref())
+                } else {
+                    None
+                }
+            })?;
             if duty.request != r.duty_request
                 || duty
                     .request

@@ -88,7 +88,7 @@ pub enum Authorization {
         record: SubjectRevision,
         issuer: QualifiedRef,
         evaluator: QualifiedRef,
-        valid_until: Clock,
+        valid_until: Box<Clock>,
         reason_evidence: Vec<OriginalEvidence>,
     },
     /// Exact protected M23 decision and its original escalation binding.
@@ -267,7 +267,7 @@ pub struct Record {
 pub enum Action {
     Open {
         candidate: Candidate,
-        duty: DutyRequest,
+        duty: Box<DutyRequest>,
     },
     Freeze {
         candidate: Candidate,

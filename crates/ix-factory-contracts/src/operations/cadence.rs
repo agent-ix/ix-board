@@ -228,7 +228,7 @@ pub enum Action {
     SuccessorDue,
     RecoverDue,
     Claim {
-        run: Run,
+        run: Box<Run>,
     },
     Defer,
     Overdue,
