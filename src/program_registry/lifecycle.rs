@@ -252,8 +252,13 @@ pub fn apply(
         revision,
         action,
         readers_confirmed,
-        &actor,
-        &roster,
+        (&actor, &roster),
+        || {
+            crate::LinearGraphQlSource::from_env()
+                .and_then(crate::ReadService::open_default)
+                .and_then(|mut service| service.verified_workspace_snapshot(false))
+                .map_err(message)
+        },
     )
 }
 
@@ -263,8 +268,8 @@ fn apply_as(
     revision: u64,
     action: Action,
     readers_confirmed: bool,
-    actor: &str,
-    roster: &[String],
+    (actor, roster): (&str, &[String]),
+    workspace: impl FnOnce() -> Result<crate::WorkspaceSnapshot, String>,
 ) -> Result<ProgramDefinition, String> {
     let current = fetch(store, name).map_err(message)?;
     let mut scope = current.scope().clone();
@@ -297,10 +302,11 @@ fn apply_as(
     if revision != current.revision() || revision == 0 {
         return Err("program revision changed".into());
     }
-    let coordinator = scope.coordinator.as_deref().ok_or("missing coordinator")?;
-    if scope.scope.is_none()
-        || [actor, coordinator]
-            .into_iter()
+    if scope.coordinator.is_none()
+        || scope.assigner().is_none()
+        || scope
+            .roles()
+            .map(|(_, address)| address)
             .chain(scope.lanes.iter().map(|l| l.address.as_str()))
             .any(|addr| !roster.iter().any(|r| r == addr))
     {
@@ -327,6 +333,28 @@ fn apply_as(
         if event.source() == Source::Plan && original.as_ref().is_none_or(|e| e.line != *line) {
             return Err("unresolved M04 plan history requires E325".into());
         }
+    }
+    let selected = &scope.scope.as_ref().ok_or("missing program scope")?.refs;
+    let keys = selected
+        .iter()
+        .map(crate::work_scope::ScopeRef::key)
+        .collect::<Vec<_>>();
+    let snapshot = workspace()?;
+    let age = (crate::work_scope::now_ms() / 1000).saturating_sub(snapshot.fetched_at);
+    if !(0..=crate::work_scope::MEMBERSHIP_MAX_AGE_SECONDS).contains(&age) {
+        return Err("stale program scope authority".into());
+    }
+    let resolved = crate::work_scope::resolve_refs(&snapshot, &keys).map_err(message)?;
+    if resolved.iter().zip(selected).any(|(actual, expected)| {
+        actual.kind != expected.kind
+            || actual.id != expected.id
+            || (actual.kind == crate::work_scope::ScopeRefKind::Ticket
+                && !snapshot
+                    .issues
+                    .iter()
+                    .any(|issue| issue.identifier == expected.id))
+    }) {
+        return Err("unresolved program scope identity".into());
     }
     let written_revision = revision.checked_add(1).ok_or("revision exhausted")?;
     let receipt = Receipt {
@@ -386,6 +414,19 @@ mod tests {
     fn roster() -> Vec<String> {
         vec![ACTOR.into(), "host:work:coord".into()]
     }
+    fn snapshot() -> Result<crate::WorkspaceSnapshot, String> {
+        let project = serde_json::from_value(serde_json::json!({
+            "id":"project-id","identifier":null,"name":"Project","updated_at":null,"description":"",
+            "content":null,"status":"Started","priority":0,"sort_order":0.0,"target_date":null,
+            "team_keys":[],"milestones":[],"initiatives":[]
+        }))
+        .unwrap();
+        Ok(crate::WorkspaceSnapshot {
+            projects: vec![project],
+            issues: vec![],
+            fetched_at: crate::work_scope::now_ms() / 1000,
+        })
+    }
     fn scope() -> ProgramScope {
         let mut s = ProgramScope::new("swm");
         s.planner = Some(ACTOR.into());
@@ -408,14 +449,25 @@ mod tests {
         db
     }
     fn run(db: &mut MemoryStore, r: u64, a: Action) -> Result<ProgramDefinition, String> {
-        apply_as(db, "swm", r, a, true, ACTOR, &roster())
+        apply_as(db, "swm", r, a, true, (ACTOR, &roster()), snapshot)
     }
 
     #[test]
-    #[trace("FR-055-AC-19")]
-    fn pinned_empty_program_requires_planner_readers_and_original_receipts() {
-        let mut db = store(&scope());
-        assert!(apply_as(&mut db, "swm", 1, Action::Validate, false, ACTOR, &roster()).is_err());
+    #[trace("FR-055-AC-19", "FR-055-AC-2")]
+    fn selected_scope_and_live_assignment_role_are_required_before_publication() {
+        for id in ["  ", "unknown", "Project"] {
+            let mut s = scope();
+            s.scope.as_mut().unwrap().refs[0].id = id.into();
+            let mut db = store(&s);
+            assert!(run(&mut db, 1, Action::Validate).is_err());
+            assert!(db.event_lines("swm").unwrap().is_empty());
+        }
+        let mut s = scope();
+        s.orchestrator = Some("host:work:orchestrator".into());
+        let mut db = store(&s);
+        assert!(run(&mut db, 1, Action::Validate).is_err());
+        let mut live = roster();
+        live.push(s.assigner().unwrap().into());
         assert!(
             apply_as(
                 &mut db,
@@ -423,12 +475,89 @@ mod tests {
                 1,
                 Action::Validate,
                 true,
-                "host:work:coord",
-                &roster()
+                (ACTOR, &live),
+                || Err("source unavailable".into())
             )
             .is_err()
         );
-        assert!(apply_as(&mut db, "swm", 1, Action::Validate, true, ACTOR, &[]).is_err());
+        assert!(db.event_lines("swm").unwrap().is_empty());
+        apply_as(
+            &mut db,
+            "swm",
+            1,
+            Action::Validate,
+            true,
+            (ACTOR, &live),
+            snapshot,
+        )
+        .unwrap();
+        assert!(run(&mut db, 2, Action::Activate).is_err());
+        assert!(
+            apply_as(
+                &mut db,
+                "swm",
+                2,
+                Action::Activate,
+                true,
+                (ACTOR, &live),
+                || Err("source unavailable".into())
+            )
+            .is_err()
+        );
+        assert_eq!(db.event_lines("swm").unwrap().len(), 1);
+        apply_as(
+            &mut db,
+            "swm",
+            2,
+            Action::Activate,
+            true,
+            (ACTOR, &live),
+            snapshot,
+        )
+        .unwrap();
+        assert_eq!(db.event_lines("swm").unwrap().len(), 2);
+    }
+
+    #[test]
+    #[trace("FR-055-AC-19")]
+    fn pinned_empty_program_requires_planner_readers_and_original_receipts() {
+        let mut db = store(&scope());
+        assert!(
+            apply_as(
+                &mut db,
+                "swm",
+                1,
+                Action::Validate,
+                false,
+                (ACTOR, &roster()),
+                snapshot
+            )
+            .is_err()
+        );
+        assert!(
+            apply_as(
+                &mut db,
+                "swm",
+                1,
+                Action::Validate,
+                true,
+                ("host:work:coord", &roster()),
+                snapshot
+            )
+            .is_err()
+        );
+        assert!(
+            apply_as(
+                &mut db,
+                "swm",
+                1,
+                Action::Validate,
+                true,
+                (ACTOR, &[]),
+                snapshot
+            )
+            .is_err()
+        );
         assert!(run(&mut db, 1, Action::Activate).is_err());
         db.conflicts = 1;
         assert!(run(&mut db, 1, Action::Validate).is_err());

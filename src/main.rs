@@ -8257,6 +8257,11 @@ mod source_command_tests {
                 &matches,
                 "FactoryIssueHistories"
             ));
+            assert!(ix_board::quota::declares_linear(
+                &matches,
+                "WorkspaceProjects"
+            ));
+            assert!(!ix_board::quota::declares_linear(&matches, "CompleteIssue"));
             assert!(
                 Cli::command()
                     .try_get_matches_from([
