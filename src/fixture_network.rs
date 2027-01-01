@@ -42,18 +42,94 @@ pub fn verify() -> Result<(), String> {
 /// Verify isolation before the supervisor or provider service starts.
 #[cfg(target_os = "linux")]
 pub fn verify_start() -> Result<(), String> {
+    use std::{
+        fs,
+        os::unix::fs::{FileTypeExt, MetadataExt},
+    };
+
     verify()?;
-    for entry in std::fs::read_dir("/proc/thread-self/fd")
+    let prover = fs::metadata("/proc/thread-self/exe").map_err(|error| error.to_string())?;
+    let init = fs::metadata("/proc/1/exe")
+        .map_err(|_| "fake qualification needs its evaluator as private PID 1")?;
+    let own_namespace =
+        fs::read_link("/proc/thread-self/ns/pid").map_err(|error| error.to_string())?;
+    let init_namespace = fs::read_link("/proc/1/ns/pid").map_err(|error| error.to_string())?;
+    if !trusted_pid_root(
+        (prover.dev(), prover.ino()),
+        (init.dev(), init.ino()),
+        own_namespace == init_namespace,
+    ) {
+        return Err("fake qualification needs its evaluator as private PID 1".into());
+    }
+
+    let descriptors = fs::read_dir("/proc/thread-self/fd")
         .map_err(|error| format!("read fixture inherited descriptors: {error}"))?
-    {
-        let entry = entry.map_err(|error| format!("read fixture descriptor: {error}"))?;
-        if let Ok(link) = std::fs::read_link(entry.path())
-            && link.to_string_lossy().starts_with("socket:")
-        {
-            return Err("fake provider runtime inherited an open socket".into());
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("enumerate fixture descriptors: {error}"))?;
+    let null = fs::metadata("/dev/null").map_err(|error| error.to_string())?;
+    let is_init = rustix::process::getpid().as_raw_pid() == 1;
+    let mut stdio = [false; 3];
+    for path in descriptors {
+        let target = match fs::read_link(&path) {
+            Ok(target) => target,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("read fixture descriptor: {error}")),
+        };
+        let number = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.parse::<u8>().ok())
+            .filter(|number| *number <= 2)
+            .ok_or("fake qualification inherited a non-stdio descriptor")?;
+        let metadata = fs::metadata(&path).map_err(|error| error.to_string())?;
+        let null_device = target == std::path::Path::new("/dev/null")
+            && metadata.file_type().is_char_device()
+            && metadata.rdev() == null.rdev();
+        let anonymous_pipe = target
+            .to_str()
+            .is_some_and(|target| target.starts_with("pipe:["))
+            && metadata.file_type().is_fifo();
+        let info = fs::read_to_string(format!("/proc/thread-self/fdinfo/{number}"))
+            .map_err(|error| format!("read fixture descriptor mode: {error}"))?;
+        let access = info
+            .lines()
+            .find_map(|line| line.strip_prefix("flags:"))
+            .and_then(|flags| u32::from_str_radix(flags.trim(), 8).ok())
+            .map(|flags| flags & 3);
+        if !allowed_stdio(is_init, number, null_device, anonymous_pipe, access) {
+            return Err(format!(
+                "fake qualification inherited an unapproved stdio descriptor {number}"
+            ));
         }
+        stdio[usize::from(number)] = true;
+    }
+    if stdio.into_iter().any(|present| !present) {
+        return Err("fake qualification requires all three standard descriptors".into());
     }
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn trusted_pid_root(current: (u64, u64), init: (u64, u64), same_namespace: bool) -> bool {
+    same_namespace && current == init
+}
+
+#[cfg(target_os = "linux")]
+fn allowed_stdio(
+    is_init: bool,
+    number: u8,
+    null_device: bool,
+    anonymous_pipe: bool,
+    access: Option<u32>,
+) -> bool {
+    match (number, access) {
+        (0, Some(0 | 2)) if null_device => true,
+        (0, Some(0)) => !is_init && anonymous_pipe,
+        (1 | 2, Some(1 | 2)) if null_device => true,
+        (1 | 2, Some(1)) => anonymous_pipe,
+        _ => false,
+    }
 }
 
 /// Fake-provider execution is available only in a Linux network namespace.
@@ -178,11 +254,12 @@ fn docker_identity_mount(source: &str, file: &str) -> bool {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use super::{address, verify_mounts, verify_restrictions};
+    use super::{address, allowed_stdio, trusted_pid_root, verify_mounts, verify_restrictions};
+    use ix_trace_rs::trace;
 
     const STATUS: &str = "NoNewPrivs:\t1\nCapEff:\t0000\nCapPrm:\t0000\nCapAmb:\t0000";
 
-    /// Trace: FR-057-AC-38
+    #[trace("FR-057-AC-38")]
     #[test]
     fn fake_providers_accept_only_an_isolated_loopback_runtime() {
         assert!(verify_restrictions(STATUS, "  lo: 0 0", false).is_ok());
@@ -203,7 +280,7 @@ mod tests {
         }
     }
 
-    /// Trace: FR-057-AC-38
+    #[trace("FR-057-AC-38")]
     #[test]
     fn fake_provider_mount_fence_rejects_host_data_and_foreign_masks() {
         let container = "d".repeat(64);
@@ -227,5 +304,20 @@ mod tests {
             ))
             .is_err()
         );
+    }
+
+    #[trace("FR-057-AC-38")]
+    #[test]
+    fn fake_provider_start_refuses_host_pid_roots_and_inherited_handles() {
+        assert!(trusted_pid_root((11, 12), (11, 12), true));
+        assert!(!trusted_pid_root((11, 12), (11, 12), false));
+        assert!(!trusted_pid_root((11, 12), (11, 13), true));
+        assert!(allowed_stdio(true, 0, true, false, Some(0)));
+        assert!(!allowed_stdio(true, 0, false, true, Some(0)));
+        assert!(allowed_stdio(false, 0, false, true, Some(0)));
+        assert!(allowed_stdio(false, 1, false, true, Some(1)));
+        assert!(!allowed_stdio(false, 1, false, true, Some(0)));
+        assert!(!allowed_stdio(false, 0, false, false, Some(0)));
+        assert!(!allowed_stdio(false, 3, false, true, Some(1)));
     }
 }

@@ -1088,6 +1088,9 @@ pub(super) fn supervise(input: &[u8], mode: &str) -> Result<()> {
 }
 
 pub(super) fn worker(mode: &str) -> Result<()> {
+    if mode == fake::MODE {
+        ix_board::fixture_network::verify_start()?;
+    }
     let supervisor = runtime::require_supervisor()?;
     if !matches!(
         mode,
@@ -1511,23 +1514,21 @@ fn start_launch(
     let mut fake_service = match &run.fake {
         Some(providers) => {
             run.env.extend(providers.env(&root));
-            let provider = run.spawn(
-                run.command(&run.executable)
-                    .args(["fixture", "fake-services"])
-                    .arg(&providers.service_config),
+            let mut provider = Process::spawn(
+                &root,
                 "fake-providers",
+                run.command("/proc/self/exe")
+                    .args(["fixture", "fake-services"])
+                    .arg(&providers.service_config)
+                    .stdin(Stdio::piped()),
             )?;
-            evidence::poll(
-                "private fake provider startup",
-                Duration::from_secs(10),
-                || Ok(providers.status().ok()),
-            )?;
+            let identity = providers.establish(&root, &mut provider)?;
             fake::prepare_cache().map_err(|error| setup_error(Precondition::TrackerGate, error))?;
             evidence::write_json(
                 &root.join("tracker-cache-source.json"),
                 &json!({"source":"fake_linear","private_cache":tracker}),
             )?;
-            Some(provider)
+            Some((provider, identity))
         }
         None => None,
     };
@@ -1591,13 +1592,7 @@ fn start_launch(
     });
     let result = runtime::combine(result, wait_cleanup);
     let provider_result = match (&run.fake, fake_service.as_mut()) {
-        (Some(providers), Some(process)) => {
-            let status = providers.status().and_then(|status| {
-                evidence::write_json(&root.join("fake-provider-status.json"), &status)?;
-                fake::verify_consumption(&status)
-            });
-            runtime::combine(status, process.finish())
-        }
+        (Some(providers), Some((process, identity))) => providers.finish(&root, process, identity),
         _ => Ok(()),
     };
     runtime::combine(result, provider_result)
@@ -2010,7 +2005,7 @@ impl NativeRun {
             std::thread::sleep(remaining.min(Duration::from_secs(30)));
         }
         verify()?;
-        use crate::code_lead_eval::live_table::Table;
+        use crate::code_lead_eval::live_table::{Table, TableSource};
         let mut retained = Vec::new();
         let mut remaining = Vec::new();
         for check in &providers.checks {
@@ -2026,20 +2021,23 @@ impl NativeRun {
             Table {
                 program: self.program.clone(),
                 lane: self.lane.clone(),
+                source: TableSource::FakeProviders,
                 rows: Vec::new(),
             }
         } else {
             let mut command = self.command(&self.executable);
-            command.args([
-                "run",
-                "--json",
-                "--program",
-                &self.program,
-                "--lane",
-                &self.lane,
-                "--only",
-                &remaining.join(","),
-            ]);
+            command
+                .env("PATH", wait_measure::table_environment(prepared)?)
+                .args([
+                    "run",
+                    "--json",
+                    "--program",
+                    &self.program,
+                    "--lane",
+                    &self.lane,
+                    "--only",
+                    &remaining.join(","),
+                ]);
             let watcher = self.root.join("board-watcher.jsonl");
             if watcher.is_file() {
                 command.arg("--watcher-log").arg(watcher);
@@ -2054,7 +2052,8 @@ impl NativeRun {
             providers.checks.iter().map(String::as_str).collect();
         let observed: std::collections::BTreeSet<_> =
             table.rows.iter().map(|row| row.check.as_str()).collect();
-        if table.program != self.program
+        if table.source != TableSource::FakeProviders
+            || table.program != self.program
             || table.lane != self.lane
             || observed != expected
             || table.rows.len() != expected.len()

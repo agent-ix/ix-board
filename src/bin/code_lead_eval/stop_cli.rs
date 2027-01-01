@@ -16,8 +16,8 @@ use super::stop::{self, StopCheck, StopEvidence};
 #[path = "stop_series.rs"]
 mod series;
 
-pub(super) fn b2_for_live(path: &Path) -> Result<(), String> {
-    series::b2_for_live(path)
+pub(super) fn b2_for_live(program: &str, path: &Path) -> Result<(), String> {
+    series::b2_for_live(program, path)
 }
 
 pub(super) fn b2_for_fixture(runs: &[PathBuf], provenance: &Path) -> Result<(), String> {

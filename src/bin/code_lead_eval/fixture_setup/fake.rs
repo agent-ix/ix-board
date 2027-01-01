@@ -3,6 +3,7 @@
 
 use std::{
     fs,
+    io::Read as _,
     net::SocketAddrV4,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
@@ -16,8 +17,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    super::live_table::{Row, Table},
+    super::{
+        fake_services::ServiceIdentity,
+        live_table::{Row, Table},
+    },
     Result, evidence,
+    runtime::Process,
 };
 
 pub(super) const MODE: &str = "fake-run";
@@ -31,7 +36,7 @@ pub(super) struct Configuration {
     bundle: PathBuf,
     service_config: PathBuf,
     #[serde(default)]
-    checks: Vec<String>,
+    pub(super) checks: Vec<String>,
     #[serde(default)]
     observe_seconds: u64,
 }
@@ -184,6 +189,112 @@ impl Providers {
             .error_for_status()?
             .json()?)
     }
+
+    #[implements("FR-057-AC-38")]
+    pub(super) fn establish(&self, root: &Path, process: &mut Process) -> Result<ServiceIdentity> {
+        let mut random = [0u8; 32];
+        fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
+        let challenge = random
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        let identity = ServiceIdentity {
+            challenge,
+            config_sha256: evidence::file_digest(&self.service_config)?,
+            pid: process.id(),
+        };
+        process.write_private_input(identity.challenge.as_bytes())?;
+        let ready = evidence::poll(
+            "fresh private fake service",
+            Duration::from_secs(10),
+            || {
+                require_running(process)?;
+                let Ok(status) = self.status() else {
+                    return Ok(None);
+                };
+                require_running(process)?;
+                verify_identity(&status, &identity)?;
+                verify_fresh(&status)?;
+                Ok(Some(status))
+            },
+        )?;
+        evidence::write_json(&root.join("fake-provider-ready.json"), &ready)?;
+        Ok(identity)
+    }
+
+    #[implements("FR-057-AC-38")]
+    pub(super) fn finish(
+        &self,
+        root: &Path,
+        process: &mut Process,
+        identity: &ServiceIdentity,
+    ) -> Result<()> {
+        let observed = (|| {
+            require_running(process)?;
+            let status = self.status()?;
+            require_running(process)?;
+            verify_identity(&status, identity)?;
+            evidence::write_json(&root.join("fake-provider-status.json"), &status)?;
+            verify_bound_ledgers(
+                &evidence::read_json(&root.join("fake-provider-ready.json"))?,
+                &status,
+            )
+        })();
+        super::runtime::combine(observed, process.finish())
+    }
+}
+
+fn require_running(process: &mut Process) -> Result<()> {
+    if !process.running()? {
+        return Err("the exact spawned fake-provider service exited".into());
+    }
+    Ok(())
+}
+
+fn verify_identity(status: &Value, expected: &ServiceIdentity) -> Result<()> {
+    let identity: ServiceIdentity = serde_json::from_value(status["identity"].clone())?;
+    if identity != *expected {
+        return Err(
+            "fake provider status belongs to a different service, run or configuration".into(),
+        );
+    }
+    Ok(())
+}
+
+fn verify_fresh(status: &Value) -> Result<&[Value]> {
+    let routes = status["routes"]
+        .as_array()
+        .ok_or("fake provider has no fresh route table")?;
+    if routes.is_empty()
+        || status["unexpected"] != 0
+        || routes.iter().any(|route| {
+            route["consumed"] != 0 || !route["remaining"].as_u64().is_some_and(|count| count > 0)
+        })
+    {
+        return Err("fake provider did not start with a zero-consumption ledger".into());
+    }
+    Ok(routes)
+}
+
+#[implements("FR-057-AC-38")]
+pub(super) fn verify_bound_ledgers(ready: &Value, final_status: &Value) -> Result<()> {
+    let initial = verify_fresh(ready)?;
+    let identity: ServiceIdentity = serde_json::from_value(ready["identity"].clone())?;
+    verify_identity(final_status, &identity)?;
+    verify_consumption(final_status)?;
+    let final_routes = final_status["routes"]
+        .as_array()
+        .ok_or("fake provider has no final route table")?;
+    if initial.len() != final_routes.len()
+        || initial.iter().zip(final_routes).any(|(before, after)| {
+            before["method"] != after["method"]
+                || before["path"] != after["path"]
+                || before["remaining"] != after["consumed"]
+        })
+    {
+        return Err("fake provider final ledger differs from its admitted route table".into());
+    }
+    Ok(())
 }
 
 pub(super) fn prepare_cache() -> Result<()> {
@@ -466,9 +577,13 @@ fn linear_complete(
 
 #[cfg(test)]
 mod tests {
-    use super::{json, retained_wait_pass, verify_consumption};
+    use super::{
+        ServiceIdentity, json, retained_wait_pass, verify_bound_ledgers, verify_consumption,
+        verify_identity,
+    };
+    use ix_trace_rs::trace;
 
-    /// Trace: FR-057-AC-38
+    #[trace("FR-057-AC-38")]
     #[test]
     fn fake_qualification_needs_all_provider_calls_exactly_consumed() {
         let mut status = json!({"unexpected":0, "routes":[
@@ -487,7 +602,7 @@ mod tests {
         assert!(verify_consumption(&status).is_err());
     }
 
-    /// Trace: FR-057-AC-38
+    #[trace("FR-057-AC-38")]
     #[test]
     fn fake_qualification_uses_only_positive_wait_rows_from_the_exact_scope() {
         let output = "Program TEST   Lane test:private:lead\nC4     PASS     observed long and failed builds\nC5     NO DATA  no open-turn evidence\n";
@@ -512,5 +627,39 @@ mod tests {
             ),
             Some("PASS A3 program=TEST lane=test:private:lead ticket=SWM-123")
         );
+    }
+
+    #[trace("FR-057-AC-38")]
+    #[test]
+    fn fake_service_ledger_binds_fresh_spawned_provider_to_the_final_receipts() {
+        let identity = ServiceIdentity {
+            challenge: "a".repeat(64),
+            config_sha256: "b".repeat(64),
+            pid: 12,
+        };
+        let ready = json!({"identity":identity,"unexpected":0,"routes":[
+            {"method":"POST","path":"/linear/graphql","consumed":0,"remaining":3},
+            {"method":"GET","path":"/github/repos/example/repo","consumed":0,"remaining":1},
+            {"method":"POST","path":"/model/v1/responses","consumed":0,"remaining":2}
+        ]});
+        assert!(verify_identity(&ready, &identity).is_ok());
+        let mut final_status = ready.clone();
+        for route in final_status["routes"].as_array_mut().unwrap() {
+            route["consumed"] = route["remaining"].clone();
+            route["remaining"] = json!(0);
+        }
+        assert!(verify_bound_ledgers(&ready, &final_status).is_ok());
+        for (key, value) in [
+            ("pid", json!(13)),
+            ("challenge", json!("c".repeat(64))),
+            ("config_sha256", json!("d".repeat(64))),
+        ] {
+            let mut wrong = final_status.clone();
+            wrong["identity"][key] = value;
+            assert!(verify_bound_ledgers(&ready, &wrong).is_err(), "{key}");
+        }
+        assert!(verify_bound_ledgers(&final_status, &final_status).is_err());
+        final_status["routes"][0]["consumed"] = json!(2);
+        assert!(verify_bound_ledgers(&ready, &final_status).is_err());
     }
 }

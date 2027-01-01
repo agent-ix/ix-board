@@ -65,14 +65,23 @@ use std::{
     time::Duration,
 };
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_REQUEST_BODY_BYTES: usize = 1024 * 1024;
 const MAX_RESPONSE_BODY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CASES: usize = 10_000;
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ServiceIdentity {
+    pub(super) challenge: String,
+    pub(super) config_sha256: String,
+    pub(super) pid: u32,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -133,12 +142,28 @@ impl From<std::io::Error> for RequestError {
 
 /// Serve configured loopback requests until the controller stops the process.
 pub(super) fn serve(config_path: &Path) -> Result<(), String> {
+    let mut challenge = String::new();
+    std::io::stdin()
+        .lock()
+        .take(66)
+        .read_to_string(&mut challenge)
+        .map_err(|error| format!("read fake service challenge: {error}"))?;
+    if challenge.len() != 64 || !challenge.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(
+            "fake provider service needs its supervisor's private startup challenge".into(),
+        );
+    }
     let metadata =
         fs::metadata(config_path).map_err(|error| format!("read config metadata: {error}"))?;
     if metadata.len() > MAX_CONFIG_BYTES {
         return Err(format!("config exceeds {MAX_CONFIG_BYTES} bytes"));
     }
     let bytes = fs::read(config_path).map_err(|error| format!("read config: {error}"))?;
+    let identity = ServiceIdentity {
+        challenge,
+        config_sha256: format!("{:x}", Sha256::digest(&bytes)),
+        pid: std::process::id(),
+    };
     let config: Config =
         serde_json::from_slice(&bytes).map_err(|error| format!("parse config: {error}"))?;
     let address = validate_config(&config)?;
@@ -159,7 +184,9 @@ pub(super) fn serve(config_path: &Path) -> Result<(), String> {
     for incoming in listener.incoming() {
         match incoming {
             Ok(stream) => {
-                if let Err(error) = handle_connection(stream, &mut routes, &mut unexpected) {
+                if let Err(error) =
+                    handle_connection(stream, &mut routes, &mut unexpected, &identity)
+                {
                     return Err(format!("serve fake provider request: {error}"));
                 }
             }
@@ -282,6 +309,7 @@ fn handle_connection(
     stream: TcpStream,
     routes: &mut [Route],
     unexpected: &mut usize,
+    identity: &ServiceIdentity,
 ) -> Result<(), String> {
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
@@ -301,7 +329,7 @@ fn handle_connection(
     };
 
     if request.method == "GET" && request.path == "/_fixture/status" {
-        let body = status_body(routes, *unexpected);
+        let body = status_body(routes, *unexpected, identity);
         write_response(&mut stream, 200, "application/json", &body)?;
         return Ok(());
     }
@@ -456,7 +484,7 @@ fn reply_for<'a>(request: &Request, routes: &'a mut [Route]) -> Result<&'a Respo
     Ok(&route.cases[route.consumed - 1].response)
 }
 
-fn status_body(routes: &[Route], unexpected: usize) -> String {
+fn status_body(routes: &[Route], unexpected: usize, identity: &ServiceIdentity) -> String {
     let routes: Vec<Value> = routes
         .iter()
         .map(|route| {
@@ -468,7 +496,8 @@ fn status_body(routes: &[Route], unexpected: usize) -> String {
             })
         })
         .collect();
-    serde_json::json!({ "routes": routes, "unexpected": unexpected }).to_string()
+    serde_json::json!({ "identity":identity, "routes": routes, "unexpected": unexpected })
+        .to_string()
 }
 
 fn write_response(
@@ -495,6 +524,7 @@ fn write_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ix_trace_rs::trace;
 
     fn response() -> ResponseConfig {
         ResponseConfig {
@@ -504,6 +534,7 @@ mod tests {
         }
     }
 
+    #[trace("FR-057-AC-38")]
     #[test]
     fn validates_provider_route_and_required_graphql_fields() {
         let valid = RouteConfig {
@@ -530,6 +561,7 @@ mod tests {
         assert!(validate_route(&invalid).is_err());
     }
 
+    #[trace("FR-057-AC-38")]
     #[test]
     fn matches_only_declared_top_level_fields_and_consumes_cases_in_order() {
         let mut routes = vec![Route {
@@ -552,6 +584,7 @@ mod tests {
         assert!(reply_for(&request, &mut routes).is_err());
     }
 
+    #[trace("FR-057-AC-38")]
     #[test]
     fn status_reports_consumed_remaining_and_unexpected() {
         let routes = vec![Route {
@@ -563,9 +596,15 @@ mod tests {
             }],
             consumed: 0,
         }];
-        let status: Value = serde_json::from_str(&status_body(&routes, 2)).unwrap();
+        let identity = ServiceIdentity {
+            challenge: "c".repeat(64),
+            config_sha256: "d".repeat(64),
+            pid: 42,
+        };
+        let status: Value = serde_json::from_str(&status_body(&routes, 2, &identity)).unwrap();
         assert_eq!(status["routes"][0]["remaining"], 1);
         assert_eq!(status["routes"][0]["consumed"], 0);
         assert_eq!(status["unexpected"], 2);
+        assert_eq!(status["identity"], serde_json::to_value(identity).unwrap());
     }
 }

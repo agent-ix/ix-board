@@ -37,6 +37,7 @@ const CAPTURE_LIMIT: u64 = 64 * 1024 * 1024;
 #[serde(rename_all = "snake_case")]
 enum Source {
     RetainedNative,
+    FakeProviders,
     Synthetic,
 }
 
@@ -545,7 +546,7 @@ fn b2(program: &str, series: &Series, root: &Path, report_lanes: bool) -> Result
     let source_path = fs::canonicalize(root.join(source_path))
         .map_err(|error| format!("approved runtime profile provenance path: {error}"))?;
     let bytes = evidence_bytes(&source_path, "approved runtime profile provenance")?;
-    if matches!(series.source, Source::RetainedNative) && digest(&bytes) != B2_PROVENANCE_SHA256 {
+    if !matches!(series.source, Source::Synthetic) && digest(&bytes) != B2_PROVENANCE_SHA256 {
         return Err("approved B2 runtime profile provenance checksum disagrees".into());
     }
     let sources: Value = serde_json::from_slice(&bytes)
@@ -572,6 +573,7 @@ fn b2(program: &str, series: &Series, root: &Path, report_lanes: bool) -> Result
                 );
             }
             let rollout = read_rollout(&root.join(&attempt.rollout))?;
+            verify_b2_origin(&series.source, origin.session(), run, &rollout)?;
             let at = verify_fleet_delivery(attempt, &origin, run, &rollout, &sources, source)?;
             let refusal =
                 attempt.check_rollout(root, &origin, StopCheck::EarlyRefusal, &rollout, None);
@@ -607,6 +609,38 @@ fn b2(program: &str, series: &Series, root: &Path, report_lanes: bool) -> Result
         );
     }
     Ok(())
+}
+
+fn verify_b2_origin(
+    source: &Source,
+    session: &str,
+    run: &Path,
+    rollout: &str,
+) -> Result<(), String> {
+    if matches!(source, Source::Synthetic) {
+        return Ok(());
+    }
+    let marker = run.join("fixture-provider-mode.json");
+    let fake_marker = marker.try_exists().map_err(|error| error.to_string())?;
+    if fake_marker
+        && super::read_json::<Value>(Some(&marker), "fixture provider origin")?["source"]
+            != "fake_providers"
+    {
+        return Err("unrecognized B2 fixture provider origin".into());
+    }
+    let fake_model = rollout
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .any(|row| {
+            row["type"] == "session_meta"
+                && row["payload"]["id"] == session
+                && row["payload"]["model_provider"] == "fixture"
+        });
+    match source {
+        Source::FakeProviders if fake_marker && fake_model => Ok(()),
+        Source::RetainedNative if !fake_marker && !fake_model => Ok(()),
+        _ => Err("B2 fixture provider origin differs from the requested evidence source".into()),
+    }
 }
 
 fn verified_blocker<'a>(
@@ -694,12 +728,15 @@ fn load_series(path: &Path) -> Result<(Series, PathBuf), String> {
 }
 
 #[implements("FR-057-AC-38")]
-pub(super) fn b2_for_live(path: &Path) -> Result<(), String> {
-    let (series, root) = load_series(path)?;
-    if matches!(series.source, Source::Synthetic) {
-        return Err("synthetic Stop series cannot qualify the named-lane table".into());
+pub(super) fn b2_for_live(program: &str, path: &Path) -> Result<(), String> {
+    if program != "AIDLC" {
+        return Err("no approved B2 role cohort for the requested program".into());
     }
-    b2("AIDLC", &series, &root, false)
+    let (series, root) = load_series(path)?;
+    if !matches!(series.source, Source::RetainedNative) {
+        return Err("the real-lane B2 table requires retained native provider evidence".into());
+    }
+    b2(program, &series, &root, false)
 }
 
 #[implements("FR-057-AC-38")]
@@ -732,7 +769,7 @@ pub(super) fn b2_for_fixture(runs: &[PathBuf], provenance: &Path) -> Result<(), 
         });
     }
     let series = Series {
-        source: Source::RetainedNative,
+        source: Source::FakeProviders,
         role_profiles: Some(provenance.into()),
         b2: attempts,
         b3: None,
@@ -752,6 +789,7 @@ pub(super) fn run(program: &str, checks: &[String], path: &Path) -> ExitCode {
     };
     let source = match series.source {
         Source::RetainedNative => "retained_native",
+        Source::FakeProviders => "fake_providers",
         Source::Synthetic => "synthetic (test only)",
     };
     println!("Stop series program={program} source={source} neutral_init={NEUTRAL_INIT:?}");
@@ -803,5 +841,38 @@ fn print_result(check: &str, identity: &str, result: Result<(), String>) {
     match result {
         Ok(()) => println!("PASS {check} {identity}"),
         Err(reason) => println!("FAIL {check} {identity} reason={reason:?}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ix_trace_rs::trace;
+
+    #[trace("FR-057-AC-38")]
+    #[test]
+    fn fake_b2_receipts_cannot_claim_live_provider_evidence_or_another_program() {
+        let run = tempfile::tempdir().unwrap();
+        let rollout =
+            r#"{"type":"session_meta","payload":{"id":"thread","model_provider":"fixture"}}"#;
+        let marker = run.path().join("fixture-provider-mode.json");
+        let series = run.path().join("series.json");
+        fs::write(&series, r#"{"source":"fake_providers"}"#).unwrap();
+        assert!(
+            b2_for_live("FACTORY", &series)
+                .unwrap_err()
+                .contains("requested program")
+        );
+        assert!(
+            b2_for_live("AIDLC", &series)
+                .unwrap_err()
+                .contains("retained native")
+        );
+        assert!(verify_b2_origin(&Source::RetainedNative, "thread", run.path(), rollout).is_err());
+        assert!(verify_b2_origin(&Source::FakeProviders, "thread", run.path(), rollout).is_err());
+        fs::write(marker, r#"{"source":"fake_providers"}"#).unwrap();
+        assert!(verify_b2_origin(&Source::RetainedNative, "thread", run.path(), "").is_err());
+        assert!(verify_b2_origin(&Source::FakeProviders, "thread", run.path(), rollout).is_ok());
+        assert!(verify_b2_origin(&Source::FakeProviders, "another", run.path(), rollout).is_err());
     }
 }

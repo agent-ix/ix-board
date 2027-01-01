@@ -345,6 +345,15 @@ impl Process {
         Ok(self.child.try_wait()?.is_none())
     }
 
+    pub(super) fn write_private_input(&mut self, bytes: &[u8]) -> Result<()> {
+        self.child
+            .stdin
+            .take()
+            .ok_or("private process input was not piped")?
+            .write_all(bytes)?;
+        Ok(())
+    }
+
     pub(crate) fn finish(&mut self) -> Result<()> {
         if self.finished {
             return Ok(());

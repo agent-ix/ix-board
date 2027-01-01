@@ -24,9 +24,9 @@ retained native hook inventory is available. To inspect C5 alone, add
 `--only C5`.
 
 Add `--b2-series /path/to/series.json` to include the independently retained
-Core, Sandbox, and Process Stop cohort in the table. A synthetic Stop series
-cannot qualify this row. Use `--json` for the program, lane, and named results
-as structured output.
+Core, Sandbox, and Process Stop cohort in the AIDLC table. The real-lane row
+requires retained native provider evidence. Use `--json` for the program,
+lane, provider context, and named results as structured output.
 
 ## Disposable qualification with fake providers
 
@@ -35,9 +35,11 @@ dedicated Linux container. Start it with Docker's `--network none`, an
 explicit nonzero `--user`, `--cap-drop ALL`, and
 `--security-opt=no-new-privileges`. Load the executables, checkout, and
 fixture inputs into the image or container filesystem. The evaluator checks
-the runtime namespace before accessing the bundle and refuses extra mounts
-or inherited sockets. Keep host homes, caches, credentials, and service
-sockets outside the container.
+the runtime namespace before accessing the bundle and requires the evaluator
+to run as the container's PID 1 with standard output pipes and no inherited
+data handles. Use the direct entry point below without an init wrapper,
+interactive input, or a terminal allocation. Keep host homes, caches,
+credentials, and service sockets outside the container.
 
 Use a dedicated, owner-private `/mnt/build/s1500` in the container image
 with an empty, owner-private `runs` directory. The fixture bundle lives
