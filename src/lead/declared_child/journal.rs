@@ -272,6 +272,18 @@ impl Journal {
         self.fold_occupancy()
     }
 
+    /// Find an exact previously committed spawn only for a pending CLOSE denial.
+    #[implements("FR-057-AC-33")]
+    pub(super) fn pending_close_denial_anchor(&self, child: &str) -> Result<Option<Call>, Error> {
+        if self.conflicting || !self.calls.iter().any(|receipt| receipt.result.is_none()) {
+            return Err(Error::Conflict);
+        }
+        Ok(self
+            .fold_occupancy()?
+            .get(child)
+            .map(|receipt| receipt.call.clone()))
+    }
+
     pub(super) fn invalidate(&mut self) {
         if !self.conflicting {
             self.conflicting = true;
@@ -415,6 +427,7 @@ impl Journal {
             || original.parent != *parent
             || original.operation != *operation
             || original.process_generation != Some(generation)
+            || generation == 0
         {
             return Err(Error::Conflict);
         }

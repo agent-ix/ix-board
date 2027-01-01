@@ -34,9 +34,11 @@ enum Phase {
     PostToolUse,
 }
 
+#[derive(Debug)]
 enum PreFailure {
     Refused(&'static str),
     MissingReceipt,
+    PendingClose(Operation),
     Journal(journal::Error),
 }
 
@@ -55,6 +57,7 @@ impl PreFailure {
                 "native close has no live protected child receipt".into(),
                 Some("protected_child_receipt"),
             ),
+            Self::PendingClose(_) => Self::Journal(journal::Error::Pending).decision(),
             Self::Journal(error) => {
                 let reason = error.to_string();
                 match error {
@@ -246,6 +249,46 @@ pub(in crate::lead) fn handle(
         observed.retain_original(&mut conn, &prefix, program, &work.binding, &next, verify)?;
         return Err("unexpected successful native child resume invalidated the inventory".into());
     }
+    let retain_pending_denial = |conn: &mut redis::Connection, parent: &Parent, operation| {
+        let mut terminal = observed.journal.clone();
+        let retained = terminal
+            .retain_pending_refusal(
+                parent.clone(),
+                call.clone(),
+                operation,
+                callback.generation(),
+                now,
+            )
+            .map_err(|error| error.to_string())
+            .and_then(|()| observed.replace(conn, &prefix, parent, &terminal, &verify));
+        let pending = PreFailure::Journal(journal::Error::Pending);
+        if let Err(reason) = retained {
+            eprintln!("Native child PRE refusal could not be retained. {reason}");
+        } else {
+            project(
+                parent,
+                &call,
+                "child-refusal",
+                [(attempt::Phase::Admission, refusal_event(&event, &pending))],
+            );
+        }
+        pending.decision().1
+    };
+    let operation = operation_for(
+        &event,
+        prior,
+        current.as_ref().map(|(_, tickets)| tickets.as_slice()),
+        &observed.journal,
+    );
+    let operation = match operation {
+        Err(PreFailure::PendingClose(operation)) => {
+            let (parent, _) = current
+                .as_ref()
+                .ok_or("native child admission requires current assignment")?;
+            return Err(retain_pending_denial(&mut conn, parent, operation));
+        }
+        other => other,
+    };
     let mut refuse = |failure: PreFailure| {
         project_pre_failure(
             &event,
@@ -267,13 +310,7 @@ pub(in crate::lead) fn handle(
             },
         )
     };
-    let operation = operation_for(
-        &event,
-        prior,
-        current.as_ref().map(|(_, tickets)| tickets.as_slice()),
-        &observed.journal,
-    )
-    .map_err(&mut refuse)?;
+    let operation = operation.map_err(&mut refuse)?;
     match event.phase() {
         Phase::PreToolUse => {
             let (parent, _) = current
@@ -298,30 +335,7 @@ pub(in crate::lead) fn handle(
                 match next.reserve(parent.clone(), call.clone(), operation.clone(), now) {
                     Ok(()) => {}
                     Err(journal::Error::Pending) => {
-                        let retained = next
-                            .retain_pending_refusal(
-                                parent.clone(),
-                                call.clone(),
-                                operation,
-                                callback.generation(),
-                                now,
-                            )
-                            .map_err(|error| error.to_string())
-                            .and_then(|()| {
-                                observed.replace(&mut conn, &prefix, parent, &next, verify)
-                            });
-                        let pending = PreFailure::Journal(journal::Error::Pending);
-                        if let Err(reason) = retained {
-                            eprintln!("Native child PRE refusal could not be retained. {reason}");
-                        } else {
-                            project(
-                                parent,
-                                &call,
-                                "child-refusal",
-                                [(attempt::Phase::Admission, refusal_event(&event, &pending))],
-                            );
-                        }
-                        return Err(pending.decision().1);
+                        return Err(retain_pending_denial(&mut conn, parent, operation));
                     }
                     Err(error) => return Err(refuse(error.into())),
                 }
@@ -509,12 +523,23 @@ fn operation_for(
                 };
                 spawn_call.clone()
             } else {
-                journal
-                    .occupancy()?
-                    .get(input.target.as_str())
-                    .ok_or(PreFailure::MissingReceipt)?
-                    .call
-                    .clone()
+                match journal.occupancy() {
+                    Ok(live) => live
+                        .get(input.target.as_str())
+                        .ok_or(PreFailure::MissingReceipt)?
+                        .call
+                        .clone(),
+                    Err(journal::Error::Pending) if event.phase() == Phase::PreToolUse => {
+                        let spawn_call = journal
+                            .pending_close_denial_anchor(&input.target)?
+                            .ok_or(PreFailure::MissingReceipt)?;
+                        return Err(PreFailure::PendingClose(Operation::Close {
+                            child: input.target,
+                            spawn_call,
+                        }));
+                    }
+                    Err(error) => return Err(error.into()),
+                }
             };
             Ok(Operation::Close {
                 child: input.target,
@@ -962,5 +987,122 @@ mod tests {
                 .result
                 .is_none()
         );
+    }
+
+    #[test]
+    #[trace("FR-057-AC-33")]
+    fn pending_close_denial_uses_the_committed_spawn_and_survives_unrelated_settlement() {
+        let (mut journal, parent, spawn, spawn_operation) = fixture();
+        let child = "01a2b3c4-d5e6-47f8-9012-3456789abcd0";
+        journal
+            .reserve(parent.clone(), spawn.clone(), spawn_operation.clone(), 2)
+            .unwrap();
+        journal.bind_original_generation(&spawn, 7).unwrap();
+        journal
+            .record_provider_outcome(
+                &parent,
+                &spawn,
+                &spawn_operation,
+                7,
+                Observation {
+                    outcome: Outcome::Spawned {
+                        child: child.into(),
+                    },
+                    observed_at_ms: 3,
+                },
+            )
+            .unwrap();
+        assert!(journal.settle_provider_outcome(&spawn, false).unwrap());
+        let unrelated = Call {
+            tool_use_id: "unrelated-spawn".into(),
+            ..spawn.clone()
+        };
+        journal
+            .reserve(
+                parent.clone(),
+                unrelated.clone(),
+                spawn_operation.clone(),
+                4,
+            )
+            .unwrap();
+        journal.bind_original_generation(&unrelated, 7).unwrap();
+        let close = Call {
+            tool_use_id: "close-1".into(),
+            ..spawn.clone()
+        };
+        let mut event = Event {
+            hook_event_name: Phase::PreToolUse,
+            session_id: close.session_id.clone(),
+            turn_id: close.turn_id.clone(),
+            tool_use_id: close.tool_use_id.clone(),
+            tool_name: "multi_agent_v1close_agent".into(),
+            transcript_path: std::path::PathBuf::new(),
+            tool_input: json!({"target":"01a2b3c4-d5e6-47f8-9012-3456789abcd1"}),
+            tool_response: None,
+        };
+        assert!(matches!(
+            operation_for(&event, None, Some(&[]), &journal),
+            Err(PreFailure::MissingReceipt)
+        ));
+        event.tool_input = json!({"target":child});
+        let Err(PreFailure::PendingClose(operation)) =
+            operation_for(&event, None, Some(&[]), &journal)
+        else {
+            panic!("the committed spawn is an anchor for a denial alone");
+        };
+        assert_eq!(
+            operation,
+            Operation::Close {
+                child: child.into(),
+                spawn_call: spawn.clone()
+            }
+        );
+        assert_eq!(
+            journal.reserve(parent.clone(), close.clone(), operation.clone(), 5),
+            Err(journal::Error::Pending)
+        );
+        journal
+            .retain_pending_refusal(parent.clone(), close.clone(), operation.clone(), 7, 5)
+            .unwrap();
+        journal = journal::Journal::decode(&journal.encode().unwrap()).unwrap();
+
+        journal
+            .record_provider_outcome(
+                &parent,
+                &unrelated,
+                &spawn_operation,
+                7,
+                Observation {
+                    outcome: Outcome::Rejected,
+                    observed_at_ms: 6,
+                },
+            )
+            .unwrap();
+        assert!(journal.settle_provider_outcome(&unrelated, false).unwrap());
+        assert!(!journal.find(&unrelated).unwrap().terminal_pre_refusal());
+        assert!(journal.occupancy().unwrap().contains_key(child));
+        let denied = journal.find(&close).unwrap();
+        assert!(denied.terminal_pre_refusal());
+        assert!(denied.original_outcome().is_none());
+        assert!(refuse_terminal_post(Phase::PostToolUse, Some(denied)).is_err());
+        let replay = operation_for(&event, Some(denied), Some(&[]), &journal).unwrap();
+        assert_eq!(replay, operation);
+        journal
+            .verify_refused_replay(&parent, &close, &replay, 7)
+            .unwrap();
+        assert_eq!(
+            journal.reserve(parent.clone(), close.clone(), replay, 7),
+            Err(journal::Error::Replay)
+        );
+        let distinct = Call {
+            tool_use_id: "close-2".into(),
+            ..close
+        };
+        event.tool_use_id.clone_from(&distinct.tool_use_id);
+        let permitted = operation_for(&event, None, Some(&[]), &journal).unwrap();
+        journal
+            .reserve(parent, distinct.clone(), permitted, 7)
+            .unwrap();
+        assert!(journal.find(&distinct).unwrap().result.is_none());
     }
 }
