@@ -1294,12 +1294,20 @@ stateDiagram-v2
 5. Where the provider cannot report edits, deletions or records that stop matching a filter, authoritative absence is never concluded from the cursor; a fresh targeted read is required (T1 6.3).
 6. Bootstrap and repair advance through a persistent, bounded, fair continuation; the same evidence is not deferred forever.
 
+## GitHub Repo coverage
+
+For factory ingest, list and probe calls, timeline, checks and statuses, mergeability and push reads across all repositories share the same absolute ten-second deadline through the bounded GitHub runner. Stop at expiry without renewing the budget. A bounded read can establish individual facts even when G54.2 or G54.3 remains unknown.
+
+The ingestion controller durably records the original canonical program and scope revision, provider and credential namespace, immutable repository and pull identities, exact head and base, requested interval and observation bound. Track remaining work and evidence by facet at this cut, separately from the committed watermark. Reuse verified detail only where its identity and proof still apply. Resume unfinished work fairly. A changed binding invalidates reuse under T17 and preserves the original gap and dated history.
+
+G54.3 requires evidence spanning the interval for pull membership and lifecycle (including closed unmerged pulls), timeline and draft changes, head and push history, checks and statuses, and mergeability changes. A mutable page number, end of list, PR update time or unchanged head cannot prove these histories. Revalidate independently changing facets. Missing identity, unstable pagination, truncated history or unsupported provider semantics leaves the affected coverage explicitly unknown. An adapter cannot commit a cursor. Without a qualified cut, retain only verified observations and a named gap.
+
 ## Existing code
 
 | Code | Disposition |
 |---|---|
 | `linear.rs::fetch_workspace_delta` (60 s overlap) | Kept |
-| `factory/ingest/repo.rs` ingest cursor; `fleet/github/changes.rs` open and recent merged connections | Changed: one persisted change index per repository |
+| `factory/ingest/repo.rs` bounded observations and `fleet/github/changes.rs` open and recent merged connections | Factory continuation requires the controller-owned cut above. Neither connection alone establishes coverage. |
 | `fleet/github/changes.rs::pushes` (one conditional GET per PR head branch per run) | Changed: refreshed only when head or branch changes or a rule requires it |
 | Ledger cursors and coverage markers in `fleet/live.rs`, `fleet/tick/pr.rs` | Kept; gaps isolated per stream |
 | `team_metrics/history.rs`, `halt/wait_journal.rs` stream pages | Kept |

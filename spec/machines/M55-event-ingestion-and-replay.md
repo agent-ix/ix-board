@@ -3458,6 +3458,14 @@ Authored 27 source decision rows, 12 states and 80 exact event/actor operating r
 
 Stage A stores each immutable original fact plus source sequence, original model revision and immutable decision evidence cut/reference set. Stage B processes those facts in replay order and reads the original owning decision/source/cut first. For a case acceptance, join the original M29 commit and stable E161 outbox/move identity, plus M31 proof only where protected. Only its journal projection, original move receipt and disposition checkpoint commit atomically here. The independent owner commit is not part of a claimed cross-store transaction; recovery reads its original key rather than reissuing the decision or E161. An append without stage B is recoverable work, never a completed duplicate. Stage C stores only the last contiguous fully disposed cursor prefix; crash before C repeats checkpoints, not moves. A conflict blocks that stream prefix pending M32 while unrelated streams continue. Recovery never reevaluates the old fact using new truth; new truth is a newly identified causal event. E240 is an out-of-band receipt for stage A, keyed to the original fact/sequence; E240 itself is not recursively appended as another domain fact. Fold/replay has no permission to invoke external effects.
 
+## Partial Repo batches
+
+Under T03, admit independently verified positives through the same validation, deduplication and stage A transaction as the gap transition. Record each missing interval and facet against its original M54 cut even while the program's Repo gap is already open. A partial read permits no coverage advance or resume.
+
+Confirm stage A against the complete admitted batch, including derived markers. Match exact program stream positions and canonical record bytes, including original observation times, after success or a lost reply. Resolve duplicates and repeated conflicts to their original records and positions. A repeated conflict remains unresolved pending M32. Counts, IDs alone and a matching subset cannot establish success. On uncertainty retain pending work, withhold checkpoint and resume, and reconcile the original intent before retry.
+
+For T13–T16, require durable original owner dispositions under T11/T12 for the entire contiguous admitted prefix. An owner's recorded unknown is distinct from an unreadable disposition. Atomically compare the current program scope revision, cut, stream and prior checkpoint with the expected values at commit. On contention reread and revalidate. Because E239 clears Repo program-wide, commit a single resume ordered after all open Repo gaps only when every original interval and facet satisfies G54.3 and its repair facts have completed stages A and B. Include concurrent gaps in that comparison. A legacy gap whose scope cannot be established stays open.
+
 ## Append receipt input
 
 | Row | From | Event | Actor | Guard | To | Permitted effects | Emitted events |
