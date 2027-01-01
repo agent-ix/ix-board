@@ -201,6 +201,7 @@ pub(crate) fn pending(plan: &Plan) -> Option<String> {
 mod tests;
 
 mod route;
+pub(super) use route::includes;
 #[cfg(test)]
 pub(crate) use route::installed;
-pub(crate) use route::{Record, controller, includes};
+pub(crate) use route::{Record, controller};

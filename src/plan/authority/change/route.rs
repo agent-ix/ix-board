@@ -94,7 +94,10 @@ impl Sources for journal::Unavailable {
         Err(Hold::Unverified("M48 receipt"))
     }
 }
-pub(crate) fn allow_cancellation(rows: &[journal::Record], case: &Case) -> Result<(), Hold> {
+pub(in crate::plan::authority) fn allow_cancellation(
+    rows: &[journal::Record],
+    case: &Case,
+) -> Result<(), Hold> {
     for row in rows {
         if let Fact::Change(Record(Action::Execution(_, review))) = &row.fact
             && review.case.ticket == case.ticket

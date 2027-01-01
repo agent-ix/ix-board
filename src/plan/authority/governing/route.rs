@@ -172,7 +172,11 @@ fn govern(j: &mut Journal<'_>, source: &mut impl Sources) -> Result<Original, Ho
     }
 }
 
-pub(crate) fn includes(rows: &[journal::Record], commit: &Original, case: &Case) -> bool {
+pub(in crate::plan::authority) fn includes(
+    rows: &[journal::Record],
+    commit: &Original,
+    case: &Case,
+) -> bool {
     rows.iter().any(|row| match &row.fact {
         Fact::Plan(record) if row.stage == "E029" && record.committed.as_ref() == Some(commit) => {
             record
