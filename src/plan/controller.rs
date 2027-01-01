@@ -608,8 +608,19 @@ impl Editor<'_> {
         }
         let path = self.plan.handoffs.path(ticket);
         let binding_revision = path.and_then(|path| path.change_binding_revision.as_ref());
-        let mut closing = uses.filter(|usage| is_tracker_close(pack, &usage.operation));
-        let close = closing.next();
+        let mut close = None;
+        for usage in uses {
+            if !is_tracker_close(pack, &usage.operation)? {
+                continue;
+            }
+            if close.is_some_and(|operation| operation != &usage.operation) {
+                return Err("the plan names more than one tracker-close operation".into());
+            }
+            if self.plan.handoffs.output(&usage.input).is_none() {
+                return Err("a named close input has no declaration".into());
+            }
+            close = Some(&usage.operation);
+        }
         if pending_operation.is_none() && close.is_none() && binding_revision.is_none() {
             return Ok(None);
         }
@@ -621,14 +632,13 @@ impl Editor<'_> {
         if binding_revision.is_some_and(|revision| revision != &model.revision) {
             return Err("the governing close export changed".into());
         }
-        let Some(first) = close else {
+        let Some(operation) = close else {
             return if pending_operation.is_some() {
                 Err("the recorded close has no exact named plan operation".into())
             } else {
                 Ok(None)
             };
         };
-        let operation = &first.operation;
         if pending_operation.is_some_and(|pending| pending != operation.operation)
             || !path.is_some_and(|path| {
                 path.lifecycle == kind.lifecycle.fingerprint()
@@ -642,14 +652,6 @@ impl Editor<'_> {
                 != 1
         {
             return Err("the required close input lacks an exact plan operation".into());
-        }
-        for usage in std::iter::once(first).chain(closing) {
-            if usage.operation != *operation {
-                return Err("the plan names more than one tracker-close operation".into());
-            }
-            if self.plan.handoffs.output(&usage.input).is_none() {
-                return Err("a named close input has no declaration".into());
-            }
         }
         Ok(Some(operation.clone()))
     }

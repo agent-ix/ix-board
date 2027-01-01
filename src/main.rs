@@ -63,7 +63,7 @@ struct Cli {
 }
 
 #[cfg(all(test, target_os = "linux"))]
-#[trace("FR-075-AC-33")]
+#[trace("FR-075-AC-34")]
 #[test]
 fn handoff_private_provider_is_retired_and_review_provider_remains() {
     let args = [

@@ -81,13 +81,39 @@ impl std::fmt::Display for Hold {
     }
 }
 
-pub(super) fn is_tracker_close(pack: &crate::flow::pack::Pack, operation: &Operation) -> bool {
-    let closed = crate::factory::model::EventKind::TrackerTicketClosed.trigger();
-    operation.subject.is_change()
-        && pack
-            .operations
-            .get(&operation.operation)
-            .is_some_and(|rule| rule.on.iter().any(|trigger| trigger.event() == closed))
+/// A named close with an unusable trigger cannot fall back to ordinary tracker closure.
+#[implements("FR-075-AC-33")]
+pub(super) fn is_tracker_close(
+    pack: &crate::flow::pack::Pack,
+    operation: &Operation,
+) -> Result<bool, &'static str> {
+    use crate::factory::event::{Empty, Payload};
+
+    let Some(rule) = pack
+        .operations
+        .get(&operation.operation)
+        .filter(|_| operation.subject.is_change())
+    else {
+        return Ok(false);
+    };
+    let payload = Payload::TrackerTicketClosed(Empty {});
+    let event = payload.kind().trigger();
+    let mut close_triggers = rule
+        .on
+        .iter()
+        .filter(|trigger| trigger.event() == event)
+        .peekable();
+    if close_triggers.peek().is_none() {
+        return Ok(false);
+    }
+    if rule.cancels || rule.returns_to_previous {
+        return Err("a named tracker-close operation cannot cancel or return");
+    }
+    let payload = serde_json::json!(payload);
+    if !close_triggers.any(|trigger| trigger.matches(&event, &payload)) {
+        return Err("a named tracker-close trigger cannot match the empty close payload");
+    }
+    Ok(true)
 }
 
 /// At a given cut, the named operations, their dependencies, and their independent release.

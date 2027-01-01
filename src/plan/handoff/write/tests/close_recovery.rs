@@ -189,6 +189,23 @@ fn tick(store: &mut MemoryStore, rules: &Rules) -> crate::plan::cli::Changed {
     .unwrap()
 }
 
+fn named_inputs(plan: &Plan) -> Input {
+    Input {
+        paths: plan.handoffs.paths.clone(),
+        outputs: plan
+            .handoffs
+            .outputs
+            .iter()
+            .map(|row| row.output.clone())
+            .collect(),
+        uses: plan.handoffs.uses.clone(),
+        replace_legacy: vec![],
+        waves: None,
+        environments: None,
+        resource_needs: None,
+    }
+}
+
 #[test]
 #[trace("FR-075-AC-33")]
 fn handoff_named_result_closes_without_a_close_export_binding() {
@@ -203,21 +220,7 @@ fn handoff_named_result_closes_without_a_close_export_binding() {
         0
     );
     plan.handoffs.operation_model = true;
-    let named = Input {
-        paths: plan.handoffs.paths.clone(),
-        outputs: plan
-            .handoffs
-            .outputs
-            .iter()
-            .map(|row| row.output.clone())
-            .collect(),
-        uses: plan.handoffs.uses.clone(),
-        replace_legacy: vec![],
-        waves: None,
-        environments: None,
-        resource_needs: None,
-    };
-    let declared = declarations(&plan, &rules, named, 2).unwrap();
+    let declared = declarations(&plan, &rules, named_inputs(&plan), 2).unwrap();
     apply(&mut plan, declared);
     assert_eq!(
         plan.handoffs.paths[0].change_binding_revision.as_deref(),
@@ -260,6 +263,46 @@ fn handoff_named_result_closes_without_a_close_export_binding() {
 
     tick(&mut store_with(plan), &rules);
     assert_eq!(tracker.calls.get(), 1);
+}
+
+#[test]
+#[trace("FR-075-AC-30", "FR-075-AC-33", "FR-081-AC-9")]
+fn handoff_refuses_unusable_named_close_triggers_before_tracker_effects() {
+    let closed = "tracker.ticket_closed";
+    let filtered = json!({"event": closed, "payload":{"resolution":"done"}});
+    for (trigger, cancels, returns_to_previous, reason) in [
+        (
+            filtered,
+            false,
+            false,
+            "cannot match the empty close payload",
+        ),
+        (json!(closed), true, false, "cannot cancel or return"),
+        (json!(closed), false, true, "cannot cancel or return"),
+    ] {
+        let tracker = Rc::new(Tracker::default());
+        tracker.refs_only.set(cancels || returns_to_previous);
+        let (_temp, rules, plan) = close_fixture(false, &tracker);
+        let mut kind = rules.of(Kind::Change).unwrap().clone();
+        let rule = kind.pack.operations.get_mut("finish").unwrap();
+        rule.on = vec![serde_json::from_value(trigger).unwrap()];
+        rule.cancels = cancels;
+        rule.returns_to_previous = returns_to_previous;
+        let rules = Rules::from_kinds([(Kind::Change, kind)].into(), Box::new(GuardRunner))
+            .with_observations(Box::new(Rc::clone(&tracker)));
+
+        let error = declarations(&plan, &rules, named_inputs(&plan), 2).unwrap_err();
+        assert!(error.message.contains(reason), "{}", error.message);
+        #[cfg(target_os = "linux")]
+        assert!(
+            crate::plan::controller::governed_close_operation(&plan, &rules, "EX-1")
+                .unwrap_err()
+                .contains(reason)
+        );
+        let held = tick(&mut store_with(plan), &rules);
+        assert!(held.skipped.iter().any(|skip| skip.reason.contains(reason)));
+        assert_eq!(tracker.calls.get(), 0);
+    }
 }
 
 #[test]

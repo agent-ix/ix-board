@@ -643,9 +643,8 @@ fn validate_inputs(plan: &Plan, rules: &Rules, input: &Input) -> Result<(), Plan
                 usage.input, usage.operation
             )));
         }
-        if rules
-            .of(Kind::Change)
-            .is_ok_and(|kind| super::is_tracker_close(&kind.pack, &usage.operation))
+        if let Ok(kind) = rules.of(Kind::Change)
+            && super::is_tracker_close(&kind.pack, &usage.operation).map_err(PlanError::refused)?
         {
             continue;
         }
