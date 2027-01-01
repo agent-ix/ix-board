@@ -55,6 +55,7 @@ pub struct CoverageReport {
 
 #[implements("FR-090-AC-13")]
 pub(super) fn coverage(events: &[&Event], late: &[LateRecord], at: Timestamp) -> CoverageReport {
+    let repo = crate::factory::fold::RepoHistory::read(events.iter().copied());
     let mut sources = BTreeMap::new();
     let fresh_for_seconds = crate::logjam::DEFAULT_STUCK_AFTER_SECONDS;
     for source in Source::ALL {
@@ -69,7 +70,18 @@ pub(super) fn coverage(events: &[&Event], late: &[LateRecord], at: Timestamp) ->
         for e in events {
             match &e.payload {
                 Payload::LogSourceGap(g) if g.source == source => row.gaps.push(g.clone()),
-                Payload::LogSourceResumed(r) if r.source == source => row.gaps.clear(),
+                Payload::LogSourceResumed(r)
+                    if r.source == source
+                        && (source != Source::Repo || repo.accepted.contains(&e.id)) =>
+                {
+                    row.gaps.clear();
+                    if source == Source::Repo
+                        && let Some(boundary) = &r.prospective
+                    {
+                        row.latest = row.latest.max(Some(boundary.through));
+                        row.observed = row.observed.max(Some(e.observed_time));
+                    }
+                }
                 _ => {}
             }
             if e.source() == source {
@@ -81,6 +93,7 @@ pub(super) fn coverage(events: &[&Event], late: &[LateRecord], at: Timestamp) ->
         }
         if let Some(last) = row.latest.or(row.observed)
             && row.gaps.is_empty()
+            && (source != Source::Repo || !repo.unresolved)
         {
             row.freshness = if at.millis().abs_diff(last.millis()) / 1000 > fresh_for_seconds {
                 Freshness::Stale

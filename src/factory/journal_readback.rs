@@ -120,9 +120,14 @@ pub(crate) struct PublicationRecord {
 }
 
 /// Opaque expected owner values for Tools to compare with the program/raw stream atomically.
-pub(crate) struct PublicationFence(PublicationRecord);
+pub(crate) struct PublicationFence(PublicationRecord, Vec<Checkpoint>);
 
 impl PublicationFence {
+    /// The original checkpoints verified against the publication, without a second read.
+    pub(crate) fn checkpoints(&self) -> &[Checkpoint] {
+        &self.1
+    }
+
     pub(crate) fn relay_domain(&self) -> &str {
         &self.0.relay_domain
     }
@@ -624,7 +629,7 @@ impl<S: OriginalSources> JournalReadback<S> {
         {
             return Err(Hold::PublicationUnavailable);
         }
-        let fence = PublicationFence(record);
+        let fence = PublicationFence(record, prefix.checkpoints);
         let mut identities = std::collections::BTreeSet::new();
         if fence.owner_values().any(|value| {
             value.identity.trim().is_empty()
