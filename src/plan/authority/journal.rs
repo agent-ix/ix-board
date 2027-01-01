@@ -154,18 +154,25 @@ impl<'a> Journal<'a> {
         if tip != self.program.scope().owner_tip {
             return Err(Hold::Unverified("original operation chain"));
         }
-        if rows.iter().any(|r| matches!(r.fact,Fact::Coordination(_))){
-            let snapshot = self.store.coordination_snapshot(name).map_err(|_|Hold::Unverified("custody readback"))?;
-            coordination::verify_head(&self.program,&rows,&snapshot)?;
+        if rows.iter().any(|r| matches!(r.fact, Fact::Coordination(_))) {
+            let snapshot = self
+                .store
+                .coordination_snapshot(name)
+                .map_err(|_| Hold::Unverified("custody readback"))?;
+            coordination::verify_head(&self.program, &rows, &snapshot)?;
         }
         self.length = lines.len();
         self.prefix = lines;
         self.rows = rows;
         Ok(())
     }
-    pub(super) fn pin(&mut self) -> Result<&crate::program_store::CoordinationSnapshot,Hold> {
-        if self.pinned.is_none(){
-            self.pinned=Some(self.store.coordination_snapshot(self.program.name()).map_err(|_| Hold::Unverified("operator deployment and custody"))?);
+    pub(super) fn pin(&mut self) -> Result<&crate::program_store::CoordinationSnapshot, Hold> {
+        if self.pinned.is_none() {
+            self.pinned = Some(
+                self.store
+                    .coordination_snapshot(self.program.name())
+                    .map_err(|_| Hold::Unverified("operator deployment and custody"))?,
+            );
         }
         self.pinned.as_ref().ok_or(Hold::Stale)
     }
@@ -255,7 +262,8 @@ impl<'a> Journal<'a> {
             fetch(self.store, p.name()).map_err(|_| Hold::Unverified("owner commit readback"))?;
         // A competing writer may already have advanced the tip after a
         // lost reply. The exact batch and every subsequent link must agree.
-        let advanced = fence.is_some() && read.revision() > next
+        let advanced = fence.is_some()
+            && read.revision() > next
             && coordination::activation(&read)? == coordination::activation(p)?;
         if !advanced && !program::same(&read, &ProgramDefinition::new(next, scope)) {
             return Err(if write.is_err() {
@@ -273,9 +281,9 @@ impl<'a> Journal<'a> {
                 return Err(Hold::Conflict);
             }
         }
-        if let Some((mut snapshot,index))=fence {
-            snapshot.index=index;
-            self.pinned=Some(snapshot);
+        if let Some((mut snapshot, index)) = fence {
+            snapshot.index = index;
+            self.pinned = Some(snapshot);
         }
         self.program = read;
         self.read()?;

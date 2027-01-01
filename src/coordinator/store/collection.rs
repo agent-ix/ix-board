@@ -23,8 +23,8 @@ pub(in crate::coordinator) enum Collection {
 }
 
 impl Store {
-    pub(in crate::coordinator) fn is_published(&self,report:&Report)->Result<bool,GuardError>{
-        let body=serde_json::to_string(report).map_err(error)?;
+    pub(in crate::coordinator) fn is_published(&self, report: &Report) -> Result<bool, GuardError> {
+        let body = serde_json::to_string(report).map_err(error)?;
         self.0.query_row("SELECT EXISTS(SELECT 1 FROM guard_collections WHERE generation=?1 AND program=?2 AND coordinator=?3 AND revision=?4 AND sealed IS NOT NULL AND result=?5 AND decision='published')",params![report.generation,report.program,report.coordinator,report.scope_revision,body],|row|row.get(0)).map_err(error)
     }
     #[implements("FR-054-AC-8")]

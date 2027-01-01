@@ -376,42 +376,69 @@ impl Ledger {
     }
 }
 
-#[derive(Clone,Debug,Eq,PartialEq,Serialize,Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) enum Request{
+pub(super) enum Request {
     Observe(Box<Ledger>),
-    Advance {obligation:Original,revision:u64,input:Input},
+    Advance {
+        obligation: Original,
+        revision: u64,
+        input: Input,
+    },
 }
 
-pub(super) fn accept(j:&mut Journal<'_>,op:&Original,request:Request)->Result<(),Hold>{
-    let now=crate::work_scope::now_ms();
-    let subject=(op,&request);
-    match &request{
-        Request::Observe(m)=>{
-            ingress::require(j,"Case",&subject)?;
-            ingress::require(j,"Seat",&subject)?;
-            if !m.obligation.valid() || m.obligation.issuer!="M14" || m.revision!=1 || m.phase!=Phase::Observed
-                || current(j,&m.obligation).is_some() || m.ordinal!=0 || !m.debited.is_empty() || m.claim.is_some()
-                || m.handoff.is_some() || m.epoch==0 || !m.generation.valid() || m.generation.issuer!="M26"
-                || m.budget==0 || m.maximum==0 || m.valid_until<=now || m.condition!=*op || op.issuer!="E084"
-                || m.evidence!=[op.clone()] || m.subject.trim().is_empty() || m.executor.trim().is_empty()
-                || m.action_digest.trim().is_empty() || m.held{
+pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Result<(), Hold> {
+    let now = crate::work_scope::now_ms();
+    let subject = (op, &request);
+    match &request {
+        Request::Observe(m) => {
+            ingress::require(j, "Case", &subject)?;
+            ingress::require(j, "Seat", &subject)?;
+            if !m.obligation.valid()
+                || m.obligation.issuer != "M14"
+                || m.revision != 1
+                || m.phase != Phase::Observed
+                || current(j, &m.obligation).is_some()
+                || m.ordinal != 0
+                || !m.debited.is_empty()
+                || m.claim.is_some()
+                || m.handoff.is_some()
+                || m.epoch == 0
+                || !m.generation.valid()
+                || m.generation.issuer != "M26"
+                || m.budget == 0
+                || m.maximum == 0
+                || m.valid_until <= now
+                || m.condition != *op
+                || op.issuer != "E084"
+                || m.evidence != [op.clone()]
+                || m.subject.trim().is_empty()
+                || m.executor.trim().is_empty()
+                || m.action_digest.trim().is_empty()
+                || m.held
+            {
                 return Err(Hold::Conflict);
             }
-            commit(j,op,Movement::Intervention(m.clone()))
-        },
-        Request::Advance{obligation,revision,input}=>{
-            let ledger=current(j,obligation).ok_or(Hold::Stale)?.clone();
-            if *revision!=ledger.revision{return Err(Hold::Stale);}
-            let owner=match input{
-                Input::Claim{..}=>return Err(Hold::Refused("executor claim required")),
-                Input::Received(_)|Input::Sent(_)|Input::Refused(_)=>"Relay",
-                Input::Terminal(_,Some(_))|Input::Reconciled(..)=>"Reconciliation",
-                Input::Uncertain(_)|Input::Returned(_)=>"Custody",
-                _=>"Case",
+            commit(j, op, Movement::Intervention(m.clone()))
+        }
+        Request::Advance {
+            obligation,
+            revision,
+            input,
+        } => {
+            let ledger = current(j, obligation).ok_or(Hold::Stale)?.clone();
+            if *revision != ledger.revision {
+                return Err(Hold::Stale);
+            }
+            let owner = match input {
+                Input::Claim { .. } => return Err(Hold::Refused("executor claim required")),
+                Input::Received(_) | Input::Sent(_) | Input::Refused(_) => "Relay",
+                Input::Terminal(_, Some(_)) | Input::Reconciled(..) => "Reconciliation",
+                Input::Uncertain(_) | Input::Returned(_) => "Custody",
+                _ => "Case",
             };
-            ingress::require(j,owner,&subject)?;
-            ledger.apply(j,op,input.clone(),now).map(drop)
+            ingress::require(j, owner, &subject)?;
+            ledger.apply(j, op, input.clone(), now).map(drop)
         }
     }
 }
@@ -448,9 +475,9 @@ fn claim(
         return Err(Hold::Conflict);
     }
     drop(candidates);
-    ingress::require(&mut j,"Seat",&(&item,executor))?;
-    ingress::require(&mut j,"Case",&item)?;
-    ingress::require(&mut j,"Custody",&item)?;
+    ingress::require(&mut j, "Seat", &(&item, executor))?;
+    ingress::require(&mut j, "Case", &item)?;
+    ingress::require(&mut j, "Custody", &item)?;
     let attempt = journal::key("M14", &(&item.obligation, item.revision, executor))?;
     let op = journal::key("E086", &attempt)?;
     let input = Input::Claim {

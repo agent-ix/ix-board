@@ -357,7 +357,11 @@ impl RelayStream {
             format!("{}board:readers:{program}", self.prefix),
             format!("{}board:custody:v1", self.prefix),
         ];
-        keys.extend(crate::program_store::COORDINATION_OWNERS.iter().map(|owner| format!("{}board:original:{owner}:{program}",self.prefix)));
+        keys.extend(
+            crate::program_store::COORDINATION_OWNERS
+                .iter()
+                .map(|owner| format!("{}board:original:{owner}:{program}", self.prefix)),
+        );
         keys
     }
 
@@ -374,10 +378,19 @@ impl RelayStream {
         let mut values = values.into_iter();
         let enrollment = values.next()??;
         let index = values.next()??;
-        if values.len() != crate::program_store::COORDINATION_OWNERS.len() { return None; }
-        let sources = crate::program_store::COORDINATION_OWNERS.iter().zip(values)
-            .filter_map(|(owner,value)|value.map(|raw|(owner.to_string(),raw))).collect();
-        Some(CoordinationSnapshot { enrollment, index, sources })
+        if values.len() != crate::program_store::COORDINATION_OWNERS.len() {
+            return None;
+        }
+        let sources = crate::program_store::COORDINATION_OWNERS
+            .iter()
+            .zip(values)
+            .filter_map(|(owner, value)| value.map(|raw| (owner.to_string(), raw)))
+            .collect();
+        Some(CoordinationSnapshot {
+            enrollment,
+            index,
+            sources,
+        })
     }
 
     /// Every line of the program's stream.

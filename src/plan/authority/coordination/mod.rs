@@ -16,8 +16,8 @@ use crate::{program_registry::ProgramDefinition, program_store::CoordinationSnap
 pub(crate) mod assignment;
 pub(crate) mod capacity;
 pub(crate) mod control;
-pub(crate) mod intervention;
 pub(crate) mod ingress;
+pub(crate) mod intervention;
 pub(crate) mod obligation;
 pub(crate) mod observation;
 pub(crate) mod pass;
@@ -103,16 +103,25 @@ fn records(rows: &[journal::Record]) -> impl DoubleEndedIterator<Item = (&Origin
     })
 }
 
-pub(super) fn verify_head(p:&ProgramDefinition, rows:&[journal::Record], raw:&CoordinationSnapshot)->Result<(),Hold>{
-    let index:Index=serde_json::from_str(&raw.index).map_err(|_|Hold::Unverified("custody index"))?;
-    let active=activation(p)?;
-    let mut head=None;
-    for (_,record) in records(rows){
-        if record.activation!=active {return Err(Hold::Stale);}
-        head=Some(digest(record)?);
+pub(super) fn verify_head(
+    p: &ProgramDefinition,
+    rows: &[journal::Record],
+    raw: &CoordinationSnapshot,
+) -> Result<(), Hold> {
+    let index: Index =
+        serde_json::from_str(&raw.index).map_err(|_| Hold::Unverified("custody index"))?;
+    let active = activation(p)?;
+    let mut head = None;
+    for (_, record) in records(rows) {
+        if record.activation != active {
+            return Err(Hold::Stale);
+        }
+        head = Some(digest(record)?);
     }
-    if index.revision==0 || index.heads.get(&active)!=head.as_ref(){return Err(Hold::Conflict);}
-    assignment::verify_claims(&index,rows)
+    if index.revision == 0 || index.heads.get(&active) != head.as_ref() {
+        return Err(Hold::Conflict);
+    }
+    assignment::verify_claims(&index, rows)
 }
 
 impl Record {
@@ -151,7 +160,7 @@ impl Record {
         {
             return Err(Hold::Unverified("installed coordination readers"));
         }
-        verify_head(p,rows,raw)?;
+        verify_head(p, rows, raw)?;
         if let Movement::Assignment(move_record) = &self.movement {
             move_record.fence(&mut index, rows)?;
         }

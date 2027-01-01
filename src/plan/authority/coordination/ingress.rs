@@ -36,36 +36,53 @@ struct Envelope {
 
 /// A source can authorize only its own port. A decoded proposal, the
 /// controller's identity and an enrollment are never owner receipts.
-pub(super) fn require(j:&mut Journal<'_>,owner:&'static str,subject:&impl Serialize)->Result<Original,Hold>{
-    let active=activation(&j.program)?;
-    let revision=j.program.revision();
-    let snapshot=j.pin()?;
-    let source=snapshot.sources.get(owner).ok_or(Hold::Unverified(owner))?;
-    let record: Reservation=serde_json::from_str(source).map_err(|_|Hold::Unverified(owner))?;
-    let now=crate::work_scope::now_ms();
-    if !record.operation.valid() || record.operation.issuer!=owner || record.activation!=active
-        || record.revision!=revision || record.valid_from<=0 || record.valid_from>now
-        || record.valid_until<=now || record.subject!=digest(subject)?{
+pub(super) fn require(
+    j: &mut Journal<'_>,
+    owner: &'static str,
+    subject: &impl Serialize,
+) -> Result<Original, Hold> {
+    let active = activation(&j.program)?;
+    let revision = j.program.revision();
+    let snapshot = j.pin()?;
+    let source = snapshot.sources.get(owner).ok_or(Hold::Unverified(owner))?;
+    let record: Reservation = serde_json::from_str(source).map_err(|_| Hold::Unverified(owner))?;
+    let now = crate::work_scope::now_ms();
+    if !record.operation.valid()
+        || record.operation.issuer != owner
+        || record.activation != active
+        || record.revision != revision
+        || record.valid_from <= 0
+        || record.valid_from > now
+        || record.valid_until <= now
+        || record.subject != digest(subject)?
+    {
         return Err(Hold::Unverified(owner));
     }
     Ok(record.operation)
 }
 
-pub(crate) fn advance(name:&str,id:&str)->Result<(),Hold>{
-    let mut db=program_registry::connect().map_err(|_|Hold::Unverified("program store"))?;
-    let p=program_registry::fetch(&mut db,name).map_err(|_|Hold::Unverified("M03 program"))?;
-    apply(&mut Journal::open(&mut db,&p)?,id)
+pub(crate) fn advance(name: &str, id: &str) -> Result<(), Hold> {
+    let mut db = program_registry::connect().map_err(|_| Hold::Unverified("program store"))?;
+    let p = program_registry::fetch(&mut db, name).map_err(|_| Hold::Unverified("M03 program"))?;
+    apply(&mut Journal::open(&mut db, &p)?, id)
 }
 
-fn apply(j:&mut Journal<'_>,id:&str)->Result<(),Hold>{
-    let raw=j.pin()?.sources.get("Controller").ok_or(Hold::Unverified("controller original"))?;
-    let envelope:Envelope=serde_json::from_str(raw).map_err(|_|Hold::Unverified("controller original"))?;
-    let op=&envelope.original;
-    if !op.valid() || op.id!=id {return Err(Hold::Conflict);}
+fn apply(j: &mut Journal<'_>, id: &str) -> Result<(), Hold> {
+    let raw = j
+        .pin()?
+        .sources
+        .get("Controller")
+        .ok_or(Hold::Unverified("controller original"))?;
+    let envelope: Envelope =
+        serde_json::from_str(raw).map_err(|_| Hold::Unverified("controller original"))?;
+    let op = &envelope.original;
+    if !op.valid() || op.id != id {
+        return Err(Hold::Conflict);
+    }
     match envelope.command {
-        Command::Pass(request)=>pass::accept(j,op,&request),
-        Command::Control(request)=>control::accept(j,op,request),
-        Command::Assignment(request)=>assignment::accept(j,op,*request),
-        Command::Intervention(request)=>intervention::accept(j,op,*request),
+        Command::Pass(request) => pass::accept(j, op, &request),
+        Command::Control(request) => control::accept(j, op, request),
+        Command::Assignment(request) => assignment::accept(j, op, *request),
+        Command::Intervention(request) => intervention::accept(j, op, *request),
     }
 }

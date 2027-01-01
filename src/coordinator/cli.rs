@@ -26,9 +26,9 @@ pub enum Command {
     /// Apply an independently retained owner operation to the current program.
     Advance {
         #[arg(long)]
-        program:String,
+        program: String,
         #[arg(long)]
-        original:String,
+        original: String,
     },
     /// Refresh scoped evidence and cache the coordinator's current obligations.
     Check {
@@ -80,11 +80,14 @@ fn parse_timeout(value: &str) -> Result<u64, String> {
     Ok(seconds)
 }
 
-pub(crate) fn published(program:&str)->Option<Report>{
-    let (config,name,entry)=super::load(program).ok()?;
-    let store=Store::open(&config.state_path).ok()?;
-    let report=store.read_current(&entry.coordinator,&name).ok()??;
-    (report.scope_revision==entry.scope.report_revision() && has_current_evidence(&report,super::now_ms()) && store.is_published(&report).ok()?).then_some(report)
+pub(crate) fn published(program: &str) -> Option<Report> {
+    let (config, name, entry) = super::load(program).ok()?;
+    let store = Store::open(&config.state_path).ok()?;
+    let report = store.read_current(&entry.coordinator, &name).ok()??;
+    (report.scope_revision == entry.scope.report_revision()
+        && has_current_evidence(&report, super::now_ms())
+        && store.is_published(&report).ok()?)
+    .then_some(report)
 }
 
 /// The named program, else the registered program whose Herdr workspace is the caller's.
@@ -134,10 +137,15 @@ fn program_or_exit(explicit: Option<String>, json: bool) -> Result<String, ExitC
 #[implements("FR-054-AC-1", "FR-054-AC-7", "FR-054-AC-8")]
 pub fn run(command: Command, json: bool) -> ExitCode {
     match command {
-        Command::Advance {program,original} => match crate::plan::authority::coordination::ingress::advance(&program,&original) {
-            Ok(())=>ExitCode::SUCCESS,
-            Err(hold)=>{eprintln!("coordination held: {hold:?}"); ExitCode::FAILURE}
-        },
+        Command::Advance { program, original } => {
+            match crate::plan::authority::coordination::ingress::advance(&program, &original) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(hold) => {
+                    eprintln!("coordination held: {hold:?}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Command::Hook {
             program,
             refresh,

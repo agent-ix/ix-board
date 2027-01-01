@@ -162,8 +162,18 @@ pub(crate) struct RepoStream {
 /// Each of these original interfaces has its own writer. A program writer
 /// cannot choose an issuer by including a field in an operation.
 pub(crate) const COORDINATION_OWNERS: &[&str] = &[
-    "Operator", "Relay", "Runtime", "Seat", "Dispatch", "Resource", "Custody",
-    "Controller", "Reconciliation", "Declaration", "Case", "Planner",
+    "Operator",
+    "Relay",
+    "Runtime",
+    "Seat",
+    "Dispatch",
+    "Resource",
+    "Custody",
+    "Controller",
+    "Reconciliation",
+    "Declaration",
+    "Case",
+    "Planner",
 ];
 
 /// Raw operator-owned enrollment and the shared Board custody index, both

@@ -148,11 +148,16 @@ fn current<'a>(rows: &'a [journal::Record], id: &Original) -> Option<&'a Move> {
     moves(rows).rev().find(|m| &m.proposal.id == id)
 }
 
-pub(super) fn verify_claims(index:&Index,rows:&[journal::Record])->Result<(),Hold>{
-    let mut seen=BTreeSet::new();
+pub(super) fn verify_claims(index: &Index, rows: &[journal::Record]) -> Result<(), Hold> {
+    let mut seen = BTreeSet::new();
     for movement in moves(rows).rev() {
-        let id=&movement.proposal.id;
-        if seen.insert(id) && movement.claims()?.iter().any(|k|index.claims.get(k)!=Some(id)){
+        let id = &movement.proposal.id;
+        if seen.insert(id)
+            && movement
+                .claims()?
+                .iter()
+                .any(|k| index.claims.get(k) != Some(id))
+        {
             return Err(Hold::Conflict);
         }
     }
@@ -194,7 +199,13 @@ impl Proposal {
         {
             return Err(Hold::Unverified("M13 exact scoped offer"));
         }
-        sample.classify(&kind, now, sample.complete, sample.overload, sample.recovered);
+        sample.classify(
+            &kind,
+            now,
+            sample.complete,
+            sample.overload,
+            sample.recovered,
+        );
         if sample
             .room(&kind, now)
             .is_none_or(|n| usize::try_from(n).map_or(true, |room| room < self.slots.len()))
@@ -558,16 +569,16 @@ pub(in crate::plan::authority) fn spends(
 
 /// Resolve an exact command through the issuing owner. Legacy scopes do not
 /// establish either a proposal or a successful provider publication.
-pub(super) fn settled(rows:&[journal::Record])->Result<(),Hold>{
-    if moves(rows).any(|m|current(rows,&m.proposal.id)==Some(m) && !m.phase.terminal()){
+pub(super) fn settled(rows: &[journal::Record]) -> Result<(), Hold> {
+    if moves(rows).any(|m| current(rows, &m.proposal.id) == Some(m) && !m.phase.terminal()) {
         return Err(Hold::Unverified("M12 outstanding custody"));
     }
     Ok(())
 }
 
-#[derive(Clone,Debug,Eq,PartialEq,Serialize,Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-enum Input{
+enum Input {
     Propose(Box<Proposal>),
     Relay(Receipt),
     Uptake(Box<Native>, Original),
@@ -575,65 +586,86 @@ enum Input{
     Update(Disposition),
 }
 
-#[derive(Clone,Debug,Eq,PartialEq,Serialize,Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Request{assignment:Original,revision:u64,input:Input}
+pub(super) struct Request {
+    assignment: Original,
+    revision: u64,
+    input: Input,
+}
 
-fn authorize(j:&mut Journal<'_>,p:&Proposal)->Result<(),Hold>{
-    ingress::require(j,"Seat",&(p,&p.pass))?;
-    ingress::require(j,"Declaration",&(&p.role,&p.members))?;
-    ingress::require(j,"Resource",&(&p.capacity,&p.reservation,&p.slots))?;
-    ingress::require(j,"Custody",&(&p.lane,&p.members,&p.slots))?;
-    ingress::require(j,"Case",&(&p.plan,&p.members))?;
-    if p.members.iter().any(|m|m.change.is_some()){
-        let planner=j.program.scope().planner.clone().ok_or(Hold::Unverified("M05 planner"))?;
-        ingress::require(j,"Planner",&(planner,&p.plan,&p.members,&p.lane))?;
+fn authorize(j: &mut Journal<'_>, p: &Proposal) -> Result<(), Hold> {
+    ingress::require(j, "Seat", &(p, &p.pass))?;
+    ingress::require(j, "Declaration", &(&p.role, &p.members))?;
+    ingress::require(j, "Resource", &(&p.capacity, &p.reservation, &p.slots))?;
+    ingress::require(j, "Custody", &(&p.lane, &p.members, &p.slots))?;
+    ingress::require(j, "Case", &(&p.plan, &p.members))?;
+    if p.members.iter().any(|m| m.change.is_some()) {
+        let planner = j
+            .program
+            .scope()
+            .planner
+            .clone()
+            .ok_or(Hold::Unverified("M05 planner"))?;
+        ingress::require(j, "Planner", &(planner, &p.plan, &p.members, &p.lane))?;
     }
     Ok(())
 }
 
-pub(super) fn accept(j:&mut Journal<'_>,op:&Original,request:Request)->Result<(),Hold>{
-    let prior=current(&j.rows,&request.assignment).cloned();
-    if prior.as_ref().map_or(0,|m|m.revision)!=request.revision{return Err(Hold::Stale);}
-    let subject=(op,&request);
-    match &request.input{
-        Input::Propose(p) if p.id==request.assignment && op==&journal::key("M12-T01",&p.id)? && prior.is_none()=>{
-            authorize(j,p)?;
-            Move::propose(j,*p.clone())?;
-        },
-        Input::Relay(r) if &r.proof==op=>{
-            ingress::require(j,"Relay",&subject)?;
-            prior.ok_or(Hold::Stale)?.relay(j,r.clone())?;
-        },
-        Input::Uptake(n,dispatch) if &n.receipt==op=>{
-            ingress::require(j,"Dispatch",&subject)?;
-            ingress::require(j,"Seat",&subject)?;
-            prior.ok_or(Hold::Stale)?.acknowledge(j,*n.clone(),dispatch)?;
-        },
-        Input::Adopt(n)=>{
-            let m=prior.ok_or(Hold::Stale)?;
-            ingress::require(j,"Dispatch",&subject)?;
-            ingress::require(j,"Seat",&subject)?;
-            ingress::require(j,"Declaration",&subject)?;
-            if m.proposal.route==Route::Relay {ingress::require(j,"Relay",&subject)?;}
-            if control::enabled(j,&m.proposal.lane)?!=m.proposal.control{return Err(Hold::Stale);}
-            m.adopt(j,n)?;
-        },
-        Input::Update(d)=>{
-            let owner=match d{
-                Disposition::Activate(_)=>"Case",
-                Disposition::Deny|Disposition::Fence(_)=>"Operator",
-                Disposition::Replace(_)=>"Dispatch",
-                Disposition::Rollback(_)|Disposition::Transfer{..}=>{
-                    ingress::require(j,"Relay",&subject)?;
+pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Result<(), Hold> {
+    let prior = current(&j.rows, &request.assignment).cloned();
+    if prior.as_ref().map_or(0, |m| m.revision) != request.revision {
+        return Err(Hold::Stale);
+    }
+    let subject = (op, &request);
+    match &request.input {
+        Input::Propose(p)
+            if p.id == request.assignment
+                && op == &journal::key("M12-T01", &p.id)?
+                && prior.is_none() =>
+        {
+            authorize(j, p)?;
+            Move::propose(j, *p.clone())?;
+        }
+        Input::Relay(r) if &r.proof == op => {
+            ingress::require(j, "Relay", &subject)?;
+            prior.ok_or(Hold::Stale)?.relay(j, r.clone())?;
+        }
+        Input::Uptake(n, dispatch) if &n.receipt == op => {
+            ingress::require(j, "Dispatch", &subject)?;
+            ingress::require(j, "Seat", &subject)?;
+            prior
+                .ok_or(Hold::Stale)?
+                .acknowledge(j, *n.clone(), dispatch)?;
+        }
+        Input::Adopt(n) => {
+            let m = prior.ok_or(Hold::Stale)?;
+            ingress::require(j, "Dispatch", &subject)?;
+            ingress::require(j, "Seat", &subject)?;
+            ingress::require(j, "Declaration", &subject)?;
+            if m.proposal.route == Route::Relay {
+                ingress::require(j, "Relay", &subject)?;
+            }
+            if control::enabled(j, &m.proposal.lane)? != m.proposal.control {
+                return Err(Hold::Stale);
+            }
+            m.adopt(j, n)?;
+        }
+        Input::Update(d) => {
+            let owner = match d {
+                Disposition::Activate(_) => "Case",
+                Disposition::Deny | Disposition::Fence(_) => "Operator",
+                Disposition::Replace(_) => "Dispatch",
+                Disposition::Rollback(_) | Disposition::Transfer { .. } => {
+                    ingress::require(j, "Relay", &subject)?;
                     "Custody"
-                },
-                Disposition::Release|Disposition::Withdraw=>"Custody",
+                }
+                Disposition::Release | Disposition::Withdraw => "Custody",
             };
-            ingress::require(j,owner,&subject)?;
-            prior.ok_or(Hold::Stale)?.update(j,op,d.clone())?;
-        },
-        _=>return Err(Hold::Conflict),
+            ingress::require(j, owner, &subject)?;
+            prior.ok_or(Hold::Stale)?.update(j, op, d.clone())?;
+        }
+        _ => return Err(Hold::Conflict),
     }
     Ok(())
 }
@@ -674,11 +706,11 @@ pub(in crate::plan::authority) fn assign(
     drop(orders);
     let mut order = Move::propose(&mut j, proposal)?;
     if order.phase == Phase::Proposed {
-        authorize(&mut j,&order.proposal)?;
+        authorize(&mut j, &order.proposal)?;
         order = order.reserve(&mut j)?;
     }
     if order.phase == Phase::Reserved {
-        authorize(&mut j,&order.proposal)?;
+        authorize(&mut j, &order.proposal)?;
         order = order.issue(&mut j)?;
     }
     if order.phase == Phase::Committed {
@@ -805,7 +837,7 @@ impl Move {
     }
 }
 
-#[derive(Clone,Debug,Eq,PartialEq,Serialize,Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 enum Disposition {
     Deny,
@@ -969,7 +1001,9 @@ mod tests {
             inventory: key("E130"),
             status: capacity::Status::Available,
             retired: false,
-            complete:true,overload:Some(false),recovered:false,
+            complete: true,
+            overload: Some(false),
+            recovered: false,
         };
         Proposal {
             capacity,
