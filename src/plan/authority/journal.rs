@@ -95,6 +95,54 @@ pub(super) fn owner_event(
     .map_err(|_| Hold::Conflict)?;
     candidate(&fact, now).map_err(|_| Hold::Conflict)
 }
+
+/// Recover the authenticated owner prefix without consulting the installed
+/// reader roster. Enrollment needs this while the proposed roster differs
+/// from the installed grant.
+pub(super) fn retained_prefix(
+    store: &mut dyn ProgramStore,
+    program: &ProgramDefinition,
+) -> Result<(Vec<Record>, Vec<String>), Hold> {
+    let name = program.name();
+    let lines = store
+        .event_lines(name)
+        .map_err(|_| Hold::Unverified("program stream"))?;
+    let mut tip = None;
+    let mut last = 0;
+    let mut ids = std::collections::BTreeSet::new();
+    let mut rows = Vec::new();
+    for line in &lines {
+        let event = Event::parse(line).map_err(|_| Hold::Conflict)?;
+        let Payload::PlanOwnerRecorded(owner) = &event.payload else {
+            continue;
+        };
+        let OwnerOriginal::Board(record) = &owner.original else {
+            continue;
+        };
+        if owner.issuer != "Board"
+            || event.subject != Subject::Program(ProgramId::new(name).map_err(|_| Hold::Stale)?)
+            || !record.operation.valid()
+            || owner.revision <= last
+            || owner.revision > program.revision()
+            || record.previous != tip
+            || event.id.as_str() != format!("plan:{}", record.id(name)?)
+            || !ids.insert(event.id.as_str().to_owned())
+        {
+            return Err(Hold::Conflict);
+        }
+        if let Fact::Coordination(record) = &record.fact {
+            record.verify_revision(owner.revision)?;
+        }
+        tip = Some(record.tip(name, owner.revision)?);
+        last = owner.revision;
+        rows.push((**record).clone());
+    }
+    if tip != program.scope().owner_tip {
+        return Err(Hold::Unverified("original operation chain"));
+    }
+    Ok((rows, lines))
+}
+
 impl<'a> Journal<'a> {
     pub(super) fn verify_terminal(
         &mut self,
@@ -143,43 +191,7 @@ impl<'a> Journal<'a> {
     #[implements("FR-055-AC-29")]
     fn read(&mut self) -> Result<(), Hold> {
         let name = self.program.name();
-        let lines = self
-            .store
-            .event_lines(name)
-            .map_err(|_| Hold::Unverified("program stream"))?;
-        let mut tip = None;
-        let mut last = 0;
-        let mut ids = std::collections::BTreeSet::new();
-        let mut rows = vec![];
-        for line in &lines {
-            let event = Event::parse(line).map_err(|_| Hold::Conflict)?;
-            let Payload::PlanOwnerRecorded(owner) = &event.payload else {
-                continue;
-            };
-            let OwnerOriginal::Board(record) = &owner.original else {
-                continue;
-            };
-            if owner.issuer != "Board"
-                || event.subject != Subject::Program(ProgramId::new(name).map_err(|_| Hold::Stale)?)
-                || !record.operation.valid()
-                || owner.revision <= last
-                || owner.revision > self.program.revision()
-                || record.previous != tip
-                || event.id.as_str() != format!("plan:{}", record.id(name)?)
-                || !ids.insert(event.id.as_str().to_owned())
-            {
-                return Err(Hold::Conflict);
-            }
-            if let Fact::Coordination(r) = &record.fact {
-                r.verify_revision(owner.revision)?;
-            }
-            tip = Some(record.tip(name, owner.revision)?);
-            last = owner.revision;
-            rows.push((**record).clone());
-        }
-        if tip != self.program.scope().owner_tip {
-            return Err(Hold::Unverified("original operation chain"));
-        }
+        let (rows, lines) = retained_prefix(self.store, &self.program)?;
         if rows.iter().any(|r| matches!(r.fact, Fact::Coordination(_))) {
             let snapshot = self
                 .store
@@ -212,7 +224,7 @@ impl<'a> Journal<'a> {
     pub(super) fn append(&mut self, op: &Original, stage: &str, fact: Fact) -> Result<(), Hold> {
         self.commit(op, stage, fact, |_, _| Ok(vec![]))
     }
-    #[implements("FR-055-AC-29")]
+    #[implements("FR-055-AC-29", "FR-1584-AC-9")]
     pub(super) fn commit(
         &mut self,
         op: &Original,
@@ -307,7 +319,11 @@ impl<'a> Journal<'a> {
             .map_err(|_| Hold::Unverified("retained originals"))?;
         for (i, row) in batch.events.iter().enumerate() {
             if lines.get(self.length + i) != Some(&row.line) {
-                return Err(Hold::Conflict);
+                return Err(if write.is_err() {
+                    Hold::Stale
+                } else {
+                    Hold::Conflict
+                });
             }
         }
         if let Some((mut snapshot, index)) = fence {

@@ -34,6 +34,8 @@ relationships:
     target: ix://agent-ix/ix-runtime/E333
   - type: consumes
     target: ix://agent-ix/ix-board/M12-AdoptionRequested
+  - type: raises
+    target: ix://agent-ix/ix-board/M12-AdoptionCompareRefused
   - type: consumes
     target: ix://agent-ix/ix-board/E039
   - type: consumes
@@ -270,6 +272,20 @@ operating_contract:
       actor: board
       permitted_effects: []
       emitted_events: [ix://agent-ix/ix-board/E075]
+    - id: M12-T15RRefused
+      operation: m12_t15r_refused
+      guard_mode: clause
+      event: ix://agent-ix/ix-board/M12-AdoptionRequested
+      actor: board
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/M12-AdoptionCompareRefused]
+    - id: M12-T15NRefused
+      operation: m12_t15n_refused
+      guard_mode: clause
+      event: ix://agent-ix/ix-board/M12-AdoptionRequested
+      actor: board
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/M12-AdoptionCompareRefused]
     - id: M12-T17
       operation: m12_t17
       guard_mode: clause
@@ -307,6 +323,41 @@ operating_contract:
       emitted_events: [ix://agent-ix/ix-board/E077]
     - id: M12-T30
       operation: m12_t30
+      guard_mode: clause
+      event: ix://agent-ix/ix-board/M12-WithdrawalRequested
+      actor: board
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/E078]
+    - id: M12-T29CPartialOffer
+      operation: m12_t29c_partial_offer
+      guard_mode: clause
+      event: ix://agent-ix/ix-board/M12-WithdrawalRequested
+      actor: board
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/E078]
+    - id: M12-T29PPartialOffer
+      operation: m12_t29p_partial_offer
+      guard_mode: clause
+      event: ix://agent-ix/ix-board/M12-WithdrawalRequested
+      actor: board
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/E078]
+    - id: M12-T29DPartialOffer
+      operation: m12_t29d_partial_offer
+      guard_mode: clause
+      event: ix://agent-ix/ix-board/M12-WithdrawalRequested
+      actor: board
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/E078]
+    - id: M12-T29APartialOffer
+      operation: m12_t29a_partial_offer
+      guard_mode: clause
+      event: ix://agent-ix/ix-board/M12-WithdrawalRequested
+      actor: board
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/E078]
+    - id: M12-T30PartialOffer
+      operation: m12_t30_partial_offer
       guard_mode: clause
       event: ix://agent-ix/ix-board/M12-WithdrawalRequested
       actor: board
@@ -716,6 +767,40 @@ operating_contract:
         - fact: ix://agent-ix/ix-board/AssignmentIssuanceBasis
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
+    - clause: AdoptionRelayCaseMismatch
+      evidence:
+        - fact: ix://agent-ix/ix-board/AssignmentIssuanceBasis
+          authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/M12-AdoptionRequested
+          authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/AssignmentCaseBinding
+          authority: ix://agent-ix/ix-board/FR-1572
+          freshness_rule: ix://agent-ix/ix-board/FR-1572-AC-5
+        - fact: ix://agent-ix/ix-board/E039
+          authority: ix://agent-ix/ix-board/M06
+        - fact: ix://agent-ix/ix-runtime/E333
+          authority: ix://agent-ix/ix-runtime/M29
+        - fact: ix://agent-ix/ix-runtime/E067
+          authority: ix://agent-ix/ix-runtime/M26
+        - fact: ix://agent-ix/ix-relay/E101
+          authority: ix://agent-ix/ix-relay/M20
+      on_unknown: wait-for-evidence
+    - clause: AdoptionNativeCaseMismatch
+      evidence:
+        - fact: ix://agent-ix/ix-board/AssignmentIssuanceBasis
+          authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/M12-AdoptionRequested
+          authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/AssignmentCaseBinding
+          authority: ix://agent-ix/ix-board/FR-1572
+          freshness_rule: ix://agent-ix/ix-board/FR-1572-AC-5
+        - fact: ix://agent-ix/ix-board/E039
+          authority: ix://agent-ix/ix-board/M06
+        - fact: ix://agent-ix/ix-runtime/E333
+          authority: ix://agent-ix/ix-runtime/M29
+        - fact: ix://agent-ix/ix-runtime/E067
+          authority: ix://agent-ix/ix-runtime/M26
+      on_unknown: wait-for-evidence
     - clause: MemberActivationCurrent
       evidence:
         - fact: ix://agent-ix/ix-board/Assignment
@@ -751,6 +836,17 @@ operating_contract:
     - clause: WithdrawalCustody
       evidence:
         - fact: ix://agent-ix/ix-board/FR-1572
+          authority: ix://agent-ix/ix-board/FR-1572
+      on_unknown: wait-for-evidence
+    - clause: PartialOfferWithdrawal
+      evidence:
+        - fact: ix://agent-ix/ix-board/M12-WithdrawalRequested
+          authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/AssignmentCaseBinding
+          authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/Assignment
+          authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/E076
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
     - clause: ReleaseCurrent
@@ -987,12 +1083,14 @@ stateDiagram-v2
 | originaluptakechain_established | Boolean | 1..1 | |
 | issuancebasiscurrent_established | Boolean | 1..1 | |
 | adoptioncurrent_established | Boolean | 1..1 | |
+| adoptioncasemismatch_established | Boolean | 0..1 | |
 | relayroute_established | Boolean | 1..1 | |
 | exactrelayadoptionproof_established | Boolean | 1..1 | |
 | memberactivationcurrent_established | Boolean | 1..1 | |
 | returnedmemberclose_established | Boolean | 1..1 | |
 | transferwhole_established | Boolean | 1..1 | |
 | withdrawalcustody_established | Boolean | 1..1 | |
+| partialofferwithdrawal_established | Boolean | 1..1 | |
 | releasecurrent_established | Boolean | 1..1 | |
 | newsessionverified_established | Boolean | 1..1 | |
 | appendadmitted_established | Boolean | 1..1 | |
@@ -1175,6 +1273,24 @@ self.adoptioncurrent_established = true and self.declaredbindingcurrent_establis
 
 For both paths, verify any pre-issuance E105 solely as the immutable offered-transfer authority. A direct Coordinator issuance has no such receipt. For first Change adoption, original M06 E039 may qualify the Assigned successor of the pinned Ready revision. Verify the original move, both revisions and unchanged case, assignment, epoch, lane and declaration identities. Board commits the active receipt and E075 once, with no further claim or M05 spend.
 
+### AdoptionRelayCaseMismatch
+
+The otherwise qualified offered adoption fails the case revision comparison against the authoritative current case on the commit cut.
+
+The AssignmentCaseBinding evidence is an independent current case-owner read. Its case identity, epoch and issued binding match the attempt. On a ticket route, the original E039 establishes the attempted predecessor of the comparison and the current M06 owner journal supplies the observed case revision and original. On a standalone route, the pinned task-kind owner supplies the watched current read. E039 is applicable only to a ticket binding. An otherwise qualified Relay successor with a newer committed case revision satisfies this clause using exact E101, E333 and E067 originals.
+
+```filament
+self.adoptioncurrent_established = false and self.adoptioncasemismatch_established = true and self.declaredbindingcurrent_established = true and self.issuancebasiscurrent_established = true and self.originaluptakechain_established = true and self.relayroute_established = true and self.exactrelayadoptionproof_established = true
+```
+
+### AdoptionNativeCaseMismatch
+
+The otherwise qualified native adoption compares a different case revision under the same case-owner fence.
+
+```filament
+self.adoptioncurrent_established = false and self.adoptioncasemismatch_established = true and self.declaredbindingcurrent_established = true and self.issuancebasiscurrent_established = true and self.originaluptakechain_established = true and self.relayroute_established = false
+```
+
 ### MemberActivationCurrent
 
 A distinct qualification by the declared case owner after exact current E075 adoption verifies the binding, epoch, case and order revisions, actor generation and receipt. M06 supplies qualification for its own change cases. Verify predecessor settlement for ordered members where applicable. Historical E039 cannot establish this guard.
@@ -1209,10 +1325,18 @@ self.transferwhole_established = true and self.declaredbindingcurrent_establishe
 
 ### WithdrawalCustody
 
-Original custody was either not applied or is settled with recorded preservation, including any provider side effects.
+Original custody was either not applied or is settled with recorded preservation, including any provider side effects. Evidence covers every remaining member of this assignment.
 
 ```filament
-self.withdrawalcustody_established = true
+self.withdrawalcustody_established = true and self.partialofferwithdrawal_established = false
+```
+
+### PartialOfferWithdrawal
+
+The independently qualified Case and Custody readbacks cover the exact offered member, case revision, epoch, assignment and order named by the original E076 or its issued successor. At least one other member retains custody. Record original E078 for the withdrawn member and preserve all surviving custody and shared lane and slots.
+
+```filament
+self.withdrawalcustody_established = true and self.partialofferwithdrawal_established = true
 ```
 
 ### ReleaseCurrent
@@ -1533,6 +1657,18 @@ Read back the issued non-Relay binding and independently prove the exact bound E
 
 Pre: AdoptionNativeCurrent
 
+### m12_t15r_refused
+
+Qualify the exact offered successor and all applicable adoption evidence before comparing the attempted case revision to the current read from the case owner. A qualified mismatch under the Board commit fence records M12-AdoptionCompareRefused once. Committed and Delivered retain their state and custody. A stale write rereads and classifies the current evidence.
+
+Pre: AdoptionRelayCaseMismatch
+
+### m12_t15n_refused
+
+Compare the offered native binding under the same case-owner rule. Commit the original refusal with Committed unchanged.
+
+Pre: AdoptionNativeCaseMismatch
+
 ### m12_t17
 
 M12-T17 records the qualified M12-MemberActivationQualified boundary for Adopted to Active.  See the owning specification for input and effect details.
@@ -1572,6 +1708,36 @@ Post: CatalogueOutboxExact
 M12-T30 records the qualified M12-WithdrawalRequested boundary for Active to Cancelled.  See the owning specification for input and effect details.
 
 Pre: WithdrawalCustody
+
+### m12_t29c_partial_offer
+
+Withdraw the exact offered member while retaining Committed and every surviving member and shared claim.
+
+Pre: PartialOfferWithdrawal
+
+### m12_t29p_partial_offer
+
+Withdraw the exact offered member while retaining DispatchPending and every surviving member and shared claim.
+
+Pre: PartialOfferWithdrawal
+
+### m12_t29d_partial_offer
+
+Withdraw the exact offered member while retaining Delivered and every surviving member and shared claim.
+
+Pre: PartialOfferWithdrawal
+
+### m12_t29a_partial_offer
+
+Withdraw the exact offered member while retaining Adopted and every surviving member and shared claim.
+
+Pre: PartialOfferWithdrawal
+
+### m12_t30_partial_offer
+
+Withdraw the exact offered member while retaining Active and every surviving member and shared claim.
+
+Pre: PartialOfferWithdrawal
 
 ### m12_t32
 
@@ -1901,12 +2067,19 @@ The authoritative assignment record retains the exact eligibility readback for e
 | Delivered | Delivered | m12_t14d | ExactNativeAcknowledgement | |
 | Delivered | Adopted | m12_t15r | AdoptionRelayCurrent | |
 | Committed | Adopted | m12_t15n | AdoptionNativeCurrent | |
+| Delivered | Delivered | m12_t15r_refused | AdoptionRelayCaseMismatch | |
+| Committed | Committed | m12_t15n_refused | AdoptionNativeCaseMismatch | |
 | Adopted | Active | m12_t17 | MemberActivationCurrent | |
 | Active | Active | m12_t21 | MemberActivationCurrent | |
 | Active | Active | m12_t22 | ReturnedMemberClose | |
 | TransferPending | Superseded | m12_t25 | TransferWholeWithProjection | |
 | TransferPending | Superseded | m12_t25_no_projection | TransferWholeWithoutProjection | |
 | Active | Cancelled | m12_t30 | WithdrawalCustody | |
+| Committed | Committed | m12_t29c_partial_offer | PartialOfferWithdrawal | |
+| DispatchPending | DispatchPending | m12_t29p_partial_offer | PartialOfferWithdrawal | |
+| Delivered | Delivered | m12_t29d_partial_offer | PartialOfferWithdrawal | |
+| Adopted | Adopted | m12_t29a_partial_offer | PartialOfferWithdrawal | |
+| Active | Active | m12_t30_partial_offer | PartialOfferWithdrawal | |
 | Active | Released | m12_t32 | ReleaseCurrent | |
 | Adopted | Adopted | m12_t34a | NewSessionVerified | |
 | Active | Active | m12_t34c | NewSessionVerified | |

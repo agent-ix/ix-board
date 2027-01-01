@@ -20,9 +20,15 @@ pub(crate) fn install_readers(name: &str, operation: &str) -> Result<(), Hold> {
         crate::program_registry::connect().map_err(|_| Hold::Unverified("operator enrollment"))?;
     let p = crate::program_registry::fetch(&mut store, name).map_err(|_| Hold::Stale)?;
     let active = activation(&p)?;
+    let (rows, _) = journal::retained_prefix(&mut store, &p)?;
+    let handoff = requires_handoff_codec(&rows);
     store
         .install_readers(name, p.revision(), |prior, raw| {
             verify_enrollment(name, &active, operation, prior, raw)
+                && (!handoff
+                    || serde_json::from_str::<Deployment>(raw).is_ok_and(|deployment| {
+                        deployment.revoked || deployment.supports(&[HANDOFF_CODEC])
+                    }))
         })
         .map_err(|_| Hold::Unverified("operator enrollment"))
 }
@@ -78,6 +84,7 @@ fn verify_enrollment(
 pub(crate) mod assignment;
 pub(crate) mod capacity;
 pub(crate) mod control;
+pub(crate) mod handoff;
 pub(crate) mod ingress;
 pub(crate) mod intervention;
 pub(crate) mod obligation;
@@ -102,6 +109,21 @@ struct Deployment {
     revoked: bool,
     installed: BTreeMap<String, String>,
     confirmed: BTreeMap<String, Reader>,
+}
+
+impl Deployment {
+    fn supports(&self, codecs: &[&str]) -> bool {
+        !self.installed.is_empty()
+            && self.installed.len() == self.confirmed.len()
+            && self.installed.iter().all(|(id, release)| {
+                !id.trim().is_empty()
+                    && !release.trim().is_empty()
+                    && self.confirmed.get(id).is_some_and(|reader| {
+                        reader.release == *release
+                            && codecs.iter().all(|codec| reader.codecs.contains(*codec))
+                    })
+            })
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -141,6 +163,30 @@ enum Movement {
         settlement: Original,
     },
     Change(Box<super::change::assignment::Outcome>),
+    ChangeRevision(Box<super::change::assignment::Revision>),
+    Handoff(Box<handoff::Transition>),
+    AdoptionRefused(Box<handoff::AdoptionRefusal>),
+}
+
+const HANDOFF_CODEC: &str = "board.coordination.handoff.v1";
+
+fn requires_handoff_codec(rows: &[journal::Record]) -> bool {
+    records(rows).any(|(_, record)| record.movement.handoff_codec())
+}
+
+impl Movement {
+    fn handoff_codec(&self) -> bool {
+        match self {
+            Self::Handoff(_) | Self::AdoptionRefused(_) => true,
+            Self::Assignment(m) => m.uses_handoff_codec(),
+            Self::Transfer {
+                source, successor, ..
+            } => source.uses_handoff_codec() || successor.uses_handoff_codec(),
+            Self::Change(outcome) => outcome.uses_handoff_codec(),
+            Self::ChangeRevision(_) => true,
+            _ => false,
+        }
+    }
 }
 
 pub(super) fn activation(p: &ProgramDefinition) -> Result<String, Hold> {
@@ -163,6 +209,23 @@ pub(super) fn change_outcomes(
         Movement::Change(m) => Some(m.as_ref()),
         _ => None,
     })
+}
+
+pub(super) fn change_revisions(
+    rows: &[journal::Record],
+) -> impl DoubleEndedIterator<Item = &super::change::assignment::Revision> {
+    records(rows).filter_map(|(_, record)| match &record.movement {
+        Movement::ChangeRevision(revision) => Some(revision.as_ref()),
+        _ => None,
+    })
+}
+
+pub(super) fn change_revision(
+    j: &mut Journal<'_>,
+    event: &Original,
+    revision: super::change::assignment::Revision,
+) -> Result<(), Hold> {
+    commit(j, event, Movement::ChangeRevision(Box::new(revision)))
 }
 
 pub(super) fn change_fact(
@@ -344,6 +407,7 @@ impl Record {
             "plan.owner-recorded.board",
             "board.coordination.v1",
         ];
+        let handoff_codec = self.movement.handoff_codec() || requires_handoff_codec(rows);
         if deployment.program != p.name()
             || deployment.activation != activation(p)?
             || deployment.activation != self.activation
@@ -351,16 +415,8 @@ impl Record {
             || deployment.revoked
             || !deployment.operator.valid()
             || deployment.operator.issuer != "Operator"
-            || deployment.installed.is_empty()
-            || deployment.installed.len() != deployment.confirmed.len()
-            || deployment.installed.iter().any(|(id, release)| {
-                id.trim().is_empty()
-                    || release.trim().is_empty()
-                    || deployment.confirmed.get(id).is_none_or(|reader| {
-                        reader.release != *release
-                            || required.iter().any(|codec| !reader.codecs.contains(*codec))
-                    })
-            })
+            || !deployment.supports(&required)
+            || handoff_codec && !deployment.supports(&[HANDOFF_CODEC])
         {
             return Err(Hold::Unverified("installed coordination readers"));
         }

@@ -34,6 +34,10 @@ relationships:
     target: ix://agent-ix/ix-board/E373
   - type: raises
     target: ix://agent-ix/ix-board/E373
+  - type: raises
+    target: ix://agent-ix/dev-team/E093
+  - type: consumes
+    target: ix://agent-ix/ix-board/M12-AdoptionCompareRefused
   - type: consumes
     target: ix://agent-ix/ix-board/E076
   - type: consumes
@@ -258,7 +262,7 @@ operating_contract:
       actor: actor_11
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/dev-team/E093]
     - id: m21_step_029
       operation: m21_step_029
       event: ix://agent-ix/ix-relay/E106
@@ -409,6 +413,13 @@ operating_contract:
     - id: m21_step_050
       operation: m21_step_050
       event: ix://agent-ix/ix-board/E077
+      actor: actor_11
+      guard_mode: clause
+      permitted_effects: []
+      emitted_events: []
+    - id: m21_step_051
+      operation: m21_step_051
+      event: ix://agent-ix/ix-board/M12-AdoptionCompareRefused
       actor: actor_11
       guard_mode: clause
       permitted_effects: []
@@ -680,12 +691,16 @@ operating_contract:
         - fact: ix://agent-ix/ix-runtime/E127
           authority: ix://agent-ix/ix-board/FR-1584
           freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-2
+        - fact: ix://agent-ix/ix-board/E075
+          authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
     - clause: m21_guard_040
       evidence:
         - fact: ix://agent-ix/ix-relay/E105
           authority: ix://agent-ix/ix-board/FR-1584
           freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-2
+        - fact: ix://agent-ix/ix-board/E075
+          authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
     - clause: m21_guard_041
       evidence:
@@ -768,6 +783,12 @@ operating_contract:
           authority: ix://agent-ix/ix-board/FR-1572
           freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-8
       on_unknown: wait-for-evidence
+    - clause: m21_guard_051
+      evidence:
+        - fact: ix://agent-ix/ix-board/M12-AdoptionCompareRefused
+          authority: ix://agent-ix/ix-board/FR-1572
+          freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-5
+      on_unknown: wait-for-evidence
   clocks:
     - id: offer_deadline_transfer
       authority: ix://agent-ix/ix-board/FR-1584
@@ -781,6 +802,8 @@ operating_contract:
 This draft binds catalogue events through the merged SWM-1545 operating contract at `e8dc67c2fc852e5a40e6972e90e30474cb48d043`. The owning specification FR-1584 retains complete transition semantics, excluded branches, clocks, actor verification and outstanding effect permissions. Each guard field denotes verified evidence of the described source condition. This design still requires the owned evidence adapters and provider effect binding.
 
 P20 is one clock keyed by the durable handoff ID and offer revision. When configured, the successful T01 offer commit starts it and retains the original authorized E076 occurrence. One qualified E077 settlement for this offer cancels it. The expiry guard verifies original M12 settlement evidence before expiry, including when event delivery is out of order. Replay or generation rebind cannot extend the deadline.
+
+The Board clock is the E373 producer. Under the exact due-time G12 fence, it commits one E373 and one custody-neutral M14 reconciliation intent with the Expired projection. The T13 receipt bindings read this same original and disposition. Historical E073/E074 defining-event references remain decodable and supply no live clock authority.
 
 Coordinator-issued direct orders bind at issue and follow M12 dispatch and seat-authenticated Runtime E333 `assignment.taken_up` v1, including ticket-order projections E073 or E074. They create no M21 offer, P20 or acceptance choice. M14 owns the reconciliation obligation only once the declared acknowledgement clock is overdue and an authoritative read proves absence of E333 on the exact current binding. A later real transfer enters M21 through its own authorized E076.
 
@@ -822,6 +845,7 @@ The scope evidence attributes come from one authenticated revision-fenced snapsh
 | expiry_matches_open_offer | Boolean | 0..1 | |
 | forward_matches_bound_generation | Boolean | 0..1 | |
 | successor_verdict | String | 0..1 | |
+| adoption_compare_refused | Boolean | 0..1 | |
 
 ## Invariants
 
@@ -1113,6 +1137,12 @@ self.adoption_receipt_verdict = "conflict"
 self.successor_verdict = "own_issuance"
 ```
 
+### m21_guard_051
+
+```filament
+self.adoption_compare_refused = true
+```
+
 ## Operations
 
 ### m21_step_001
@@ -1267,7 +1297,7 @@ Pre: m21_guard_025
 
 ### m21_step_028
 
-Source `M21-T01`. The Board assignment controller admits only the original Coordinator-authorized E076 `assignment.transfer_requested` recorded by M12 for this exact real handoff. Match the case, assignment, current owning lane, distinct intended recipient lane, immutable role and task-kind definitions and grant provenance. Record the matching offer once. The successful offer commit alone may start the configured P20. The projection authorizes no provider call.
+Source `M21-T01`. The Board assignment controller admits the original Coordinator-authorized E076 `assignment.transfer_requested` recorded by M12 for this exact real handoff. Match the case, assignment, current owning lane, distinct intended recipient lane, immutable role and task-kind definitions and grant provenance. Commit the offer and E093 v1 send intent together. The operation and M17 idempotency key bind the authorized sender, reserved send request and immutable offer revision. The successful offer commit alone may start configured P20.
 
 Pre: m21_guard_028
 
@@ -1333,13 +1363,13 @@ Pre: m21_guard_038
 
 ### m21_step_039
 
-Source `M21-T16`. Actor any. Trigger E127 `wait.ended`. Verified guard: After adoption repeated evidence does not change case ownership. This row binds the recorded transition evidence and does not itself permit an external effect.
+Source `M21-T16`. Verify the authenticated original E127 for the exact adopted case, issued binding and recipient. Return the retained E075 disposition without an external effect.
 
 Pre: m21_guard_039
 
 ### m21_step_040
 
-Source `M21-T16`. Actor any. Trigger E105 `handoff.acted`. Verified guard: After adoption repeated evidence does not change case ownership. This row binds the recorded transition evidence and does not itself permit an external effect.
+Source `M21-T16`. Verify the exact original E105 retained in the issued basis of the recorded E075. Return the retained disposition without an external effect.
 
 Pre: m21_guard_040
 
@@ -1403,6 +1433,12 @@ Source `M21-T11a`. Verify M12's exact E077 readback from the original E076/E105 
 
 Pre: m21_guard_050
 
+### m21_step_051
+
+Source `M21-T10`. Read the exact original M12-AdoptionCompareRefused for this offer and issued successor. The original carries the qualified attempted and observed case revisions. Record the refusal with Accepted unchanged. Separately proved competition follows T11b.
+
+Pre: m21_guard_051
+
 ## States
 
 | State | Description |
@@ -1434,6 +1470,7 @@ Pre: m21_guard_050
 | Read | Declined | m21_step_009 | m21_guard_009 | |
 | Accepted | Adopted | m21_step_010 | m21_guard_010 | |
 | Accepted | Accepted | m21_step_050 | m21_guard_050 | |
+| Accepted | Accepted | m21_step_051 | m21_guard_051 | |
 | Offered | Withdrawn | m21_step_011 | m21_guard_011 | |
 | DeliveryPending | Withdrawn | m21_step_012 | m21_guard_012 | |
 | Delivered | Withdrawn | m21_step_013 | m21_guard_013 | |
@@ -1471,9 +1508,3 @@ Pre: m21_guard_050
 | Accepted | DeliveryPending | m21_step_047 | m21_guard_047 | |
 | Adopted | Adopted | m21_step_048 | m21_guard_048 | |
 | Adopted | Adopted | m21_step_049 | m21_guard_049 | |
-
-## Unbound source rows
-
-| Source row | Disposition |
-|---|---|
-| M21-T10 | No unambiguous primary catalogue trigger |

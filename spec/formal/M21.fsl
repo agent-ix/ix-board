@@ -26,7 +26,7 @@ enum Generation { Original, Successor }
 enum ReadId { Missing, Original, Successor }
 enum ActedId { Missing, Original, Successor }
 enum OpeningKind { DirectCommit, DirectAppend, TransferRequest }
-enum OccurrenceKind { None, E073, E074, E075, E076, E077, E101, E105, E106, E333 }
+enum OccurrenceKind { None, E073, E074, E075, E076, E077, E101, E105, E106, E127, E333 }
 enum DeadlineState { Armed, Cancelled, Fired, Unset }
 enum ClockProof { Due, Early, Stale }
 enum Commit { Write, Replay, Refuse }
@@ -641,6 +641,34 @@ function uptakeTraces using v(): Boolean pure {
       true, true, bindings, authority, staleTurn, adoptionEvent).decision = Commit::Refuse
 }
 
+function caseCompareRefusal using v(phase: Phase, issued: Boolean, adoptionQualified: Boolean,
+                                    sameOwner: Boolean, fenced: Boolean, attempted: Integer,
+                                    observed: Integer): Boolean pure {
+  phase = Phase::Accepted and issued and adoptionQualified and sameOwner and fenced
+    and attempted != observed
+}
+
+function linkedReplay using v(phase: Phase, input: OriginalOccurrence, expected: OriginalOccurrence,
+                               adoption: OriginalOccurrence, verifiedJoin: Boolean): Boolean pure {
+  phase = Phase::Adopted and adoption.kind = OccurrenceKind::E075 and verifiedJoin
+    and sameOccurrence(input, expected)
+    and (input.kind = OccurrenceKind::E105 or input.kind = OccurrenceKind::E127)
+}
+
+function refusalAndLinkedReplayTraces using v(): Boolean pure {
+  let acted: OriginalOccurrence = occurrenceRef(OccurrenceKind::E105, 7, 105, 1) in
+  let ended: OriginalOccurrence = occurrenceRef(OccurrenceKind::E127, 9, 127, 2) in
+  let adopted: OriginalOccurrence = occurrenceRef(OccurrenceKind::E075, 3, 75, 5) in
+  caseCompareRefusal(Phase::Accepted, true, true, true, true, 4, 5)
+    and not caseCompareRefusal(Phase::Accepted, true, true, false, true, 4, 5)
+    and not caseCompareRefusal(Phase::Accepted, true, true, true, false, 4, 5)
+    and not caseCompareRefusal(Phase::Accepted, true, true, true, true, 4, 4)
+    and linkedReplay(Phase::Adopted, acted, acted, adopted, true)
+    and linkedReplay(Phase::Adopted, ended, ended, adopted, true)
+    and not linkedReplay(Phase::Adopted, ended, ended, adopted, false)
+    and not linkedReplay(Phase::Adopted, occurrenceRef(OccurrenceKind::E127, 9, 127, 3), ended, adopted, true)
+}
+
 function checkHandoff using v(): Boolean pure {
   let actors: Sequence<Agent>[3, 3] = sequence[Agent::Intended, Agent::Other, Agent::Unknown] in
   let proofs: Sequence<Evidence>[4, 4] = sequence[Evidence::Missing, Evidence::Delivered, Evidence::Read, Evidence::Acted] in
@@ -665,4 +693,5 @@ function checkHandoff using v(): Boolean pure {
   and ownIssuanceTraces()
   and issuanceRaceTraces()
   and uptakeTraces()
+  and refusalAndLinkedReplayTraces()
 }
