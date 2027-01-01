@@ -5,6 +5,10 @@ use ix_factory_contracts::scope::CaseAuthorityCut;
 
 use super::*;
 
+#[cfg(test)]
+#[path = "release_cases.rs"]
+mod row_conformance;
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Settlement {
@@ -457,10 +461,10 @@ pub(super) fn apply(
             next.release = Some(command.occurrence.clone());
             next.duties = duties.clone();
             next.clock = arm.clone();
-            effects.push(publish("M49-ReleaseCommitted", subject));
             if state.scope.tracker.is_some() {
                 effects.push(publish("E427", subject));
             }
+            effects.push(publish("M49-ReleaseCommitted", subject));
         }
         ("m49_t17" | "m49_t18", Input::Measure(capacity)) => {
             valid(&capacity.measurement)?;

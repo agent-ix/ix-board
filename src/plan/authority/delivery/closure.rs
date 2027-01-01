@@ -3,6 +3,10 @@
 
 use super::*;
 
+#[cfg(test)]
+#[path = "closure_cases.rs"]
+mod row_conformance;
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Ticket {
@@ -574,6 +578,9 @@ pub(super) fn apply(
             if revision.subject != state.ticket.issue || revision == &prior.tracker_revision {
                 return Err(Refusal::Scope);
             }
+            next.authorization = None;
+            next.clock = None;
+            effects.push(publish("M48-ClosureFinalized", subject));
         }
         ("m48_t25", Input::AcceptEarly(receipt))
             if state.premature.as_ref() == Some(receipt) && state.delivered.is_some() =>

@@ -24,6 +24,8 @@ pub(in crate::plan::authority) mod merge;
 mod model;
 pub(in crate::plan::authority) mod release;
 #[cfg(test)]
+mod row_cases;
+#[cfg(test)]
 pub(crate) mod tests;
 
 pub(super) const CODEC: &str = "board.coordination.delivery.v1";

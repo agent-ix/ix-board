@@ -785,7 +785,11 @@ mod tests {
                     )
                 };
                 let first_result = dispatch(&mut db, &mut ports);
-                assert_eq!(first_result.is_ok(), matches!(fault, Fault::None));
+                assert_eq!(
+                    first_result.is_ok(),
+                    matches!(fault, Fault::None),
+                    "{provider}: {first_result:?}"
+                );
                 let writes = usize::from(matches!(fault, Fault::None | Fault::LostReply));
                 assert_eq!(ports.writes.load(Ordering::Relaxed), writes);
                 let before = db.event_lines(&name).unwrap();
