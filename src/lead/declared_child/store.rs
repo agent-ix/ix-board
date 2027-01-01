@@ -24,6 +24,10 @@ pub(super) struct Cut {
 }
 
 impl Cut {
+    pub(super) fn raw(&self) -> &str {
+        &self.raw
+    }
+
     /// Use the same cut and assignment in the transaction that commits the dependent effect.
     #[implements("FR-057-AC-31")]
     pub(super) fn watch(

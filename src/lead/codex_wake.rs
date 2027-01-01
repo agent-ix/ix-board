@@ -10,8 +10,8 @@ use std::{
 
 use ix_trace_rs::implements;
 use relay_core::{
-    CodexWakeCompletion, CodexWakeLease, CodexWakeRegistration, CodexWakeRequest, RecoveryOutcome,
-    config::load_core, work::WorkBinding,
+    CodexWakeChildGuard, CodexWakeCompletion, CodexWakeLease, CodexWakeRegistration,
+    CodexWakeRequest, RecoveryOutcome, config::load_core, work::WorkBinding,
 };
 use relay_work_wire::{Binding, Snapshot};
 use serde::{Deserialize, Serialize};
@@ -21,6 +21,7 @@ use super::{
     declared_lane::{AttemptWaitStop, WaitStop},
     declared_policy::{BuildPhase, EffectResult},
     duty::Task,
+    epochs::AssignmentRevision,
     fresh_ms, inspect_with_native_mode, recovery,
     sources::RunningAttempt,
 };
@@ -730,7 +731,7 @@ impl Watch {
                 let expected = rebound_lease(wait, &stored, &recipient)
                     .filter(|lease| same_assignment(lease, &report, watcher, &recipient))
                     .ok_or("replacement Codex lease differs from the accepted wait")?;
-                let (case, _) = declared_case_for_delivery(&report, wait, &expected)?;
+                let (case, assignment) = declared_case_for_delivery(&report, wait, &expected)?;
                 if !report.wake_tickets.contains(&expected.request.ticket)
                     || !resumed_attempt_is_current(builds, wait, &expected, source_time)
                 {
@@ -771,9 +772,11 @@ impl Watch {
                                 .map(|_| ())
                         },
                         |stored, replacement| {
-                            relay
-                                .rebind_scoped_codex_wake(stored, replacement)
-                                .map_err(|_| "replacement Codex wake lease rebind unavailable")
+                            guarded_child_wake(&report, &assignment, |guard| {
+                                relay
+                                    .rebind_scoped_codex_wake_guarded(stored, replacement, guard)
+                                    .map_err(|_| "replacement Codex wake lease rebind unavailable")
+                            })
                         },
                     )?)
                 }
@@ -805,7 +808,7 @@ impl Watch {
         if let Some(lease) = previous
             && let Some(completion) = completion_for(builds, lease, source_time)
         {
-            if declared
+            let assignment = if declared
                 && let Some(wait) = accepted
                     .as_ref()
                     .filter(|wait| accepted_terminal(&report, wait, lease, &completion))
@@ -846,10 +849,10 @@ impl Watch {
                     ],
                     EffectResult::Wake,
                 )?;
-                return Err(
-                    "governed build delivery requires a protected child journal fence in Relay",
-                );
-            }
+                Some(assignment)
+            } else {
+                None
+            };
             let result = recover(
                 recovery::eligible_row(row, &report),
                 &report,
@@ -858,9 +861,21 @@ impl Watch {
                 accepted.as_ref(),
                 |request| {
                     if declared {
-                        return Err(
-                            "governed build delivery requires a protected child journal fence in Relay",
-                        );
+                        let assignment = assignment
+                            .as_ref()
+                            .ok_or("governed build delivery requires a verified case assignment")?;
+                        return guarded_child_wake(&report, assignment, |guard| {
+                            relay
+                                .recover_codex_wake_guarded(
+                                    request,
+                                    watcher,
+                                    &recipient,
+                                    true,
+                                    &completion,
+                                    guard,
+                                )
+                                .map_err(|_| "protected Codex wake outcome unavailable")
+                        });
                     }
                     relay
                         .recover_codex_wake(request, watcher, &recipient, true, &completion)
@@ -1230,9 +1245,20 @@ fn rebind_from_stored(
         .ok_or("replacement Codex wake lease rebind was refused or the lease expired")
 }
 
-fn declared_work(
+#[implements("FR-058-AC-2", "FR-058-AC-5")]
+fn guarded_child_wake<T>(
     report: &Report,
-) -> Result<(Snapshot, super::epochs::AssignmentRevision), &'static str> {
+    assignment: &AssignmentRevision,
+    effect: impl FnOnce(CodexWakeChildGuard<'_>) -> Result<T, &'static str>,
+) -> Result<T, &'static str> {
+    report
+        .child_journal_fence
+        .as_ref()
+        .ok_or("governed build wake requires a verified protected child journal fence")?
+        .with_wake_guard(&report.program, &report.binding, assignment, effect)
+}
+
+fn declared_work(report: &Report) -> Result<(Snapshot, AssignmentRevision), &'static str> {
     let work = read_declared_work(report)?;
     if work.binding != report.binding
         || work.paused.is_some()

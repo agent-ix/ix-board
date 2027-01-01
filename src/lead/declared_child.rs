@@ -15,7 +15,8 @@ use std::{
 };
 
 use ix_trace_rs::implements;
-use relay_work_wire::{Binding, Snapshot};
+use relay_core::CodexWakeChildGuard;
+use relay_work_wire::{AssignmentEpochs, Binding, Snapshot};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -24,8 +25,7 @@ use super::{
     epochs::{AssignmentRevision, Epochs},
     native,
 };
-use crate::agents::lead_eval::NativeChildHookCaller;
-use crate::program_registry;
+use crate::{agents::lead_eval::NativeChildHookCaller, program_registry};
 
 #[cfg(test)]
 #[path = "../../tests/support/relay.rs"]
@@ -168,6 +168,26 @@ pub(crate) struct JournalFence {
     parent: Parent,
 }
 
+#[cfg(test)]
+pub(super) fn load_wake_fence_fixture(
+    connection: &mut redis::Connection,
+    prefix: &str,
+    program: &str,
+    binding: &Binding,
+    assignment: &AssignmentRevision,
+    hook_digest: &str,
+) -> Result<JournalFence, String> {
+    let cut = store::load(connection, prefix, program, binding, hook_digest)?;
+    Ok(JournalFence {
+        cut,
+        parent: Parent {
+            program: program.to_owned(),
+            binding: binding.clone(),
+            assignment: assignment.clone(),
+        },
+    })
+}
+
 pub(super) fn verify_empty_journal(
     conn: &mut redis::Connection,
     prefix: &str,
@@ -202,6 +222,41 @@ pub(super) fn occupancy(program: &str, binding: &Binding) -> Result<usize, &'sta
 }
 
 impl JournalFence {
+    /// Use the cut's exact bytes only for its current parent and assignment.
+    #[implements("FR-058-AC-2", "FR-058-AC-5")]
+    pub(super) fn with_wake_guard<T>(
+        &self,
+        program: &str,
+        binding: &Binding,
+        assignment: &AssignmentRevision,
+        effect: impl FnOnce(CodexWakeChildGuard<'_>) -> Result<T, &'static str>,
+    ) -> Result<T, &'static str> {
+        if self.parent.program != program
+            || &self.parent.binding != binding
+            || &self.parent.assignment != assignment
+        {
+            return Err("protected child wake journal does not match the current assignment");
+        }
+        if !self
+            .cut
+            .journal
+            .occupancy()
+            .map_err(|_| "protected child wake journal is pending or conflicting")?
+            .is_empty()
+        {
+            return Err("protected child wake journal has a live child");
+        }
+        let scope = AssignmentEpochs {
+            revision: assignment.revision.clone(),
+            set_at_ms: assignment.set_at_ms,
+            tickets: assignment.tickets.clone(),
+        };
+        effect(CodexWakeChildGuard {
+            journal_json: self.cut.raw(),
+            scope: &scope,
+        })
+    }
+
     #[implements("FR-057-AC-31")]
     pub(crate) fn watch(
         &self,
@@ -863,8 +918,9 @@ fn verify_role_manifest(
 
 #[cfg(target_os = "linux")]
 pub(super) fn read_role_manifest(path: &Path) -> Result<Value, &'static str> {
-    use rustix::fs::{Mode, OFlags, open};
     use std::{fs::File, os::unix::fs::MetadataExt};
+
+    use rustix::fs::{Mode, OFlags, open};
 
     let before = std::fs::symlink_metadata(path).map_err(|_| "role manifest unavailable")?;
     if !before.is_file()
@@ -1014,8 +1070,9 @@ fn matching_parent_call(
 }
 
 pub(super) fn read_parent_records(path: &Path) -> Result<Vec<Value>, &'static str> {
-    use rustix::fs::{Mode, OFlags, open};
     use std::{fs::File, os::unix::fs::MetadataExt};
+
+    use rustix::fs::{Mode, OFlags, open};
 
     let before =
         std::fs::symlink_metadata(path).map_err(|_| "native parent rollout unavailable")?;
@@ -1293,9 +1350,10 @@ fn script_result(result: i32) -> Result<(), &'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use ix_trace_rs::trace;
     use redis::Commands;
+
+    use super::*;
 
     fn assigned() -> Vec<String> {
         vec!["SWM-1389".into(), "SWM-1474".into(), "SWM-1308".into()]

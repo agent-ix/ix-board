@@ -10,10 +10,9 @@ use relay_core::{
 use sha2::{Digest, Sha256};
 
 use super::*;
-use crate::fleet::contract::ixbuild::{RequestObservation, RequestPhase};
-use crate::lead::{
-    declared_policy::{self, Input, RequestBuildIdentity, Resolution},
-    epochs::AssignmentRevision,
+use crate::{
+    fleet::contract::ixbuild::{RequestObservation, RequestPhase},
+    lead::declared_policy::{self, Input, RequestBuildIdentity, Resolution},
 };
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -520,7 +519,7 @@ fn result(
     row
 }
 
-fn terminal_task(lease: &CodexWakeLeaseV2, completion: &CodexWakeCompletionV2) -> Task {
+pub(super) fn terminal_task(lease: &CodexWakeLeaseV2, completion: &CodexWakeCompletionV2) -> Task {
     Task {
         ticket: lease.request.ticket.clone(),
         action: if completion.terminal_state == "succeeded" {
@@ -569,7 +568,7 @@ fn current_case<'a>(
     lease: &CodexWakeLeaseV2,
     recipient: &WorkBinding,
     accepted: Option<&AcceptedRequestWait>,
-) -> Result<&'a CaseRecord, &'static str> {
+) -> Result<(&'a CaseRecord, AssignmentRevision), &'static str> {
     if lease.request.program != report.program
         || lease.request.program_revision != report.program_revision
         || !lease.request.lane.eq_ignore_ascii_case(&report.lane)
@@ -620,7 +619,7 @@ fn current_case<'a>(
     {
         return Err("declared request no longer matches the protected case and assignment");
     }
-    Ok(case)
+    Ok((case, assignment))
 }
 
 fn register(
@@ -745,14 +744,15 @@ fn ensure_admission(
     Ok(())
 }
 
+#[implements("FR-058-AC-5")]
 fn rebind(
     row: &LaneRow,
     report: &Report,
-    relay: &mut relay_core::Relay,
     recipient: &WorkBinding,
     source: &RequestObservation,
     lease: &CodexWakeLeaseV2,
     accepted: &AcceptedRequestWait,
+    apply: impl FnOnce() -> Result<Option<CodexWakeLeaseV2>, &'static str>,
 ) -> Result<CodexWakeLeaseV2, &'static str> {
     if !accepted.matches(lease)
         || !same_thread_replacement(&lease.recipient, recipient)
@@ -775,9 +775,7 @@ fn rebind(
         recipient: recipient.clone(),
         ..lease.clone()
     };
-    relay
-        .rebind_scoped_codex_wake_v2(lease, recipient)
-        .map_err(|_| "request lease rebind unavailable")?
+    apply()?
         .filter(|lease| *lease == expected)
         .ok_or("request lease rebind refused or expired")
 }
@@ -839,10 +837,16 @@ pub(super) fn observe(
     let accepted = saved
         .as_ref()
         .filter(|wait| wait.proof.lease.id == lease.id);
-    let case = current_case(report, &lease, recipient, accepted)?;
+    let (case, assignment) = current_case(report, &lease, recipient, accepted)?;
     if lease.recipient != *recipient {
         let accepted = accepted.ok_or("replacement request wait has no original accepted Stop")?;
-        lease = rebind(row, report, relay, recipient, source, &lease, accepted)?;
+        lease = rebind(row, report, recipient, source, &lease, accepted, || {
+            guarded_child_wake(report, &assignment, |guard| {
+                relay
+                    .rebind_scoped_codex_wake_v2_guarded(&lease, recipient, guard)
+                    .map_err(|_| "request lease rebind unavailable")
+            })
+        })?;
         if nonterminal(source) {
             return Ok(result(
                 &lease,
@@ -910,15 +914,6 @@ pub(super) fn observe(
             None,
         ));
     }
-    if report.declared_build_route {
-        return Ok(result(
-            &lease,
-            Some(accepted),
-            Some(completion),
-            "SKIPPED",
-            Some("governed build delivery requires a protected child journal fence in Relay"),
-        ));
-    }
     if !recovery::eligible_row(row, report) || report.executing.contains(&lease.request.ticket) {
         return Ok(result(
             &lease,
@@ -945,10 +940,11 @@ pub(super) fn observe(
         ],
         EffectResult::Wake,
     )?;
-    let outcome = match relay
-        .recover_codex_wake_v2(&wake, &lease, true, &completion)
-        .map_err(|_| "protected request wake outcome unavailable")?
-    {
+    let outcome = match guarded_child_wake(report, &assignment, |guard| {
+        relay
+            .recover_codex_wake_v2_guarded(&wake, &lease, true, &completion, guard)
+            .map_err(|_| "protected request wake outcome unavailable")
+    })? {
         RecoveryOutcome::Queued => "QUEUED",
         RecoveryOutcome::Duplicate => "DUPLICATE",
         RecoveryOutcome::Refused => "REFUSED",
@@ -1028,8 +1024,9 @@ pub(super) fn read_recipient(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use ix_trace_rs::trace;
+
+    use super::*;
 
     fn queued() -> RequestObservation {
         RequestObservation {
