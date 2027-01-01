@@ -207,6 +207,16 @@ impl Ledger {
         "FR-059-AC-4"
     )]
     pub fn commit_tick(&mut self, commit: &TickCommit<'_>) -> Result<TickOutput, LedgerError> {
+        self.commit_tick_with(commit, |name, session, now| {
+            crate::plan::authority::coordination::intervention::tick(name, session, now).ok()
+        })
+    }
+
+    fn commit_tick_with(
+        &mut self,
+        commit: &TickCommit<'_>,
+        select: impl FnOnce(&str, &str, i64) -> Option<Action>,
+    ) -> Result<TickOutput, LedgerError> {
         let run_ms = commit.report.run_ms;
         let facts = commit.facts;
         let failed = facts.failed_defects(run_ms);
@@ -386,16 +396,30 @@ impl Ledger {
         super::record_failed_probe_ticks(&tx, &report.defects, Some(tick_id), run_ms, false)?;
         let open = load_open(&tx)?;
         let capacity = load_capacity(&tx)?;
-        let mut planned = plan(&PlanInput {
-            report,
-            first_seen: &first_seen,
-            settings: commit.settings,
-            interval_ms,
-            facts,
-            capacity: &capacity,
-            orders: commit.orders,
-            open: &open,
-        });
+        let planned = if let Some(name) = commit.settings.governed_program.as_deref() {
+            let mut governed = crate::fleet::tick::Plan::default();
+            if let Some(action) = commit.session.and_then(|s| select(name, s, run_ms)) {
+                let key = (action.kind, action.subject.clone());
+                governed.actions.push(crate::fleet::tick::Planned {
+                    action,
+                    key,
+                    is_new: true,
+                    record_only: false,
+                });
+            }
+            governed
+        } else {
+            plan(&PlanInput {
+                report,
+                first_seen: &first_seen,
+                settings: commit.settings,
+                interval_ms,
+                facts,
+                capacity: &capacity,
+                orders: commit.orders,
+                open: &open,
+            })
+        };
         let mut ids: BTreeMap<(ActionKind, String), i64> = open
             .iter()
             .filter(|o| o.kind != ActionKind::LadderRung)
@@ -404,25 +428,7 @@ impl Ledger {
         let mut actions: Vec<Action> = Vec::new();
         for item in &planned.actions {
             let mut action = item.action.clone();
-            if let Some(name) = commit.settings.governed_program.as_deref() {
-                if item.record_only {
-                    continue;
-                }
-                let Some(claim) = commit.session.and_then(|session| {
-                    crate::plan::authority::coordination::intervention::tick(
-                        name, &action, session, run_ms,
-                    )
-                    .ok()
-                }) else {
-                    planned.suppressed.push(crate::fleet::tick::Suppressed {
-                        kind: action.kind,
-                        subject: action.subject,
-                        reason: "M14 current original claim unavailable".into(),
-                    });
-                    continue;
-                };
-                action.intervention = Some(claim);
-            }
+
             if item.is_new && action.kind != ActionKind::LadderRung {
                 action.id = insert_action(&tx, tick_id, run_ms, &action)?;
                 ids.insert(item.key.clone(), action.id);
@@ -776,6 +782,76 @@ mod tests {
     use crate::fleet::tick::{NeedReadyTickets, TickSettings};
     use crate::fleet::{ClassKind, FleetConfig, FleetReport};
     use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-1574-AC-1", "FR-1574-AC-4", "FR-1571-AC-1")]
+    fn governed_tick_uses_selected_duty_and_preserves_the_original_ordinal() {
+        use crate::plan::authority::coordination::intervention;
+        let directory = tempfile::tempdir().unwrap();
+        let mut ledger = Ledger::open(
+            &directory.path().join("ledger.sqlite3"),
+            &FleetConfig::default(),
+        )
+        .unwrap();
+        let (mut db, name) = intervention::tests::tick_fixture();
+        let report = FleetReport {
+            open_prs_observed_ms: None,
+            schema_version: 1,
+            evidence_complete: true,
+            run_ms: crate::work_scope::now_ms(),
+            rows: vec![],
+            hosts: vec![],
+            defects: vec![],
+            notices: vec![],
+            host_busy: BTreeMap::new(),
+            relay_unavailable: false,
+        };
+        let facts = TickFacts {
+            need_ready_tickets: Some(vec![NeedReadyTickets {
+                project: "SWM".into(),
+                planner: "host:work:planner".into(),
+                need: 2,
+                ready: 0,
+                lanes: 2,
+            }]),
+            ..Default::default()
+        };
+        let settings = TickSettings::default();
+        let mut commit = TickCommit {
+            report: &report,
+            settings: &settings,
+            facts: &facts,
+            orders: &StandingOrders::Missing,
+            session: Some("coord"),
+            observed: &BTreeMap::new(),
+        };
+        let legacy = ledger.commit_tick(&commit).unwrap();
+        assert_eq!(legacy.actions[0].kind, ActionKind::NeedReadyTickets);
+        let mut settings = settings.clone();
+        settings.governed_program = Some(name.clone());
+        commit.settings = &settings;
+        let governed = ledger
+            .commit_tick_with(&commit, |name, executor, now| {
+                intervention::tick_on(&mut db, name, executor, now).ok()
+            })
+            .unwrap();
+        assert_eq!(governed.actions.len(), 1);
+        let action = &governed.actions[0];
+        assert_eq!(action.kind, ActionKind::EscalateDrain);
+        assert_eq!(action.target.addr.as_deref(), Some("host:work:lead"));
+        assert!(action.id > 0);
+        intervention::tests::settle_tick(&mut db, &name, action);
+        assert!(
+            ledger
+                .commit_tick_with(&commit, |name, executor, now| intervention::tick_on(
+                    &mut db, name, executor, now
+                )
+                .ok())
+                .unwrap()
+                .actions
+                .is_empty()
+        );
+    }
 
     #[trace("FR-041-AC-16")]
     #[test]

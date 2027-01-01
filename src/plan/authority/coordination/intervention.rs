@@ -154,6 +154,8 @@ pub(super) struct Ledger {
     epoch: u64,
     generation: Original,
     action_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    choice: Option<obligation::TickChoice>,
     lookup: Original,
     condition: Original,
     valid_until: i64,
@@ -444,6 +446,13 @@ pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Re
         Request::Observe(m) => {
             ingress::require(j, "Case", &subject)?;
             ingress::require(j, "Seat", &subject)?;
+            if let Some(choice) = &m.choice {
+                ingress::require(j, "Declaration", &subject)?;
+                let action = choice.action(&m.subject, m.next_at, m.valid_until)?;
+                if !m.duty.permits(action.kind) || payload(&action)? != m.action_digest {
+                    return Err(Hold::Conflict);
+                }
+            }
             if !m.obligation.valid()
                 || m.obligation.issuer != "M14"
                 || m.revision != 1
@@ -584,32 +593,82 @@ fn claim_on(
 }
 
 #[implements("FR-1574-AC-1", "FR-1574-AC-4")]
-pub(crate) fn tick(
-    name: &str,
-    action: &Action,
-    executor: &str,
-    now: i64,
-) -> Result<serde_json::Value, Hold> {
-    let payload = digest(&(
+pub(crate) fn tick(name: &str, executor: &str, now: i64) -> Result<Action, Hold> {
+    let mut db = program_registry::connect().map_err(|_| Hold::Unverified("Board owner"))?;
+    tick_on(&mut db, name, executor, now)
+}
+
+fn payload(action: &Action) -> Result<String, Hold> {
+    digest(&(
         action.kind,
         &action.subject,
         &action.target,
         &action.detail,
         &action.evidence,
-    ))?;
-    claim(
-        name,
+    ))
+}
+
+#[implements("FR-1571-AC-1", "FR-1574-AC-4")]
+pub(crate) fn tick_on(
+    db: &mut dyn crate::program_store::ProgramStore,
+    name: &str,
+    executor: &str,
+    now: i64,
+) -> Result<Action, Hold> {
+    let p = program_registry::fetch(db, name).map_err(|_| Hold::Stale)?;
+    let mut j = Journal::open(db, &p)?;
+    let mut candidates = Vec::new();
+    for (_, record) in records(&j.rows) {
+        let Movement::Intervention(item) = &record.movement else {
+            continue;
+        };
+        let Some(choice) = &item.choice else { continue };
+        if item.executor != executor || current(&j, &item.obligation) != Some(item.as_ref()) {
+            continue;
+        }
+        let role = obligation::Role {
+            due: item.phase == Phase::Due && item.next_at <= now,
+            shared_gap: item.held || now >= item.valid_until,
+            ..Default::default()
+        };
+        if role.select() != obligation::Label::Continue {
+            continue;
+        }
+        let action = choice.action(&item.subject, item.next_at, item.valid_until)?;
+        if !item.duty.permits(action.kind) || payload(&action)? != item.action_digest {
+            return Err(Hold::Conflict);
+        }
+        candidates.push((item.obligation.clone(), action));
+    }
+    // A tick consumes one reserved case. A later tick must reread the
+    // remaining choices against the new program revision and owner pins.
+    let (id, mut action) = candidates
+        .into_iter()
+        .min_by_key(|(id, a)| (a.severity, a.condition_started_at, id.id.clone()))
+        .ok_or(Hold::Unverified("M11 due action"))?;
+    let payload = payload(&action)?;
+    let claim = claim_on(
+        &mut j,
         &action.subject,
         &payload,
         executor,
         Some(action.kind),
         now,
-    )
-    .and_then(|claim| {
-        let receipt = serde_json::to_string(&claim).map_err(|_| Hold::Conflict)?;
-        recheck(name, &receipt, &payload, executor)?;
-        Ok(serde_json::json!({"program":name,"payload":payload,"claim":claim}))
-    })
+    )?;
+    if claim.obligation != id {
+        return Err(Hold::Conflict);
+    }
+    drop(j);
+    let p = program_registry::fetch(db, name).map_err(|_| Hold::Stale)?;
+    check_claim(
+        &mut Journal::open(db, &p)?,
+        &claim,
+        &payload,
+        executor,
+        crate::work_scope::now_ms(),
+    )?;
+    action.intervention = Some(serde_json::json!({"program":name,"payload":payload,"claim":claim}));
+    Ok(action)
 }
 
 #[implements("FR-1574-AC-1", "FR-1574-AC-4")]
@@ -643,6 +702,7 @@ pub(crate) mod tests {
             epoch: 1,
             generation: key("M26"),
             action_digest: "original".into(),
+            choice: None,
             lookup: key("lookup"),
             condition: key("E084"),
             valid_until: 5_000_000,
@@ -658,6 +718,119 @@ pub(crate) mod tests {
             held: false,
         }
     }
+    pub(crate) fn tick_fixture() -> (crate::program_store::MemoryStore, String) {
+        let (mut db, p) = enrolled();
+        let name = p.name().to_owned();
+        let mut m = observed();
+        m.valid_until = i64::MAX;
+        let choice = obligation::TickChoice {
+            kind: ActionKind::EscalateDrain,
+            role: "lead".into(),
+            address: "host:work:lead".into(),
+            reason: "drain overdue".into(),
+            severity: crate::fleet::tick::Severity::High,
+            evidence: vec![m.condition.id.clone()],
+            detail: serde_json::json!({"lane":m.subject}),
+        };
+        m.action_digest =
+            payload(&choice.action(&m.subject, m.next_at, m.valid_until).unwrap()).unwrap();
+        m.choice = Some(choice);
+        for (op, request) in [
+            (m.condition.clone(), Request::Observe(Box::new(m.clone()))),
+            (
+                key("E085"),
+                Request::Advance {
+                    obligation: m.obligation.clone(),
+                    revision: 1,
+                    input: Box::new(Input::Due),
+                },
+            ),
+        ] {
+            let p = program_registry::fetch(&mut db, &name).unwrap();
+            ingress::stage(
+                &mut db,
+                &op,
+                ingress::Command::Intervention(Box::new(request.clone())),
+            );
+            ingress::witness(
+                &mut db,
+                &name,
+                &["Seat", "Case", "Declaration"],
+                &(&op, &request),
+            );
+            ingress::apply(&mut Journal::open(&mut db, &p).unwrap(), &op.id).unwrap();
+        }
+        let p = program_registry::fetch(&mut db, &name).unwrap();
+        let mut j = Journal::open(&mut db, &p).unwrap();
+        let due = current(&j, &m.obligation).unwrap().clone();
+        let first = due.apply(&mut j, &key("E086"), attempt(), 110).unwrap();
+        let returned = first
+            .apply(
+                &mut j,
+                &key("E344"),
+                Input::Returned(first.claim.clone().unwrap()),
+                111,
+            )
+            .unwrap();
+        assert_eq!(returned.ordinal, 1);
+        ingress::witness(&mut db, &name, &["Case", "Custody"], &returned);
+        ingress::witness(&mut db, &name, &["Seat"], &(&returned, "coord"));
+        (db, name)
+    }
+    pub(crate) fn settle_tick(
+        db: &mut crate::program_store::MemoryStore,
+        name: &str,
+        action: &Action,
+    ) {
+        let original = action.intervention.as_ref().unwrap();
+        let claim: Claim = serde_json::from_value(original["claim"].clone()).unwrap();
+        assert_eq!(claim.ordinal, 2);
+        assert_eq!(claim.lookup, key("lookup"));
+        let p = program_registry::fetch(db, name).unwrap();
+        let mut j = Journal::open(db, &p).unwrap();
+        check_claim(
+            &mut j,
+            &claim,
+            &payload(action).unwrap(),
+            "coord",
+            crate::work_scope::now_ms(),
+        )
+        .unwrap();
+        let revision = current(&j, &claim.obligation).unwrap().revision;
+        let control = ProgramControl {
+            revision: p.revision(),
+            source: "Active".into(),
+            action: "pause".into(),
+            owner: "operator".into(),
+            reason: "pause".into(),
+            custody: None,
+            dispositions: BTreeMap::new(),
+        };
+        let op = control.event().unwrap();
+        ingress::stage(db, &op, ingress::Command::Program(control.clone()));
+        ingress::witness(db, name, &["Operator"], &(&op, &control));
+        ingress::apply(&mut Journal::recover(db, &p).unwrap(), &op.id).unwrap();
+        let p = program_registry::fetch(db, name).unwrap();
+        let request = Request::Advance {
+            obligation: claim.obligation.clone(),
+            revision,
+            input: Box::new(Input::Sent(claim.clone())),
+        };
+        let op = key("E087");
+        ingress::stage(
+            db,
+            &op,
+            ingress::Command::Intervention(Box::new(request.clone())),
+        );
+        ingress::witness(db, name, &["Relay"], &(&op, &request));
+        let mut j = Journal::recover(db, &p).unwrap();
+        ingress::apply(&mut j, &op.id).unwrap();
+        let sent = current(&j, &claim.obligation).unwrap();
+        assert_eq!(sent.claim.as_ref(), Some(&claim));
+        assert_eq!(sent.debited, [(claim.budget, 2)].into());
+        assert!(tick_on(db, name, "coord", crate::work_scope::now_ms()).is_err());
+    }
+
     pub(crate) fn reconciliation_fixture(
         db: &mut crate::program_store::MemoryStore,
         name: &str,

@@ -92,10 +92,10 @@ pub(super) fn apply(j: &mut Journal<'_>, id: &str) -> Result<(), Hold> {
         return Err(Hold::Conflict);
     }
     let fingerprint = digest(&envelope)?;
-    if let Some((_, previous)) = records(&j.rows)
+    let prior = records(&j.rows)
         .filter_map(|(_, r)| r.command.as_ref())
-        .find(|(id, _)| id == op)
-    {
+        .find(|(id, _)| id == op);
+    if let Some((_, previous)) = prior {
         if previous != &fingerprint {
             return Err(Hold::Conflict);
         }

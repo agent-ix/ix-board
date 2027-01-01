@@ -151,7 +151,7 @@ mod tests {
 
 /// A missing work snapshot supplies no vacancy proof. The M12 index, lane
 /// policy, native session and the M10 idle interval must name the same lane.
-#[ix_trace_rs::implements("FR-1571-AC-3", "FR-1571-AC-4")]
+#[implements("FR-1571-AC-3", "FR-1571-AC-4")]
 pub(crate) fn unassigned(
     program: &crate::program_review::ProgramScope,
     lane: &str,
@@ -180,7 +180,7 @@ pub(crate) fn unassigned(
     }
     .select())
 }
-#[ix_trace_rs::implements("FR-1571-AC-3")]
+#[implements("FR-1571-AC-3")]
 pub(crate) fn subscribed(program: &str, lane: &str, session: &str) -> bool {
     use super::*;
     let read = || -> Result<(), Hold> {
@@ -200,4 +200,62 @@ pub(crate) fn subscribed(program: &str, lane: &str, session: &str) -> bool {
         Ok(())
     };
     read().is_ok()
+}
+
+/// The owner-approved action for an independently ranked case duty.
+/// Ledger identifiers and the attempt ordinal are assigned by their owners.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TickChoice {
+    pub(super) kind: crate::fleet::tick::ActionKind,
+    pub(super) role: String,
+    pub(super) address: String,
+    pub(super) reason: String,
+    pub(super) severity: crate::fleet::tick::Severity,
+    pub(super) evidence: Vec<String>,
+    pub(super) detail: serde_json::Value,
+}
+impl TickChoice {
+    #[implements("FR-1571-AC-1", "FR-1571-AC-2", "FR-1574-AC-4")]
+    pub(super) fn action(
+        &self,
+        subject: &str,
+        at: i64,
+        expires: i64,
+    ) -> Result<crate::fleet::tick::Action, super::Hold> {
+        use crate::fleet::tick::{Action, Target};
+        let role = match self.role.as_str() {
+            "lane" => "lane",
+            "lead" => "lead",
+            "orchestrator" => "orchestrator",
+            "planner" => "planner",
+            "host" => "host",
+            _ => return Err(super::Hold::Conflict),
+        };
+        if self.address.trim().is_empty()
+            || self.reason.trim().is_empty()
+            || self.evidence.is_empty()
+            || at >= expires
+        {
+            return Err(super::Hold::Stale);
+        }
+        Ok(Action {
+            intervention: None,
+            id: 0,
+            kind: self.kind,
+            subject: subject.to_owned(),
+            target: Target {
+                role,
+                addr: Some(self.address.clone()),
+            },
+            reason: self.reason.clone(),
+            severity: self.severity,
+            due_by: expires,
+            condition_started_at: at,
+            rung: None,
+            parent_action_id: None,
+            evidence: self.evidence.clone(),
+            detail: self.detail.clone(),
+        })
+    }
 }

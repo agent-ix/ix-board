@@ -19,6 +19,7 @@ pub use crate::lead::recovery::{RecoveryMode, RecoveryRow};
 pub use caller::{Admission, TickAuthority, admit};
 pub use live::{TickInputs, commit_with_sends, run, run_with_recovery, run_with_timeout};
 pub use plan::{Capacity, OpenAction, PlanInput, plan};
+pub(crate) use plan::{Plan, Planned};
 pub use settings::TickSettings;
 
 use super::SourceError;
@@ -31,7 +32,9 @@ use std::path::Path;
 pub const TICK_SCHEMA_VERSION: u32 = 2;
 
 /// The kind of one action.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(
+    Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionKind {
     /// Send an idle lane the next ticket of its FR-072 list.
@@ -205,7 +208,7 @@ pub struct OverloadEventSample {
 }
 
 /// How urgent an action is; the list sorts by it, high first.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Severity {
     /// Needs a person or lead.
