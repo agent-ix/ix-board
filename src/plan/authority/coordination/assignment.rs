@@ -1208,6 +1208,7 @@ pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Re
     Ok(())
 }
 
+#[implements("FR-1572-AC-2", "FR-1584-AC-6")]
 fn authorize_adoption(
     j: &mut Journal<'_>,
     movement: &Move,
@@ -1302,6 +1303,7 @@ pub(in crate::plan::authority) fn assign(
 }
 
 impl Move {
+    #[implements("FR-1572-AC-2", "FR-1584-AC-6")]
     fn successor_lineage<'a>(
         &'a self,
         op: &'a Original,

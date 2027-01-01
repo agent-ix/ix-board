@@ -616,6 +616,7 @@ pub(crate) fn read_send(name: &str, selector: &str) -> Result<String, Hold> {
     )
 }
 
+#[implements("FR-1584-AC-4", "FR-1584-AC-7")]
 pub(super) fn read_send_original(
     j: &mut Journal<'_>,
     original: &Original,
@@ -1275,7 +1276,7 @@ fn open(j: &mut Journal<'_>, original: &Original) -> Result<(), Hold> {
     save(j, step)
 }
 
-#[implements("FR-1584-AC-2", "FR-1584-AC-3", "FR-1584-AC-8")]
+#[implements("FR-1584-AC-2", "FR-1584-AC-3", "FR-1584-AC-4", "FR-1584-AC-8")]
 fn project_m12(j: &mut Journal<'_>, original: &Original) -> Result<(), Hold> {
     let mut candidates = BTreeMap::new();
     for step in transitions(&j.rows) {
