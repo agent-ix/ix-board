@@ -1554,7 +1554,7 @@ fn inspect_build_wake(target: &Target, wake: &str) -> Result<Report, &'static st
 }
 
 enum StopReviews {
-    Protected(Option<review_authority::Projection>),
+    Protected(Option<Box<review_authority::Projection>>),
     Ordinary(Option<reviews::Observation>),
 }
 
@@ -1575,7 +1575,7 @@ fn read_stop_reviews(
         let projection = mode.filter(|_| review_role).and_then(|mode| {
             review_authority::read(mode.authority?, event?, work, mode.raw_event, mode.deadline)
         });
-        StopReviews::Protected(projection)
+        StopReviews::Protected(projection.map(Box::new))
     } else {
         StopReviews::Ordinary(
             review_role
@@ -2006,7 +2006,11 @@ fn record_build_facts(
     let epoch = report.epochs.since(ticket, report.scope_set_at_ms);
     for build in builds.clone() {
         if ordinary_wait {
-            if build.request_evidence.is_none() || !(epoch..=now).contains(&build.queued) {
+            if build.request_evidence.as_ref().is_none_or(|observation| {
+                observation.observed_at_ms < epoch
+                    || !fresh_ms(now, observation.observed_at_ms, 10_000)
+            }) || !(epoch..=now).contains(&build.queued)
+            {
                 continue;
             }
             if build.finished.is_some() {
