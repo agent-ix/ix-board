@@ -53,6 +53,7 @@ impl Adapter for TokenRecords {
         let (durable, refused) = read_records(&self.state_path)?;
         let mut records = BTreeMap::new();
         let mut facts = Facts {
+            gap: None,
             facts: Vec::new(),
             refused,
         };

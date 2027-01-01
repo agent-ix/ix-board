@@ -17,7 +17,8 @@ use std::time::Duration;
 use ix_trace_rs::implements;
 use redis::{Commands, Connection, Pipeline, RedisResult};
 
-use crate::program_store::StoreError;
+use super::journal_readback::StoredValue;
+use crate::program_store::{RepoPublication, StoreError};
 
 /// An event ready to append: its id, its payload as canonical JSON text, and its whole line.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -166,6 +167,66 @@ pub struct RelayStream {
     client: redis::Client,
     prefix: String,
     timeout: Duration,
+    // Only an owner enrolled on this exact connection domain may install one.
+    // Never resolve an opaque evidence identity as a Redis key.
+    repo: Option<RepoSelector>,
+}
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Location {
+    key: String,
+    field: Option<String>,
+}
+
+/// A protected adapter selects the authoritative current record for this
+/// program (including its non-reused incarnation) and every immutable value.
+/// No constructor is available from settings, program documents or the CLI.
+struct RepoSelector {
+    domain: String,
+    program: String,
+    instance: String,
+    current: StoredValue,
+    locations: BTreeMap<String, Location>,
+}
+
+impl RepoSelector {
+    fn resolve<'a>(
+        &'a self,
+        values: &'a [StoredValue],
+        reserved: &[String],
+    ) -> Result<Vec<(&'a Location, &'a StoredValue)>, StoreError> {
+        if self.current.identity.trim().is_empty()
+            || self.current.bytes.is_empty()
+            || values.first() != Some(&self.current)
+            || values.len() != self.locations.len()
+        {
+            return Err(StoreError::Changed);
+        }
+        let mut used = BTreeSet::new();
+        let mut types = BTreeMap::new();
+        values
+            .iter()
+            .map(|value| {
+                let loc = self
+                    .locations
+                    .get(&value.identity)
+                    .ok_or(StoreError::Changed)?;
+                if value.identity.trim().is_empty()
+                    || value.bytes.is_empty()
+                    || loc.key.trim().is_empty()
+                    || loc.field.as_ref().is_some_and(|f| f.trim().is_empty())
+                    || reserved.contains(&loc.key)
+                    || !used.insert(loc)
+                    || types
+                        .insert(&loc.key, loc.field.is_some())
+                        .is_some_and(|hash| hash != loc.field.is_some())
+                {
+                    return Err(StoreError::Changed);
+                }
+                Ok((loc, value))
+            })
+            .collect()
+    }
 }
 
 /// What the atomic step answered.
@@ -266,6 +327,7 @@ impl RelayStream {
             client,
             prefix: prefix.to_owned(),
             timeout,
+            repo: None,
         })
     }
 
@@ -298,6 +360,35 @@ impl RelayStream {
         self.connection()
             .and_then(|mut conn| conn.lrange(key, 0, -1))
             .map_err(|error| error.to_string())
+    }
+
+    #[implements("FR-088-AC-30")]
+    pub(crate) fn verify_positions(
+        &self,
+        program: &str,
+        start: usize,
+        lines: &[String],
+    ) -> Result<(), StoreError> {
+        if lines.is_empty() {
+            return Ok(());
+        }
+        let end = start
+            .checked_add(lines.len() - 1)
+            .ok_or(StoreError::Changed)?;
+        let actual: Vec<String> = self
+            .connection()
+            .and_then(|mut conn| {
+                redis::cmd("LRANGE")
+                    .arg(&self.keys(program)[0])
+                    .arg(start)
+                    .arg(end)
+                    .query(&mut conn)
+            })
+            .map_err(|e| StoreError::Relay(e.to_string()))?;
+        if actual != lines {
+            return Err(StoreError::Relay("factory append readback mismatch".into()));
+        }
+        Ok(())
     }
 
     /// Writes a flow-round/2 record under its exact program, number and round-time key. The
@@ -366,7 +457,18 @@ impl RelayStream {
         batch: &[Candidate],
         read_len: Option<usize>,
     ) -> Result<Vec<Answer>, StoreError> {
-        if batch.is_empty() && read_len.is_none() {
+        self.append_at(program, batch, read_len, None)
+    }
+
+    #[implements("FR-088-AC-30")]
+    pub(crate) fn append_at(
+        &self,
+        program: &str,
+        batch: &[Candidate],
+        read_len: Option<usize>,
+        prefix: Option<&[String]>,
+    ) -> Result<Vec<Answer>, StoreError> {
+        if batch.is_empty() && read_len.is_none() && prefix.is_none() {
             return Ok(Vec::new());
         }
         let keys = self.keys(program);
@@ -381,6 +483,12 @@ impl RelayStream {
             }
             if let Some(expected) = read_len
                 && conn.llen::<_, usize>(&keys[0])? != expected
+            {
+                return Ok(Some(Err(StoreError::StreamChanged)));
+            }
+            // A deleted and recreated program can have the same list length.
+            if let Some(original) = prefix
+                && conn.lrange::<_, Vec<String>>(&keys[0], 0, -1)? != original
             {
                 return Ok(Some(Err(StoreError::StreamChanged)));
             }
@@ -401,6 +509,102 @@ impl RelayStream {
             // Even a batch of duplicates needs EXEC to validate its snapshot.
             pipe.llen(&keys[0]).ignore();
             Ok(pipe.query::<Option<()>>(conn)?.map(|()| Ok(answers)))
+        })
+        .map_err(relay)?
+    }
+
+    #[implements("FR-088-AC-31")]
+    pub(crate) fn append_repo_recovery(
+        &self,
+        program: &str,
+        publication: &RepoPublication<'_>,
+        prefix: &[String],
+        marker: &Candidate,
+    ) -> Result<(), StoreError> {
+        let selector = self.repo.as_ref().ok_or(StoreError::Changed)?;
+        let owner = publication.owner.ok_or(StoreError::Changed)?;
+        let fence = publication.expected;
+        let stream = owner.stream();
+        // The current owner API seals scoped repair only. It cannot attest a
+        // prospective cut or operator grant.
+        if fence.prospective.is_some()
+            || program != fence.program
+            || stream.program.as_str() != program
+            || stream.scope_revision != fence.revision
+            || stream.program_instance != fence.instance
+            || owner.relay_domain() != fence.relay_domain
+            || owner.admitted_tail().original_cut != fence.cut
+            || owner.admitted_tail().end.batch.as_ref() != Some(&fence.batch)
+            || owner.owner_values().ne(&fence.owner_values)
+            || selector.domain != fence.relay_domain
+            || selector.instance != fence.instance
+            || selector.program != program
+            || owner
+                .check_current(&selector.domain, &selector.current)
+                .is_err()
+        {
+            return Err(StoreError::Changed);
+        }
+        self.publish_selected(
+            selector,
+            fence.revision,
+            &fence.owner_values,
+            prefix,
+            marker,
+        )
+    }
+
+    #[implements("FR-088-AC-31")]
+    fn publish_selected(
+        &self,
+        selector: &RepoSelector,
+        revision: u64,
+        values: &[StoredValue],
+        prefix: &[String],
+        marker: &Candidate,
+    ) -> Result<(), StoreError> {
+        let program = &selector.program;
+        let keys = self.keys(program);
+        let doc = format!("{}program:{program}", self.prefix);
+        let mut watched = keys.to_vec();
+        watched.push(doc.clone());
+        let locations = selector.resolve(values, &watched)?;
+        watched.extend(
+            locations
+                .iter()
+                .map(|(loc, _)| loc.key.clone())
+                .collect::<BTreeSet<_>>(),
+        );
+        let relay = |e: redis::RedisError| StoreError::Relay(e.to_string());
+        let mut conn = self.connection().map_err(relay)?;
+        redis::transaction(&mut conn, &watched, |conn, pipe| {
+            if conn.hget::<_, _, Option<u64>>(&doc, "revision")? != Some(revision)
+                || conn.hexists::<_, _, bool>(&keys[1], &marker.id)?
+            {
+                return Ok(Some(Err(StoreError::Changed)));
+            }
+            if conn.lrange::<_, Vec<String>>(&keys[0], 0, -1)? != prefix {
+                return Ok(Some(Err(StoreError::StreamChanged)));
+            }
+            let mut reads = redis::pipe();
+            for (loc, _) in &locations {
+                match &loc.field {
+                    Some(field) => reads.hget(&loc.key, field),
+                    None => reads.get(&loc.key),
+                };
+            }
+            let actual: Vec<Option<Vec<u8>>> = reads.query(conn)?;
+            if actual
+                .iter()
+                .map(Option::as_deref)
+                .ne(values.iter().map(|v| Some(v.bytes.as_slice())))
+            {
+                return Ok(Some(Err(StoreError::Changed)));
+            }
+            if stage(conn, pipe, &keys, std::slice::from_ref(marker))? != [Answer::New] {
+                return Ok(Some(Err(StoreError::Changed)));
+            }
+            Ok(pipe.query::<Option<()>>(conn)?.map(|()| Ok(())))
         })
         .map_err(relay)?
     }
@@ -581,4 +785,136 @@ fn canonical_round_time(at: &str) -> Result<String, StoreError> {
 fn relay_time(conn: &mut Connection) -> RedisResult<i64> {
     let (seconds, micros): (i64, i64) = redis::cmd("TIME").query(conn)?;
     Ok(seconds * 1000 + micros / 1000)
+}
+
+#[cfg(all(test, unix))]
+mod repo_publication_tests {
+    use super::*;
+    use ix_trace_rs::trace;
+    use std::process::{Child, Command, Stdio};
+    use std::time::Instant;
+
+    struct Redis(Child);
+    impl Drop for Redis {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[test]
+    #[trace("FR-088-AC-31")]
+    fn private_relay_compares_owner_fields_incarnation_revision_and_exact_prefix() {
+        let directory = tempfile::tempdir().unwrap();
+        let socket = directory.path().join("private.sock");
+        let mut server = Redis(
+            Command::new("redis-server")
+                .args(["--port", "0", "--unixsocket"])
+                .arg(&socket)
+                .args([
+                    "--unixsocketperm",
+                    "700",
+                    "--save",
+                    "",
+                    "--appendonly",
+                    "no",
+                ])
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let mut stream = RelayStream::open(
+            &format!("redis+unix://{}", socket.display()),
+            "test:",
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        assert!(stream.repo.is_none());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut conn = loop {
+            if let Ok(conn) = stream.connection() {
+                break conn;
+            }
+            assert!(server.0.try_wait().unwrap().is_none() && Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let current = StoredValue {
+            identity: "current".into(),
+            bytes: b"incarnation-1:authority".to_vec(),
+        };
+        let checkpoint = StoredValue {
+            identity: "checkpoint".into(),
+            bytes: vec![0, 255, 7],
+        };
+        let values = [current.clone(), checkpoint.clone()];
+        let mut selector = RepoSelector {
+            program: "p".into(),
+            instance: "incarnation-1".into(),
+            domain: "private".into(),
+            current,
+            locations: BTreeMap::from([
+                (
+                    "current".into(),
+                    Location {
+                        key: "owner".into(),
+                        field: Some("active".into()),
+                    },
+                ),
+                (
+                    "checkpoint".into(),
+                    Location {
+                        key: "owner".into(),
+                        field: Some("active".into()),
+                    },
+                ),
+            ]),
+        };
+        let keys = stream.keys("p");
+        let prefix = vec!["legacy".to_owned()];
+        let candidate = Candidate {
+            id: "id".into(),
+            payload: "payload".into(),
+            line: "marker".into(),
+        };
+        let publish = |selector: &RepoSelector| {
+            stream.publish_selected(selector, 1, &values, &prefix, &candidate)
+        };
+        assert!(selector.resolve(&values, &keys).is_err());
+        selector.locations.insert(
+            "checkpoint".into(),
+            Location {
+                key: keys[0].clone(),
+                field: None,
+            },
+        );
+        assert!(selector.resolve(&values, &keys).is_err());
+        selector.locations.insert(
+            "checkpoint".into(),
+            Location {
+                key: "proof".into(),
+                field: None,
+            },
+        );
+        let _: () = conn.hset("test:program:p", "revision", 1).unwrap();
+        let _: () = conn.rpush(&keys[0], "legacy").unwrap();
+        let _: () = conn.hset("owner", "active", &values[0].bytes).unwrap();
+        assert_eq!(publish(&selector), Err(StoreError::Changed));
+        let _: () = conn.set("proof", vec![0u8, 255, 8]).unwrap();
+        assert_eq!(publish(&selector), Err(StoreError::Changed));
+        let _: () = conn.set("proof", &checkpoint.bytes).unwrap();
+        let _: () = conn
+            .hset("owner", "active", "incarnation-2:authority")
+            .unwrap();
+        assert_eq!(publish(&selector), Err(StoreError::Changed));
+        let _: () = conn.hset("owner", "active", &values[0].bytes).unwrap();
+        let _: () = conn.hset("test:program:p", "revision", 2).unwrap();
+        assert_eq!(publish(&selector), Err(StoreError::Changed));
+        let _: () = conn.hset("test:program:p", "revision", 1).unwrap();
+        let _: () = conn.lset(&keys[0], 0, "mutated").unwrap();
+        assert_eq!(publish(&selector), Err(StoreError::StreamChanged));
+        let _: () = conn.lset(&keys[0], 0, "legacy").unwrap();
+        publish(&selector).unwrap();
+        assert_eq!(publish(&selector), Err(StoreError::Changed));
+        assert_eq!(stream.lines("p").unwrap(), ["legacy", "marker"]);
+    }
 }

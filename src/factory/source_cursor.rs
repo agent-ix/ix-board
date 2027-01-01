@@ -695,3 +695,117 @@ impl<S: WorkStore> WorkRotation<S> {
 #[cfg(test)]
 #[path = "source_cursor/tests.rs"]
 pub(super) mod tests;
+
+/// A shared protected work plan for restart tests in the factory consumer.
+/// This fixture has no production constructor or authority.
+#[cfg(test)]
+pub(super) mod rotation_fixture {
+    use super::*;
+    use std::{cell::RefCell, rc::Rc};
+
+    #[derive(Clone)]
+    pub(in crate::factory) struct Fixture(Rc<RefCell<State>>);
+    struct State {
+        plan: WorkPlan,
+        claims: BTreeMap<u64, Claim>,
+        results: BTreeMap<String, WorkProgress>,
+    }
+
+    impl Fixture {
+        pub(in crate::factory) fn new(cut: WorkCut, item: WorkItem) -> Self {
+            Self(Rc::new(RefCell::new(State {
+                plan: WorkPlan {
+                    cut,
+                    revision: 0,
+                    next: 0,
+                    entries: vec![WorkEntry {
+                        item,
+                        active: None,
+                        details: BTreeSet::new(),
+                        continuation: None,
+                        seal: None,
+                    }],
+                },
+                claims: BTreeMap::new(),
+                results: BTreeMap::new(),
+            })))
+        }
+        pub(in crate::factory) fn restart(&self) -> WorkRotation<Self> {
+            WorkRotation::bind(self.clone())
+        }
+        pub(in crate::factory) fn admit(&self, reference: String, progress: WorkProgress) {
+            assert!(
+                self.0
+                    .borrow_mut()
+                    .results
+                    .insert(reference, progress)
+                    .is_none()
+            );
+        }
+    }
+    impl owner::Sealed for Fixture {}
+    impl WorkStore for Fixture {
+        fn plan(&self, cut: &WorkCut) -> Result<WorkPlan, Hold> {
+            let state = self.0.borrow();
+            if &state.plan.cut != cut {
+                return Err(Hold::Stale);
+            }
+            Ok(state.plan.clone())
+        }
+        fn compare(
+            &mut self,
+            prior: &WorkPlan,
+            next: &WorkPlan,
+            claim: Option<&Claim>,
+        ) -> Result<(), Hold> {
+            let mut state = self.0.borrow_mut();
+            if &state.plan != prior {
+                return Err(Hold::Stale);
+            }
+            if let Some(claim) = claim {
+                assert!(state.claims.insert(claim.revision, claim.clone()).is_none());
+            }
+            state.plan = next.clone();
+            Ok(())
+        }
+        fn original_claim(&self, cut: &WorkCut, revision: u64) -> Result<Claim, Hold> {
+            self.0
+                .borrow()
+                .claims
+                .get(&revision)
+                .filter(|c| &c.cut == cut)
+                .cloned()
+                .ok_or(Hold::WorkUnavailable)
+        }
+        fn claim_for_operation(
+            &self,
+            cut: &WorkCut,
+            operation: &str,
+        ) -> Result<Option<Claim>, Hold> {
+            Ok(self
+                .0
+                .borrow()
+                .claims
+                .values()
+                .find(|c| &c.cut == cut && c.operation == operation)
+                .cloned())
+        }
+        fn checked_progress(&self, claim: &Claim, reference: &str) -> Result<WorkProgress, Hold> {
+            let state = self.0.borrow();
+            let p = state
+                .results
+                .get(reference)
+                .filter(|p| p.claim == *claim)
+                .ok_or(Hold::Conflict)?;
+            Ok(WorkProgress {
+                claim: p.claim.clone(),
+                details: p.details.clone(),
+                continuation: p.continuation.clone(),
+                seal: None,
+            })
+        }
+        fn authorize_release(&self, _: &Claim) -> Result<(), Hold> {
+            Err(Hold::AuthorityUnavailable)
+        }
+    }
+}
