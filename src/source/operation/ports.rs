@@ -56,10 +56,12 @@ impl Run {
             || (self.profile == Plan && (leaf.starts_with("plan ") || self.planning));
         let logjam = leaf == "logjam" && self.pull_requests;
         match port {
-            BoardProgramRead | BoardOriginalRead | BoardCommitReadback =>
-                self.profile == BoardOwner || self.leaf == "flow round" && self.board_write,
-            BoardCompareCommit =>
-                self.board_write && (self.profile == BoardOwner || self.leaf == "flow round"),
+            BoardProgramRead | BoardOriginalRead | BoardCommitReadback => {
+                self.profile == BoardOwner || self.leaf == "flow round" && self.board_write
+            }
+            BoardCompareCommit => {
+                self.board_write && (self.profile == BoardOwner || self.leaf == "flow round")
+            }
             HostAuthStatus => leaf == "host check",
             ControllerMerge => leaf == "plan controller",
             LeadPullHeads => inventory || matches!(leaf, "lead list" | "lead check" | "fleet tick"),
@@ -111,16 +113,20 @@ pub(crate) fn board_timeout(port: Port) -> Result<std::time::Duration, String> {
     if !run.permits(port) {
         return Err("E228: undeclared Board owner operation".into());
     }
-    let remaining = Duration::from_secs(30).saturating_sub(run.started.elapsed())
+    let remaining = Duration::from_secs(30)
+        .saturating_sub(run.started.elapsed())
         .min(Duration::from_secs(10));
     let (counter, ceiling) = if port == Port::BoardCompareCommit {
         (&run.board_writes, 1)
     } else {
         (&run.board_reads, 16)
     };
-    if remaining.is_zero() || counter
-        .try_update(Ordering::Relaxed, Ordering::Relaxed, |sent| (sent < ceiling).then_some(sent + 1))
-        .is_err()
+    if remaining.is_zero()
+        || counter
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |sent| {
+                (sent < ceiling).then_some(sent + 1)
+            })
+            .is_err()
     {
         return Err("E228: Board owner call bound exhausted".into());
     }

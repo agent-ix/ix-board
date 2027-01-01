@@ -22,7 +22,10 @@ fn owner_routes_and_their_scoped_coordinates_are_available() {
         (&["factory", "forecast", "--help"][..], "--issue"),
         (&["flow", "round", "--help"][..], "--intervene"),
         (&["schedule", "reconcile", "--help"][..], "--instance"),
-        (&["problem", "feature", "reconcile", "--help"][..], "--request"),
+        (
+            &["problem", "feature", "reconcile", "--help"][..],
+            "--request",
+        ),
         (&["problem", "feature", "status", "--help"][..], "--request"),
     ] {
         let out = board(arguments);
@@ -35,8 +38,19 @@ fn owner_routes_and_their_scoped_coordinates_are_available() {
 #[test]
 #[trace("FR-079-AC-18", "FR-1700-AC-5")]
 fn historical_and_live_schedule_modes_cannot_be_combined() {
-    let out = board(&["schedule", "record", "wake", "--program", "P", "--actions", "history.jsonl"]);
+    let out = board(&[
+        "schedule",
+        "record",
+        "wake",
+        "--program",
+        "P",
+        "--actions",
+        "history.jsonl",
+    ]);
     assert_eq!(out.status.code(), Some(2));
     let error = String::from_utf8_lossy(&out.stderr);
-    assert!(error.contains("--program") && error.contains("--actions"), "{error}");
+    assert!(
+        error.contains("--program") && error.contains("--actions"),
+        "{error}"
+    );
 }

@@ -3,9 +3,7 @@
 
 //! Board outcomes committed under the installed reader and original evidence fences.
 
-use ix_factory_contracts::{
-    Validate, identity::QualifiedRef, scope::OriginalEvidence,
-};
+use ix_factory_contracts::{Validate, identity::QualifiedRef, scope::OriginalEvidence};
 use serde::{Deserialize, Serialize};
 
 use super::{Hold, Original, journal};
@@ -14,15 +12,15 @@ mod driver;
 mod evidence;
 mod feature;
 mod forecast;
+#[cfg(test)]
+mod forecast_cases;
 mod improvement;
 mod model;
 mod obligation;
 mod one_shot;
-#[cfg(test)]
-mod forecast_cases;
 
-pub(crate) use driver::{advance, advance_declared, inspect};
 pub(in crate::plan::authority) use driver::Record;
+pub(crate) use driver::{advance, advance_declared, inspect};
 pub(in crate::plan::authority) use evidence::{ReadScope, publication};
 pub(in crate::plan::authority) use feature::Planned;
 
@@ -63,35 +61,66 @@ impl Data {
         use obligation::Event as O;
         match self {
             Self::Forecast(event) => match event.as_ref() {
-                P::Issue(_) => "E257", P::Item(_) | P::ItemUnknown => "E480",
-                P::Mature | P::MatureUnknown => "E258", P::Void(_) | P::VoidUnknown => "E259",
-                P::Horizon(_) => "E481", P::Interrupted(_) => "E228", P::Replay { .. } => "E241",
+                P::Issue(_) => "E257",
+                P::Item(_) | P::ItemUnknown => "E480",
+                P::Mature | P::MatureUnknown => "E258",
+                P::Void(_) | P::VoidUnknown => "E259",
+                P::Horizon(_) => "E481",
+                P::Interrupted(_) => "E228",
+                P::Replay { .. } => "E241",
             },
             Self::Improvement(event) => match event.as_ref() {
-                I::Propose(_) => "E267", I::Apply(_) | I::MissingBaseline | I::ApplyRefused => "E268",
-                I::Samples(_) => "E269", I::Verdict(_) => "E270", I::WindowElapsed { .. } => "E488",
-                I::IssueJudgement(_) | I::ReadJudgement => "M66-internal", I::Interrupted => "E228",
+                I::Propose(_) => "E267",
+                I::Apply(_) | I::MissingBaseline | I::ApplyRefused => "E268",
+                I::Samples(_) => "E269",
+                I::Verdict(_) => "E270",
+                I::WindowElapsed { .. } => "E488",
+                I::IssueJudgement(_) | I::ReadJudgement => "M66-internal",
+                I::Interrupted => "E228",
             },
             Self::Obligation(event) => match event.as_ref() {
                 O::Declare { .. } | O::StaleDeclaration | O::UnknownMissPolicy => "E243",
-                O::Due { .. } => "E244", O::Assign { .. } | O::Unstaffed => "E274",
-                O::Start { .. } => "E246", O::AssessmentStart { .. } => "E271",
+                O::Due { .. } => "E244",
+                O::Assign { .. } | O::Unstaffed => "E274",
+                O::Start { .. } => "E246",
+                O::AssessmentStart { .. } => "E271",
                 O::Wait { .. } | O::UnregisteredWait => "E493",
-                O::Submit(_) | O::SubmitMissingArtifact | O::Failed { .. } | O::Cancelled { .. } => "E247",
+                O::Submit(_)
+                | O::SubmitMissingArtifact
+                | O::Failed { .. }
+                | O::Cancelled { .. } => "E247",
                 O::SubmitAssessment(_) | O::SubmitAssessmentMissingArtifact => "E272",
-                O::Accept(_) | O::UnverifiedAcceptance => "E275", O::Return { .. } => "E492",
-                O::Close { .. } => "E494", O::Overdue { .. } => "E248", O::Lapse { .. } => "E495",
-                O::Waive(_) => "E276", O::Assessment(_) => "E273", O::Retire { .. } => "M68-internal",
+                O::Accept(_) | O::UnverifiedAcceptance => "E275",
+                O::Return { .. } => "E492",
+                O::Close { .. } => "E494",
+                O::Overdue { .. } => "E248",
+                O::Lapse { .. } => "E495",
+                O::Waive(_) => "E276",
+                O::Assessment(_) => "E273",
+                O::Retire { .. } => "M68-internal",
                 O::OneShot(_) => "M68-one-shot-input",
             },
             Self::Feature(event) => match event.as_ref() {
                 F::Found(_) => "E026",
-                F::Delivered { readback: false, .. } | F::Cancelled { readback: false, .. } => "E205",
-                F::Duty(_) => "E274", F::Arm(_) => "M69-CheckDutyArmed",
-                F::Open(_) => "E271", F::Evidence { .. } => "E272", F::Check { .. } => "E278",
-                F::Waive { readback: false, .. } => "E276",
+                F::Delivered {
+                    readback: false, ..
+                }
+                | F::Cancelled {
+                    readback: false, ..
+                } => "E205",
+                F::Duty(_) => "E274",
+                F::Arm(_) => "M69-CheckDutyArmed",
+                F::Open(_) => "E271",
+                F::Evidence { .. } => "E272",
+                F::Check { .. } => "E278",
+                F::Waive {
+                    readback: false, ..
+                } => "E276",
                 F::Waive { readback: true, .. } => "M69-CheckWaiverReadback",
-                F::Rework { readback: false, .. } => "E012", F::Due { .. } => "M69-CheckDueReadback",
+                F::Rework {
+                    readback: false, ..
+                } => "E012",
+                F::Due { .. } => "M69-CheckDueReadback",
                 F::SettleClock { .. } => "M69-CheckDutySettled",
                 _ => "M69-FeatureDecision",
             },
@@ -127,8 +156,10 @@ impl Command {
     fn check(&self) -> Result<(), Hold> {
         self.subject.validate().map_err(|_| Hold::Conflict)?;
         self.original.validate().map_err(|_| Hold::Conflict)?;
-        if self.common_revision != model::COMMON_REVISION || self.original.source.subject.kind != self.data.event()
-            || self.actor.trim().is_empty() || self.program.trim().is_empty()
+        if self.common_revision != model::COMMON_REVISION
+            || self.original.source.subject.kind != self.data.event()
+            || self.actor.trim().is_empty()
+            || self.program.trim().is_empty()
         {
             return Err(Hold::Unverified("original event, model and actor"));
         }
@@ -137,7 +168,10 @@ impl Command {
 
     fn event(&self) -> String {
         let kind = self.data.event();
-        let owner = if matches!(kind, "E271" | "E272" | "E273" | "E243" | "E244" | "E246" | "E247" | "E248") {
+        let owner = if matches!(
+            kind,
+            "E271" | "E272" | "E273" | "E243" | "E244" | "E246" | "E247" | "E248"
+        ) {
             "dev-team"
         } else if matches!(kind, "E493" | "E066" | "E116") {
             "ix-runtime"

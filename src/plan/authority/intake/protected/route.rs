@@ -28,10 +28,16 @@ pub(in crate::plan::authority) fn planned(
 ) -> Result<bool, Hold> {
     use crate::plan::authority::governing;
     governing::planned_member(journal, wanted)?;
-    let original = crate::plan::authority::journal::key("M01", &(
-        &wanted.binding.request, &wanted.binding.intake, &wanted.e026,
-    ))?;
-    if wanted.planned.subject.issuer != original.issuer || wanted.planned.subject.issued_id != original.id
+    let original = crate::plan::authority::journal::key(
+        "M01",
+        &(
+            &wanted.binding.request,
+            &wanted.binding.intake,
+            &wanted.e026,
+        ),
+    )?;
+    if wanted.planned.subject.issuer != original.issuer
+        || wanted.planned.subject.issued_id != original.id
         || wanted.planned.revision != wanted.binding.request.revision
     {
         return Err(Hold::Conflict);
@@ -44,9 +50,12 @@ pub(in crate::plan::authority) fn planned(
         };
     }
     let accepted = journal.rows.iter().any(|row| {
-        let Fact::Intake(Record(Action::CreateCase(filed))) = &row.fact else { return false };
+        let Fact::Intake(Record(Action::CreateCase(filed))) = &row.fact else {
+            return false;
+        };
         let request = &filed.filing.accepted.intake.request;
-        request.issuer == wanted.binding.intake.issuer && request.id == wanted.binding.intake.issued_id
+        request.issuer == wanted.binding.intake.issuer
+            && request.id == wanted.binding.intake.issued_id
             && wanted.binding.request.subject.issued_id == request.id
             && filed.ticket == wanted.binding.ticket.issued_id
             && filed.filing.accepted.project.id == wanted.binding.project.issued_id
@@ -55,7 +64,11 @@ pub(in crate::plan::authority) fn planned(
     if !accepted {
         return Err(Hold::Unverified("M01 original accepted tracker linkage"));
     }
-    journal.append(&original, "Planned", Fact::Intake(Record(Action::Planned(Box::new(wanted.clone())))))?;
+    journal.append(
+        &original,
+        "Planned",
+        Fact::Intake(Record(Action::Planned(Box::new(wanted.clone())))),
+    )?;
     Ok(false)
 }
 

@@ -241,8 +241,11 @@ pub(in crate::plan::authority) fn outcome_command(
 ) -> Result<(Original, super::super::outcomes::Command), Hold> {
     let envelope = controller(journal)?;
     match envelope.command {
-        Command::Outcome(command) if envelope.original.valid() && command.selects(machine, selector) =>
-            Ok((envelope.original, *command)),
+        Command::Outcome(command)
+            if envelope.original.valid() && command.selects(machine, selector) =>
+        {
+            Ok((envelope.original, *command))
+        }
         _ => Err(Hold::Refused("scoped Board outcome command")),
     }
 }
@@ -565,10 +568,15 @@ pub(crate) fn publish(name: &str, input: &str) -> Result<(), Hold> {
         && crate::program_store::COORDINATION_OWNERS.contains(&owner)
         && owner != "Controller"
         && (delivery_subject(&publication.subject)
-            || serde_json::from_value::<super::super::outcomes::Command>(publication.subject.clone())
-                .is_ok_and(|command| super::super::outcomes::publication(owner, &command))
-            || owner == "Relay" && serde_json::from_value::<super::super::outcomes::ReadScope>(
-                publication.subject.clone()).is_ok_and(|scope| scope.program == name));
+            || serde_json::from_value::<super::super::outcomes::Command>(
+                publication.subject.clone(),
+            )
+            .is_ok_and(|command| super::super::outcomes::publication(owner, &command))
+            || owner == "Relay"
+                && serde_json::from_value::<super::super::outcomes::ReadScope>(
+                    publication.subject.clone(),
+                )
+                .is_ok_and(|scope| scope.program == name));
     if publication.payload.is_some() && !scoped_delivery {
         return Err(Hold::Refused("delivery evidence subject"));
     }

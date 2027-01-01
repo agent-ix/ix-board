@@ -93,16 +93,27 @@ pub(super) struct Step {
 
 fn valid_issue(issue: &Issue) -> bool {
     let mut keys = BTreeSet::new();
-    !issue.items.is_empty() && issue.items.len() <= 256
-        && issue.profile.validate().is_ok() && issue.population.validate().is_ok()
-        && issue.kind.validate().is_ok() && issue.baseline.validate().is_ok()
-        && issue.plan.as_ref().is_none_or(|plan| plan.validate().is_ok())
+    !issue.items.is_empty()
+        && issue.items.len() <= 256
+        && issue.profile.validate().is_ok()
+        && issue.population.validate().is_ok()
+        && issue.kind.validate().is_ok()
+        && issue.baseline.validate().is_ok()
+        && issue
+            .plan
+            .as_ref()
+            .is_none_or(|plan| plan.validate().is_ok())
         && issue.horizon.domain.validate().is_ok()
         && issue.items.iter().all(|item| {
-            keys.insert(&item.member) && item.member.validate().is_ok()
-                && item.case.validate().is_ok() && item.kind.validate().is_ok()
+            keys.insert(&item.member)
+                && item.member.validate().is_ok()
+                && item.case.validate().is_ok()
+                && item.kind.validate().is_ok()
                 && match &item.prediction {
-                    Prediction::Range { earliest_ms, latest_ms } => earliest_ms <= latest_ms,
+                    Prediction::Range {
+                        earliest_ms,
+                        latest_ms,
+                    } => earliest_ms <= latest_ms,
                     Prediction::Missing { reason } => reason.validate().is_ok(),
                 }
         })
@@ -114,37 +125,63 @@ impl Forecast {
     }
 
     fn can_mature(&self) -> bool {
-        self.complete() && self.conflicts.is_empty()
+        self.complete()
+            && self.conflicts.is_empty()
             && self.outcomes.iter().all(|row| match &row.outcome {
                 TerminalOutcome::Cancelled => true,
-                TerminalOutcome::Delivered(finish) => finish.as_ref()
+                TerminalOutcome::Delivered(finish) => finish
+                    .as_ref()
                     .is_some_and(|finish| finish.domain == self.issue.horizon.domain),
             })
     }
 
     fn may_void(&self, reason: &VoidReason) -> bool {
         match reason {
-            VoidReason::AllCancelled => self.complete() && self.conflicts.is_empty()
-                && self.outcomes.iter().all(|row| row.outcome == TerminalOutcome::Cancelled),
-            VoidReason::Superseded { prior, successor, rule } => {
+            VoidReason::AllCancelled => {
+                self.complete()
+                    && self.conflicts.is_empty()
+                    && self
+                        .outcomes
+                        .iter()
+                        .all(|row| row.outcome == TerminalOutcome::Cancelled)
+            }
+            VoidReason::Superseded {
+                prior,
+                successor,
+                rule,
+            } => {
                 prior == self.issue.plan.as_ref().unwrap_or(&self.issue.population)
-                    && successor.subject == prior.subject && successor.revision != prior.revision
-                    && successor.validate().is_ok() && rule == &self.issue.profile
+                    && successor.subject == prior.subject
+                    && successor.revision != prior.revision
+                    && successor.validate().is_ok()
+                    && rule == &self.issue.profile
             }
         }
     }
 
     fn item(&self, outcome: &ItemOutcome, original: &OriginalEvidence) -> Step {
-        let Some(member) = self.issue.items.iter().find(|item| item.member == outcome.member)
+        let Some(member) = self
+            .issue
+            .items
+            .iter()
+            .find(|item| item.member == outcome.member)
         else {
             return unchanged("M63_T09", Some(Effect::Conflict));
         };
-        if member.case != outcome.enrolled_case || member.case.subject.issuer != outcome.terminal.source.subject.issuer
+        if member.case != outcome.enrolled_case
+            || member.case.subject.issuer != outcome.terminal.source.subject.issuer
             || outcome.terminal.validate().is_err()
         {
-            return unchanged("M63_T10", Some(Effect::Missing("original terminal case receipt")));
+            return unchanged(
+                "M63_T10",
+                Some(Effect::Missing("original terminal case receipt")),
+            );
         }
-        if let Some(held) = self.outcomes.iter().find(|item| item.member == outcome.member) {
+        if let Some(held) = self
+            .outcomes
+            .iter()
+            .find(|item| item.member == outcome.member)
+        {
             if held == outcome {
                 return unchanged("M63_T19", None);
             }
@@ -165,11 +202,19 @@ impl Forecast {
 }
 
 fn unchanged(rule: &'static str, effect: Option<Effect>) -> Step {
-    Step { rule, state: None, effect }
+    Step {
+        rule,
+        state: None,
+        effect,
+    }
 }
 
 fn changed(rule: &'static str, state: Forecast, effect: Effect) -> Step {
-    Step { rule, state: Some(state), effect: Some(effect) }
+    Step {
+        rule,
+        state: Some(state),
+        effect: Some(effect),
+    }
 }
 
 #[implements("FR-1696-AC-1", "FR-1696-AC-2", "FR-1696-AC-3", "FR-1696-AC-4")]
@@ -180,47 +225,92 @@ pub(super) fn transition(
 ) -> Result<Step, Hold> {
     let Some(previous) = previous else {
         return match event {
-            Event::Issue(issue) if valid_issue(issue) => Ok(changed("M63_T01", Forecast {
-                issue: *issue.clone(), phase: Phase::Issued, outcomes: Vec::new(),
-                conflicts: Vec::new(), void: None,
-            }, Effect::Append)),
-            Event::Issue(_) => Ok(unchanged("M63_T02", Some(Effect::Missing("immutable population, baseline and horizon")))),
+            Event::Issue(issue) if valid_issue(issue) => Ok(changed(
+                "M63_T01",
+                Forecast {
+                    issue: *issue.clone(),
+                    phase: Phase::Issued,
+                    outcomes: Vec::new(),
+                    conflicts: Vec::new(),
+                    void: None,
+                },
+                Effect::Append,
+            )),
+            Event::Issue(_) => Ok(unchanged(
+                "M63_T02",
+                Some(Effect::Missing(
+                    "immutable population, baseline and horizon",
+                )),
+            )),
             _ => Err(Hold::Refused("forecast is unissued")),
         };
     };
-    if previous.phase.terminal() && matches!(event, Event::Item(_) | Event::ItemUnknown
-        | Event::Mature | Event::MatureUnknown | Event::Void(_) | Event::VoidUnknown | Event::Horizon(_))
+    if previous.phase.terminal()
+        && matches!(
+            event,
+            Event::Item(_)
+                | Event::ItemUnknown
+                | Event::Mature
+                | Event::MatureUnknown
+                | Event::Void(_)
+                | Event::VoidUnknown
+                | Event::Horizon(_)
+        )
     {
         return Ok(unchanged("M63_T15", Some(Effect::Late)));
     }
     let step = match event {
-        Event::Issue(issue) if previous.issue == **issue => return Err(Hold::Refused("read original forecast issue")),
-        Event::Issue(_) if !previous.phase.terminal() => unchanged("M63_T13", Some(Effect::Conflict)),
+        Event::Issue(issue) if previous.issue == **issue => {
+            return Err(Hold::Refused("read original forecast issue"));
+        }
+        Event::Issue(_) if !previous.phase.terminal() => {
+            unchanged("M63_T13", Some(Effect::Conflict))
+        }
         Event::Issue(_) => return Err(Hold::Conflict),
         Event::Item(outcome) => previous.item(outcome, original),
-        Event::ItemUnknown | Event::MatureUnknown => unchanged("M63_T10", Some(Effect::Missing("original outcome coverage"))),
+        Event::ItemUnknown | Event::MatureUnknown => unchanged(
+            "M63_T10",
+            Some(Effect::Missing("original outcome coverage")),
+        ),
         Event::Mature if previous.phase == Phase::PartlyMatured && previous.can_mature() => {
             let mut next = previous.clone();
             next.phase = Phase::Matured;
             changed("M63_T06", next, Effect::Append)
         }
-        Event::Mature => unchanged("M63_T10", Some(Effect::Missing("complete stored outcome set"))),
+        Event::Mature => unchanged(
+            "M63_T10",
+            Some(Effect::Missing("complete stored outcome set")),
+        ),
         Event::Void(reason) if previous.may_void(reason) => {
-            let row = if previous.phase == Phase::Issued {"M63_T07"} else {"M63_T08"};
+            let row = if previous.phase == Phase::Issued {
+                "M63_T07"
+            } else {
+                "M63_T08"
+            };
             let mut next = previous.clone();
             next.phase = Phase::Voided;
             next.void = Some(reason.clone());
             changed(row, next, Effect::Append)
         }
-        Event::Void(_) | Event::VoidUnknown => unchanged("M63_T11", Some(Effect::Missing("declared voiding evidence"))),
-        Event::Horizon(when) if when.domain == previous.issue.horizon.domain
-            && when.milliseconds >= previous.issue.horizon.milliseconds =>
-            unchanged("M63_T12", Some(Effect::HorizonMiss)),
+        Event::Void(_) | Event::VoidUnknown => unchanged(
+            "M63_T11",
+            Some(Effect::Missing("declared voiding evidence")),
+        ),
+        Event::Horizon(when)
+            if when.domain == previous.issue.horizon.domain
+                && when.milliseconds >= previous.issue.horizon.milliseconds =>
+        {
+            unchanged("M63_T12", Some(Effect::HorizonMiss))
+        }
         Event::Horizon(_) => return Err(Hold::Unverified("original forecast horizon clock")),
-        Event::Interrupted(cut) if !previous.phase.terminal() && cut.validate().is_ok() =>
-            unchanged("M63_T18", Some(Effect::Resume(cut.clone()))),
+        Event::Interrupted(cut) if !previous.phase.terminal() && cut.validate().is_ok() => {
+            unchanged("M63_T18", Some(Effect::Resume(cut.clone())))
+        }
         Event::Interrupted(_) => return Err(Hold::Unverified("interrupted forecast observer cut")),
-        Event::Replay { folded } => unchanged("M63_T16", (**folded != *previous).then_some(Effect::Divergence)),
+        Event::Replay { folded } => unchanged(
+            "M63_T16",
+            (**folded != *previous).then_some(Effect::Divergence),
+        ),
     };
     Ok(step)
 }

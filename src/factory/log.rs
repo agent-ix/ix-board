@@ -49,7 +49,7 @@ pub struct FactoryLog<'a> {
     repo_completion: Option<super::ingest::repo::Completion>,
 }
 
-pub(in crate) mod board_facts;
+pub(crate) mod board_facts;
 
 /// Facts as the writer gave them and the lines refused before them.
 struct Pending {

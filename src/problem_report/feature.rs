@@ -31,8 +31,12 @@ pub struct FeatureArgs {
 
 pub(super) fn run(command: FeatureCommand, _json: bool) -> ExitCode {
     let result = match command {
-        FeatureCommand::Status(args) => outcomes::inspect(&args.program, Machine::Feature, &args.request),
-        FeatureCommand::Reconcile(args) => outcomes::advance(&args.program, Machine::Feature, &args.request),
+        FeatureCommand::Status(args) => {
+            outcomes::inspect(&args.program, Machine::Feature, &args.request)
+        }
+        FeatureCommand::Reconcile(args) => {
+            outcomes::advance(&args.program, Machine::Feature, &args.request)
+        }
     };
     match result {
         Ok(status) => {

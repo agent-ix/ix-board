@@ -21,9 +21,9 @@ use super::ticket_report::{Figure, SourceArgs, duration};
 use super::{FlowCode, FlowError, Unavailable, print, resolve_program};
 use crate::factory::event::{EventId, InterventionVerdict, NewEvent, Payload};
 use crate::factory::log::FactoryLog;
-use crate::factory::model::{ProgramId, Subject, TimeQuality, Timestamp};
 #[cfg(test)]
 use crate::factory::model::InterventionId;
+use crate::factory::model::{ProgramId, Subject, TimeQuality, Timestamp};
 use crate::factory::view::stalls::Stall;
 use crate::plan::document::Plan;
 
@@ -1265,8 +1265,10 @@ pub(super) fn run(args: &RoundArgs, json: bool) -> Result<bool, FlowError> {
             let report = crate::plan::authority::outcomes::advance_declared(
                 &args.program,
                 crate::plan::authority::outcomes::Machine::Improvement,
-            ).map_err(|error| FlowError::new(FlowCode::Log,
-                format!("Intervention held ({error:?})")))?;
+            )
+            .map_err(|error| {
+                FlowError::new(FlowCode::Log, format!("Intervention held ({error:?})"))
+            })?;
             eprintln!("{report}");
         }
     }
@@ -1381,7 +1383,9 @@ fn append_round(program: &str, round: &Round) -> Result<(), FlowError> {
         related: Vec::new(),
         event_time: Some(at),
         time_quality: TimeQuality::Exact,
-        payload: Payload::FactoryRoundRecorded(crate::factory::event::RoundRecorded { round: number }),
+        payload: Payload::FactoryRoundRecorded(crate::factory::event::RoundRecorded {
+            round: number,
+        }),
     };
     append_round_facts(&mut store, program, round, &program_id, vec![fact])
 }

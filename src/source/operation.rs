@@ -6,8 +6,8 @@
 use std::sync::OnceLock;
 mod ports;
 pub use ports::Port;
-pub(crate) use ports::github_timeout;
 pub(crate) use ports::board_timeout;
+pub(crate) use ports::github_timeout;
 
 use crate::{Error, quota::RequestClass};
 use clap::ArgMatches;
@@ -108,9 +108,16 @@ impl Run {
             github_sends: std::sync::atomic::AtomicUsize::new(0),
             board_reads: std::sync::atomic::AtomicUsize::new(0),
             board_writes: std::sync::atomic::AtomicUsize::new(0),
-            board_write: matches!(leaf.as_str(), "schedule record" | "schedule reconcile"
-                | "problem feature reconcile" | "factory forecast" | "factory advance")
-                || leaf == "flow round" && flag(matches, "record") && supplied(matches, "intervene"),
+            board_write: matches!(
+                leaf.as_str(),
+                "schedule record"
+                    | "schedule reconcile"
+                    | "problem feature reconcile"
+                    | "factory forecast"
+                    | "factory advance"
+            ) || leaf == "flow round"
+                && flag(matches, "record")
+                && supplied(matches, "intervene"),
             snapshot_timeout: matches
                 .try_get_one::<u64>("timeout")
                 .ok()

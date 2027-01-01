@@ -146,13 +146,18 @@ fn record(args: &RecordArgs) -> Result<(), String> {
         return reconcile(program, &args.obligation);
     }
     let at = time_arg(args.at.as_deref())?;
-    let actions = args.actions.as_deref().ok_or("name --actions or --program")?;
+    let actions = args
+        .actions
+        .as_deref()
+        .ok_or("name --actions or --program")?;
     let declared = historical_declaration(args.declared.as_ref())?;
     obligations::record(&declared, actions, &args.obligation, at)
 }
 
 fn historical_declaration(declared: Option<&PathBuf>) -> Result<PathBuf, String> {
-    declared.cloned().or_else(|| std::env::var_os("IX_BOARD_OBLIGATIONS").map(PathBuf::from))
+    declared
+        .cloned()
+        .or_else(|| std::env::var_os("IX_BOARD_OBLIGATIONS").map(PathBuf::from))
         .ok_or_else(|| "historical mode needs --declared".into())
 }
 

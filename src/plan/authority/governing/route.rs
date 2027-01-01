@@ -165,14 +165,21 @@ fn govern(j: &mut Journal<'_>, source: &mut impl Sources) -> Result<Original, Ho
         layers: order.layers.clone(),
     };
     if order.admissions.iter().any(|(ticket, entry)| {
-        order.members.get(ticket).is_none_or(|member|
+        order.members.get(ticket).is_none_or(|member| {
             entry.binding.ticket.issued_id != *ticket
                 || entry.binding.case.subject.issued_id != member.case.ticket
                 || entry.binding.case.revision != member.case.revision.to_string()
                 || entry.original.subject.kind != "E026"
-                || !plan.delivery.ticket_delivery.iter().any(|delivery| &delivery.ticket == ticket))
+                || !plan
+                    .delivery
+                    .ticket_delivery
+                    .iter()
+                    .any(|delivery| &delivery.ticket == ticket)
+        })
     }) {
-        return Err(Hold::Unverified("original E026 governed item and delivery declarations"));
+        return Err(Hold::Unverified(
+            "original E026 governed item and delivery declarations",
+        ));
     }
     let validation = journal::key("E325", &(&order, &plan))?;
     let validated = Record {
@@ -309,21 +316,37 @@ pub(in crate::plan::authority) fn planned_member(
     wanted: &super::super::outcomes::Planned,
 ) -> Result<(), Hold> {
     let scope = journal.program.scope();
-    let governing = scope.originals.as_ref().ok_or(Hold::Unverified("current M04 governing commit"))?;
+    let governing = scope
+        .originals
+        .as_ref()
+        .ok_or(Hold::Unverified("current M04 governing commit"))?;
     if governing.governing_id() != wanted.governing.subject.issued_id
         || wanted.governing.subject.issuer != "M04"
         || !crate::plan::delivery::anchored(&scope.plan)
     {
-        return Err(Hold::Unverified("current M04 plan and explicit delivery declarations"));
+        return Err(Hold::Unverified(
+            "current M04 plan and explicit delivery declarations",
+        ));
     }
     for row in journal.rows.iter().rev() {
-        let Fact::Plan(record) = &row.fact else { continue };
-        if row.stage != "E029" || record.committed.as_ref().is_none_or(|id| id.id != governing.governing_id()) {
+        let Fact::Plan(record) = &row.fact else {
+            continue;
+        };
+        if row.stage != "E029"
+            || record
+                .committed
+                .as_ref()
+                .is_none_or(|id| id.id != governing.governing_id())
+        {
             continue;
         }
-        let retained = record.order.admissions.get(&wanted.binding.ticket.issued_id)
+        let retained = record
+            .order
+            .admissions
+            .get(&wanted.binding.ticket.issued_id)
             .ok_or(Hold::Unverified("original M04 E026 association"))?;
-        if retained.binding != wanted.binding || retained.original != wanted.e026
+        if retained.binding != wanted.binding
+            || retained.original != wanted.e026
             || record.order.revision.to_string() != wanted.governing.revision
             || journal::digest(&scope.plan.delivery.dependency_edges)? != record.edges_digest
         {

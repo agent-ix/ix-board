@@ -239,11 +239,11 @@ impl Validate for MachineOperatingContract {
 #[cfg(test)]
 mod tests;
 
+/// WorkRequest verification and attributed criterion contracts.
+pub mod feature;
 /// Original forecast populations, clocks and outcome contracts.
 pub mod forecast;
 /// Immutable improvement evidence exchanged with the Board owner.
 pub mod improvement;
 /// Original-key duty request and principal contracts.
 pub mod obligation;
-/// WorkRequest verification and attributed criterion contracts.
-pub mod feature;

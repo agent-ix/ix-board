@@ -16,14 +16,13 @@ use super::{
 use crate::factory::{
     error::FactoryError,
     event::{
-        ActivityRecorded, Assigned, DispatchRecorded, EventId, HoldReleased,
-        HoldSet, ItemAdded, Moved, NewEvent, OrderSet, Origin, Payload, RadiusSet, Reconciled,
-        TakenBack, VerifySet, WaitsSet,
+        ActivityRecorded, Assigned, DispatchRecorded, EventId, HoldReleased, HoldSet, ItemAdded,
+        Moved, NewEvent, OrderSet, Origin, Payload, RadiusSet, Reconciled, TakenBack, VerifySet,
+        WaitsSet,
     },
     log::candidate,
     model::{
-        BatchName, GroupName, ItemId, LaneName, ProgramId, Source, Subject, Ticket,
-        Timestamp,
+        BatchName, GroupName, ItemId, LaneName, ProgramId, Source, Subject, Ticket, Timestamp,
     },
     stream::Candidate,
 };

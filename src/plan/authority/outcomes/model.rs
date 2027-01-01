@@ -5,7 +5,10 @@
 
 use std::{collections::BTreeMap, sync::OnceLock};
 
-use ix_factory_contracts::{Validate, machine::{MachineOperatingContract, MachineTransitionBinding}};
+use ix_factory_contracts::{
+    Validate,
+    machine::{MachineOperatingContract, MachineTransitionBinding},
+};
 use serde::Deserialize;
 
 use super::{Hold, Machine};
@@ -41,8 +44,11 @@ impl Model {
         }
         let (_, table) = body.split_once("\n## Transitions\n").ok_or(MODEL_ERROR)?;
         let table = table.split("\n## ").next().ok_or(MODEL_ERROR)?;
-        let mut operations: BTreeMap<_, _> = contract.transitions.into_iter()
-            .map(|row| (row.operation.clone(), row)).collect();
+        let mut operations: BTreeMap<_, _> = contract
+            .transitions
+            .into_iter()
+            .map(|row| (row.operation.clone(), row))
+            .collect();
         let mut rows = Vec::new();
         for line in table.lines().filter(|line| line.starts_with("| ")) {
             let columns: Vec<_> = line.split('|').map(str::trim).collect();
@@ -56,12 +62,19 @@ impl Model {
                 return Err(MODEL_ERROR);
             }
             let binding = operations.remove(*operation).ok_or(MODEL_ERROR)?;
-            rows.push(Row { binding, from: (*from).into(), to: (*to).into() });
+            rows.push(Row {
+                binding,
+                from: (*from).into(),
+                to: (*to).into(),
+            });
         }
         if rows.is_empty() || !operations.is_empty() {
             return Err(MODEL_ERROR);
         }
-        Ok(Self { initial: contract.initial_state, rows })
+        Ok(Self {
+            initial: contract.initial_state,
+            rows,
+        })
     }
 }
 
@@ -72,12 +85,27 @@ pub(super) fn get(machine: Machine) -> Result<&'static Model, Hold> {
     static M68: Cache = OnceLock::new();
     static M69: Cache = OnceLock::new();
     let (cache, document) = match machine {
-        Machine::Forecast => (&M63, include_str!("../../../../spec/machines/M63-forecast.md")),
-        Machine::Improvement => (&M66, include_str!("../../../../spec/machines/M66-improvement-intervention.md")),
-        Machine::Obligation => (&M68, include_str!("../../../../spec/machines/M68-scheduled-program-obligation.md")),
-        Machine::Feature => (&M69, include_str!("../../../../spec/machines/tool-request/machine.md")),
+        Machine::Forecast => (
+            &M63,
+            include_str!("../../../../spec/machines/M63-forecast.md"),
+        ),
+        Machine::Improvement => (
+            &M66,
+            include_str!("../../../../spec/machines/M66-improvement-intervention.md"),
+        ),
+        Machine::Obligation => (
+            &M68,
+            include_str!("../../../../spec/machines/M68-scheduled-program-obligation.md"),
+        ),
+        Machine::Feature => (
+            &M69,
+            include_str!("../../../../spec/machines/tool-request/machine.md"),
+        ),
     };
-    cache.get_or_init(|| Model::parse(document)).as_ref().map_err(|error| *error)
+    cache
+        .get_or_init(|| Model::parse(document))
+        .as_ref()
+        .map_err(|error| *error)
 }
 
 /// Find the unique expanded binding of the reducer's semantic decision.
@@ -93,13 +121,21 @@ pub(super) fn select(
     let from = from.unwrap_or(&model.initial);
     let to = to.unwrap_or(from);
     let exact_or_expanded = |id: &str| {
-        id == decision || id.strip_prefix(decision).is_some_and(|suffix| suffix.starts_with('_'))
+        id == decision
+            || id
+                .strip_prefix(decision)
+                .is_some_and(|suffix| suffix.starts_with('_'))
     };
     let mut matching = model.rows.iter().filter(|row| {
-        row.from == from && row.to == to && row.binding.event == event
-            && row.binding.actor == actor && exact_or_expanded(&row.binding.id)
+        row.from == from
+            && row.to == to
+            && row.binding.event == event
+            && row.binding.actor == actor
+            && exact_or_expanded(&row.binding.id)
     });
-    let row = matching.next().ok_or(Hold::Refused("binding does not apply"))?;
+    let row = matching
+        .next()
+        .ok_or(Hold::Refused("binding does not apply"))?;
     if matching.next().is_some() {
         return Err(Hold::Conflict);
     }

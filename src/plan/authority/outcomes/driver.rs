@@ -29,8 +29,14 @@ pub(in crate::plan::authority) struct Record {
 
 impl Record {
     fn needs_resume(&self) -> bool {
-        matches!(self.stage, Stage::Prepared | Stage::Appended(_) | Stage::Checkpointed)
-            || self.stage == Stage::Committed && self.decision.effects.iter()
+        matches!(
+            self.stage,
+            Stage::Prepared | Stage::Appended(_) | Stage::Checkpointed
+        ) || self.stage == Stage::Committed
+            && self
+                .decision
+                .effects
+                .iter()
                 .any(|effect| matches!(effect, Effect::Append | Effect::Issue(_)))
     }
 
@@ -52,17 +58,23 @@ pub(in crate::plan::authority) fn apply(
     if command.program != journal.program.name() {
         return Err(Hold::Conflict);
     }
-    let same = |record: &&Record| record.command.original.source.subject == command.original.source.subject;
-    let original = coordination::outcome_records(&journal.rows).rev().find(same).cloned();
+    let same = |record: &&Record| {
+        record.command.original.source.subject == command.original.source.subject
+    };
+    let original = coordination::outcome_records(&journal.rows)
+        .rev()
+        .find(same)
+        .cloned();
     if let Some(prior) = original {
         if prior.command != command || prior.operation != *operation {
             return Err(Hold::Conflict);
         }
         return return_or_resume(journal, prior);
     }
-    if coordination::outcome_records(&journal.rows).rev().find(|record|
-        record.accepts(command.data.machine(), &command.subject.issued_id)
-    ).is_some_and(|record| matches!(record.stage, Stage::Prepared | Stage::Appended(_)))
+    if coordination::outcome_records(&journal.rows)
+        .rev()
+        .find(|record| record.accepts(command.data.machine(), &command.subject.issued_id))
+        .is_some_and(|record| matches!(record.stage, Stage::Prepared | Stage::Appended(_)))
     {
         return Err(Hold::Unverified("original owner decision pending"));
     }
@@ -77,18 +89,29 @@ pub(in crate::plan::authority) fn apply(
     let authorities = evidence::owner_read(journal, &command)?;
     validate_local(journal, &command)?;
     if let Data::Feature(event) = &command.data
-        && let feature::Event::Found(planned) | feature::Event::Rework { planned, .. } = event.as_ref()
+        && let feature::Event::Found(planned) | feature::Event::Rework { planned, .. } =
+            event.as_ref()
         && !crate::plan::authority::intake::planned(journal, planned)?
     {
         return Ok(());
     }
     let decision = decide(state.as_ref(), &command)?;
-    let stage = if decision.effects.iter().any(|effect| matches!(effect, Effect::Append | Effect::Issue(_))) {
+    let stage = if decision
+        .effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::Append | Effect::Issue(_)))
+    {
         Stage::Prepared
     } else {
         Stage::Committed
     };
-    let record = Record { operation: operation.clone(), command, authorities, decision, stage };
+    let record = Record {
+        operation: operation.clone(),
+        command,
+        authorities,
+        decision,
+        stage,
+    };
     persist(journal, record)
 }
 
@@ -97,9 +120,11 @@ fn current(
     machine: Machine,
     subject: &QualifiedRef,
 ) -> Result<(u64, Option<State>), Hold> {
-    let qualifying = coordination::outcome_records(rows).filter(|record|
-        record.command.data.machine() == machine && record.command.subject == *subject
-            && record.stage == Stage::Committed);
+    let qualifying = coordination::outcome_records(rows).filter(|record| {
+        record.command.data.machine() == machine
+            && record.command.subject == *subject
+            && record.stage == Stage::Committed
+    });
     let mut revision = 0u64;
     let mut state = None;
     for record in qualifying {
@@ -129,9 +154,15 @@ fn validate_local(journal: &mut journal::Journal<'_>, command: &Command) -> Resu
                 _ => None,
             }
         {
-            let fence: one_shot::MethodFence = coordination::ingress::attestation(journal, "Methods", command)?;
-            if fence.scope != *scope || fence.action != action || fence.original_cut != event.request.origin {
-                return Err(Hold::Unverified("same-boundary M70 original agreement and protected fence"));
+            let fence: one_shot::MethodFence =
+                coordination::ingress::attestation(journal, "Methods", command)?;
+            if fence.scope != *scope
+                || fence.action != action
+                || fence.original_cut != event.request.origin
+            {
+                return Err(Hold::Unverified(
+                    "same-boundary M70 original agreement and protected fence",
+                ));
             }
             let reserved = coordination::outcome_records(&journal.rows).any(|record| {
                 if record.stage != Stage::Committed { return false; }
@@ -142,13 +173,18 @@ fn validate_local(journal: &mut journal::Journal<'_>, command: &Command) -> Resu
                         matches!(effect, Effect::FinalNonAdmission(original) if original.method.as_ref() == Some(scope)))
             });
             if reserved {
-                return Err(Hold::Refused("original method scope is reserved or retired"));
+                return Err(Hold::Refused(
+                    "original method scope is reserved or retired",
+                ));
             }
         }
-        if event.request.origin.subject.kind == "E268" && matches!(event.command, one_shot::Command::Admit { .. })
-            && !coordination::outcome_records(&journal.rows).any(|record| record.stage == Stage::Committed
+        if event.request.origin.subject.kind == "E268"
+            && matches!(event.command, one_shot::Command::Admit { .. })
+            && !coordination::outcome_records(&journal.rows).any(|record| {
+                record.stage == Stage::Committed
                 && record.decision.effects.iter().any(|effect|
-                    matches!(effect, Effect::Issue(request) if request.as_ref() == &event.request)))
+                    matches!(effect, Effect::Issue(request) if request.as_ref() == &event.request))
+            })
         {
             return Err(Hold::Unverified("original M66-issued judgement outbox"));
         }
@@ -166,26 +202,42 @@ fn return_or_resume(journal: &mut journal::Journal<'_>, mut record: Record) -> R
         Stage::Prepared => {
             let sequence = u64::try_from(journal.length).map_err(|_| Hold::Conflict)?;
             let receipt = crate::factory::log::board_facts::receipt(
-                &record.command.original, sequence, &record.command.common_revision, &record.id()?,
+                &record.command.original,
+                sequence,
+                &record.command.common_revision,
+                &record.id()?,
             )?;
             Stage::Appended(receipt)
         }
         Stage::Appended(append) => {
             append.compare(&record.command.original, &record.command.common_revision)?;
-            let (revision, _) = current(&journal.rows, record.command.data.machine(), &record.command.subject)?;
+            let (revision, _) = current(
+                &journal.rows,
+                record.command.data.machine(),
+                &record.command.subject,
+            )?;
             if revision != record.command.expected_revision {
                 return Err(Hold::Stale);
             }
             Stage::Committed
         }
-        Stage::Committed if record.decision.effects.iter().any(|effect| matches!(effect, Effect::Append | Effect::Issue(_))) =>
-            Stage::Checkpointed,
+        Stage::Committed
+            if record
+                .decision
+                .effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Append | Effect::Issue(_))) =>
+        {
+            Stage::Checkpointed
+        }
         Stage::Checkpointed => {
-            let pending = coordination::outcome_records(&journal.rows).any(|previous|
+            let pending = coordination::outcome_records(&journal.rows).any(|previous| {
                 matches!(&previous.stage, Stage::Appended(_))
-                    && !coordination::outcome_records(&journal.rows).any(|candidate|
+                    && !coordination::outcome_records(&journal.rows).any(|candidate| {
                         candidate.operation == previous.operation
-                            && matches!(&candidate.stage, Stage::Checkpointed | Stage::Cursor)));
+                            && matches!(&candidate.stage, Stage::Checkpointed | Stage::Cursor)
+                    })
+            });
             if pending {
                 return Err(Hold::Unverified("contiguous M55 disposition prefix"));
             }
@@ -238,42 +290,101 @@ fn decide(prior: Option<&State>, command: &Command) -> Result<Decision, Hold> {
     let source = &command.original.source;
     let (rule, next, effects) = match (prior, &command.data) {
         (None | Some(State::Forecast(_)), Data::Forecast(event)) => {
-            let state = prior.and_then(|value| if let State::Forecast(state) = value { Some(state.as_ref()) } else { None });
+            let state = prior.and_then(|value| {
+                if let State::Forecast(state) = value {
+                    Some(state.as_ref())
+                } else {
+                    None
+                }
+            });
             let step = forecast::transition(state, event, &command.original)?;
-            (step.rule, step.state.map(|next| State::Forecast(Box::new(next))),
-                step.effect.into_iter().map(convert_forecast).collect())
+            (
+                step.rule,
+                step.state.map(|next| State::Forecast(Box::new(next))),
+                step.effect.into_iter().map(convert_forecast).collect(),
+            )
         }
         (None | Some(State::Improvement(_)), Data::Improvement(event)) => {
-            let state = prior.and_then(|value| if let State::Improvement(state) = value { Some(state.as_ref()) } else { None });
+            let state = prior.and_then(|value| {
+                if let State::Improvement(state) = value {
+                    Some(state.as_ref())
+                } else {
+                    None
+                }
+            });
             let step = improvement::transition(state, event, source)?;
-            (step.rule, step.state.map(|next| State::Improvement(Box::new(next))),
-                step.effect.into_iter().map(convert_improvement).collect())
+            (
+                step.rule,
+                step.state.map(|next| State::Improvement(Box::new(next))),
+                step.effect.into_iter().map(convert_improvement).collect(),
+            )
         }
         (None | Some(State::Obligation(_)), Data::Obligation(event)) => {
-            let state = prior.and_then(|value| if let State::Obligation(state) = value { Some(state.as_ref()) } else { None });
+            let state = prior.and_then(|value| {
+                if let State::Obligation(state) = value {
+                    Some(state.as_ref())
+                } else {
+                    None
+                }
+            });
             let step = obligation::transition(state, event, source)?;
-            (step.rule, step.state.map(|next| State::Obligation(Box::new(next))),
-                step.effects.into_iter().map(convert_duty).collect())
+            (
+                step.rule,
+                step.state.map(|next| State::Obligation(Box::new(next))),
+                step.effects.into_iter().map(convert_duty).collect(),
+            )
         }
         (None | Some(State::Feature(_)), Data::Feature(event)) => {
-            let state = prior.and_then(|value| if let State::Feature(state) = value { Some(state.as_ref()) } else { None });
+            let state = prior.and_then(|value| {
+                if let State::Feature(state) = value {
+                    Some(state.as_ref())
+                } else {
+                    None
+                }
+            });
             let step = feature::transition(state, event, source)?;
-            (step.rule, Some(State::Feature(Box::new(step.next))), Vec::new())
+            (
+                step.rule,
+                Some(State::Feature(Box::new(step.next))),
+                Vec::new(),
+            )
         }
         _ => return Err(Hold::Conflict),
     };
     if matches!(rule, "found" | "settle-clock") {
-        return Ok(Decision { row: rule.into(), next, effects, emitted: Vec::new() });
+        return Ok(Decision {
+            row: rule.into(),
+            next,
+            effects,
+            emitted: Vec::new(),
+        });
     }
-    let row = model::select(command.data.machine(), prior.map(State::name), next.as_ref().map(State::name),
-        &command.event(), &command.actor, rule)?;
-    let emitted = row.binding.emitted_events.iter()
+    let row = model::select(
+        command.data.machine(),
+        prior.map(State::name),
+        next.as_ref().map(State::name),
+        &command.event(),
+        &command.actor,
+        rule,
+    )?;
+    let emitted = row
+        .binding
+        .emitted_events
+        .iter()
         .filter(|name| !name.ends_with("/E211") || effects.contains(&Effect::Reconcile))
-        .map(|kind| Ok(Emission {
-            kind: kind.clone(),
-            original: journal::key("Board-outbox", &(&source.subject, kind, &command.subject))?,
-        })).collect::<Result<_, Hold>>()?;
-    Ok(Decision { row: row.binding.id.clone(), next, effects, emitted })
+        .map(|kind| {
+            Ok(Emission {
+                kind: kind.clone(),
+                original: journal::key("Board-outbox", &(&source.subject, kind, &command.subject))?,
+            })
+        })
+        .collect::<Result<_, Hold>>()?;
+    Ok(Decision {
+        row: row.binding.id.clone(),
+        next,
+        effects,
+        emitted,
+    })
 }
 
 #[derive(Serialize)]
@@ -294,9 +405,16 @@ pub(crate) fn advance_declared(program: &str, machine: Machine) -> Result<String
     advance_selected(program, machine, None)
 }
 
-fn advance_selected(program: &str, machine: Machine, selector: Option<&str>) -> Result<String, Hold> {
-    let mut store = program_registry::connect().map_err(|_| Hold::Unverified("Board program store"))?.for_board(program);
-    let selected = program_registry::fetch(&mut store, program).map_err(|_| Hold::Unverified("original program scope"))?;
+fn advance_selected(
+    program: &str,
+    machine: Machine,
+    selector: Option<&str>,
+) -> Result<String, Hold> {
+    let mut store = program_registry::connect()
+        .map_err(|_| Hold::Unverified("Board program store"))?
+        .for_board(program);
+    let selected = program_registry::fetch(&mut store, program)
+        .map_err(|_| Hold::Unverified("original program scope"))?;
     let mut journal = journal::Journal::recover(&mut store, &selected)?;
     let declared;
     let selector = match selector {
@@ -308,18 +426,24 @@ fn advance_selected(program: &str, machine: Machine, selector: Option<&str>) -> 
     };
     let scope = read_scope(program, machine, selector)?;
     evidence::native_read(&mut journal, &scope)?;
-    let pending = coordination::outcome_records(&journal.rows).rev().find(|record|
-        record.accepts(machine, selector)).cloned();
+    let pending = coordination::outcome_records(&journal.rows)
+        .rev()
+        .find(|record| record.accepts(machine, selector))
+        .cloned();
     if let Some(record) = pending.filter(|record| record.needs_resume()) {
         return_or_resume(&mut journal, record)?;
     } else {
-        let (operation, command) = coordination::ingress::outcome_command(&mut journal, machine, selector)?;
+        let (operation, command) =
+            coordination::ingress::outcome_command(&mut journal, machine, selector)?;
         let before = journal.program.revision();
         apply(&mut journal, &operation, command)?;
         if before != journal.program.revision()
-            && !coordination::outcome_records(&journal.rows).any(|record| record.accepts(machine, selector))
+            && !coordination::outcome_records(&journal.rows)
+                .any(|record| record.accepts(machine, selector))
         {
-            return Ok(r#"{"stage":"planned_handoff","disposition":"pending_feature_decision"}"#.into());
+            return Ok(
+                r#"{"stage":"planned_handoff","disposition":"pending_feature_decision"}"#.into(),
+            );
         }
     }
     status(&journal.rows, machine, selector)
@@ -327,8 +451,11 @@ fn advance_selected(program: &str, machine: Machine, selector: Option<&str>) -> 
 
 /// Read one retained outcome without changing its authority or custody.
 pub(crate) fn inspect(program: &str, machine: Machine, selector: &str) -> Result<String, Hold> {
-    let mut store = program_registry::connect().map_err(|_| Hold::Unverified("Board program store"))?.for_board(program);
-    let selected = program_registry::fetch(&mut store, program).map_err(|_| Hold::Unverified("original program scope"))?;
+    let mut store = program_registry::connect()
+        .map_err(|_| Hold::Unverified("Board program store"))?
+        .for_board(program);
+    let selected = program_registry::fetch(&mut store, program)
+        .map_err(|_| Hold::Unverified("original program scope"))?;
     let mut journal = journal::Journal::recover(&mut store, &selected)?;
     evidence::native_read(&mut journal, &read_scope(program, machine, selector)?)?;
     status(&journal.rows, machine, selector)
@@ -336,15 +463,29 @@ pub(crate) fn inspect(program: &str, machine: Machine, selector: &str) -> Result
 
 fn read_scope(program: &str, machine: Machine, subject: &str) -> Result<ReadScope, Hold> {
     Ok(ReadScope {
-        program: program.into(), machine, subject: subject.into(),
-        caller: program_registry::caller_address().map_err(|_| Hold::Unverified("verified Board caller"))?,
+        program: program.into(),
+        machine,
+        subject: subject.into(),
+        caller: program_registry::caller_address()
+            .map_err(|_| Hold::Unverified("verified Board caller"))?,
     })
 }
 
-pub(super) fn status(rows: &[journal::Record], machine: Machine, selector: &str) -> Result<String, Hold> {
-    let record = coordination::outcome_records(rows).rev().find(|record| record.accepts(machine, selector))
+pub(super) fn status(
+    rows: &[journal::Record],
+    machine: Machine,
+    selector: &str,
+) -> Result<String, Hold> {
+    let record = coordination::outcome_records(rows)
+        .rev()
+        .find(|record| record.accepts(machine, selector))
         .ok_or(Hold::Unverified("exact original Board decision"))?;
     let (revision, phase) = current(rows, machine, &record.command.subject)?;
-    serde_json::to_string(&Status { revision, phase: phase.as_ref().map(State::name),
-        stage: record.stage.clone(), row: record.decision.row.clone() }).map_err(|_| Hold::Conflict)
+    serde_json::to_string(&Status {
+        revision,
+        phase: phase.as_ref().map(State::name),
+        stage: record.stage.clone(),
+        row: record.decision.row.clone(),
+    })
+    .map_err(|_| Hold::Conflict)
 }

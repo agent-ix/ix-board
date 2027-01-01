@@ -40,8 +40,8 @@ impl Search {
 mod protected {
     mod route;
     use super::*;
-    pub(crate) use route::{Record, file};
     pub(in crate::plan::authority) use route::planned;
+    pub(crate) use route::{Record, file};
     #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Intake {
@@ -395,5 +395,5 @@ mod protected {
         }
     }
 }
-pub(crate) use protected::{Record, file};
 pub(in crate::plan::authority) use protected::planned;
+pub(crate) use protected::{Record, file};

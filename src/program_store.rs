@@ -522,7 +522,11 @@ impl RelayStore {
         self
     }
 
-    fn board_port(&self, program: &str, port: crate::source::operation::Port) -> Result<(), StoreError> {
+    fn board_port(
+        &self,
+        program: &str,
+        port: crate::source::operation::Port,
+    ) -> Result<(), StoreError> {
         if let Some(bound) = &self.board_program {
             if program != bound {
                 return Err(StoreError::Changed);
@@ -654,7 +658,10 @@ impl ProgramStore for RelayStore {
         &mut self,
         write: &CoordinationWrite<'_>,
     ) -> Result<ProgramRecord, StoreError> {
-        self.board_port(write.name, crate::source::operation::Port::BoardCompareCommit)?;
+        self.board_port(
+            write.name,
+            crate::source::operation::Port::BoardCompareCommit,
+        )?;
         let result = self.write_batch(
             write.name,
             Some(write.revision),
