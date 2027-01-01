@@ -1418,11 +1418,7 @@ pub(crate) fn stop_membership_on(
     lane: &str,
     session: &str,
 ) -> Result<u64, Hold> {
-    let mut j = Journal::recover(store, p)?;
-    if !stop_read_on(&mut j, lane, session)?.0.retained.is_empty() {
-        return Err(Hold::Refused("M32 active investigation membership"));
-    }
-    Ok(j.program.revision())
+    stop_membership_from(store, p, lane, session).map(|fence| fence.revision)
 }
 
 #[implements("FR-1593-AC-3")]
@@ -1435,10 +1431,21 @@ pub(crate) fn stop_membership(
         crate::program_registry::connect().map_err(|_| Hold::Unverified("M32 Stop membership"))?;
     let p = crate::program_registry::fetch(&mut db, program)
         .map_err(|_| Hold::Unverified("M32 Stop program"))?;
+    stop_membership_from(&mut db, &p, lane, session)
+}
+
+/// Read the decision proof from the same program store used by its caller.
+#[implements("FR-1593-AC-3")]
+pub(crate) fn stop_membership_from(
+    store: &mut dyn crate::program_store::ProgramStore,
+    p: &ProgramDefinition,
+    lane: &str,
+    session: &str,
+) -> Result<MembershipFence, Hold> {
     if !p.scope().protected() {
-        return Ok(MembershipFence::unprotected(&p));
+        return Ok(MembershipFence::unprotected(p));
     }
-    let mut j = Journal::recover(&mut db, &p)?;
+    let mut j = Journal::recover(store, p)?;
     let (membership, fence) = stop_read_on(&mut j, lane, session)?;
     if !membership.retained.is_empty() {
         return Err(Hold::Refused("M32 active investigation membership"));

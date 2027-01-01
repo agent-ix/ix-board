@@ -491,7 +491,15 @@ pub(crate) struct StopRecord {
 
 #[cfg(test)]
 pub(crate) fn record_wait_fixture(context: &Context<'_>, event: Value) {
-    append(context, vec![event]).expect("test Stop must commit in the protected journal");
+    let membership = divergence::stop_membership(context.program, context.lane, context.session)
+        .expect("test Stop must have its genuine program decision proof");
+    append_to(
+        "board:halt:events:v1",
+        context,
+        vec![event],
+        Some(&membership),
+    )
+    .expect("test Stop must commit in the protected journal");
 }
 
 #[cfg(test)]
@@ -500,6 +508,7 @@ pub(crate) fn append_ordinary_stop_fixture_on(
     prefix: &str,
     context: &Context<'_>,
     events: Vec<Value>,
+    membership: Option<&MembershipFence>,
 ) -> Result<(), &'static str> {
     append_connected(
         "board:halt:events:v1",
@@ -507,7 +516,10 @@ pub(crate) fn append_ordinary_stop_fixture_on(
         events,
         prefix,
         connection,
-        AppendFence::default(),
+        AppendFence {
+            scope: false,
+            membership,
+        },
     )
     .map(|_| ())
 }
