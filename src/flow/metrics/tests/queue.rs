@@ -527,6 +527,7 @@ fn landing_tests_that_are_not_wholly_recorded_give_no_share() {
         START,
         1,
         Payload::LogSourceGap(SourceGap {
+            repo: None,
             source: Source::Build,
             since: Timestamp::from_millis(START * 1000).unwrap(),
             code: FactoryErrorCode::Payload,

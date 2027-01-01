@@ -502,11 +502,33 @@ payloads! {
     /// `factory.round_recorded`.
     RoundRecorded { round: u32 }
     /// `log.source_gap`.
-    SourceGap { source: Source, since: Timestamp, code: FactoryErrorCode }
+    SourceGap {
+        source: Source,
+        since: Timestamp,
+        code: FactoryErrorCode,
+        /// Original GitHub observation request. Absent on legacy or unscoped gaps.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repo: Option<RepoGap>
+    }
     /// `log.source_resumed`.
     SourceResumed { source: Source }
     /// `log.source_conflict`: the id that arrived twice, the payload kept and the one refused.
     SourceConflict { conflicting: EventId, first: Value, other: Value }
+}
+
+/// Requested GitHub interval in the program named by the event subject.
+/// Repository names describe the requested scope. They grant no provider identity.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepoGap {
+    /// Program revision from which the repository set was selected.
+    pub revision: u64,
+    /// Sorted, distinct repository selectors, including repositories not yet visited.
+    pub repositories: Vec<Repository>,
+    /// Inclusive source-time lower bound, or the entire history.
+    pub since: Option<Timestamp>,
+    /// Observation bound fixed before reading the first repository.
+    pub through: Timestamp,
 }
 
 /// A revision-checked handoff record and its prior value for historical replay.

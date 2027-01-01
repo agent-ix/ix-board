@@ -10,7 +10,7 @@ use serde::Deserialize;
 
 use super::super::error::FactoryError;
 use super::super::event::{
-    ChecksChanged, ChecksState, DraftChanged, Empty, EventId, Payload, PullMerged, Pushed,
+    ChecksChanged, ChecksState, DraftChanged, Empty, EventId, Payload, PullMerged, Pushed, RepoGap,
 };
 use super::super::model::{
     CommitId, PullRequestRef, Repository, Source, Subject, Ticket, TimeQuality, Timestamp,
@@ -23,6 +23,7 @@ pub struct RepoEvents {
     repositories: Vec<Repository>,
     issues: Vec<crate::Issue>,
     unavailable: Option<String>,
+    revision: Option<u64>,
 }
 
 impl RepoEvents {
@@ -33,7 +34,14 @@ impl RepoEvents {
             repositories,
             issues,
             unavailable: None,
+            revision: None,
         }
+    }
+
+    #[implements("FR-088-AC-31")]
+    pub(crate) fn at_revision(mut self, revision: u64) -> Self {
+        self.revision = Some(revision);
+        self
     }
 
     /// Records a ticket-scope lookup failure as an unread repo source during ingestion.
@@ -66,10 +74,23 @@ impl Adapter for RepoEvents {
         Source::Repo
     }
 
+    #[implements("FR-088-AC-31")]
+    fn repo_request(&self, since: Option<Timestamp>, through: Timestamp) -> Option<RepoGap> {
+        Some(RepoGap {
+            revision: self.revision?,
+            repositories: self.repositories.clone(),
+            since,
+            through,
+        })
+    }
+
     #[implements("FR-088-AC-11", "FR-088-AC-28")]
     fn read(&self, since: Option<Timestamp>) -> Result<Facts, Unreadable> {
         if let Some(reason) = &self.unavailable {
             return Err(Unreadable(reason.clone()));
+        }
+        if self.repositories.is_empty() {
+            return Ok(Facts::default());
         }
         let github = PullRequestReads::live(Duration::from_secs(10));
         Ok(self.observe(
@@ -84,7 +105,7 @@ impl Adapter for RepoEvents {
 }
 
 impl RepoEvents {
-    #[implements("FR-088-AC-28")]
+    #[implements("FR-088-AC-28", "FR-088-AC-29")]
     fn observe(&self, since: Option<Timestamp>, scan: &Scan<'_>) -> Facts {
         let mut facts = Facts::default();
         for repository in &self.repositories {
@@ -93,20 +114,20 @@ impl RepoEvents {
                 since,
                 |repo, endpoint| read_pull_page(scan, repo, endpoint),
                 |pull, scope| {
-                    let (pushes, events) = if scope == PullScope::History {
-                        let pushes = if let Some(repo) = &pull.head.repo {
-                            (scan.pushes)(&repo.full_name, &pull.head.r#ref).map_err(|error| {
-                                Unreadable(format!(
-                                    "GitHub pushes for {} pull {}: {error}",
-                                    repo.full_name, pull.number
-                                ))
-                            })?
-                        } else {
-                            Vec::new()
-                        };
-                        (pushes, read_pull_events(scan, repository, pull.number)?)
+                    let pushes = if let Some(repo) = &pull.head.repo {
+                        (scan.pushes)(&repo.full_name, &pull.head.r#ref).map_err(|error| {
+                            Unreadable(format!(
+                                "GitHub pushes for {} pull {}: {error}",
+                                repo.full_name, pull.number
+                            ))
+                        })?
                     } else {
-                        (Vec::new(), Vec::new())
+                        Vec::new()
+                    };
+                    let events = if scope == PullScope::History {
+                        read_pull_events(scan, repository, pull.number)?
+                    } else {
+                        Vec::new()
                     };
                     let head = CommitId::new(pull.head.sha.clone())
                         .map_err(|error| Unreadable(error.to_string()))?;
@@ -136,6 +157,11 @@ impl RepoEvents {
                 facts.gap = Some(format!("{repository} since {since:?}: {}", error.0));
                 break;
             }
+        }
+        if !self.repositories.is_empty() && facts.gap.is_none() {
+            facts.gap = Some(format!(
+                "GitHub since {since:?}: snapshots cannot prove membership, timeline, push, status or mergeability history"
+            ));
         }
         facts
     }
@@ -235,6 +261,7 @@ fn older_open_heads(
 
 /// Read pull history in descending update order up to and including the cutoff.
 #[implements("FR-088-AC-11")]
+#[implements("FR-088-AC-29")]
 fn visit_recent_pulls(
     repository: &Repository,
     since: Option<Timestamp>,
@@ -246,6 +273,7 @@ fn visit_recent_pulls(
     } else {
         ""
     };
+    let mut seen = std::collections::BTreeSet::new();
     let mut page = 1_u64;
     loop {
         let endpoint = format!(
@@ -258,6 +286,12 @@ fn visit_recent_pulls(
                 && pull.updated()? < cutoff
             {
                 return older_open_heads(repository, cutoff, fetch, visit);
+            }
+            if !seen.insert(pull.number) {
+                return Err(Unreadable(format!(
+                    "GitHub {repository} repeated pull {} across moving pages",
+                    pull.number
+                )));
             }
             visit(pull, PullScope::History)?;
         }
@@ -742,6 +776,112 @@ mod tests {
         );
         assert_eq!(events[0].time_quality, TimeQuality::Exact);
         assert!(matches!(events[1].payload, Payload::LogSourceGap(_)));
+    }
+
+    #[trace("FR-088-AC-29")]
+    #[test]
+    fn moving_pages_do_not_repeat_detail_work_or_prove_membership() {
+        let repo = Repository::new("agent-ix/board").unwrap();
+        let mut visited = Vec::new();
+        let result = visit_recent_pulls(
+            &repo,
+            None,
+            |_, url| {
+                if url.ends_with("page=1") {
+                    return Ok((1..=100).map(|n| pull(n, "2026-02-01T00:00:00Z")).collect());
+                }
+                Ok(vec![pull(100, "2026-02-01T00:00:00Z")])
+            },
+            |pr, _| {
+                visited.push(pr.number);
+                Ok(())
+            },
+        );
+        assert!(result.unwrap_err().0.contains("moving pages"));
+        assert_eq!(visited.len(), 100);
+    }
+
+    #[trace("FR-088-AC-29")]
+    #[test]
+    fn unchanged_old_pull_still_yields_late_push_and_status_with_unknown_history() {
+        let source = RepoEvents::new(vec![Repository::new("o/r").unwrap()], vec![]);
+        let scan = Scan {
+            deadline: Instant::now() + Duration::from_secs(10),
+            command: &|args, _| {
+                let url = args.last().unwrap();
+                if url.contains("pulls?") {
+                    return Ok(br#"{"number":7,"state":"open","draft":false,"created_at":"2020-01-01T00:00:00Z","updated_at":"2020-01-01T00:00:00Z","title":"work","head":{"sha":"head","ref":"branch","repo":{"full_name":"o/r"}}}"#.to_vec());
+                }
+                if url.ends_with("/status") {
+                    return Ok(br#"{"state":"success","statuses":[{"updated_at":"2026-01-01T00:00:00Z"}]}"#.to_vec());
+                }
+                assert!(url.ends_with("/pulls/7"));
+                Ok(br#"{"mergeable":null}"#.to_vec())
+            },
+            pushes: &|_, _| {
+                Ok(vec![Push {
+                    at: 1_767_225_600,
+                    head: "head".into(),
+                }])
+            },
+        };
+        let read = source.observe(
+            Some(Timestamp::parse("2025-01-01T00:00:00Z").unwrap()),
+            &scan,
+        );
+        assert!(read.gap.unwrap().contains("history"));
+        assert!(
+            read.facts
+                .iter()
+                .any(|f| matches!(f.payload, Payload::RepoPushed(_)))
+        );
+        assert!(
+            read.facts
+                .iter()
+                .any(|f| matches!(f.payload, Payload::RepoChecksChanged(_)))
+        );
+    }
+
+    #[trace("FR-088-AC-31")]
+    #[test]
+    fn repo_restart_keeps_original_requests_open_across_scope_changes() {
+        use crate::factory::ingest::{FactoryLog, ProgramId, ingest};
+        let mut store = crate::program_store::MemoryStore::default();
+        let program = ProgramId::new("p").unwrap();
+        for revision in [1, 2, 2] {
+            let source = RepoEvents::new(
+                vec![Repository::new(format!("o/r{revision}")).unwrap()],
+                vec![],
+            )
+            .at_revision(revision)
+            .with_unavailable("scope unknown".into());
+            let now = Timestamp::from_millis(i64::try_from(revision * 1000).unwrap()).unwrap();
+            let mut log = FactoryLog::new(&mut store, &program);
+            let report = ingest(&mut log, &program, &[&source], None, now).unwrap();
+            assert_eq!(report.unread, [Source::Repo]);
+        }
+        let mut log = FactoryLog::new(&mut store, &program);
+        let now = Timestamp::from_millis(3000).unwrap();
+        let report = ingest(
+            &mut log,
+            &program,
+            &[&Observed(Facts::default())],
+            Some(now),
+            now,
+        )
+        .unwrap();
+        assert_eq!(report.unread, [Source::Repo]);
+        let events = log.read().unwrap();
+        assert_eq!(events.len(), 2);
+        for (event, rev) in events.iter().zip([1, 2]) {
+            let Payload::LogSourceGap(gap) = &event.payload else {
+                panic!("expected gap")
+            };
+            let request = gap.repo.as_ref().unwrap();
+            assert_eq!(request.revision, rev);
+            assert_eq!(request.repositories[0].as_str(), format!("o/r{rev}"));
+            assert_eq!(request.through, gap.since);
+        }
     }
 
     fn pull(number: u64, updated_at: &str) -> GitHubPull {

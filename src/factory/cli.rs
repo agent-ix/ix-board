@@ -351,7 +351,7 @@ fn ingest_command(args: &IngestArgs, json: bool) -> Result<u8, Failure> {
     ingest_into(args, json, &program, &mut relay()?, TrackerEvents::from_env)
 }
 
-#[implements("FR-088-AC-6", "FR-088-AC-15", "FR-088-AC-23")]
+#[implements("FR-088-AC-6", "FR-088-AC-15", "FR-088-AC-23", "FR-088-AC-31")]
 fn ingest_into(
     args: &IngestArgs,
     json: bool,
@@ -538,7 +538,8 @@ fn ingest_into(
             }
         }
     }
-    let mut repo_events = RepoEvents::new(repositories, repo_issues);
+    let mut repo_events =
+        RepoEvents::new(repositories, repo_issues).at_revision(definition.revision());
     if let Some(reason) = repo_unavailable {
         repo_events = repo_events.with_unavailable(reason);
     }
@@ -1607,7 +1608,13 @@ mod source_tests {
     }
 
     #[test]
-    #[trace("FR-088-AC-2", "FR-088-AC-6", "FR-088-AC-11", "FR-031-AC-5")]
+    #[trace(
+        "FR-088-AC-2",
+        "FR-088-AC-6",
+        "FR-088-AC-11",
+        "FR-031-AC-5",
+        "FR-088-AC-31"
+    )]
     fn combined_ingest_counts_cold_warm_failed_and_backfill_reads() {
         use clap::Parser;
         use serde_json::{Value, json};
@@ -1783,8 +1790,8 @@ mod source_tests {
         cache_writer.replace(now, &local_replacement).unwrap();
         assert_eq!(cache_writer.fresh(now).unwrap(), Some(local_replacement));
         run(&[], 1, 8);
-        run(&[], 0, 11);
-        run(&["--since", "7d"], 0, 15);
+        run(&[], 1, 11);
+        run(&["--since", "7d"], 1, 15);
         let quota = QuotaGate::open(&cache, &crate::quota::QuotaConfig::default())
             .unwrap()
             .status()
@@ -1826,7 +1833,7 @@ mod source_tests {
         assert!(requests[11]["variables"]["filter"]["updatedAt"]["gte"].is_string());
         assert!(requests[12]["variables"]["filter"]["updatedAt"]["gte"].is_string());
         let events = FactoryLog::new(&mut store, &program).read().unwrap();
-        assert_eq!(events.len(), 9);
+        assert_eq!(events.len(), 8);
         for source in [Source::Repo, Source::Tracker] {
             assert_eq!(
                 events
@@ -1839,7 +1846,7 @@ mod source_tests {
             );
             assert_eq!(events.iter().filter(|event| {
                 matches!(&event.payload, Payload::LogSourceResumed(resumed) if resumed.source == source)
-            }).count(), 1);
+            }).count(), usize::from(source == Source::Tracker));
         }
         let removed = events
             .iter()

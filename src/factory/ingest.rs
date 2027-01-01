@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::error::{FactoryError, FactoryErrorCode};
 use super::event::{
     Admitted, BuildOutcome, BuildSubject, BuildSubjectKind, Ended, EventId, NewEvent, Payload,
-    Queued, SourceGap, SourceResumed, Started,
+    Queued, RepoGap, SourceGap, SourceResumed, Started,
 };
 use super::log::{Appended, FactoryLog, Refused};
 use super::model::{
@@ -57,6 +57,11 @@ pub struct Facts {
 pub trait Adapter {
     /// The source it reads.
     fn source(&self) -> Source;
+
+    /// Original Repo request, available even when resolving the ticket scope failed.
+    fn repo_request(&self, _since: Option<Timestamp>, _through: Timestamp) -> Option<RepoGap> {
+        None
+    }
 
     /// Whether this adapter was explicitly named and must be readable for a source to resume.
     fn required(&self) -> bool {
@@ -341,7 +346,13 @@ const BUILD_LINE_FIELDS: [&str; 17] = [
 /// # Errors
 ///
 /// [`FactoryErrorCode::Store`] when the log cannot be read or written.
-#[implements("FR-088-AC-2", "FR-088-AC-6", "FR-088-AC-11", "FR-088-AC-28")]
+#[implements(
+    "FR-088-AC-2",
+    "FR-088-AC-6",
+    "FR-088-AC-11",
+    "FR-088-AC-28",
+    "FR-088-AC-31"
+)]
 pub fn ingest(
     log: &mut FactoryLog<'_>,
     program: &ProgramId,
@@ -354,8 +365,12 @@ pub fn ingest(
     let mut readable = Vec::new();
     let mut unread = Vec::new();
     let mut required_unread = Vec::new();
+    let mut repo_request = None;
     for adapter in adapters {
         let source = adapter.source();
+        if source == Source::Repo {
+            repo_request = adapter.repo_request(since, now);
+        }
         match adapter.read(since) {
             Ok(read) => {
                 report.refused.extend(read.refused);
@@ -388,7 +403,22 @@ pub fn ingest(
             unique
         });
     let written = log.append_derived(&facts, now, |held| {
-        source_changes(held, program, now, &report.unread, &readable)
+        // A bounded observation supplies no authenticated interval-repair receipt.
+        // Recheck on every retry, including a gap opened by a competing writer.
+        if readable.contains(&Source::Repo)
+            && gap_open(held, Source::Repo)
+            && !report.unread.contains(&Source::Repo)
+        {
+            report.unread.push(Source::Repo);
+        }
+        source_changes(
+            held,
+            program,
+            now,
+            &report.unread,
+            &readable,
+            repo_request.as_ref(),
+        )
     })?;
     let Appended {
         appended,
@@ -404,16 +434,28 @@ pub fn ingest(
 }
 
 /// Mark only the source transitions since the last committed read.
+#[implements("FR-088-AC-6", "FR-088-AC-31")]
 pub(super) fn source_changes(
     held: &[super::event::Event],
     program: &ProgramId,
     now: Timestamp,
     unreadable: &[Source],
     readable: &[Source],
+    repo_request: Option<&RepoGap>,
 ) -> Result<Vec<NewEvent>, FactoryError> {
     let mut extra = Vec::new();
     for &source in unreadable {
-        if !gap_open(held, source) {
+        let repo = repo_request.filter(|_| source == Source::Repo);
+        let additional_scope = repo.is_some_and(|request| {
+            !held.iter().any(|event| matches!(&event.payload,
+                Payload::LogSourceGap(SourceGap { source: Source::Repo, repo: Some(original), .. })
+                if event.subject == Subject::Program(program.clone())
+                    && original.revision == request.revision
+                    && original.repositories == request.repositories
+                    && original.since <= request.since
+            ))
+        });
+        if !gap_open(held, source) || additional_scope {
             extra.push(log_event(
                 program,
                 now,
@@ -423,12 +465,13 @@ pub(super) fn source_changes(
                     source,
                     since: now,
                     code: FactoryErrorCode::SourceUnreadable,
+                    repo: repo.cloned(),
                 }),
             )?);
         }
     }
     for &source in readable {
-        if gap_open(held, source) {
+        if source != Source::Repo && gap_open(held, source) {
             extra.push(log_event(
                 program,
                 now,

@@ -2684,7 +2684,8 @@ fn simultaneous_ingests_recompute_the_gap_and_resume_after_another_host_writes()
                                 } else {
                                     (&[][..], &source[..])
                                 };
-                                let changes = source_changes(held, program, now, unread, read)?;
+                                let changes =
+                                    source_changes(held, program, now, unread, read, None)?;
                                 // Both hosts have decided on a marker from the same snapshot.
                                 if first {
                                     first = false;
@@ -2734,6 +2735,7 @@ mod view_tests {
             10,
             Subject::Program(ProgramId::new("p").unwrap()),
             Payload::LogSourceGap(SourceGap {
+                repo: None,
                 source: Source::Lane,
                 since: secs(2),
                 code: FactoryErrorCode::SourceUnreadable,
@@ -2821,6 +2823,7 @@ mod view_tests {
             5,
             Subject::Program(ProgramId::new("p").unwrap()),
             Payload::LogSourceGap(SourceGap {
+                repo: None,
                 source: Source::Lane,
                 since: secs(5),
                 code: FactoryErrorCode::SourceUnreadable,
@@ -3479,6 +3482,7 @@ mod view_tests {
             10,
             Subject::Program(ProgramId::new("p").unwrap()),
             Payload::LogSourceGap(SourceGap {
+                repo: None,
                 source: Source::Build,
                 since: secs(2),
                 code: FactoryErrorCode::SourceUnreadable,

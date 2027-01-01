@@ -793,6 +793,7 @@ mod tests {
         events.extend(build("gap", [100, 100, 180], true));
         let program = || Subject::Program(ProgramId::new("p").unwrap());
         let gap = SourceGap {
+            repo: None,
             source: Source::Build,
             since: at(120),
             code: crate::factory::error::FactoryErrorCode::Store,
@@ -815,6 +816,7 @@ mod tests {
                 Payload::LogSourceResumed(SourceResumed { source })
             } else {
                 Payload::LogSourceGap(SourceGap {
+                    repo: None,
                     source,
                     since: at(minutes),
                     code: crate::factory::error::FactoryErrorCode::Store,

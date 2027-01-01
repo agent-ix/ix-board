@@ -576,6 +576,7 @@ fn a_figure_that_rests_on_too_little_is_not_recorded_and_sets_nothing() {
         events
     };
     let stopped = source(Payload::LogSourceGap(SourceGap {
+        repo: None,
         source: Source::Review,
         since: Timestamp::from_millis(START * 1000).unwrap(),
         code: FactoryErrorCode::Payload,
