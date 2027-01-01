@@ -1574,6 +1574,7 @@ impl Move {
             op,
             Disposition::WithdrawOffer(Box::new(withdrawal.clone())),
         )
+        .map(|_| ())
     }
 
     #[implements("FR-1572-AC-1", "FR-1572-AC-3", "FR-1572-AC-5")]
@@ -4317,7 +4318,19 @@ pub(crate) mod tests {
                 .find_map(|line| line.strip_prefix("Source `M21-"))
                 .and_then(|line| line.split('`').next())
                 .unwrap();
-            if !matches!(source, "T05" | "T06" | "T13" | "T18") {
+            let (_, binding) = MODEL
+                .split_once(&format!("\n    - id: {operation}\n"))
+                .unwrap();
+            let issuer = binding
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("event: "))
+                .and_then(|uri| uri.rsplit('/').next())
+                .unwrap();
+            if !matches!(
+                source,
+                "T05" | "T06" | "T11b" | "T12" | "T13" | "T14" | "T18"
+            ) && !(source == "T17" && issuer == "E105")
+            {
                 continue;
             }
             covered += 1;
@@ -4400,6 +4413,83 @@ pub(crate) mod tests {
                     assert_eq!(expired.original.issuer, "E373", "{operation}");
                     expired.original
                 }
+                "T11b" => {
+                    let unproved = key("E077");
+                    if issuer == "E077" {
+                        assert!(f.run(&unproved).is_err(), "{operation}");
+                    } else {
+                        assert!(
+                            f.observe(
+                                &key("E106"),
+                                handoff::Observation::Competing { issue: unproved }
+                            )
+                            .is_err(),
+                            "{operation}"
+                        );
+                    }
+                    assert_eq!(f.projected(), before, "{operation}");
+                    let issue = f.issue_competitor();
+                    if issuer == "E077" {
+                        f.run(&issue).unwrap();
+                        issue
+                    } else {
+                        let op = journal::key("E106", &operation).unwrap();
+                        f.observe(&op, handoff::Observation::Competing { issue })
+                            .unwrap();
+                        op
+                    }
+                }
+                "T12" => {
+                    assert!(f.run(&key("E078")).is_err(), "{operation}");
+                    assert_eq!(f.projected(), before, "{operation}");
+                    f.withdraw_predecessor()
+                }
+                "T14" => {
+                    let mut next = delivery.recipient.clone();
+                    next.generation = reference("forward-generation");
+                    next.registration.revision = "2".into();
+                    let op = journal::key("E107", &operation).unwrap();
+                    let forward = |prior| handoff::Observation::Rebound {
+                        delivery: delivery.clone(),
+                        next: next.clone(),
+                        successor: handoff::RegistrationSuccessor {
+                            prior,
+                            next: next.registration.clone(),
+                            original: key("M16"),
+                        },
+                    };
+                    assert!(
+                        f.observe(&op, forward(version("foreign-registration")))
+                            .is_err(),
+                        "{operation}"
+                    );
+                    assert_eq!(f.projected(), before, "{operation}");
+                    f.observe(&op, forward(delivery.recipient.registration.clone()))
+                        .unwrap();
+                    op
+                }
+                "T17" => {
+                    let mut registration = delivery.recipient.clone();
+                    registration.generation = reference("now-current");
+                    registration.registration.revision = "2".into();
+                    let op = journal::key("E105", &operation).unwrap();
+                    let acted = |read| handoff::Observation::Acted {
+                        delivery: delivery.clone(),
+                        read,
+                        registration: registration.clone(),
+                    };
+                    assert!(
+                        f.observe(&op, acted(key("foreign-read"))).is_err(),
+                        "{operation}"
+                    );
+                    assert_eq!(f.projected(), before, "{operation}");
+                    assert_eq!(
+                        f.observe(&op, acted(read)),
+                        Err(Hold::Conflict),
+                        "{operation}"
+                    );
+                    op
+                }
                 "T18" => {
                     let op = journal::key("E105", &operation).unwrap();
                     let acted = |delivery: handoff::DeliveryScope| handoff::Observation::Acted {
@@ -4432,14 +4522,15 @@ pub(crate) mod tests {
                 after.effect,
                 match source {
                     "T06" | "T13" => Some("M14"),
-                    "T18" => Some("M17"),
+                    "T12" | "T18" => Some("M17"),
+                    "T17" => Some("M32"),
                     _ => None,
                 },
                 "{operation}"
             );
             assert_eq!(
                 after.clock,
-                if matches!(source, "T05" | "T06") {
+                if matches!(source, "T05" | "T06" | "T14" | "T17") {
                     Some(clock)
                 } else {
                     None
@@ -4448,8 +4539,8 @@ pub(crate) mod tests {
             );
         }
         assert_eq!(
-            covered, 13,
-            "pinned state variants for T05, T06, T13 and T18"
+            covered, 33,
+            "pinned transport, competition and clock state variants"
         );
     }
 
