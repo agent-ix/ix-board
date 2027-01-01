@@ -126,6 +126,23 @@ fn provider_matches(r: &EffectRecord, p: &ProviderRead) -> bool {
         && r.claim.as_ref().map(|c| &c.original.source) == p.claim.as_ref()
         && p.original.source.subject.issuer == r.identity.provider.issuer
 }
+fn provider_row_matches(r: &EffectRecord, f: &EffectFacts, p: &ProviderRead) -> bool {
+    provider_matches(r, p)
+        && if r.state == "Reconciling" {
+            r.reconciliation.as_ref().is_some_and(|c| {
+                f.reconciliation
+                    .as_ref()
+                    .is_none_or(|supplied| supplied == c)
+                    && p.original_reconciliation_claim.as_ref() == Some(&c.claim)
+                    && p.original_reconciliation_acceptance.as_ref()
+                        == r.reconciliation_acceptance.as_ref()
+                    && r.reconciliation_acceptance.is_some()
+            })
+        } else {
+            p.original_reconciliation_claim.is_none()
+                && p.original_reconciliation_acceptance.is_none()
+        }
+}
 fn absence(r: &EffectRecord, f: &EffectFacts) -> bool {
     f.native_claim
         .as_ref()
@@ -139,7 +156,7 @@ fn spent(r: &EffectRecord) -> bool {
 fn provider_outcome(r: &EffectRecord, f: &EffectFacts, outcome: ProviderOutcome) -> bool {
     f.provider
         .as_ref()
-        .is_some_and(|p| provider_matches(r, p) && p.outcome == outcome)
+        .is_some_and(|p| provider_row_matches(r, f, p) && p.outcome == outcome)
 }
 fn control(r: &EffectRecord, f: &EffectFacts, kind: ControlKind) -> bool {
     f.control
@@ -148,14 +165,16 @@ fn control(r: &EffectRecord, f: &EffectFacts, kind: ControlKind) -> bool {
 }
 fn reconciliation_matches(r: &EffectRecord, f: &EffectFacts) -> bool {
     f.reconciliation.as_ref().is_some_and(|c| {
-        binding_matches(&r.identity, &c.binding)
-            && c.principal != r.identity.decision.scope.holder
-            && c.principal != r.identity.provider
-            && c.ordinal > 0
-            && !c.epoch.is_empty()
-            && r.claim.as_ref().map(|n| &n.original.source) == c.native_claim.as_ref()
-            && r.reconciliation.as_ref().is_none_or(|old| old == c)
+        valid_custody(r, c) && r.reconciliation.as_ref().is_none_or(|old| old == c)
     })
+}
+fn valid_custody(r: &EffectRecord, c: &ReconciliationRead) -> bool {
+    binding_matches(&r.identity, &c.binding)
+        && c.principal != r.identity.decision.scope.holder
+        && c.principal != r.identity.provider
+        && c.ordinal > 0
+        && !c.epoch.is_empty()
+        && r.claim.as_ref().map(|n| &n.original.source) == c.native_claim.as_ref()
 }
 fn reconciliation_due(r: &EffectRecord, f: &EffectFacts) -> bool {
     r.reconciliation.as_ref().is_some_and(|original| {
@@ -218,7 +237,10 @@ fn guard(r: &EffectRecord, input: &EffectInput, name: &str, competing: bool) -> 
     let live = input.now < i.authorization_deadline;
     let reservation_live = input.now < i.reservation_deadline;
     let due = input.now >= i.reservation_deadline;
-    let provider_known = f.provider.as_ref().is_some_and(|p| provider_matches(r, p));
+    let provider_known = f
+        .provider
+        .as_ref()
+        .is_some_and(|p| provider_row_matches(r, f, p));
     match name {
         "caller_grant_revision_and_guards_all_true" => authorized && current_matches(i, f) && live,
         "false_or_unknown_before_adapter_admission" => {
@@ -430,7 +452,13 @@ fn reduce(
                     .ok_or_else(mismatch)?,
             );
         }
-        "exact_uncertain_intent_and_read_claim" => next.reconciliation = f.reconciliation.clone(),
+        "exact_uncertain_intent_and_read_claim" => {
+            next.reconciliation = f.reconciliation.clone();
+            next.reconciliation_acceptance = Some(SubjectRevision {
+                subject: next.identity.intent.subject.clone(),
+                revision: next.revision.to_string(),
+            });
+        }
         "receipt_original_e160_and_reserved_case_still_current" => {
             next.commit = f.business_commit.clone()
         }
@@ -442,7 +470,26 @@ fn reduce(
         _ => {}
     }
     if let Some(p) = &f.provider {
-        if provider_matches(current, p) {
+        if matches!(
+            predicate,
+            "provider_proves_not_sent"
+                | "receipt_matches_review_attempt"
+                | "exact_original_provider_merge_for_claim"
+                | "exact_original_close_readback_for_claim"
+                | "receipt_matches_open_attempt"
+                | "receipt_matches_push_attempt"
+                | "acknowledgement_matches_exact_attempt"
+                | "provider_proves_nonoccurrence"
+                | "git_hub_refusal_and_verified_unchanged_target"
+                | "provider_readback_missing_or_exhausted"
+                | "readback_matches_exact_intent"
+                | "readback_conflicts_with_intent"
+                | "exact_applied_provider_outcome"
+                | "verified_absence"
+                | "different_verified_outcome_needs_correction"
+                | "provider_outcome_still_unknown"
+        ) && provider_row_matches(current, f, p)
+        {
             next.provider_result = Some(p.clone());
         }
     }
@@ -508,20 +555,18 @@ fn replay(
         })
         .transpose()
 }
-fn persist(
+fn persist_record(
     tx: &Transaction<'_>,
     before: Option<u64>,
-    input: &EffectInput,
-    result: &Reduction,
-    request: &[u8],
+    r: &EffectRecord,
 ) -> Result<(), ContractError> {
-    let r = &result.record;
     let intent = id(&r.identity.intent.subject)?;
     let bytes = codec::encode(r)?;
     for (kind, reference) in [
         ("reservation", r.reservation.as_ref()),
         ("admission", r.admission.as_ref()),
         ("claim", r.claim.as_ref().map(|v| &v.original.source)),
+        ("m14_claim", r.reconciliation.as_ref().map(|v| &v.claim)),
     ] {
         if let Some(reference) = reference {
             let key = id(&reference.subject)?;
@@ -565,6 +610,17 @@ fn persist(
         params![intent, r.revision, bytes],
     )
     .map_err(|_| conflict())?;
+    Ok(())
+}
+fn persist(
+    tx: &Transaction<'_>,
+    before: Option<u64>,
+    input: &EffectInput,
+    result: &Reduction,
+    request: &[u8],
+) -> Result<(), ContractError> {
+    persist_record(tx, before, &result.record)?;
+    let intent = id(&result.record.identity.intent.subject)?;
     tx.execute(
         "INSERT INTO m31_original(event,intent,input,result) VALUES(?1,?2,?3,?4)",
         params![
@@ -593,6 +649,60 @@ fn request_bytes(input: &EffectInput, next: Option<&CaseRecord>) -> Result<Vec<u
         input,
         next_case: next,
     })
+}
+
+/// Commit exact M14 custody before the caller may supply a fresh E009 result. No provider reader
+/// or callback is accepted here. Direct T18/T32 reconciliation uses this separate durable step.
+#[implements("FR-1592-AC-4")]
+fn accept_m14_custody(
+    store: &mut CaseStore,
+    identity: &EffectIdentity,
+    expected: u64,
+    source: &ReconciliationRead,
+    clock: &ix_factory_contracts::identity::QualifiedRef,
+    now: u64,
+) -> Result<SubjectRevision, ContractError> {
+    identity.validate()?;
+    codec::encode(&EffectFacts {
+        reconciliation: Some(source.clone()),
+        ..EffectFacts::default()
+    })?;
+    let tx = store
+        .connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| unavailable())?;
+    let current = current_on(&tx, &identity.intent)?;
+    if current.identity != *identity {
+        return Err(mismatch());
+    }
+    if let Some(original) = &current.reconciliation {
+        return if original == source {
+            current.reconciliation_acceptance.ok_or_else(unreadable)
+        } else {
+            Err(conflict())
+        };
+    }
+    if current.state != "Reconciling"
+        || current.revision != expected
+        || clock != &identity.clock
+        || now < current.last_clock
+        || !valid_custody(&current, source)
+    {
+        return Err(mismatch());
+    }
+    let mut next = current.clone();
+    next.revision = next.revision.checked_add(1).ok_or_else(mismatch)?;
+    next.last_clock = now;
+    next.reconciliation = Some(source.clone());
+    let acceptance = SubjectRevision {
+        subject: identity.intent.subject.clone(),
+        revision: next.revision.to_string(),
+    };
+    next.reconciliation_acceptance = Some(acceptance.clone());
+    codec::encode(&next)?;
+    persist_record(&tx, Some(current.revision), &next)?;
+    tx.commit().map_err(|_| unavailable())?;
+    Ok(acceptance)
 }
 
 /// First original E160; no provider or native claim is created here.
@@ -673,6 +783,7 @@ fn ingress(
         readback_deadline: None,
         provider_result: None,
         reconciliation: None,
+        reconciliation_acceptance: None,
         correction: None,
         commit: None,
         inputs: vec![input.clone()],
@@ -885,6 +996,25 @@ fn lookup(store: &CaseStore, request: &EffectLookup) -> Result<EffectReadback, C
     }
     if let Some(c) = &record.commit {
         if !owns_commit(&tx, c)? {
+            return Err(unreadable());
+        }
+    }
+    if let Some(acceptance) = &record.reconciliation_acceptance {
+        let revision = acceptance
+            .revision
+            .parse::<u64>()
+            .map_err(|_| unreadable())?;
+        let bytes: Vec<u8> = tx
+            .query_row(
+                "SELECT payload FROM m31_history WHERE intent=?1 AND revision=?2",
+                params![id(&record.identity.intent.subject)?, revision],
+                |row| row.get(0),
+            )
+            .map_err(|_| unreadable())?;
+        let original: EffectRecord = codec::decode(&bytes)?;
+        if original.reconciliation != record.reconciliation
+            || original.reconciliation_acceptance != record.reconciliation_acceptance
+        {
             return Err(unreadable());
         }
     }

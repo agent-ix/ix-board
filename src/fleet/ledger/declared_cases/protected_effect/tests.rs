@@ -134,9 +134,11 @@ fn native(r: &EffectRecord, status: ClaimDisposition) -> NativeClaimRead {
 }
 fn provider(r: &EffectRecord, outcome: ProviderOutcome) -> ProviderRead {
     ProviderRead {
-        original: evidence("provider-result"),
+        original: evidence(&format!("provider-{outcome:?}")),
         binding: binding(&r.identity),
         claim: r.claim.as_ref().map(|c| c.original.source.clone()),
+        original_reconciliation_claim: r.reconciliation.as_ref().map(|c| c.claim.clone()),
+        original_reconciliation_acceptance: r.reconciliation_acceptance.clone(),
         outcome,
     }
 }
@@ -387,6 +389,7 @@ fn row_record(i: &EffectIdentity, state: &str) -> EffectRecord {
         readback_deadline: None,
         provider_result: None,
         reconciliation: None,
+        reconciliation_acceptance: None,
         correction: None,
         commit: None,
         inputs: vec![first(i)],
@@ -406,6 +409,13 @@ fn row_record(i: &EffectIdentity, state: &str) -> EffectRecord {
     ) {
         r.claim = Some(native(&r, ClaimDisposition::Spent));
         r.readback_deadline = Some(10 + i.readback_budget_ms);
+    }
+    if state == "Reconciling" {
+        r.reconciliation = Some(reconciliation(&r));
+        r.reconciliation_acceptance = Some(SubjectRevision {
+            subject: i.intent.subject.clone(),
+            revision: r.revision.to_string(),
+        });
     }
     if matches!(state, "Verified" | "Reconciling") {
         r.provider_result = Some(provider(&r, ProviderOutcome::Applied));
@@ -1184,4 +1194,115 @@ fn late_original_claim_readback_keeps_native_start_and_m14_due_uses_only_its_own
         escalated
     );
     assert_eq!(replay_count(&s, "m31_history"), count);
+}
+
+#[test]
+#[trace("FR-1592-AC-4")]
+fn direct_reconciliation_requires_prior_durable_m14_acceptance_and_exact_e009_claim() {
+    for via_conflict in [true, false] {
+        let (_d, mut s, case) = fixture_store();
+        let i = identity(&case);
+        let m = model(&i);
+        let submitted = to_submitted(&mut s, &m, &i);
+        let reconciling = if via_conflict {
+            let mut f = facts(&i);
+            f.provider = Some(provider(&submitted, ProviderOutcome::Different));
+            let reading = step(&mut s, &m, &submitted, "m31_t14_submitted_2_1", f.clone());
+            step(&mut s, &m, &reading, "m31_t18_readingback_1_1", f)
+        } else {
+            let mut f = facts(&i);
+            f.control = Some(ControlRead {
+                original: evidence("cancel"),
+                binding: binding(&i),
+                kind: ControlKind::Cancel,
+            });
+            step(&mut s, &m, &submitted, "m31_t32_submitted_1_1", f)
+        };
+        assert!(reconciling.reconciliation.is_none());
+        let source = reconciliation(&reconciling);
+        assert_ne!(
+            source.epoch, source.binding.assignment_epoch,
+            "independent owner epochs stay distinct"
+        );
+        let mut f = facts(&i);
+        f.reconciliation = Some(source.clone());
+        let mut p = provider(&reconciling, ProviderOutcome::Applied);
+        p.original_reconciliation_claim = Some(source.claim.clone());
+        p.original_reconciliation_acceptance = Some(SubjectRevision {
+            subject: i.intent.subject.clone(),
+            revision: (reconciling.revision + 1).to_string(),
+        });
+        f.provider = Some(p);
+        let premature = input(&m, &i, "m31_t22_reconciling_1_1", f);
+        let before = replay_count(&s, "m31_history");
+        assert!(apply(&mut s, &m, &i, reconciling.revision, &premature, None).is_err());
+        assert_eq!(
+            replay_count(&s, "m31_history"),
+            before,
+            "supplied E086 and result do not invent prior durable acceptance"
+        );
+        let mut wrong = source.clone();
+        wrong.binding.assignment_epoch = "foreign-assignment-epoch".into();
+        assert!(
+            accept_m14_custody(&mut s, &i, reconciling.revision, &wrong, &i.clock, 10).is_err()
+        );
+        let receipt =
+            accept_m14_custody(&mut s, &i, reconciling.revision, &source, &i.clock, 10).unwrap();
+        let accepted = lookup(&s, &lookup_request(&reconciling)).unwrap().record;
+        assert_eq!(accepted.reconciliation.as_ref(), Some(&source));
+        assert_eq!(accepted.reconciliation_acceptance.as_ref(), Some(&receipt));
+        let changes = s.connection.total_changes();
+        assert_eq!(
+            accept_m14_custody(&mut s, &i, reconciling.revision, &source, &i.clock, 10).unwrap(),
+            receipt
+        );
+        assert_eq!(
+            s.connection.total_changes(),
+            changes,
+            "accept-once retry writes nothing"
+        );
+        let mut replacement = source.clone();
+        replacement.epoch = "replacement-M14-epoch".into();
+        assert_eq!(
+            accept_m14_custody(&mut s, &i, accepted.revision, &replacement, &i.clock, 10)
+                .unwrap_err()
+                .code,
+            ErrorCode::ConflictingOriginals
+        );
+        let mut f = facts(&i);
+        f.provider = Some(provider(&accepted, ProviderOutcome::Applied));
+        let valid = input(&m, &i, "m31_t22_reconciling_1_1", f);
+        let mut wrong = valid.clone();
+        wrong
+            .facts
+            .provider
+            .as_mut()
+            .unwrap()
+            .original_reconciliation_claim = Some(revision("foreign-M14-claim"));
+        assert!(apply(&mut s, &m, &i, accepted.revision, &wrong, None).is_err());
+        let mut wrong = valid.clone();
+        wrong
+            .facts
+            .provider
+            .as_mut()
+            .unwrap()
+            .original_reconciliation_acceptance = Some(revision("foreign-acceptance"));
+        assert!(apply(&mut s, &m, &i, accepted.revision, &wrong, None).is_err());
+        let mut wrong = valid.clone();
+        wrong.facts.reconciliation = Some(replacement);
+        assert!(apply(&mut s, &m, &i, accepted.revision, &wrong, None).is_err());
+        let verified = apply(&mut s, &m, &i, accepted.revision, &valid, None)
+            .unwrap()
+            .record;
+        assert_eq!(verified.state, "Verified");
+        assert_eq!(verified.reconciliation_acceptance, Some(receipt));
+        assert_eq!(verified.reconciliation, Some(source));
+        assert_eq!(
+            replay_count(&s, "m31_slot"),
+            1,
+            "readback acceptance does not release original contention"
+        );
+        assert_eq!(replay_count(&s, "m31_commit"), 0);
+        assert_eq!(replay_count(&s, "m31_outbox"), 0);
+    }
 }

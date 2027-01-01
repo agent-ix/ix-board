@@ -209,6 +209,8 @@ pub struct ProviderRead {
     pub original: OriginalEvidence,
     pub binding: EffectBinding,
     pub claim: Option<SubjectRevision>,
+    pub original_reconciliation_claim: Option<SubjectRevision>,
+    pub original_reconciliation_acceptance: Option<SubjectRevision>,
     pub outcome: ProviderOutcome,
 }
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -338,6 +340,15 @@ impl Validate for EffectFacts {
             if let Some(v) = &p.claim {
                 v.validate()?;
             }
+            for v in [
+                &p.original_reconciliation_claim,
+                &p.original_reconciliation_acceptance,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                v.validate()?;
+            }
         }
         if let Some(r) = &f.reconciliation {
             r.original.validate()?;
@@ -403,6 +414,7 @@ pub struct EffectRecord {
     pub readback_deadline: Option<u64>,
     pub provider_result: Option<ProviderRead>,
     pub reconciliation: Option<ReconciliationRead>,
+    pub reconciliation_acceptance: Option<SubjectRevision>,
     pub correction: Option<CorrectionRead>,
     pub commit: Option<OriginalMoveCommit>,
     pub inputs: Vec<EffectInput>,
@@ -477,7 +489,8 @@ impl Validate for EffectRecord {
             ));
         }
         if self.revision == 0
-            || self.revision != self.inputs.len() as u64
+            || self.revision < self.inputs.len() as u64
+            || self.revision > self.inputs.len() as u64 + 1
             || self.inputs.len() > 256
         {
             return Err(ContractError::invalid("invalid bounded effect history"));
@@ -494,7 +507,7 @@ impl Validate for EffectRecord {
             .inputs
             .first()
             .is_none_or(|v| v.original.source.subject != self.identity.decision.key.move_attempt)
-            || self.inputs.last().is_none_or(|v| v.now != self.last_clock)
+            || self.inputs.last().is_none_or(|v| v.now > self.last_clock)
         {
             return Err(ContractError::invalid(
                 "effect history differs from original attempt or clock",
@@ -544,9 +557,45 @@ impl Validate for EffectRecord {
                     "provider result has foreign original claim",
                 ));
             }
+            if p.original_reconciliation_claim
+                .as_ref()
+                .is_some_and(|claim| {
+                    self.reconciliation
+                        .as_ref()
+                        .is_none_or(|r| &r.claim != claim)
+                })
+                || p.original_reconciliation_acceptance
+                    .as_ref()
+                    .is_some_and(|a| self.reconciliation_acceptance.as_ref() != Some(a))
+            {
+                return Err(ContractError::invalid(
+                    "provider result has foreign reconciliation custody",
+                ));
+            }
         }
         if let Some(r) = &self.reconciliation {
             self.identity.validate_binding(&r.binding)?;
+        }
+        match (&self.reconciliation, &self.reconciliation_acceptance) {
+            (None, None) => {}
+            (Some(_), Some(a)) => {
+                a.validate()?;
+                if a.subject != self.identity.intent.subject
+                    || a.revision
+                        .parse::<u64>()
+                        .ok()
+                        .is_none_or(|v| v == 0 || v > self.revision)
+                {
+                    return Err(ContractError::invalid(
+                        "invalid original M31 custody acceptance",
+                    ));
+                }
+            }
+            _ => {
+                return Err(ContractError::invalid(
+                    "M14 source and M31 custody acceptance differ",
+                ));
+            }
         }
         if let Some(c) = &self.correction {
             self.identity.validate_binding(&c.binding)?;
@@ -566,6 +615,7 @@ impl Validate for EffectReadback {
     #[implements("FR-1592-AC-6", "FR-1592-AC-7")]
     fn validate(&self) -> Result<(), ContractError> {
         self.record.validate()?;
+        crate::codec::encode(&self.record)?;
         let original: EffectRecord = crate::codec::decode(&self.original_bytes)?;
         if original != self.record {
             return Err(ContractError::invalid("M31 original bytes differ"));

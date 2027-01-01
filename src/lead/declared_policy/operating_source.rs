@@ -219,7 +219,7 @@ pub(crate) fn test_machine_context(path: &str) -> SemanticContext {
         targets: vec![],
         compatibility_posture: "strict".into(),
         legacy_forms: "forbid".into(),
-        mappings: vec![],
+        mappings: vec!["record-sections".into()],
     };
     let dsl = serde_json::from_value(serde_json::json!({"yield_pattern":{"match":{
         "states":{"from":"table_row","under_section":"States","assert":{"columns":["State","Description"]}},
