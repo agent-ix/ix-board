@@ -39,6 +39,23 @@ pub(super) fn recover(
     let Ok((caller, true)) = lead_eval::lead_stop_caller(program.name(), binding) else {
         return Ok(None);
     };
+    if program.scope().protected() {
+        let mut relay = connect_within(SOURCE_TIMEOUT).map_err(|_| "M06 program readback")?;
+        let case = cases
+            .cases
+            .iter()
+            .find(|c| needs_merge_proof(c))
+            .ok_or("M06 case unavailable")?;
+        crate::plan::authority::change::merge(
+            &mut relay,
+            program,
+            &case.ticket,
+            &case.case_id,
+            case.revision,
+        )
+        .map_err(|_| "M06 requires E201, M47 permission and M48 delivery readback")?;
+        return Ok(None);
+    }
     let target = Target {
         program: program.name().into(),
         lane: binding.address.clone(),

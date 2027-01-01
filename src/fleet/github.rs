@@ -10,6 +10,8 @@
 mod changes;
 mod drafts;
 mod files;
+pub(crate) mod history;
+pub(crate) mod selected;
 
 pub use changes::{ChangePullRequest, Push};
 pub use drafts::DraftChanges;
@@ -278,7 +280,7 @@ impl GraphQl {
 
     #[implements("FR-041-AC-25", "FR-076-AC-28")]
     fn post(&self, query: &str) -> Result<GraphQlResponse, String> {
-        let remaining = self.remaining()?;
+        let remaining = crate::source::operation::github_timeout(self.remaining()?)?;
         let response = self
             .client
             .post(&self.endpoint)
@@ -493,6 +495,7 @@ impl PullRequestReads {
     #[cfg(target_os = "linux")]
     #[implements("FR-066-AC-12")]
     pub(crate) fn protected_review_head(&self, url: &str) -> Result<String, String> {
+        crate::source::operation::Port::ProtectedReviewHead.admit()?;
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase", deny_unknown_fields)]
         struct Pull {
@@ -546,6 +549,12 @@ impl PullRequestReads {
             deadline,
             push_cache: changes::PushCache::default(),
         }
+    }
+
+    /// Absolute deadline shared by command and HTTP reads.
+    #[implements("FR-088-AC-28")]
+    pub(crate) fn deadline(&self) -> Instant {
+        self.deadline
     }
 
     /// A reader for github.com with the configured GitHub token. It keeps the activity records it
@@ -632,6 +641,9 @@ impl PullRequestReads {
 
     #[implements("FR-041-AC-25")]
     fn fetch(&self, urls: &[&str]) -> Vec<Result<PullRequestSnapshot, String>> {
+        if let Err(reason) = crate::source::operation::Port::PullRequestDetail.admit() {
+            return vec![Err(reason); urls.len()];
+        }
         let mut results = Vec::with_capacity(urls.len());
         let parsed = urls
             .iter()
@@ -674,6 +686,7 @@ impl PullRequestReads {
     ///
     /// The repository is malformed or not readable, or GitHub could not be asked.
     pub fn main_head(&self, repository: &str) -> Result<String, String> {
+        crate::source::operation::Port::MainHead.admit()?;
         self.main_target(repository, "oid")?
             .get("oid")
             .and_then(serde_json::Value::as_str)
@@ -692,6 +705,7 @@ impl PullRequestReads {
     /// The repository is malformed or not readable, or GitHub could not be asked.
     #[implements("FR-085-AC-8")]
     pub fn main_check_state(&self, repository: &str) -> Result<String, String> {
+        crate::source::operation::Port::MainCheckState.admit()?;
         let target =
             self.main_target(repository, "... on Commit { statusCheckRollup { state } }")?;
         Ok(target
@@ -735,6 +749,7 @@ impl PullRequestReads {
         &self,
         repositories: &[String],
     ) -> Result<Vec<OpenPullRequest>, String> {
+        crate::source::operation::Port::OpenPullRequests.admit()?;
         let graphql = self.graphql.as_ref().map_err(Clone::clone)?;
         let mut cursors = Vec::new();
         for repository in repositories {

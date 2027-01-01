@@ -339,7 +339,7 @@ impl Reader<'_> {
             status.ended
                 && self
                     .rules
-                    .and_then(|rules| cancelled(rules, status))
+                    .and_then(|rules| cancelled(rules, status, ticket, &self.plan.history))
                     .unwrap_or_else(dropped)
         })
     }
@@ -457,13 +457,13 @@ impl Reader<'_> {
             .filter(|need| need.ticket == ticket)
             .map(|need| {
                 let piece = Piece::new(&need.deliverable, need.part.as_ref());
-                let unmet = self.state.unmet(piece, need.level, Some(ticket));
+                let unmet = self.state.unmet_need(need);
                 let met = unmet.is_none();
                 let unmet = unmet.unwrap_or_default();
                 NeedRow {
                     on: piece.to_string(),
                     level: Some(need.level),
-                    reason: Some(need.reason.clone()),
+                    reason: Some(need.description()),
                     direct: true,
                     met,
                     tickets: unmet.tickets.into_iter().collect(),
@@ -471,6 +471,30 @@ impl Reader<'_> {
                 }
             })
             .collect();
+        for edge in delivery
+            .dependency_edges
+            .iter()
+            .filter(|e| e.waiting_task.id == ticket)
+        {
+            let owner = crate::plan::authority::readiness::unresolved(self.plan, edge);
+            rows.push(NeedRow {
+                on: edge.id.clone(),
+                level: None,
+                reason: Some(owner.map_or_else(|| edge.why.kind.clone(), |s| s.into())),
+                direct: true,
+                met: owner.is_none(),
+                tickets: edge.producing_task.iter().map(|p| p.id.clone()).collect(),
+                missing: owner
+                    .map(|_| Gap {
+                        piece: edge.id.clone(),
+                        cause: Cause::ReasonUnknown {
+                            ticket: ticket.into(),
+                        },
+                    })
+                    .into_iter()
+                    .collect(),
+            });
+        }
         rows.extend(self.dependencies(ticket).iter().map(|other| {
             let met = self.plan.status(other).is_some_and(|status| status.ended);
             NeedRow {
@@ -672,7 +696,7 @@ pub(crate) fn about(
 fn whole(plan: &Plan, rules: Option<&KindRules>, at: Option<i64>, all: bool) -> Report {
     let reader = Reader {
         plan,
-        state: State::new(plan, at),
+        state: State::new(plan, at).with_rules(rules),
         rules,
     };
     let milestones: Vec<_> = plan

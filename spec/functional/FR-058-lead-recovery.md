@@ -117,6 +117,15 @@ the leased running build, with no other running or queued request and no
 foreground build client. Rebinding only updates the recipient PID. Terminal
 reminder delivery retains its independent idle-lane check.
 
+For a declared Codex build wake in either protocol version, use the
+non-provisional protected child journal from the verified native sample.
+Only known-empty child occupancy on the current parent and complete assignment
+permits the wake effect. Relay compares the exact stored journal bytes and
+current assignment in the same transaction as recipient replacement or
+terminal enqueue. Missing, pending, changed, or conflicting evidence holds
+the effect. A refused guard cannot spend the terminal claim. The existing
+case, accepted Stop, recipient and lease checks remain required.
+
 For declared policy v2, a wake registration begins on the exact accepted
 nonterminal ix-build status row. The protected evidence includes provider host
 and store, attributed owner and ticket, raw request ID, queue time, phase and the

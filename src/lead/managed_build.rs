@@ -95,6 +95,29 @@ fn start(args: StartArgs) -> Result<Value, String> {
     {
         return Err(CONFLICT.into());
     }
+    if program.scope().protected() {
+        let assignment = epochs::read_assignment_revision(&work).ok_or(UNKNOWN)?;
+        let epoch = assignment
+            .tickets
+            .get(&args.ticket.to_ascii_uppercase())
+            .and_then(|epoch| u64::try_from(*epoch).ok())
+            .ok_or(UNKNOWN)?;
+        let mut relay = connect_within(TIMEOUT).map_err(|_| UNKNOWN)?;
+        return crate::plan::authority::change::build(
+            &mut relay,
+            &program,
+            &args.ticket,
+            &crate::plan::authority::change::Managed {
+                case_id: args.case_id,
+                lane: args.target.lane,
+                class: args.class,
+                command: args.command,
+                assignment: assignment.revision,
+                epoch,
+            },
+        )
+        .map_err(|e| format!("M06 held: {e:?}"));
+    }
     let sample =
         native::observe(&work, false, false, Some(Instant::now() + TIMEOUT)).ok_or(UNKNOWN)?;
     let assignment = epochs::read_assignment_revision(&work).ok_or(UNKNOWN)?;

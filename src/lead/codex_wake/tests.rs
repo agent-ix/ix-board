@@ -199,7 +199,7 @@ fn original_running_build_allows_recipient_rebind_but_not_delivery() {
     replacement.recipient = work_binding(&report.binding).unwrap();
 
     assert_eq!(
-        replacement_rebind_eligibility(&row, &report, &replacement, NOW),
+        replacement_rebind_eligibility(&row, &report, &replacement, None, NOW),
         Ok(())
     );
     let rebound = rebind_from_stored(
@@ -239,13 +239,13 @@ fn running_build_rebind_refuses_other_work_and_incomplete_native_evidence() {
         .sources
         .builds_observed_at_ms = Some(NOW - SOURCE_AGE_MS - 1);
     assert_eq!(
-        replacement_rebind_eligibility(&stale, &report, &lease, NOW),
+        replacement_rebind_eligibility(&stale, &report, &lease, None, NOW),
         Err(RebindGap::BuildFreshness)
     );
     let mut incomplete = row.clone();
     incomplete.evidence_complete = false;
     assert_eq!(
-        replacement_rebind_eligibility(&incomplete, &report, &lease, NOW),
+        replacement_rebind_eligibility(&incomplete, &report, &lease, None, NOW),
         Err(RebindGap::LaneEvidence)
     );
 
@@ -368,20 +368,20 @@ fn running_build_rebind_refuses_other_work_and_incomplete_native_evidence() {
         let mut blocked = row.clone();
         mutate(blocked.activity.as_mut().unwrap());
         assert_eq!(
-            replacement_rebind_eligibility(&blocked, &report, &lease, NOW),
+            replacement_rebind_eligibility(&blocked, &report, &lease, None, NOW),
             Err(reason)
         );
     }
     let mut foreign = row.clone();
     foreign.session_id = Some("foreign-thread".into());
     assert_eq!(
-        replacement_rebind_eligibility(&foreign, &report, &lease, NOW),
+        replacement_rebind_eligibility(&foreign, &report, &lease, None, NOW),
         Err(RebindGap::Assignment)
     );
     let mut different_scope = row;
     different_scope.scope.as_mut().unwrap().set_at_ms += 1;
     assert_eq!(
-        replacement_rebind_eligibility(&different_scope, &report, &lease, NOW),
+        replacement_rebind_eligibility(&different_scope, &report, &lease, None, NOW),
         Err(RebindGap::Assignment)
     );
 }
@@ -1113,13 +1113,25 @@ fn explicit_readback_samples_the_local_source_without_a_fleet_row_or_halt() {
 #[test]
 #[trace("FR-058-AC-5")]
 fn declared_build_watcher_rebinds_pinned_relay_and_refuses_actual_lease_expiry() {
-    exercise_scoped_rebound_wait(false, false);
+    exercise_scoped_rebound_wait(ScopedWakeTest::Expiry);
 }
 
 #[test]
 #[trace("FR-058-AC-5")]
 fn rebound_readback_preserves_registration_until_expiry() {
-    exercise_scoped_rebound_wait(true, false);
+    exercise_scoped_rebound_wait(ScopedWakeTest::Settlement);
+}
+
+#[test]
+#[trace("FR-058-AC-2", "FR-058-AC-5")]
+fn governed_v1_wake_rebind_and_enqueue_require_the_same_child_journal_and_assignment() {
+    exercise_scoped_rebound_wait(ScopedWakeTest::GuardedV1);
+}
+
+#[test]
+#[trace("FR-058-AC-2", "FR-058-AC-5")]
+fn governed_v2_wake_rebind_and_enqueue_require_the_same_child_journal_and_assignment() {
+    exercise_scoped_rebound_wait(ScopedWakeTest::GuardedV2);
 }
 
 #[cfg(target_os = "linux")]
@@ -1131,7 +1143,7 @@ fn exact_v1_and_v2_readback_survive_output_failure() {
         return;
     }
     if std::env::var_os("IX_BOARD_EXACT_READBACK_TEST_VERSION").is_some() {
-        exercise_scoped_rebound_wait(false, true);
+        exercise_scoped_rebound_wait(ScopedWakeTest::ExactReadback);
         return;
     }
     let Ok(url) = std::env::var("IX_RELAY_TEST_URL") else {
@@ -1163,19 +1175,40 @@ fn exact_v1_and_v2_readback_survive_output_failure() {
     }
 }
 
-fn exercise_scoped_rebound_wait(settle: bool, exact_readback: bool) {
+#[derive(Clone, Copy, Debug)]
+enum ScopedWakeTest {
+    Expiry,
+    Settlement,
+    ExactReadback,
+    GuardedV1,
+    GuardedV2,
+}
+
+fn exercise_scoped_rebound_wait(test: ScopedWakeTest) {
     let Ok(url) = std::env::var("IX_RELAY_TEST_URL") else {
         return;
     };
     let fixture_prefix = std::env::var("IX_BOARD_EXACT_READBACK_TEST_PREFIX").ok();
     if std::env::var("IX_RELAY_CODEX_WAKE_ROUTE").as_deref() != Ok("scoped") {
-        let test = if settle {
-            "lead::codex_wake::tests::rebound_readback_preserves_registration_until_expiry"
-        } else {
-            "lead::codex_wake::tests::declared_build_watcher_rebinds_pinned_relay_and_refuses_actual_lease_expiry"
+        let name = match test {
+            ScopedWakeTest::Expiry => {
+                "lead::codex_wake::tests::declared_build_watcher_rebinds_pinned_relay_and_refuses_actual_lease_expiry"
+            }
+            ScopedWakeTest::Settlement => {
+                "lead::codex_wake::tests::rebound_readback_preserves_registration_until_expiry"
+            }
+            ScopedWakeTest::ExactReadback => {
+                "lead::codex_wake::tests::exact_v1_and_v2_readback_survive_output_failure"
+            }
+            ScopedWakeTest::GuardedV1 => {
+                "lead::codex_wake::tests::governed_v1_wake_rebind_and_enqueue_require_the_same_child_journal_and_assignment"
+            }
+            ScopedWakeTest::GuardedV2 => {
+                "lead::codex_wake::tests::governed_v2_wake_rebind_and_enqueue_require_the_same_child_journal_and_assignment"
+            }
         };
         let result = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", test])
+            .args(["--exact", name])
             .env("IX_RELAY_CODEX_WAKE_ROUTE", "scoped")
             .status()
             .unwrap();
@@ -1184,7 +1217,7 @@ fn exercise_scoped_rebound_wait(settle: bool, exact_readback: bool) {
     }
     let prefix = fixture_prefix.unwrap_or_else(|| {
         format!(
-            "test:board-resume:{}:{}:{settle}:",
+            "test:board-resume:{}:{}:{test:?}:",
             std::process::id(),
             crate::work_scope::now_ms()
         )
@@ -1198,6 +1231,9 @@ fn exercise_scoped_rebound_wait(settle: bool, exact_readback: bool) {
         .unwrap();
     let fixture = Fixture::delivery(None);
     let mut report = fixture.classify("running");
+    if matches!(test, ScopedWakeTest::GuardedV1 | ScopedWakeTest::GuardedV2) {
+        report.binding.session = "00000000-0000-4000-8000-000000000001".into();
+    }
     let template = fixture.register(&report);
     let now = relay.relay_now_ms().unwrap();
     let registration = |binding: &WorkBinding, tab: &str| relay_core::Registration {
@@ -1206,6 +1242,7 @@ fn exercise_scoped_rebound_wait(settle: bool, exact_readback: bool) {
         kind: binding.kind.clone(),
         session_id: Some(binding.session.clone()),
         cwd: None,
+        codex_home: None,
         herdr_pane: Some(binding.pane.clone()),
         place: Some(relay_core::Place {
             workspace: "QSL".into(),
@@ -1296,10 +1333,17 @@ fn exercise_scoped_rebound_wait(settle: bool, exact_readback: bool) {
         assignment_generation: revision.to_string(),
     });
     let storage_key = format!("{prefix}codex-wake:{}", LANE.to_lowercase());
-    if exact_readback {
+    if matches!(test, ScopedWakeTest::ExactReadback) {
         exercise_exact_readback(&mut relay, &url, storage_key, fixture, scope, lease, record);
         return;
     }
+    if matches!(test, ScopedWakeTest::GuardedV1 | ScopedWakeTest::GuardedV2) {
+        // The ordinary registration used to assemble this fixture precedes
+        // either guarded replacement. Start v2 with its own exact wait.
+        governed::exercise(&mut relay, &mut raw, &url, &prefix, report, lease, test);
+        return;
+    }
+    let settle = matches!(test, ScopedWakeTest::Settlement);
     let original_expiry: i64 = redis::cmd("PEXPIRETIME")
         .arg(&storage_key)
         .query(&mut raw)
@@ -1490,6 +1534,9 @@ fn exercise_scoped_rebound_wait(settle: bool, exact_readback: bool) {
     );
 }
 
+#[path = "tests/governed.rs"]
+mod governed;
+
 fn exercise_exact_readback(
     relay: &mut relay_core::Relay,
     url: &str,
@@ -1499,10 +1546,13 @@ fn exercise_exact_readback(
     lease: CodexWakeLease,
     mut record: StopRecord,
 ) {
-    use crate::fleet::contract::ixbuild::{RequestObservation, RequestPhase};
-    use crate::lead::{declared_policy, sources::tests::status_payload_for};
     use relay_core::{
         CodexWakeCompletionV2, CodexWakeProvider, CodexWakeRequestV2, CodexWakeTerminalAdmission,
+    };
+
+    use crate::{
+        fleet::contract::ixbuild::{RequestObservation, RequestPhase},
+        lead::{declared_policy, sources::tests::status_payload_for},
     };
 
     let mut report = fixture.classify("succeeded");
@@ -1808,8 +1858,9 @@ fn acknowledge_scoped_wake(
     recipient: &WorkBinding,
     program: &str,
 ) {
-    use relay_core::{Claim, Popper};
     use std::num::NonZeroUsize;
+
+    use relay_core::{Claim, Popper};
 
     let scoped = relay.scoped_codex_wake_prefix(program).unwrap();
     let mut scoped_relay = relay_core::Relay::connect(url, Duration::from_secs(1))

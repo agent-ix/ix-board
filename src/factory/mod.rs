@@ -14,8 +14,12 @@ pub mod event;
 pub mod fold;
 pub mod forecast;
 pub mod ingest;
+#[allow(dead_code)] // Consumer wiring follows in SWM-1736.
+pub(crate) mod journal_readback;
 pub mod log;
 pub mod model;
+#[allow(dead_code)] // Consumer wiring follows in SWM-1736.
+pub(crate) mod source_cursor;
 pub mod stream;
 #[cfg(test)]
 #[allow(clippy::bool_assert_comparison)]

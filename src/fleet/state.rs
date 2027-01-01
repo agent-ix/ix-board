@@ -26,6 +26,8 @@ pub struct LaneEvidence {
     pub builds: Fact<Builds>,
     /// Complete child-session observations.
     pub children: Fact<Vec<WorkerObservation>>,
+    /// Protected occupancy, when the verified lane uses declared child dispatch.
+    pub protected_children: Option<Fact<usize>>,
     /// Relay events in chronological order.
     pub hooks: Fact<Vec<HookEvent>>,
     /// Unattributed host builds with labels matching the lane's tab or ticket.
@@ -182,6 +184,12 @@ impl LaneEvidence {
             turn,
             builds,
             children,
+            protected_children: activity.protected_children.as_ref().map(|count| {
+                count.value.map_or_else(
+                    || Fact::unavailable("protected_child_occupancy_unavailable"),
+                    |value| Fact::known(value, observed_at),
+                )
+            }),
             hooks,
             matching_unattributed_builds,
             has_pane,
@@ -198,6 +206,7 @@ impl LaneEvidence {
             turn: Fact::unavailable("session_unbound"),
             builds: Fact::unavailable("builds_not_collected"),
             children: Fact::unavailable("children_not_collected"),
+            protected_children: None,
             hooks: relay.activity_unavailable.as_deref().map_or_else(
                 || Fact::known(relay.events.clone(), observed_at),
                 Fact::unavailable,
@@ -261,12 +270,21 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
     let builds = e.builds.value();
     let build_live = builds.is_some_and(|b| b.running > 0 || b.queued > 0 || b.processes > 0);
     let children = e.children.value();
-    let live_child = children.is_some_and(|workers| {
-        workers.iter().any(|worker| {
-            worker.issues.is_empty()
-                && matches!(worker.state, WorkerState::Running | WorkerState::Waiting)
-        })
-    });
+    let children_known = e
+        .protected_children
+        .as_ref()
+        .map_or_else(|| children.is_some(), |count| count.value().is_some());
+    let live_child = e.protected_children.as_ref().map_or_else(
+        || {
+            children.is_some_and(|workers| {
+                workers.iter().any(|worker| {
+                    worker.issues.is_empty()
+                        && matches!(worker.state, WorkerState::Running | WorkerState::Waiting)
+                })
+            })
+        },
+        |count| count.value().is_some_and(|count| *count > 0),
+    );
     let record_at = e
         .turn
         .value()
@@ -387,7 +405,7 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
             ));
         } else if !turn_open {
             if e.builds.value().is_some()
-                && children.is_some()
+                && children_known
                 && open_calls.is_some_and(|calls| calls.is_empty())
             {
                 class = ClassKind::Idle;
@@ -407,7 +425,7 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
             class = ClassKind::Working;
             reason = Some("turn_open_recent_record".into());
         } else if record_at.is_some() {
-            if builds.is_some() && children.is_some() && open_calls.is_some() {
+            if builds.is_some() && children_known && open_calls.is_some() {
                 class = ClassKind::Stuck;
                 reason = Some("turn_silent_past_stuck_after".into());
             } else {
@@ -449,7 +467,7 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
                 })
                 .map(|event| hook_evidence(*event)),
         );
-    } else if e.turn.value().is_some() && e.builds.value().is_some() && children.is_some() {
+    } else if e.turn.value().is_some() && e.builds.value().is_some() && children_known {
         // The session is bound and its transcript was read, but its open/closed state
         // could not be decided (e.g. `turn_state_unavailable` on unsupported records).
         // Build and child facts are known and empty and no hook is fresh: nothing is

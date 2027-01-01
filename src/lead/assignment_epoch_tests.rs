@@ -146,6 +146,7 @@ fn registered_binding(relay: &mut Relay, session: &str) -> WorkBinding {
         kind: "codex".into(),
         session_id: Some(session.clone()),
         cwd: None,
+        codex_home: None,
         herdr_pane: Some("w1:p1".parse().unwrap()),
         place: Some(Place {
             workspace: "SWM".into(),

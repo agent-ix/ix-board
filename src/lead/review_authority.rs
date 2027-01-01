@@ -314,6 +314,15 @@ impl LauncherDeadline {
         let left = self.0.checked_sub(Self::monotonic_ns()?)?;
         (left > 0).then(|| Duration::from_nanos(left))
     }
+
+    fn from_worker() -> Option<Self> {
+        if rustix::process::getpid() != rustix::process::getpgrp() {
+            return None;
+        }
+        Some(Self(
+            std::env::var(LAUNCHER_DEADLINE_ENV).ok()?.parse().ok()?,
+        ))
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -356,6 +365,33 @@ impl Invocation {
             WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
         )
     }
+
+    #[cfg(target_os = "linux")]
+    fn send_input(
+        &mut self,
+        raw_event: &[u8],
+    ) -> Option<std::sync::mpsc::Receiver<std::io::Result<()>>> {
+        let mut stdin = self.0.stdin.take()?;
+        let input = raw_event.to_vec();
+        let (written, input_status) = std::sync::mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            let result = stdin.write_all(&input);
+            drop(stdin);
+            let _ = written.send(result);
+        });
+        Some(input_status)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn require_success(&self, deadline: LauncherDeadline) -> Option<()> {
+        loop {
+            deadline.remaining()?;
+            if let Some(status) = self.exited().ok()? {
+                return (status.exit_status() == Some(0)).then_some(());
+            }
+            std::thread::sleep(deadline.remaining()?.min(Duration::from_millis(5)));
+        }
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -374,10 +410,7 @@ impl Drop for Invocation {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn worker_deadline() -> Option<Instant> {
-    if rustix::process::getpid() != rustix::process::getpgrp() {
-        return None;
-    }
-    let deadline = LauncherDeadline(std::env::var(LAUNCHER_DEADLINE_ENV).ok()?.parse().ok()?);
+    let deadline = LauncherDeadline::from_worker()?;
     Instant::now().checked_add(deadline.remaining()?)
 }
 
@@ -464,15 +497,8 @@ fn framed_readback(
         deadline,
         false,
     )?;
-    let mut stdin = invocation.0.stdin.take()?;
+    let input_status = invocation.send_input(raw_event)?;
     let stdout = invocation.0.stdout.take()?;
-    let input = raw_event.to_vec();
-    let (written, input_status) = std::sync::mpsc::sync_channel(1);
-    std::thread::spawn(move || {
-        let result = stdin.write_all(&input);
-        drop(stdin);
-        let _ = written.send(result);
-    });
     let (send, receive) = std::sync::mpsc::sync_channel(3);
     std::thread::spawn(move || {
         let mut stdout = BufReader::new(stdout).take(256 * 1024 + 1);
@@ -499,13 +525,55 @@ fn framed_readback(
         .recv_timeout(deadline.remaining()?)
         .ok()?
         .ok()?;
-    loop {
-        deadline.remaining()?;
-        if let Some(status) = invocation.exited().ok()? {
-            return (status.exit_status() == Some(0)).then_some(projection);
-        }
-        std::thread::sleep(deadline.remaining()?.min(Duration::from_millis(5)));
-    }
+    invocation.require_success(deadline)?;
+    Some(projection)
+}
+
+#[cfg(target_os = "linux")]
+#[implements("FR-057-AC-32")]
+pub(super) fn hosted_callback(
+    command: &mut Command,
+    raw_event: &[u8],
+    verify: impl FnOnce(&[u8]) -> Option<()>,
+) -> Option<()> {
+    let original = LauncherDeadline::from_worker()?;
+    let cap = LauncherDeadline::after(super::hosted_stop::CALLBACK_TIMEOUT)?;
+    let deadline = LauncherDeadline(original.0.min(cap.0));
+    let bytes = read_callback(command, raw_event, deadline)?;
+    verify(&bytes)?;
+    deadline.remaining().map(|_| ())
+}
+
+#[cfg(target_os = "linux")]
+fn read_callback(
+    command: &mut Command,
+    raw_event: &[u8],
+    deadline: LauncherDeadline,
+) -> Option<Vec<u8>> {
+    const MAX_READBACK_BYTES: u64 = 8192;
+    let mut invocation = Invocation::start(
+        command.stdin(Stdio::piped()).stderr(Stdio::null()),
+        deadline,
+        false,
+    )?;
+    let input_status = invocation.send_input(raw_event)?;
+    let stdout = invocation.0.stdout.take()?;
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let result = stdout.take(MAX_READBACK_BYTES + 1).read_to_end(&mut bytes);
+        let bounded = result
+            .ok()
+            .filter(|size| *size as u64 <= MAX_READBACK_BYTES);
+        let _ = send.send(bounded.map(|_| bytes));
+    });
+    let bytes = receive.recv_timeout(deadline.remaining()?).ok()??;
+    input_status
+        .recv_timeout(deadline.remaining()?)
+        .ok()?
+        .ok()?;
+    invocation.require_success(deadline)?;
+    Some(bytes)
 }
 
 #[cfg(not(target_os = "linux"))]

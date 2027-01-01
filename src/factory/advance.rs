@@ -3,6 +3,8 @@
 
 //! Write back just the missing suffix of each plan item's replay (FR-088).
 
+pub(super) mod replay;
+
 use std::collections::{BTreeMap, VecDeque};
 
 use ix_trace_rs::implements;
@@ -84,6 +86,7 @@ pub(super) fn run_with(
         plan_revision: program.revision(),
         runner,
     };
+    replay::verify_identities(&events)?;
     let report = project(&input, &events, Cut::default());
     if let Some(event) = report.unapplied.first() {
         return Err(Failure::refused(format!(

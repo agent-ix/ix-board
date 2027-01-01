@@ -55,6 +55,18 @@ impl CaseStore {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| "declared case adoption transaction unavailable")?;
+        if let Some(fence) = target.native.case_journal_fence()? {
+            let original = super::first_writer::publish(&tx, &[record], |prefix, conn| {
+                fence.watch(conn, prefix, program.revision())
+            })?
+            .into_iter()
+            .next()
+            .ok_or("protected adoption result is unavailable")?;
+            super::first_writer::project(&tx, &original)?;
+            tx.commit()
+                .map_err(|_| "declared case adoption commit failed")?;
+            return Ok(original);
+        }
         let current: Option<String> = tx
             .query_row(
                 "SELECT payload FROM declared_case_current WHERE program=?1 AND ticket=?2",

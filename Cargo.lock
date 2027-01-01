@@ -1386,6 +1386,7 @@ dependencies = [
  "relay-core",
  "relay-work-wire",
  "reqwest",
+ "ring",
  "rpassword",
  "rusqlite",
  "rustix",
@@ -2419,7 +2420,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 [[package]]
 name = "relay-core"
 version = "0.13.3"
-source = "git+https://github.com/agent-ix/ix-relay?rev=a96eaf2b0423363f6fc1ce9d8f36cd7871cb4c00#a96eaf2b0423363f6fc1ce9d8f36cd7871cb4c00"
+source = "git+https://github.com/agent-ix/ix-relay?rev=568263cef992b6ec8caec8c3d6efc06a81e08a4b#568263cef992b6ec8caec8c3d6efc06a81e08a4b"
 dependencies = [
  "gethostname",
  "ix-cli-kit",
@@ -2439,7 +2440,7 @@ dependencies = [
 [[package]]
 name = "relay-work-wire"
 version = "0.13.3"
-source = "git+https://github.com/agent-ix/ix-relay?rev=a96eaf2b0423363f6fc1ce9d8f36cd7871cb4c00#a96eaf2b0423363f6fc1ce9d8f36cd7871cb4c00"
+source = "git+https://github.com/agent-ix/ix-relay?rev=568263cef992b6ec8caec8c3d6efc06a81e08a4b#568263cef992b6ec8caec8c3d6efc06a81e08a4b"
 dependencies = [
  "serde",
 ]

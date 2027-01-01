@@ -18,7 +18,16 @@ use thiserror::Error as ThisError;
 pub const PROGRAM_SCHEMA_VERSION: i64 = 1;
 const OLDEST_READABLE_PROGRAM_SCHEMA_VERSION: i64 = 1;
 /// Features a reader can preserve when it loads and edits a program document.
-pub const PROGRAM_READER_CAPABILITIES: &[&str] = &["batch.planning"];
+pub const PROGRAM_READER_CAPABILITIES: &[&str] = &[
+    "batch.planning",
+    "delivery.typed-why",
+    "delivery.dependency-edges",
+    "delivery.ticket-delivery",
+    "program.lifecycle",
+    "plan.owner-recorded",
+    "program.owner-tip",
+    "plan.owner-recorded.board",
+];
 
 /// How a program's lanes get work (FR-019-AC-10).
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, clap::ValueEnum)]
@@ -72,6 +81,15 @@ impl FactoryPolicy {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProgramScope {
+    /// Digest of the last committed Board operation in the program stream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) owner_tip: Option<String>,
+    /// Pinned journal keys only. The original records live in the owner stream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) originals: Option<crate::plan::authority::satisfaction::Index>,
+    /// Original program decisions. Legacy documents omit this key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifecycle: Option<crate::program_registry::lifecycle::Control>,
     /// Stored schema version. Readers accept the supported range; writes use
     /// [`PROGRAM_SCHEMA_VERSION`].
     pub version: i64,
@@ -242,6 +260,11 @@ impl From<ProgramReviewError> for Error {
 }
 
 impl ProgramScope {
+    /// Protected programs cannot use ordinary grants or provider effects.
+    #[must_use]
+    pub(crate) fn protected(&self) -> bool {
+        self.lifecycle.is_some() || self.originals.is_some() || self.owner_tip.is_some()
+    }
     /// Reads and validates the body of the relay program document `name`.
     ///
     /// # Errors
@@ -413,6 +436,9 @@ impl ProgramScope {
     #[implements("FR-061-AC-1")]
     pub fn new(program: &str) -> Self {
         Self {
+            originals: None,
+            owner_tip: None,
+            lifecycle: None,
             automation: Default::default(),
             factory: Default::default(),
             plan: Default::default(),
@@ -573,6 +599,9 @@ pub fn check_scope(
     initiatives: &[Initiative],
     workspace: &WorkspaceSnapshot,
 ) -> Result<ScopeCheckReport, ProgramReviewError> {
+    crate::source::operation::Port::RepositoryValidate
+        .admit()
+        .map_err(ProgramReviewError::InvalidScope)?;
     let mut report = validate_scope_catalog(scope, initiatives, &workspace.projects);
     let client =
         github_client(GITHUB_REQUEST_TIMEOUT).map_err(|source| ProgramReviewError::Github {

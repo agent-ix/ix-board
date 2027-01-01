@@ -275,6 +275,7 @@ impl PullRequestReads {
         repository: &str,
         number: u64,
     ) -> Result<ChangePullRequest, String> {
+        crate::source::operation::Port::ReviewPull.admit()?;
         let graphql = self.graphql.as_ref().map_err(Clone::clone)?;
         let found = graphql.repository(
             repository_parts(repository)?,
@@ -301,6 +302,7 @@ impl PullRequestReads {
         repository: &str,
         merged_since: i64,
     ) -> Result<Vec<ChangePullRequest>, String> {
+        crate::source::operation::Port::ChangePullRequests.admit()?;
         let graphql = self.graphql.as_ref().map_err(Clone::clone)?;
         let parts = repository_parts(repository)?;
         let mut found = BTreeMap::new();
@@ -368,6 +370,7 @@ impl PullRequestReads {
     /// The record could not be read or decoded.
     #[implements("FR-071-AC-5", "FR-078-AC-3")]
     pub fn pushes(&self, repository: &str, branch: &str) -> Result<Vec<Push>, String> {
+        crate::source::operation::Port::PushActivity.admit()?;
         let graphql = self.graphql.as_ref().map_err(Clone::clone)?;
         repository_parts(repository)?;
         let key = format!("{repository}#{branch}");

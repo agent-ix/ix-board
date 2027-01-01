@@ -215,6 +215,18 @@ fn discard_other_versions(connection: &Connection) -> Result<(), Error> {
         .map_err(Error::Cache)
 }
 
+const WORKSPACE_PROJECTION: &str = "workspace.snapshot.v1";
+
+pub(crate) struct WorkspaceClaim {
+    claim: crate::source::refresh::Claim,
+    connection: Connection,
+}
+impl Drop for WorkspaceClaim {
+    fn drop(&mut self) {
+        let _ = self.claim.release(&self.connection);
+    }
+}
+
 /// SQLite-backed cache for a single workspace snapshot.
 pub(crate) struct SnapshotCache {
     connection: Connection,
@@ -270,7 +282,7 @@ impl SnapshotCache {
         let expires_at = fetched_at
             .checked_add(self.ttl)
             .ok_or(Error::CacheTimestamp)?;
-        if expires_at <= now {
+        if fetched_at > now || expires_at <= now {
             return Ok(None);
         }
         serde_json::from_slice(&payload)
@@ -303,7 +315,11 @@ impl SnapshotCache {
         else {
             return Ok(None);
         };
-        if read_for != fetched_at || started > now || digest != payload_digest(&payload) {
+        if read_for != fetched_at
+            || fetched_at > now
+            || started > now
+            || digest != payload_digest(&payload)
+        {
             return Ok(None);
         }
         if fresh_only {
@@ -464,12 +480,21 @@ impl SnapshotCache {
 
     pub(crate) fn replace_refresh(
         &mut self,
+        lease: &WorkspaceClaim,
         now: i64,
         snapshot: &WorkspaceSnapshot,
         full: bool,
     ) -> Result<(), Error> {
+        if !lease.claim.matches(&self.cache_key, WORKSPACE_PROJECTION) {
+            return Err(Error::WorkspaceClaim(
+                "another workspace owns the refresh".into(),
+            ));
+        }
         let payload = serde_json::to_vec(snapshot).map_err(Error::CacheEncode)?;
-        let transaction = self.connection.transaction().map_err(Error::Cache)?;
+        let transaction = lease
+            .claim
+            .write(&mut self.connection)
+            .map_err(Error::WorkspaceClaim)?;
         transaction.execute("INSERT INTO workspace_snapshot(cache_key,fetched_at,payload,read_started_at,read_started_for,read_started_digest,full_reconciled_at)
             VALUES(?1,?2,?3,?2,?2,?4,?5) ON CONFLICT(cache_key) DO UPDATE SET fetched_at=excluded.fetched_at,payload=excluded.payload,
             read_started_at=excluded.read_started_at,read_started_for=excluded.read_started_for,read_started_digest=excluded.read_started_digest,
@@ -478,26 +503,102 @@ impl SnapshotCache {
         transaction.commit().map_err(Error::Cache)
     }
 
-    pub(crate) fn refresh_lock(
+    /// The legacy file lock covers claim acquisition only. A provider wait holds
+    /// neither it nor a database transaction. Different namespaces may progress.
+    #[implements("FR-004-AC-20", "FR-004-AC-25")]
+    pub(crate) fn refresh_claim(
         &self,
         deadline: Option<&Deadline<'_>>,
-    ) -> Result<RefreshLock, Error> {
-        RefreshLock::acquire(&self.path, deadline)
+    ) -> Result<WorkspaceClaim, Error> {
+        let started = Instant::now();
+        let limit = if deadline.is_some() {
+            LEGACY_BUSY_TIMEOUT
+        } else {
+            foreground_refresh_lock_wait()?
+        };
+        let mut connection = Connection::open(&self.path).map_err(Error::Cache)?;
+        loop {
+            let remaining = limit.saturating_sub(started.elapsed());
+            let left = match deadline {
+                Some(d) => remaining.min(d.remaining()?),
+                None => remaining,
+            };
+            if left.is_zero() {
+                return Err(Error::RefreshLockTimeout);
+            }
+            connection
+                .busy_timeout(left.min(LEGACY_BUSY_TIMEOUT))
+                .map_err(Error::Cache)?;
+            let claim = {
+                let _compat = RefreshLock::acquire(&self.path, deadline)?;
+                crate::source::refresh::Claim::try_acquire(
+                    &mut connection,
+                    &self.cache_key,
+                    WORKSPACE_PROJECTION,
+                )
+                .map_err(Error::WorkspaceClaim)?
+            };
+            if let Some(claim) = claim {
+                return Ok(WorkspaceClaim { claim, connection });
+            }
+            std::thread::sleep(left.min(Duration::from_millis(25)));
+        }
     }
 
-    pub(crate) fn replace(&mut self, now: i64, snapshot: &WorkspaceSnapshot) -> Result<(), Error> {
-        let payload = serde_json::to_vec(snapshot).map_err(Error::CacheEncode)?;
-        self.connection
+    /// Mark a mutation dirty before contacting the provider. A lost reply leaves
+    /// no trusted complete snapshot or derived baseline to prove absence.
+    pub(crate) fn begin_mutation(
+        &mut self,
+        prior: &WorkspaceSnapshot,
+    ) -> Result<WorkspaceClaim, Error> {
+        let lease = self.refresh_claim(None)?;
+        let tx = lease
+            .claim
+            .write(&mut self.connection)
+            .map_err(Error::WorkspaceClaim)?;
+        let payload = serde_json::to_vec(prior).map_err(Error::CacheEncode)?;
+        let changed = tx
             .execute(
-                "INSERT INTO workspace_snapshot(cache_key, fetched_at, payload)
-                 VALUES (?1, ?2, ?3)
-                 ON CONFLICT(cache_key) DO UPDATE SET fetched_at = excluded.fetched_at,
-                   payload = excluded.payload, read_started_at = NULL,
-                   read_started_for = NULL, read_started_digest = NULL",
-                params![self.cache_key, now, payload],
+                "DELETE FROM workspace_snapshot WHERE cache_key=?1 AND payload=?2",
+                params![self.cache_key, payload],
             )
             .map_err(Error::Cache)?;
-        Ok(())
+        if changed != 1 {
+            return Err(Error::WorkspaceClaim("mutation baseline changed".into()));
+        }
+        tx.execute(
+            "DELETE FROM scope_hygiene_baseline WHERE workspace_key=?1",
+            [&self.cache_key],
+        )
+        .map_err(Error::Cache)?;
+        tx.commit().map_err(Error::Cache)?;
+        Ok(lease)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn replace(&mut self, now: i64, snapshot: &WorkspaceSnapshot) -> Result<(), Error> {
+        let lease = self.refresh_claim(None)?;
+        self.replace_mutation(&lease, now, snapshot)
+    }
+
+    pub(crate) fn replace_mutation(
+        &mut self,
+        lease: &WorkspaceClaim,
+        now: i64,
+        snapshot: &WorkspaceSnapshot,
+    ) -> Result<(), Error> {
+        if !lease.claim.matches(&self.cache_key, WORKSPACE_PROJECTION) {
+            return Err(Error::WorkspaceClaim(
+                "another workspace owns the mutation".into(),
+            ));
+        }
+        let payload = serde_json::to_vec(snapshot).map_err(Error::CacheEncode)?;
+        let tx = lease
+            .claim
+            .write(&mut self.connection)
+            .map_err(Error::WorkspaceClaim)?;
+        tx.execute("INSERT INTO workspace_snapshot(cache_key,fetched_at,payload) VALUES(?1,?2,?3) ON CONFLICT(cache_key) DO UPDATE SET fetched_at=excluded.fetched_at,payload=excluded.payload,read_started_at=NULL,read_started_for=NULL,read_started_digest=NULL,refresh_revision=workspace_snapshot.refresh_revision+1",params![self.cache_key,now,payload]).map_err(Error::Cache)?;
+        tx.commit().map_err(Error::Cache)
     }
 
     /// Returns the cached snapshot only when the source read that produced it began no
@@ -555,17 +656,28 @@ impl SnapshotCache {
     /// deadline has already expired when the write would commit.
     pub(crate) fn replace_bounded(
         &mut self,
+        lease: &WorkspaceClaim,
         snapshot: &WorkspaceSnapshot,
         read_started_at: i64,
         deadline: &Deadline<'_>,
         full: bool,
     ) -> Result<(), Error> {
+        if !lease.claim.matches(&self.cache_key, WORKSPACE_PROJECTION) {
+            return Err(Error::WorkspaceClaim(
+                "another workspace owns the refresh".into(),
+            ));
+        }
         let payload = serde_json::to_vec(snapshot).map_err(Error::CacheEncode)?;
         let digest = payload_digest(&payload);
         let cache_key = self.cache_key.clone();
+        let mut superseded = None;
         let committed = with_lock_budget(&mut self.connection, deadline, |connection| {
             let transaction =
                 connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if let Err(reason) = lease.claim.verify(&transaction) {
+                superseded = Some(reason);
+                return Ok(false);
+            }
             transaction.execute(
                 "INSERT INTO workspace_snapshot(
                      cache_key, fetched_at, payload, read_started_at, read_started_for,
@@ -593,6 +705,9 @@ impl SnapshotCache {
             transaction.commit()?;
             Ok(true)
         })?;
+        if let Some(reason) = superseded {
+            return Err(Error::WorkspaceClaim(reason));
+        }
         if committed {
             Ok(())
         } else {
@@ -603,13 +718,23 @@ impl SnapshotCache {
     }
 
     pub(crate) fn invalidate(&mut self) -> Result<(), Error> {
-        self.connection
-            .execute(
-                "DELETE FROM workspace_snapshot WHERE cache_key = ?1",
-                params![self.cache_key],
-            )
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(Error::Cache)?;
-        Ok(())
+        crate::source::refresh::Claim::invalidate(&tx, &self.cache_key, WORKSPACE_PROJECTION)
+            .map_err(Error::WorkspaceClaim)?;
+        tx.execute(
+            "DELETE FROM workspace_snapshot WHERE cache_key = ?1",
+            [&self.cache_key],
+        )
+        .map_err(Error::Cache)?;
+        tx.execute(
+            "DELETE FROM scope_hygiene_baseline WHERE workspace_key = ?1",
+            [&self.cache_key],
+        )
+        .map_err(Error::Cache)?;
+        tx.commit().map_err(Error::Cache)
     }
 
     pub(crate) fn hygiene_baseline(&self, scope_key: &str) -> Result<Option<ScopeBaseline>, Error> {
@@ -982,6 +1107,43 @@ mod tests {
 
     #[test]
     #[trace("FR-088-AC-6")]
+    fn workspace_claim_fences_mutation_invalidation_and_independent_namespaces() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cache.sqlite");
+        let mut a = SnapshotCache::open(&path, "workspace-a").unwrap();
+        let mut b = SnapshotCache::open(&path, "workspace-b").unwrap();
+        let stale = a.refresh_claim(None).unwrap();
+        let independent = b.refresh_claim(None).unwrap();
+        let snapshot = WorkspaceSnapshot {
+            projects: vec![],
+            issues: vec![],
+            fetched_at: 100,
+        };
+        assert!(
+            a.replace_refresh(&independent, 100, &snapshot, true)
+                .is_err()
+        );
+        a.invalidate().unwrap();
+        assert!(a.replace_refresh(&stale, 100, &snapshot, true).is_err());
+        b.replace_refresh(&independent, 100, &snapshot, true)
+            .unwrap();
+        drop(independent);
+        assert_eq!(
+            b.verified_workspace(100, true).unwrap(),
+            Some(snapshot.clone())
+        );
+        let mutation = b.begin_mutation(&snapshot).unwrap();
+        assert!(b.last_complete().unwrap().is_none());
+        drop(mutation);
+        assert!(b.fresh(100).unwrap().is_none());
+        let successor = a.refresh_claim(None).unwrap();
+        drop(stale);
+        a.replace_refresh(&successor, 100, &snapshot, true).unwrap();
+        assert_eq!(a.verified_workspace(100, true).unwrap(), Some(snapshot));
+    }
+
+    #[test]
+    #[trace("FR-088-AC-6")]
     fn verified_workspace_refuses_a_same_second_payload_replacement() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("cache.sqlite3");
@@ -992,7 +1154,11 @@ mod tests {
             issues: Vec::new(),
             fetched_at: now,
         };
-        reader.replace_refresh(now, &original, true).unwrap();
+        let lease = reader.refresh_claim(None).unwrap();
+        reader
+            .replace_refresh(&lease, now, &original, true)
+            .unwrap();
+        drop(lease);
         assert_eq!(
             reader.verified_workspace(now, true).unwrap(),
             Some(original.clone())

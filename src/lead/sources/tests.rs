@@ -5,7 +5,7 @@ use crate::{
     WorkflowStateType,
     fleet::activity::{Policy, parse_builds},
     lead::{
-        evaluate_with_workers, native,
+        StopReviews, evaluate_with_workers, native, project_halt_facts,
         tests::{LANE, NOW, fixture},
     },
 };
@@ -90,6 +90,128 @@ fn codex_wait_uses_running_attribution_and_only_the_same_terminal_attempt() {
     assert!(done[0].terminal_attempt(&running, NOW - 501).is_none());
     let other = status_for(LANE, "QSL-3", "succeeded", queued_at + 1, "other-attempt");
     assert!(other[0].terminal_attempt(&running, NOW).is_none());
+}
+
+#[test]
+#[trace("FR-057-AC-18")]
+fn ordinary_stop_verifies_either_a_scoped_live_build_or_a_session_wake() {
+    let (program, mut work, data) = fixture();
+    work.binding.kind = "claude".into();
+    let mut report = super::super::evaluate(LANE, &program, &work, &data, NOW).unwrap();
+    let ticket = "QSL-3";
+    report.assigned.retain(|assigned| assigned == ticket);
+    let source = |owner, source_ticket, phase, queued| {
+        let mut status = status_payload_for(owner, source_ticket, phase, queued, "fixture-build");
+        status["host"] = json!("draco");
+        status["store_id"] = json!("fixture");
+        status["schema_version"] = json!(1);
+        status["next_event_sequence"] = json!(20);
+        let row = &mut status["requests"][0];
+        row["admitted_at_ms"] = json!(null);
+        if phase == "queued" {
+            row["running_at_ms"] = json!(null);
+        }
+        if phase != "succeeded" {
+            row["finished_at_ms"] = json!(null);
+        }
+        parse_builds(
+            &status.to_string(),
+            LANE,
+            &Policy::default(),
+            (NOW / 1000) as u64,
+        )
+        .unwrap()
+        .tickets
+    };
+    let live = source(LANE, ticket, "running", NOW - 2000);
+    assert!(live[0].request_evidence.is_some());
+    let job = live[0].attempt().to_owned();
+    let waiting = json!({"ticket":ticket,"state":"waiting","job":job});
+    let with_wake = json!({"ticket":ticket,"state":"waiting","job":job,"wake":"wake-1"});
+    let cron = |ticket: &str| json!([{"id":"wake-1","schedule":"*/15 * * * *","recurring":true,"prompt":format!("RESUME {ticket} {job}")}]);
+    let context = crate::halt::Context {
+        program: "QSL",
+        lane: LANE,
+        session: &work.binding.session,
+        child: None,
+    };
+    for (name, declaration, crons, builds, answer) in [
+        (
+            "build only",
+            &waiting,
+            json!(null),
+            Some(live.clone()),
+            "allow",
+        ),
+        ("wake only", &with_wake, cron(ticket), Some(vec![]), "allow"),
+        ("no source", &waiting, json!(null), None, "cannot_decide"),
+        (
+            "wake unavailable",
+            &with_wake,
+            json!(null),
+            Some(live),
+            "cannot_decide",
+        ),
+        (
+            "foreign wake",
+            &with_wake,
+            cron("QSL-9"),
+            Some(vec![]),
+            "refuse",
+        ),
+        (
+            "foreign ticket",
+            &waiting,
+            json!(null),
+            Some(source(LANE, "QSL-9", "running", NOW - 2000)),
+            "refuse",
+        ),
+        (
+            "stale build",
+            &waiting,
+            json!(null),
+            Some(source(LANE, ticket, "running", 1)),
+            "refuse",
+        ),
+        (
+            "unbound queue fact",
+            &waiting,
+            json!(null),
+            Some(source("peter@draco:code", ticket, "queued", NOW - 2000)),
+            "refuse",
+        ),
+        (
+            "terminal despite wake",
+            &with_wake,
+            cron(ticket),
+            Some(source(LANE, ticket, "succeeded", NOW - 2000)),
+            "refuse",
+        ),
+    ] {
+        report.builds = builds;
+        let facts = project_halt_facts(
+            &program,
+            &work,
+            &data,
+            &report,
+            &StopReviews::Ordinary(None),
+            &Default::default(),
+            NOW,
+        );
+        let input: crate::halt::Input = serde_json::from_value(
+            json!({"session_crons":crons,"last_assistant_message":format!("HALT {declaration}")}),
+        )
+        .unwrap();
+        let reason = input.check_with_journal(&context, Ok(&facts), None, |events| {
+            assert_eq!(events.last().unwrap()["answer"], answer, "{name}");
+            assert_eq!(events[0]["source_evidence"]["kind"], "wake", "{name}");
+            if name == "terminal despite wake" {
+                assert_eq!(events[0]["reason"], "the exact build already ended");
+            }
+            Ok(())
+        });
+        assert_eq!(reason.is_none(), answer == "allow", "{name}");
+    }
 }
 
 #[test]

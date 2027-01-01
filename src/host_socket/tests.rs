@@ -19,7 +19,7 @@ pub(crate) fn current_peer() -> RuntimePeer {
 }
 
 #[test]
-#[trace("FR-066-AC-12", "FR-094-AC-1")]
+#[trace("FR-066-AC-12")]
 fn socket_checks_real_peer_process_and_rejects_surplus_frames() {
     let pin = current_peer();
     let wrong_executable = RuntimePeer {
@@ -46,7 +46,7 @@ fn socket_checks_real_peer_process_and_rejects_surplus_frames() {
 }
 
 #[test]
-#[trace("FR-066-AC-12", "FR-094-AC-1")]
+#[trace("FR-066-AC-12")]
 fn socket_is_private_and_removed_after_service_exit() {
     let tmp = tempfile::tempdir().unwrap();
     fs::set_permissions(tmp.path(), Permissions::from_mode(0o700)).unwrap();
@@ -63,7 +63,7 @@ fn socket_is_private_and_removed_after_service_exit() {
 }
 
 #[test]
-#[trace("FR-066-AC-12", "FR-094-AC-1")]
+#[trace("FR-066-AC-12")]
 fn authenticated_oversize_frame_is_refused() {
     let (mut client, server) = UnixStream::pair().unwrap();
     let limit = usize::try_from(MAX_REQUEST).unwrap();

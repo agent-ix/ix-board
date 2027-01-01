@@ -60,14 +60,6 @@ pub(crate) enum Command {
         #[arg(long)]
         consumer: Option<String>,
     },
-    /// Answer one host-pinned protected runtime whether an operation's named inputs are met.
-    #[cfg(target_os = "linux")]
-    #[command(hide = true)]
-    ProtectedProvider {
-        /// Owner-only JSON file defining the socket, runtime peer and scope.
-        #[arg(long)]
-        config: PathBuf,
-    },
 }
 
 #[derive(Debug, Deserialize)]
@@ -153,6 +145,20 @@ pub(crate) enum Value {
         key: String,
         value: Vec<delivery::Delivers>,
     },
+    TicketDelivery {
+        key: String,
+        value: Option<Box<delivery::TicketDelivery>>,
+        delivers: Vec<delivery::Delivers>,
+        needs: Vec<delivery::Need>,
+    },
+    DependencyEdge {
+        key: String,
+        value: Option<Box<delivery::DependencyEdge>>,
+    },
+    ReasonKinds {
+        key: String,
+        value: Vec<delivery::ReasonKind>,
+    },
     Needs {
         key: String,
         value: Vec<delivery::Need>,
@@ -221,6 +227,30 @@ impl Value {
             }
             Self::Delivers { key, value } => {
                 replace(&mut delivery.delivers, &key, value, |d| &d.ticket);
+            }
+            Self::TicketDelivery {
+                key,
+                value,
+                delivers,
+                needs,
+            } => {
+                replace(
+                    &mut delivery.ticket_delivery,
+                    &key,
+                    value.map(|v| *v),
+                    |row| &row.ticket,
+                );
+                replace(&mut delivery.delivers, &key, delivers, |row| &row.ticket);
+                replace(&mut delivery.needs, &key, needs, |row| &row.ticket);
+            }
+            Self::DependencyEdge { key, value } => replace(
+                &mut delivery.dependency_edges,
+                &key,
+                value.map(|v| *v),
+                |row| &row.id,
+            ),
+            Self::ReasonKinds { key, value } => {
+                replace(&mut delivery.reason_kinds, &key, value, |kind| &kind.id)
             }
             Self::Needs { key, value } => replace(&mut delivery.needs, &key, value, |n| &n.ticket),
             Self::Milestone { key, value } => {
@@ -589,6 +619,7 @@ fn validate_paths(plan: &Plan, rules: &Rules, paths: &mut [ForwardPath]) -> Resu
     Ok(())
 }
 
+#[implements("FR-075-AC-30", "FR-075-AC-33")]
 fn validate_inputs(plan: &Plan, rules: &Rules, input: &Input) -> Result<(), PlanError> {
     let operations: BTreeSet<_> = input
         .paths
@@ -649,6 +680,11 @@ fn validate_inputs(plan: &Plan, rules: &Rules, input: &Input) -> Result<(), Plan
                 "invalid or duplicate use of {} at {}",
                 usage.input, usage.operation
             )));
+        }
+        if let Ok(kind) = rules.of(Kind::Change)
+            && super::is_tracker_close(&kind.pack, &usage.operation).map_err(PlanError::refused)?
+        {
+            continue;
         }
         let bindings = if usage.operation.subject.is_change() {
             changes.as_ref()
@@ -1338,10 +1374,6 @@ impl Command {
                 },
             )?,
             Self::Show { .. } => return Err(PlanError::refused("show is read-only")),
-            #[cfg(target_os = "linux")]
-            Self::ProtectedProvider { .. } => {
-                return Err(PlanError::refused("the protected provider is read-only"));
-            }
         };
         let events = journal(edits, &actor, program.name(), at)?;
         let revision = if events.is_empty() {

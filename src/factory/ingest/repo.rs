@@ -3,38 +3,188 @@
 
 //! GitHub pull request facts for `factory ingest` (FR-088).
 
-use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ix_trace_rs::implements;
 use serde::Deserialize;
 
 use super::super::error::FactoryError;
 use super::super::event::{
-    ChecksChanged, ChecksState, DraftChanged, Empty, EventId, Payload, PullMerged, Pushed,
+    ChecksChanged, ChecksState, DraftChanged, Empty, EventId, Payload, PullMerged, Pushed, RepoGap,
 };
 use super::super::model::{
     CommitId, PullRequestRef, Repository, Source, Subject, Ticket, TimeQuality, Timestamp,
 };
-use super::{Adapter, Facts, Unreadable};
+use super::{Adapter, Facts, ReadGap, Unreadable};
+use crate::factory::source_cursor::{Claim, ClaimOutcome, Facet, WorkCut, WorkRotation, WorkStore};
+
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+
+/// Only the controller can interpret its opaque partition, continuation and detail records.
+pub(in crate::factory) trait GitHubOwner {
+    fn resolve(&self, claim: &Claim) -> Option<Partition>;
+    fn verified_result(&self, work: &Partition, receipt: &Readback<'_>) -> Option<VerifiedResult>;
+}
+
+/// Pinned original work, fetched by pull number without mutable list pagination.
+pub(in crate::factory) struct Partition {
+    pub claim: Claim,
+    pub pulls: BTreeMap<u64, DetailKey>,
+    pub completed: BTreeMap<String, DetailKey>,
+}
+
+/// Exact readback following the protected prefix compare. Existing duplicates
+/// retain their original physical positions and observation bytes.
+pub(in crate::factory) struct Readback<'a> {
+    pub program: &'a str,
+    pub positions: BTreeMap<usize, &'a str>,
+}
+
+pub(in crate::factory) struct VerifiedResult {
+    pub claim: Claim,
+    pub positions: BTreeMap<usize, String>,
+    pub reference: String,
+}
+
+pub(in crate::factory) type Completion = Box<dyn FnOnce(&Readback<'_>) -> bool>;
+
+struct Assignment {
+    owner: Option<Rc<dyn GitHubOwner>>,
+    observed: Rc<OnceCell<Partition>>,
+    cut: WorkCut,
+    outcome: std::cell::RefCell<Option<ClaimOutcome>>,
+}
 use crate::fleet::github::{PullRequestReads, Push};
+
+/// An immutable controller assignment for one wake. The owner retains the
+/// original cut, selects pending repositories in fair order and qualifies
+/// completed detail work at this cut after journal readback.
+struct RepoWork {
+    request: RepoGap,
+    pending: Vec<Repository>,
+    completed: std::collections::BTreeSet<DetailKey>,
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(in crate::factory) struct DetailKey {
+    pub repository_id: String,
+    pub pull_id: String,
+    pub head: String,
+    pub base: String,
+}
 
 /// Reads pull request facts from the configured GitHub repositories.
 pub struct RepoEvents {
     repositories: Vec<Repository>,
     issues: Vec<crate::Issue>,
     unavailable: Option<String>,
+    revision: Option<u64>,
+    work: Option<RepoWork>,
+    assignment: Option<Assignment>,
+    #[cfg(test)]
+    command: Option<Box<GitHubCommand<'static>>>,
 }
 
 impl RepoEvents {
-    /// Reads the named owner/repository pairs with the authenticated `gh` client.
+    /// Reads the named owner/repository pairs with the bounded GitHub reader.
     #[must_use]
     pub fn new(repositories: Vec<Repository>, issues: Vec<crate::Issue>) -> Self {
         Self {
             repositories,
             issues,
             unavailable: None,
+            revision: None,
+            work: None,
+            assignment: None,
+            #[cfg(test)]
+            command: None,
         }
+    }
+
+    #[implements("FR-088-AC-31")]
+    pub(crate) fn at_revision(mut self, revision: u64) -> Self {
+        self.revision = Some(revision);
+        self
+    }
+
+    #[implements("FR-088-AC-29")]
+    pub(in crate::factory) fn assign<S: WorkStore>(
+        &mut self,
+        rotation: &mut WorkRotation<S>,
+        cut: WorkCut,
+        operation: &str,
+        permits: &mut usize,
+    ) -> bool {
+        self.assignment = None;
+        if self.unavailable.is_some() {
+            return false;
+        }
+        if self.revision != Some(cut.request.scope_revision)
+            || self.repositories != cut.request.repositories
+            || cut.program_instance.trim().is_empty()
+            || cut.original_cut.trim().is_empty()
+            || cut.stream.trim().is_empty()
+            || cut.model_revision.trim().is_empty()
+            || cut.account.trim().is_empty()
+            || cut.credential_namespace.trim().is_empty()
+            || cut
+                .request
+                .since
+                .is_some_and(|start| start > cut.request.through)
+            || cut.generation == 0
+        {
+            self.unavailable = Some("stale controller cut".into());
+            return false;
+        }
+        match rotation.claim(&cut, operation, permits) {
+            Ok(outcome) => {
+                self.assignment = Some(Assignment {
+                    cut,
+                    owner: None,
+                    observed: Rc::default(),
+                    outcome: std::cell::RefCell::new(Some(outcome)),
+                })
+            }
+            Err(hold) => self.unavailable = Some(hold.to_string()),
+        }
+        self.assignment.is_some()
+    }
+
+    #[implements("FR-088-AC-29", "FR-088-AC-30")]
+    pub(in crate::factory) fn completion<S: WorkStore + 'static>(
+        &mut self,
+        mut rotation: WorkRotation<S>,
+        owner: Rc<dyn GitHubOwner>,
+    ) -> Option<Completion> {
+        let assignment = self.assignment.as_mut()?;
+        assignment.owner = Some(owner.clone());
+        let observed = assignment.observed.clone();
+        Some(Box::new(move |receipt| {
+            let Some(work) = observed.get() else {
+                return true;
+            };
+            if work.claim.cut.request.program.as_str() != receipt.program {
+                return false;
+            }
+            let Some(result) = owner.verified_result(work, receipt) else {
+                return false;
+            };
+            if !result.matches(&work.claim, receipt) {
+                return false;
+            }
+            rotation.record(&work.claim, &result.reference).is_ok()
+        }))
+    }
+
+    #[cfg(test)]
+    pub(in crate::factory) fn with_fixture(
+        mut self,
+        command: impl Fn(&[String], Instant) -> Result<Vec<u8>, String> + 'static,
+    ) -> Self {
+        self.command = Some(Box::new(command));
+        self
     }
 
     /// Records a ticket-scope lookup failure as an unread repo source during ingestion.
@@ -45,41 +195,254 @@ impl RepoEvents {
     }
 }
 
+use crate::fleet::github::selected::Selection;
+mod projection;
+#[cfg(test)]
+type GitHubCommand<'a> = dyn Fn(&[String], Instant) -> Result<Vec<u8>, String> + 'a;
+type PushRead<'a> = dyn Fn(&str, &str) -> Result<Vec<Push>, String> + 'a;
+
+enum SourceRead<'a> {
+    Live(&'a PullRequestReads),
+    #[cfg(test)]
+    Fixture(&'a GitHubCommand<'a>),
+}
+struct Scan<'a> {
+    command: SourceRead<'a>,
+    pushes: &'a PushRead<'a>,
+    deadline: Instant,
+}
+
+impl Scan<'_> {
+    #[implements("FR-088-AC-28")]
+    fn run(&self, repository: &Repository, selected: Selection<'_>) -> Result<Vec<u8>, String> {
+        match self.command {
+            SourceRead::Live(reads) => projection::decode(
+                selected,
+                reads.selected(repository.as_str(), selected, self.deadline)?,
+            ),
+            #[cfg(test)]
+            SourceRead::Fixture(f) => {
+                let endpoint = match selected {
+                    Selection::Checks(head) => format!("repos/{repository}/commits/{head}/status"),
+                    _ => selected.endpoint(repository.as_str(), 1)?,
+                };
+                f(&[format!("{selected:?}"), endpoint], self.deadline)
+            }
+        }
+    }
+}
+
 impl Adapter for RepoEvents {
     fn source(&self) -> Source {
         Source::Repo
     }
 
-    #[implements("FR-088-AC-11")]
+    #[implements("FR-088-AC-29", "FR-088-AC-31")]
+    fn repo_request(&self, since: Option<Timestamp>, through: Timestamp) -> Option<RepoGap> {
+        if let Some(assignment) = &self.assignment {
+            let request = &assignment.cut.request;
+            return Some(RepoGap {
+                revision: request.scope_revision,
+                repositories: request.repositories.clone(),
+                since: request.since,
+                through: request.through,
+            });
+        }
+        if let Some(work) = &self.work {
+            return Some(work.request.clone());
+        }
+        Some(RepoGap {
+            revision: self.revision?,
+            repositories: self.repositories.clone(),
+            since,
+            through,
+        })
+    }
+
+    #[implements("FR-088-AC-11", "FR-088-AC-28", "FR-088-AC-29")]
     fn read(&self, since: Option<Timestamp>) -> Result<Facts, Unreadable> {
         if let Some(reason) = &self.unavailable {
             return Err(Unreadable(reason.clone()));
         }
+        if let Some(assignment) = &self.assignment {
+            let outcome = assignment
+                .outcome
+                .borrow_mut()
+                .take()
+                .unwrap_or(ClaimOutcome::NoWork);
+            return run_assigned(outcome, &assignment.cut, |claim| {
+                let work = assignment
+                    .owner
+                    .as_ref()
+                    .and_then(|owner| owner.resolve(claim))
+                    .filter(|work| work.matches(claim))
+                    .ok_or_else(|| Unreadable("unqualified GitHub work partition".into()))?;
+                let facts = self.scan(claim.cut.request.since, Some(&work))?;
+                if facts.refused.is_empty()
+                    && (!facts.facts.is_empty() || matches!(facts.gap, Some(ReadGap::Snapshot(_))))
+                {
+                    assignment
+                        .observed
+                        .set(work)
+                        .map_err(|_| Unreadable("duplicate permit use".into()))?;
+                }
+                Ok(facts)
+            });
+        }
+        if self.repositories.is_empty() {
+            return Ok(Facts::default());
+        }
+        if let Some(work) = &self.work
+            && (Some(work.request.revision) != self.revision
+                || self.repositories != work.request.repositories
+                || work
+                    .pending
+                    .iter()
+                    .any(|repo| !self.repositories.contains(repo)))
+        {
+            return Err(Unreadable("stale GitHub controller assignment".into()));
+        }
+        let since = self.work.as_ref().map_or(since, |work| work.request.since);
+        self.scan(since, None)
+    }
+}
+
+#[implements("FR-088-AC-29")]
+fn run_assigned(
+    outcome: ClaimOutcome,
+    cut: &WorkCut,
+    read: impl FnOnce(&Claim) -> Result<Facts, Unreadable>,
+) -> Result<Facts, Unreadable> {
+    match outcome {
+        ClaimOutcome::Admitted(permit) => permit.run(|claim| {
+            if &claim.cut != cut
+                || !cut.request.repositories.contains(&claim.item.repository)
+                || claim.item.immutable_repository.trim().is_empty()
+                || claim.item.partition.trim().is_empty()
+            {
+                return Err(Unreadable(
+                    "unsupported or stale GitHub work partition".into(),
+                ));
+            }
+            read(claim)
+        }),
+        ClaimOutcome::Recorded(_) | ClaimOutcome::NoWork => Ok(Facts {
+            gap: Some(ReadGap::Snapshot("no fresh GitHub work permit".into())),
+            ..Facts::default()
+        }),
+    }
+}
+
+impl RepoEvents {
+    #[implements("FR-088-AC-28", "FR-088-AC-29")]
+    fn scan(
+        &self,
+        since: Option<Timestamp>,
+        work: Option<&Partition>,
+    ) -> Result<Facts, Unreadable> {
+        #[cfg(test)]
+        if let Some(command) = &self.command {
+            return Ok(self.observe_partition(
+                since,
+                &Scan {
+                    command: SourceRead::Fixture(command.as_ref()),
+                    deadline: Instant::now() + Duration::from_secs(10),
+                    pushes: &|_, _| panic!("fixture has no head repository"),
+                },
+                work,
+            ));
+        }
         let github = PullRequestReads::live(Duration::from_secs(10));
+        Ok(self.observe_partition(
+            since,
+            &Scan {
+                deadline: github.deadline(),
+                command: SourceRead::Live(&github),
+                pushes: &|repo, branch| github.pushes(repo, branch),
+            },
+            work,
+        ))
+    }
+}
+
+impl RepoEvents {
+    #[cfg(test)]
+    fn observe(&self, since: Option<Timestamp>, scan: &Scan<'_>) -> Facts {
+        self.observe_partition(since, scan, None)
+    }
+
+    #[implements("FR-088-AC-28", "FR-088-AC-29")]
+    fn observe_partition(
+        &self,
+        since: Option<Timestamp>,
+        scan: &Scan<'_>,
+        work: Option<&Partition>,
+    ) -> Facts {
         let mut facts = Facts::default();
-        for repository in &self.repositories {
-            visit_recent_pulls(repository, since, read_pull_page, |pull, scope| {
-                let (pushes, events) = if scope == PullScope::History {
-                    let pushes = if let Some(repo) = &pull.head.repo {
-                        github
-                            .pushes(&repo.full_name, &pull.head.r#ref)
-                            .map_err(|error| {
-                                Unreadable(format!(
-                                    "GitHub pushes for {} pull {}: {error}",
-                                    repo.full_name, pull.number
-                                ))
-                            })?
-                    } else {
-                        Vec::new()
-                    };
-                    (pushes, read_pull_events(repository, pull.number)?)
+        let pending = self
+            .work
+            .as_ref()
+            .map_or(&self.repositories, |work| &work.pending);
+        let claim = work.map(|p| &p.claim);
+        let permitted = |facet: Facet| claim.is_none_or(|c| c.item.facet == facet);
+        for repository in pending {
+            if claim.is_some_and(|c| &c.item.repository != repository) {
+                continue;
+            }
+            let mut visit = |pull: GitHubPull, scope: PullScope| {
+                if let Some(claim) = claim {
+                    let key = pull.detail_key().ok_or_else(|| {
+                        Unreadable("unknown immutable GitHub pull identity".into())
+                    })?;
+                    if key.repository_id != claim.item.immutable_repository {
+                        return Err(Unreadable("GitHub repository identity changed".into()));
+                    }
+                    if let Some(pin) = &claim.item.pull {
+                        if pin.provider_id != key.pull_id {
+                            return Ok(());
+                        }
+                        if pin.revisions.as_ref().is_none_or(|(head, base)| {
+                            head.as_str() != key.head || base.as_str() != key.base
+                        }) {
+                            return Err(Unreadable("GitHub pull revision changed".into()));
+                        }
+                    }
+                }
+                if let Some(work) = &self.work
+                    && let Some(key) = pull.detail_key()
+                    && work.completed.contains(&key)
+                {
+                    return Ok(());
+                }
+                let pushes = if permitted(Facet::Push)
+                    && let Some(repo) = &pull.head.repo
+                {
+                    (scan.pushes)(&repo.full_name, &pull.head.r#ref).map_err(|error| {
+                        Unreadable(format!(
+                            "GitHub pushes for {} pull {}: {error}",
+                            repo.full_name, pull.number
+                        ))
+                    })?
                 } else {
-                    (Vec::new(), Vec::new())
+                    Vec::new()
+                };
+                let events = if permitted(Facet::Timeline) && scope == PullScope::History {
+                    read_pull_events(scan, repository, pull.number)?
+                } else {
+                    Vec::new()
                 };
                 let head = CommitId::new(pull.head.sha.clone())
                     .map_err(|error| Unreadable(error.to_string()))?;
-                let checks = read_checks(repository, pull.number, &head)?;
-                let mergeability = read_mergeability(repository, pull.number)?;
+                let checks = if permitted(Facet::Status) {
+                    read_checks(scan, repository, pull.number, &head)?
+                } else {
+                    None
+                };
+                let mergeability = if permitted(Facet::Mergeability) {
+                    read_mergeability(scan, repository, pull.number)?
+                } else {
+                    None
+                };
                 let observed_at = Timestamp::from_millis(crate::work_scope::now_ms())
                     .map_err(|error| Unreadable(error.to_string()))?;
                 facts.facts.extend(
@@ -95,18 +458,52 @@ impl Adapter for RepoEvents {
                             observed_at,
                         },
                     )
-                    .map_err(|error| Unreadable(error.to_string()))?,
+                    .map_err(|error| Unreadable(error.to_string()))?
+                    .into_iter()
+                    .filter(|fact| {
+                        claim.is_none_or(|c| match &fact.payload {
+                            Payload::RepoPullOpened(_)
+                            | Payload::RepoPullMerged(_)
+                            | Payload::RepoPullClosed(_) => c.item.facet == Facet::Membership,
+                            _ => true,
+                        })
+                    }),
                 );
                 Ok(())
-            })?;
+            };
+            let result = if let Some(partition) = work {
+                partition.visit(scan, &mut visit)
+            } else {
+                visit_recent_pulls(
+                    repository,
+                    since,
+                    |repo, endpoint| read_pull_page(scan, repo, endpoint),
+                    visit,
+                )
+            };
+            if let Err(error) = result {
+                facts.gap = Some(ReadGap::Interrupted(format!(
+                    "{repository} since {since:?}: {}",
+                    error.0
+                )));
+                break;
+            }
         }
-        Ok(facts)
+        if !self.repositories.is_empty() && facts.gap.is_none() {
+            facts.gap = Some(ReadGap::Snapshot(format!(
+                "GitHub since {since:?}: snapshots cannot prove membership, timeline, push, status or mergeability history"
+            )));
+        }
+        facts
     }
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GitHubPull {
+    repository_id: Option<String>,
+    pull_id: Option<String>,
+    base_sha: Option<String>,
     number: u64,
     state: String,
     draft: bool,
@@ -121,25 +518,108 @@ struct GitHubPull {
 
 const PULL_PAGE_SIZE: usize = 100;
 
-fn read_pull_page(repository: &Repository, endpoint: &str) -> Result<Vec<GitHubPull>, Unreadable> {
-    const FIELDS: &str = ".[] | {
-        number,state,draft,created_at,updated_at,title,closed_at,merged_at,merge_commit_sha,
-        head:{sha:.head.sha,ref:.head.ref,repo:(
-            if .head.repo == null then null else {full_name:.head.repo.full_name} end
-        )}
-    }";
-    let output = Command::new("gh")
-        .args(["api", "--jq", FIELDS, endpoint])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|error| Unreadable(format!("gh pull requests for {repository}: {error}")))?;
-    if !output.status.success() {
-        return Err(Unreadable(format!(
-            "gh pull requests for {repository}: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
+impl VerifiedResult {
+    fn matches(&self, claim: &Claim, receipt: &Readback<'_>) -> bool {
+        self.claim == *claim
+            && !self.reference.trim().is_empty()
+            && self
+                .positions
+                .iter()
+                .map(|(pos, line)| (*pos, line.as_str()))
+                .eq(receipt.positions.iter().map(|(pos, line)| (*pos, *line)))
     }
-    let text = String::from_utf8(output.stdout)
+}
+
+impl Partition {
+    fn matches(&self, claim: &Claim) -> bool {
+        self.claim == *claim
+            && self.completed.keys().eq(claim.details.iter())
+            && !self.pulls.is_empty()
+            && self.pulls.len() <= PULL_PAGE_SIZE
+            && self.pulls.keys().all(|n| *n != 0)
+            && self.pulls.values().collect::<BTreeSet<_>>().len() == self.pulls.len()
+            && self
+                .pulls
+                .values()
+                .chain(self.completed.values())
+                .all(|key| {
+                    key.repository_id == claim.item.immutable_repository
+                        && !key.pull_id.trim().is_empty()
+                        && !key.head.trim().is_empty()
+                        && !key.base.trim().is_empty()
+                })
+            && claim.item.pull.as_ref().is_none_or(|pin| {
+                self.pulls.values().all(|p| {
+                    p.pull_id == pin.provider_id
+                        && pin
+                            .revisions
+                            .as_ref()
+                            .is_some_and(|(h, b)| h.as_str() == p.head && b.as_str() == p.base)
+                })
+            })
+    }
+
+    fn visit(
+        &self,
+        scan: &Scan<'_>,
+        visit: &mut impl FnMut(GitHubPull, PullScope) -> Result<(), Unreadable>,
+    ) -> Result<(), Unreadable> {
+        let repository = &self.claim.item.repository;
+        let done: BTreeSet<_> = self.completed.values().collect();
+        for (number, pin) in &self.pulls {
+            if done.contains(pin) {
+                continue;
+            }
+            let mut rows = read_pulls(scan, repository, Selection::Pull(*number))?;
+            let pull = rows
+                .pop()
+                .filter(|p| {
+                    rows.is_empty() && p.number == *number && p.detail_key().as_ref() == Some(pin)
+                })
+                .ok_or_else(|| Unreadable("changed GitHub pull partition identity".into()))?;
+            visit(pull, PullScope::History)?;
+        }
+        Ok(())
+    }
+}
+
+#[implements("FR-088-AC-28")]
+fn read_pull_page(
+    scan: &Scan<'_>,
+    repository: &Repository,
+    endpoint: &str,
+) -> Result<Vec<GitHubPull>, Unreadable> {
+    let page = endpoint
+        .rsplit_once("&page=")
+        .and_then(|(_, p)| p.parse().ok())
+        .unwrap_or(1);
+    let selected = [
+        Selection::Oldest,
+        Selection::Probe,
+        Selection::Recent {
+            page,
+            ordered: true,
+        },
+        Selection::Recent {
+            page,
+            ordered: false,
+        },
+    ]
+    .into_iter()
+    .find(|s| s.endpoint(repository.as_str(), 1).as_deref() == Ok(endpoint))
+    .ok_or_else(|| Unreadable("undeclared Repo page or exhausted budget".into()))?;
+    read_pulls(scan, repository, selected)
+}
+
+fn read_pulls(
+    scan: &Scan<'_>,
+    repository: &Repository,
+    selection: Selection<'_>,
+) -> Result<Vec<GitHubPull>, Unreadable> {
+    let output = scan
+        .run(repository, selection)
+        .map_err(|error| Unreadable(format!("gh pull requests for {repository}: {error}")))?;
+    let text = String::from_utf8(output)
         .map_err(|error| Unreadable(format!("gh pull requests for {repository}: {error}")))?;
 
     text.lines()
@@ -200,7 +680,7 @@ fn older_open_heads(
 }
 
 /// Read pull history in descending update order up to and including the cutoff.
-#[implements("FR-088-AC-11")]
+#[implements("FR-088-AC-11", "FR-088-AC-29")]
 fn visit_recent_pulls(
     repository: &Repository,
     since: Option<Timestamp>,
@@ -212,6 +692,7 @@ fn visit_recent_pulls(
     } else {
         ""
     };
+    let mut seen = std::collections::BTreeSet::new();
     let mut page = 1_u64;
     loop {
         let endpoint = format!(
@@ -224,6 +705,12 @@ fn visit_recent_pulls(
                 && pull.updated()? < cutoff
             {
                 return older_open_heads(repository, cutoff, fetch, visit);
+            }
+            if !seen.insert(pull.number) {
+                return Err(Unreadable(format!(
+                    "GitHub {repository} repeated pull {} across moving pages",
+                    pull.number
+                )));
             }
             visit(pull, PullScope::History)?;
         }
@@ -289,31 +776,20 @@ struct GitHubSha {
     sha: String,
 }
 
+#[implements("FR-088-AC-28")]
 fn read_mergeability(
+    scan: &Scan<'_>,
     repository: &Repository,
     number: u64,
 ) -> Result<Option<(bool, CommitId, CommitId)>, Unreadable> {
-    let output = Command::new("gh")
-        .args([
-            "api",
-            "--jq",
-            "{mergeable,base:(if .base == null then null else {sha:.base.sha} end),head:(if .head == null then null else {sha:.head.sha} end)}",
-            &format!("repos/{}/pulls/{number}", repository.as_str()),
-        ])
-        .stdin(Stdio::null())
-        .output()
+    let output = scan
+        .run(repository, Selection::Mergeability(number))
         .map_err(|error| {
             Unreadable(format!(
                 "gh mergeability for {repository} pull {number}: {error}"
             ))
         })?;
-    if !output.status.success() {
-        return Err(Unreadable(format!(
-            "gh mergeability for {repository} pull {number}: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
-    decode_mergeability(&output.stdout).map_err(|error| {
+    decode_mergeability(&output).map_err(|error| {
         Unreadable(format!(
             "gh mergeability for {repository} pull {number}: {error}"
         ))
@@ -332,33 +808,18 @@ fn decode_mergeability(bytes: &[u8]) -> Result<Option<(bool, CommitId, CommitId)
     Ok(Some((mergeable, base, head)))
 }
 
+#[implements("FR-088-AC-28")]
 fn read_pull_events(
+    scan: &Scan<'_>,
     repository: &Repository,
     number: u64,
 ) -> Result<Vec<GitHubPullEvent>, Unreadable> {
-    let output = Command::new("gh")
-        .args([
-            "api",
-            "--paginate",
-            "--jq",
-            ".[] | {event,created_at}",
-            &format!(
-                "repos/{}/issues/{number}/events?per_page=100",
-                repository.as_str()
-            ),
-        ])
-        .stdin(Stdio::null())
-        .output()
+    let output = scan
+        .run(repository, Selection::Events(number))
         .map_err(|error| {
             Unreadable(format!("gh events for {repository} pull {number}: {error}"))
         })?;
-    if !output.status.success() {
-        return Err(Unreadable(format!(
-            "gh events for {repository} pull {number}: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
-    String::from_utf8(output.stdout)
+    String::from_utf8(output)
         .map_err(|error| Unreadable(error.to_string()))?
         .lines()
         .filter(|line| !line.trim().is_empty())
@@ -366,34 +827,19 @@ fn read_pull_events(
         .collect()
 }
 
+#[implements("FR-088-AC-28")]
 fn read_checks(
+    scan: &Scan<'_>,
     repository: &Repository,
     number: u64,
     head: &CommitId,
 ) -> Result<Option<(ChecksState, Timestamp, &'static str)>, Unreadable> {
-    let output = Command::new("gh")
-        .args([
-            "api",
-            "--jq",
-            "{state,statuses:[.statuses[] | {updated_at}]}",
-            &format!(
-                "repos/{}/commits/{}/status",
-                repository.as_str(),
-                head.as_str()
-            ),
-        ])
-        .stdin(Stdio::null())
-        .output()
+    let output = scan
+        .run(repository, Selection::Checks(head.as_str()))
         .map_err(|error| {
             Unreadable(format!("gh checks for {repository} pull {number}: {error}"))
         })?;
-    if !output.status.success() {
-        return Err(Unreadable(format!(
-            "gh checks for {repository} pull {number}: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
-    let status = serde_json::from_slice::<GitHubStatus>(&output.stdout).map_err(|error| {
+    let status = serde_json::from_slice::<GitHubStatus>(&output).map_err(|error| {
         Unreadable(format!("gh checks for {repository} pull {number}: {error}"))
     })?;
     let state = match status.state.as_str() {
@@ -414,6 +860,18 @@ fn read_checks(
 }
 
 impl GitHubPull {
+    #[implements("FR-088-AC-29")]
+    fn detail_key(&self) -> Option<DetailKey> {
+        let nonempty = |value: &String| !value.trim().is_empty();
+        let key = DetailKey {
+            repository_id: self.repository_id.clone().filter(nonempty)?,
+            pull_id: self.pull_id.clone().filter(nonempty)?,
+            head: self.head.sha.clone(),
+            base: self.base_sha.clone().filter(nonempty)?,
+        };
+        nonempty(&key.head).then_some(key)
+    }
+
     fn updated(&self) -> Result<Timestamp, Unreadable> {
         Timestamp::parse(&self.updated_at)
             .map_err(|error| Unreadable(format!("invalid pull updated_at: {error}")))
@@ -651,8 +1109,453 @@ mod tests {
 
     use ix_trace_rs::trace;
 
+    #[test]
+    #[trace("FR-088-AC-29")]
+    fn recorded_or_unenrolled_work_never_launches_a_provider_read() {
+        use crate::factory::source_cursor::{RepoRequest, WorkItem};
+        let repository = Repository::new("owner/repo").unwrap();
+        let cut = WorkCut {
+            request: RepoRequest {
+                program: crate::factory::model::ProgramId::new("p").unwrap(),
+                scope_revision: 1,
+                repositories: vec![repository.clone()],
+                since: None,
+                through: Timestamp::from_millis(2).unwrap(),
+            },
+            program_instance: "instance".into(),
+            stream: "stream".into(),
+            generation: 1,
+            account: "account".into(),
+            credential_namespace: "namespace".into(),
+            model_revision: "model".into(),
+            original_cut: "cut".into(),
+        };
+        let mut repo = RepoEvents::new(vec![repository.clone()], vec![]).at_revision(1);
+        repo.command = Some(Box::new(|_, _| panic!("no fresh permit")));
+        let claim = Claim {
+            operation: "original".into(),
+            cut: cut.clone(),
+            item: WorkItem {
+                repository,
+                immutable_repository: "id".into(),
+                facet: Facet::Timeline,
+                partition: "partition".into(),
+                pull: None,
+            },
+            revision: 1,
+            details: Default::default(),
+            continuation: None,
+        };
+        repo.assignment = Some(Assignment {
+            cut: cut.clone(),
+            observed: Rc::default(),
+            owner: None,
+            outcome: std::cell::RefCell::new(Some(ClaimOutcome::Recorded(claim))),
+        });
+        assert_eq!(
+            repo.repo_request(None, Timestamp::from_millis(99).unwrap())
+                .unwrap()
+                .through,
+            cut.request.through
+        );
+        for _ in 0..2 {
+            let read = repo.read(None).unwrap();
+            assert!(read.facts.is_empty() && read.gap.is_some());
+        }
+        let mut permits = 1;
+        assert!(!repo.assign(&mut WorkRotation::default(), cut, "next", &mut permits));
+        assert!(repo.read(None).is_err());
+        assert_eq!(permits, 1);
+    }
+
+    #[test]
+    #[trace("FR-088-AC-29", "FR-088-AC-30")]
+    fn qualified_partition_visits_only_unfinished_pins_and_rejects_stale_readback() {
+        use crate::factory::source_cursor::{RepoRequest, WorkItem};
+        let repository = Repository::new("o/r").unwrap();
+        let claim = Claim {
+            operation: "op".into(),
+            revision: 3,
+            details: BTreeSet::from(["opaque-detail".into()]),
+            continuation: Some("opaque-continuation".into()),
+            cut: WorkCut {
+                request: RepoRequest {
+                    program: crate::factory::model::ProgramId::new("p").unwrap(),
+                    scope_revision: 1,
+                    repositories: vec![repository.clone()],
+                    since: None,
+                    through: Timestamp::from_millis(200).unwrap(),
+                },
+                program_instance: "instance".into(),
+                stream: "stream".into(),
+                generation: 1,
+                account: "account".into(),
+                credential_namespace: "namespace".into(),
+                model_revision: "model".into(),
+                original_cut: "cut".into(),
+            },
+            item: WorkItem {
+                repository: repository.clone(),
+                immutable_repository: "node".into(),
+                facet: Facet::Membership,
+                partition: "opaque-partition".into(),
+                pull: None,
+            },
+        };
+        let pin = |number| DetailKey {
+            repository_id: "node".into(),
+            pull_id: format!("pull-{number}"),
+            head: "head".into(),
+            base: "base".into(),
+        };
+        let mut partition = Partition {
+            claim: claim.clone(),
+            pulls: BTreeMap::from([(7, pin(7)), (237, pin(237))]),
+            completed: BTreeMap::from([("opaque-detail".into(), pin(7))]),
+        };
+        assert!(partition.matches(&claim));
+        let mut other = claim.clone();
+        other.continuation = None;
+        assert!(!partition.matches(&other));
+        let source = RepoEvents::new(vec![repository], vec![]);
+        let scan = Scan {
+            deadline: Instant::now() + Duration::from_secs(10),
+            pushes: &|_, _| panic!("wrong facet"),
+            command: SourceRead::Fixture(&|args, _| {
+                assert_eq!(args.last().unwrap(), "repos/o/r/pulls/237");
+                assert_eq!(args[0], "Pull(237)");
+                Ok(br#"{"repository_id":"node","pull_id":"pull-237","base_sha":"base","number":237,"state":"closed","draft":false,"created_at":"2025-12-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","closed_at":"2026-01-01T00:00:00Z","title":"work","head":{"sha":"head","ref":"branch","repo":null}}"#.to_vec())
+            }),
+        };
+        let read = source.observe_partition(None, &scan, Some(&partition));
+        assert!(
+            read.facts
+                .iter()
+                .any(|f| matches!(f.payload, Payload::RepoPullClosed(_)))
+        );
+        partition.pulls.get_mut(&237).unwrap().head.push('x');
+        assert!(matches!(
+            source.observe_partition(None, &scan, Some(&partition)).gap,
+            Some(ReadGap::Interrupted(_))
+        ));
+        let receipt = Readback {
+            program: "p",
+            positions: BTreeMap::from([(12, "line")]),
+        };
+        let mut result = VerifiedResult {
+            claim: claim.clone(),
+            positions: BTreeMap::from([(12, "line".into())]),
+            reference: "fixture".into(),
+        };
+        assert!(result.matches(&claim, &receipt));
+        assert!(!result.matches(&other, &receipt));
+        result.positions.insert(12, "changed".into());
+        assert!(!result.matches(&claim, &receipt));
+        result.positions = BTreeMap::from([(11, "line".into())]);
+        assert!(!result.matches(&claim, &receipt));
+    }
+
+    struct Observed(Facts);
+
+    impl Adapter for Observed {
+        fn source(&self) -> Source {
+            Source::Repo
+        }
+        fn read(&self, _: Option<Timestamp>) -> Result<Facts, Unreadable> {
+            Ok(self.0.clone())
+        }
+    }
+
+    #[trace("FR-088-AC-28", "FR-088-AC-2", "FR-088-AC-6", "FR-088-AC-11")]
+    #[test]
+    fn repo_deadline_retains_verified_facts_and_one_gap_on_retry() {
+        use crate::factory::ingest::{FactoryLog, ProgramId, ingest};
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let source = RepoEvents::new(
+            vec![
+                Repository::new("agent-ix/first").unwrap(),
+                Repository::new("agent-ix/second").unwrap(),
+            ],
+            vec![],
+        );
+        let calls = std::cell::Cell::new(0);
+        let scan = Scan {
+            deadline,
+            command: SourceRead::Fixture(&|args, end| {
+                assert_eq!(end, deadline);
+                calls.set(calls.get() + 1);
+                let url = args.last().unwrap();
+                if url.contains("/second/") {
+                    return Err("source deadline exceeded".into());
+                }
+                if url.contains("pulls?") {
+                    return Ok(br#"{"number":7,"state":"open","draft":false,"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","title":"work","head":{"sha":"head","ref":"branch","repo":{"full_name":"agent-ix/first"}}}"#.to_vec());
+                }
+                if url.contains("/issues/") {
+                    return Ok(vec![]);
+                }
+                if url.ends_with("/status") {
+                    return Ok(br#"{"state":"pending","statuses":[]}"#.to_vec());
+                }
+                assert!(url.ends_with("/pulls/7"));
+                Ok(br#"{"mergeable":null}"#.to_vec())
+            }),
+            pushes: &|repo, branch| {
+                assert_eq!((repo, branch), ("agent-ix/first", "branch"));
+                Ok(vec![Push {
+                    at: 1,
+                    head: "head".into(),
+                }])
+            },
+        };
+        let read = source.observe(None, &scan);
+        assert_eq!(calls.get(), 5);
+        let Some(ReadGap::Interrupted(reason)) = &read.gap else {
+            panic!("interruption expected")
+        };
+        assert!(reason.contains("second") && reason.contains("deadline"));
+        let program = ProgramId::new("p").unwrap();
+        let mut store = crate::program_store::MemoryStore::default();
+        let mut log = FactoryLog::new(&mut store, &program);
+        let now = Timestamp::parse("2026-01-02T00:00:00Z").unwrap();
+        let adapter = Observed(read);
+        for expected in [2, 0] {
+            let result = ingest(&mut log, &program, &[&adapter], None, now).unwrap();
+            assert_eq!(result.unread, [Source::Repo]);
+            assert_eq!(result.appended, expected);
+        }
+        let events = log.read().unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].id.as_str(), "repo:agent-ix/first#7:pull_opened");
+        assert_eq!(
+            events[0].event_time,
+            Some(Timestamp::parse("2026-01-01T00:00:00Z").unwrap())
+        );
+        assert_eq!(events[0].time_quality, TimeQuality::Exact);
+        assert!(matches!(events[1].payload, Payload::LogSourceGap(_)));
+    }
+
+    #[trace("FR-088-AC-29")]
+    #[test]
+    fn moving_pages_do_not_repeat_detail_work_or_prove_membership() {
+        let repo = Repository::new("agent-ix/board").unwrap();
+        let mut visited = Vec::new();
+        let result = visit_recent_pulls(
+            &repo,
+            None,
+            |_, url| {
+                if url.ends_with("page=1") {
+                    return Ok((1..=100).map(|n| pull(n, "2026-02-01T00:00:00Z")).collect());
+                }
+                Ok(vec![pull(100, "2026-02-01T00:00:00Z")])
+            },
+            |pr, _| {
+                visited.push(pr.number);
+                Ok(())
+            },
+        );
+        assert!(result.unwrap_err().0.contains("moving pages"));
+        assert_eq!(visited.len(), 100);
+    }
+
+    #[trace("FR-088-AC-29")]
+    #[test]
+    fn unchanged_old_pull_still_yields_late_push_and_status_with_unknown_history() {
+        let source = RepoEvents::new(vec![Repository::new("o/r").unwrap()], vec![]);
+        let scan = Scan {
+            deadline: Instant::now() + Duration::from_secs(10),
+            command: SourceRead::Fixture(&|args, _| {
+                let url = args.last().unwrap();
+                if url.contains("pulls?") {
+                    return Ok(br#"{"number":7,"state":"open","draft":false,"created_at":"2020-01-01T00:00:00Z","updated_at":"2020-01-01T00:00:00Z","title":"work","head":{"sha":"head","ref":"branch","repo":{"full_name":"o/r"}}}"#.to_vec());
+                }
+                if url.ends_with("/status") {
+                    return Ok(br#"{"state":"success","statuses":[{"updated_at":"2026-01-01T00:00:00Z"}]}"#.to_vec());
+                }
+                assert!(url.ends_with("/pulls/7"));
+                Ok(br#"{"mergeable":null}"#.to_vec())
+            }),
+            pushes: &|_, _| {
+                Ok(vec![Push {
+                    at: 1_767_225_600,
+                    head: "head".into(),
+                }])
+            },
+        };
+        let read = source.observe(
+            Some(Timestamp::parse("2025-01-01T00:00:00Z").unwrap()),
+            &scan,
+        );
+        assert!(
+            matches!(read.gap, Some(ReadGap::Snapshot(message)) if message.contains("history"))
+        );
+        assert!(
+            read.facts
+                .iter()
+                .any(|f| matches!(f.payload, Payload::RepoPushed(_)))
+        );
+        assert!(
+            read.facts
+                .iter()
+                .any(|f| matches!(f.payload, Payload::RepoChecksChanged(_)))
+        );
+    }
+
+    #[trace("FR-088-AC-31")]
+    #[test]
+    fn repo_restart_keeps_original_requests_open_across_scope_changes() {
+        use crate::factory::ingest::{FactoryLog, ProgramId, ingest};
+        let mut store = crate::program_store::MemoryStore::default();
+        let program = ProgramId::new("p").unwrap();
+        for revision in [1, 2, 2] {
+            let source = RepoEvents::new(
+                vec![Repository::new(format!("o/r{revision}")).unwrap()],
+                vec![],
+            )
+            .at_revision(revision)
+            .with_unavailable("scope unknown".into());
+            let now = Timestamp::from_millis(i64::try_from(revision * 1000).unwrap()).unwrap();
+            let mut log = FactoryLog::new(&mut store, &program);
+            let report = ingest(&mut log, &program, &[&source], None, now).unwrap();
+            assert_eq!(report.unread, [Source::Repo]);
+        }
+        let mut log = FactoryLog::new(&mut store, &program);
+        let now = Timestamp::from_millis(3000).unwrap();
+        let report = ingest(
+            &mut log,
+            &program,
+            &[&Observed(Facts::default())],
+            Some(now),
+            now,
+        )
+        .unwrap();
+        assert_eq!(report.unread, [Source::Repo]);
+        let events = log.read().unwrap();
+        assert_eq!(events.len(), 2);
+        for (event, rev) in events.iter().zip([1, 2]) {
+            let Payload::LogSourceGap(gap) = &event.payload else {
+                panic!("expected gap")
+            };
+            let request = gap.repo.as_ref().unwrap();
+            assert_eq!(request.revision, rev);
+            assert_eq!(request.repositories[0].as_str(), format!("o/r{rev}"));
+            assert_eq!(request.through, gap.since);
+        }
+    }
+
+    #[trace("FR-088-AC-28", "FR-088-AC-29", "FR-088-AC-31")]
+    #[test]
+    fn owner_reorders_unfinished_repos_across_real_adapter_wakes_at_a_fixed_cut() {
+        use crate::factory::ingest::{FactoryLog, ProgramId, ingest};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let program = ProgramId::new("p").unwrap();
+        let mut store = crate::program_store::MemoryStore::default();
+        let at = Timestamp::parse("2026-01-02T00:00:00Z").unwrap();
+        let later = Timestamp::parse("2026-01-03T00:00:00Z").unwrap();
+        let repos = vec![
+            Repository::new("o/a").unwrap(),
+            Repository::new("o/b").unwrap(),
+        ];
+        let request = RepoGap {
+            revision: 1,
+            repositories: repos.clone(),
+            since: None,
+            through: at,
+        };
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let wake = |store: &mut crate::program_store::MemoryStore, work: RepoWork, now| {
+            let mut adapter = RepoEvents::new(repos.clone(), vec![]).at_revision(1);
+            adapter.work = Some(work);
+            let calls = Rc::clone(&commands);
+            adapter.command = Some(Box::new(move |args, _| {
+                let path = args.last().unwrap();
+                calls.borrow_mut().push(path.clone());
+                if path.contains("pulls?") {
+                    let row = |n| {
+                        serde_json::json!({
+                            "repository_id": if path.contains("o/a/") { "A" } else { "B" },
+                            "pull_id": format!("P{n}"), "number": n, "base_sha": "base",
+                            "head": {"sha":"head","ref":"branch","repo":null},
+                            "state":"closed","draft":false,"title":"closed unmerged",
+                            "created_at":"2025-12-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z",
+                            "closed_at":"2026-01-01T00:00:00Z"
+                        })
+                        .to_string()
+                    };
+                    return Ok(if path.contains("o/a/") {
+                        [row(1), row(2)].join("\n")
+                    } else {
+                        row(3)
+                    }
+                    .into_bytes());
+                }
+                if path.contains("/issues/2/") {
+                    return Err("source deadline exceeded".into());
+                }
+                if path.contains("/issues/") {
+                    return Ok(vec![]);
+                }
+                if path.ends_with("/status") {
+                    return Ok(br#"{"state":"pending","statuses":[]}"#.to_vec());
+                }
+                Ok(br#"{"mergeable":null}"#.to_vec())
+            }));
+            let mut log = FactoryLog::new(store, &program);
+            let report = ingest(&mut log, &program, &[&adapter], None, now).unwrap();
+            assert_eq!(report.unread, [Source::Repo]);
+            log.read().unwrap()
+        };
+        let first = wake(
+            &mut store,
+            RepoWork {
+                request: request.clone(),
+                pending: repos.clone(),
+                completed: Default::default(),
+            },
+            at,
+        );
+        assert_eq!(first.len(), 2);
+        assert!(matches!(first[0].payload, Payload::RepoPullClosed(_)));
+        let Payload::LogSourceGap(gap) = &first[1].payload else {
+            panic!("missing original cut")
+        };
+        // The fixture owner supplies a new work assignment only after readback.
+        // No page number, updated time or adapter-local state survives this wake.
+        let second = wake(
+            &mut store,
+            RepoWork {
+                request: gap.repo.clone().unwrap(),
+                pending: vec![repos[1].clone(), repos[0].clone()],
+                completed: [DetailKey {
+                    repository_id: "A".into(),
+                    pull_id: "P1".into(),
+                    head: "head".into(),
+                    base: "base".into(),
+                }]
+                .into(),
+            },
+            later,
+        );
+        assert_eq!(second.len(), 3);
+        assert_eq!(second[..2], first);
+        assert!(second[2].id.as_str().starts_with("repo:o/b#3:pull_closed:"));
+        assert_eq!(
+            commands
+                .borrow()
+                .iter()
+                .filter(|path| path.contains("/issues/1/"))
+                .count(),
+            1
+        );
+    }
+
     fn pull(number: u64, updated_at: &str) -> GitHubPull {
         GitHubPull {
+            repository_id: None,
+            pull_id: None,
+            base_sha: None,
             number,
             state: "open".to_owned(),
             draft: false,
@@ -952,6 +1855,9 @@ mod tests {
     fn pull_request_facts_have_stable_ids_and_source_times() {
         let repo = Repository::new("agent-ix/ix-board").unwrap();
         let pull = GitHubPull {
+            repository_id: None,
+            pull_id: None,
+            base_sha: None,
             number: 7,
             state: "closed".to_owned(),
             draft: false,
@@ -1057,6 +1963,9 @@ mod tests {
                 && event.event_time == Some(Timestamp::parse("2026-01-01T00:05:00Z").unwrap())
         }));
         let again = GitHubPull {
+            repository_id: None,
+            pull_id: None,
+            base_sha: None,
             number: 7,
             state: "closed".to_owned(),
             draft: false,

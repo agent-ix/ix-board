@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error as ThisError;
 
 use crate::factory::stream::EventBatch;
+pub mod lifecycle;
 use crate::program_review::ProgramScope;
 use crate::program_store::{BrokenRecord, ProgramRecord, ProgramStore, StoreError};
 
@@ -880,6 +881,11 @@ pub fn create(
         program: scope.program.clone(),
         message,
     };
+    if scope.protected() {
+        return Err(entry(
+            "ordinary creation cannot import owner records".into(),
+        ));
+    }
     let body = scope.to_body().map_err(|error| entry(error.to_string()))?;
     let names = Programs::read(store)?.names();
     if names.contains(&scope.program) {
@@ -899,6 +905,9 @@ pub fn create(
         )));
     }
     match store.put(&scope.program, None, &body, updated_by) {
+        Ok(record) if !crate::plan::authority::program::published(scope, 0, &record) => Err(entry(
+            "program creation readback differs from the validated document".into(),
+        )),
         Ok(record) => Ok(ProgramDefinition::new(record.revision, scope.clone())),
         Err(StoreError::Exists) => Err(entry(
             "already exists; change it with the program commands".to_owned(),
@@ -990,6 +999,7 @@ fn try_edit(
     };
     let mut scope = current.scope().clone();
     let events = change(store, &mut scope, current.revision() + 1).map_err(entry)?;
+    lifecycle::ordinary_edit(store, &current, &scope).map_err(entry)?;
     let body = scope.to_body().map_err(|error| entry(error.to_string()))?;
     match store.put_with_events(&name, Some(current.revision()), &body, updated_by, &events) {
         Ok(record) => Ok(Some(ProgramDefinition::new(record.revision, scope))),
@@ -1032,9 +1042,35 @@ pub fn delete(
         program: program.to_owned(),
         message,
     };
-    let result = match revision {
-        Some(revision) => store.delete(program, revision),
-        None => store.delete_undecodable(program),
+    // FR-055-AC-21 permits repair of a schema-invalid document by revision.
+    // Inspect the pinned raw envelope so a schema error cannot mask custody.
+    let result = match (store.get(program), revision) {
+        (Ok(Some(record)), Some(expected)) => {
+            if record.body.get("lifecycle").is_some()
+                || record.body.get("originals").is_some()
+                || record.body.get("owner_tip").is_some()
+            {
+                return Err(entry(
+                    "retirement requires the original M03 custody disposition".into(),
+                ));
+            }
+            if record.revision != expected {
+                return Err(entry(format!(
+                    "is at revision {}, not {expected}; nothing was deleted (read the revision with `ix-board program list`)",
+                    record.revision
+                )));
+            }
+            store.delete(program, expected)
+        }
+        (Ok(Some(_)), None) => Err(StoreError::Decodable),
+        (Err(StoreError::Broken(_)), None) => store.delete_undecodable(program),
+        (Err(StoreError::Broken(_)), Some(_)) => {
+            return Err(entry(format!(
+                "the relay record does not decode, so it has no revision; nothing was deleted; delete it with `ix-board program delete {program}` (no --revision)"
+            )));
+        }
+        (Ok(None), _) => Ok(false),
+        (Err(error), _) => Err(error),
     };
     match result {
         Ok(true) => Ok(()),
@@ -2187,6 +2223,32 @@ mod tests {
             fetched.contains("`ix-board program delete ZZZ` (no --revision)"),
             "{fetched}"
         );
+    }
+
+    #[test]
+    #[trace("FR-055-AC-21")]
+    fn program_lookup_failure_never_dispatches_a_delete() {
+        let mut db = store();
+        for revision in [Some(1), None] {
+            db.fail_next_get = true;
+            assert!(
+                delete(&mut db, "EXAMPLE", revision)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("lookup unavailable")
+            );
+            assert_eq!(db.delete_calls, 0);
+            assert_eq!(fetch(&mut db, "EXAMPLE").unwrap().revision(), 1);
+        }
+        db.put(
+            "EXAMPLE",
+            Some(1),
+            &serde_json::json!({"version":0,"lifecycle":{}}),
+            "fixture",
+        )
+        .unwrap();
+        assert!(delete(&mut db, "EXAMPLE", Some(2)).is_err());
+        assert_eq!(db.delete_calls, 0);
     }
 
     #[test]

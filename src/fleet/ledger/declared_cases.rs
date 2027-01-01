@@ -4,8 +4,10 @@
 //! Owner-protected per-ticket lifecycle cases adjacent to the fleet ledger.
 
 pub(crate) mod adopt;
+mod first_writer;
 pub(crate) mod original;
 mod protected_effect;
+mod recover_reader;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -273,6 +275,7 @@ impl CaseStore {
         sample: &native::Evidence,
         assignment: &AssignmentRevision,
         now_ms: i64,
+        program_revision: u64,
     ) -> Result<Vec<CaseRecord>, &'static str> {
         validate_assignment(
             policy,
@@ -342,6 +345,17 @@ impl CaseStore {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| "declared case transaction unavailable")?;
+        if let Some(fence) = sample.case_journal_fence()? {
+            let originals = first_writer::publish(&tx, &records, |prefix, conn| {
+                fence.watch(conn, prefix, program_revision)
+            })?;
+            for original in &originals {
+                first_writer::project(&tx, original)?;
+            }
+            tx.commit()
+                .map_err(|_| "declared case transaction commit failed")?;
+            return Ok(originals);
+        }
         for record in &records {
             let payload =
                 serde_json::to_string(record).map_err(|_| "declared case serialization failed")?;
@@ -403,6 +417,9 @@ impl CaseStore {
         if !sample.matches(work, now_ms) || sample.unavailable().is_some() {
             return Err("verified native binding unavailable for declared cases");
         }
+        if sample.case_journal_fence()?.is_some() {
+            self.recover_first_writers(program, assignment)?;
+        }
         self.project_binding(policy, program, lane, work, assignment, &work.binding)
     }
 
@@ -416,6 +433,11 @@ impl CaseStore {
         assignment: &AssignmentRevision,
         former: &crate::lead::codex_wake::FencedRecipient,
     ) -> Result<Projection, &'static str> {
+        if crate::agents::lead_eval::child_dispatch_enabled(program, &work.binding)
+            .map_err(|_| "native child role is unavailable")?
+        {
+            self.recover_first_writers(program, assignment)?;
+        }
         self.project_binding(
             policy,
             program,
@@ -424,6 +446,15 @@ impl CaseStore {
             assignment,
             former.binding(),
         )
+    }
+
+    fn recover_first_writers(
+        &self,
+        program: &str,
+        assignment: &AssignmentRevision,
+    ) -> Result<(), &'static str> {
+        let tickets = assignment.tickets.keys().cloned().collect::<Vec<_>>();
+        first_writer::repair(&self.connection, program, &tickets)
     }
 
     fn project_binding(

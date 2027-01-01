@@ -14,6 +14,13 @@ use crate::{
 
 const START: i64 = 1_767_225_600_000;
 
+fn why(piece: &str, level: Level, note: &str) -> Value {
+    let (deliverable, part) = piece
+        .split_once('/')
+        .map_or((piece, None), |(item, part)| (item, Some(part)));
+    json!({"kind":"deliverable","kind_revision":1,"subject":{"deliverable":deliverable,"part":part,"level":level},"note":note})
+}
+
 /// Runs `plan delivery` commands and settles as the command line does.
 impl Desk {
     fn settled(
@@ -31,7 +38,13 @@ impl Desk {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("delivery.json");
         std::fs::write(&file, document.to_string()).unwrap();
-        self.settled(|e| Deliver::Apply { file }.apply(e))
+        self.settled(|e| {
+            Deliver::Apply {
+                allow_incompatible_readers: true,
+                file,
+            }
+            .apply(e)
+        })
     }
 
     fn mark(&mut self, piece: &str, level: Level) -> Result<Vec<Event>, PlanError> {
@@ -49,10 +62,11 @@ impl Desk {
     fn need(&mut self, ticket: &str, piece: &str, level: Level) -> Result<Vec<Event>, PlanError> {
         self.settled(|e| {
             Deliver::Need {
+                allow_incompatible_readers: true,
                 ticket: ticket.into(),
                 piece: piece.into(),
                 level,
-                because: Some("it reads the file".into()),
+                because: Some(why(piece, level, "it reads the file").to_string()),
                 remove: false,
             }
             .apply(e)
@@ -68,7 +82,14 @@ impl Desk {
     }
 
     fn gates(&self) -> std::collections::BTreeMap<String, Vec<Gate>> {
-        explain(&self.plan, &Default::default(), &FoldRules::new())
+        explain(
+            &self.plan,
+            &Default::default(),
+            &FoldRules::new().with(
+                crate::factory::fold::FoldKind::Change,
+                self.rules.of(Kind::Change).unwrap().clone(),
+            ),
+        )
     }
 
     fn report(&self) -> crate::plan::delivery::Report {
@@ -84,7 +105,7 @@ impl Desk {
 
     fn reached(&self, name: &str) -> Option<Level> {
         let (deliverable, part) = name.split_once('/').unwrap_or((name, ""));
-        let report = report(&self.plan, None, None);
+        let report = self.report();
         let row = report
             .deliverables
             .iter()
@@ -162,7 +183,7 @@ fn apply_adds_replaces_and_removes_in_one_step_or_does_nothing() {
                 {"name":"guide", "title":"Handbook", "done_when":"a new user finishes the first task"},
                 {"name":"price", "title":"Price list", "done_when":"sales has signed it", "level":"agreed"}
             ],
-            "needs": [{"ticket":"EX-4", "deliverable":"import", "part":"reader", "reason":"it reads the file"}],
+            "needs": [{"ticket":"EX-4", "deliverable":"import", "part":"reader", "why":why("import/reader",Level::InPlace,"it reads the file")}],
             "milestones": [{"name":"first", "title":"First", "contents":[{"deliverable":"import"}]}],
             "targets": [{"name":"fair", "title":"Trade fair", "on":{"milestone":"first"}, "by":"2027-03-01T17:00:00Z"}],
             "remove": {"delivers": [{"ticket":"EX-3", "deliverable":"guide"}]}
@@ -180,7 +201,7 @@ fn apply_adds_replaces_and_removes_in_one_step_or_does_nothing() {
     let error = desk
         .give(&json!({
             "deliverables": [{"name":"extra", "title":"Extra", "done_when":"it is there"}],
-            "needs": [{"ticket":"EX-5", "deliverable":"nothing", "reason":"it needs it"}]
+            "needs": [{"ticket":"EX-5", "deliverable":"nothing", "why":why("nothing",Level::InPlace,"it needs it")}]
         }))
         .unwrap_err();
     assert!(error.message.contains("nothing"), "{error}");
@@ -372,7 +393,7 @@ fn a_record_that_names_nothing_or_says_nothing_is_refused() {
             "dropped",
         ),
         (
-            json!({"needs":[{"ticket":"EX-4", "deliverable":"import", "part":"index", "reason":"r"}]}),
+            json!({"needs":[{"ticket":"EX-4", "deliverable":"import", "part":"index", "why":why("import/index",Level::InPlace,"r")}]}),
             "import/index",
         ),
         (
@@ -491,7 +512,7 @@ fn a_cancelled_ticket_no_longer_delivers() {
     desk.settled(|e| e.move_item("EX-3", "drop", None)).unwrap();
     assert!(desk.plan.status("EX-3").unwrap().ended);
     assert_eq!(desk.reached("guide"), None);
-    let report = report(&desk.plan, None, None);
+    let report = desk.report();
     assert!(!report.milestones[0].reached);
     let [gap] = report.gaps.as_slice() else {
         panic!("{:?}", report.gaps);
@@ -539,7 +560,13 @@ fn the_log_gives_the_records_of_an_earlier_cut() {
             &mut store,
             &rules,
             &with_events("delivery apply", None),
-            |e| Deliver::Apply { file: file.clone() }.apply(e),
+            |e| {
+                Deliver::Apply {
+                    allow_incompatible_readers: true,
+                    file: file.clone(),
+                }
+                .apply(e)
+            },
         )
         .unwrap();
         plan_log(&mut store).last().unwrap().event_time.unwrap()
@@ -555,7 +582,7 @@ fn the_log_gives_the_records_of_an_earlier_cut() {
         "two",
         json!({
             "deliverables":[{"name":"a", "title":"Second name", "done_when":"it is there"}],
-            "needs":[{"ticket":"EX-2", "deliverable":"a", "reason":"it uses it"}]
+            "needs":[{"ticket":"EX-2", "deliverable":"a", "why":why("a",Level::InPlace,"it uses it")}]
         }),
     );
     let (revision, plan) = stored(&mut store);
@@ -916,7 +943,7 @@ fn a_plan_that_is_not_software_follows_the_same_rules() {
             {"ticket":"EX-2", "deliverable":"room"},
             {"ticket":"EX-3", "deliverable":"course"}
         ],
-        "needs":[{"ticket":"EX-2", "deliverable":"lease", "reason":"fitters need the keys"}],
+        "needs":[{"ticket":"EX-2", "deliverable":"lease", "why":why("lease",Level::InPlace,"fitters need the keys")}],
         "milestones":[{"name":"opening", "title":"Opening day",
             "contents":[{"deliverable":"room"}, {"deliverable":"course"}]}],
         "targets":[{"name":"spring", "title":"Spring term", "on":{"milestone":"opening"}, "by":"2027-03-01T08:00:00Z"}]
@@ -928,11 +955,11 @@ fn a_plan_that_is_not_software_follows_the_same_rules() {
     desk.moves("EX-2", &["take", "complete"]);
     desk.moves("EX-3", &["take", "complete"]);
     assert!(
-        !report(&desk.plan, None, None).milestones[0].reached,
+        !desk.report().milestones[0].reached,
         "the room is not proven"
     );
     desk.mark("room", Level::Proven).unwrap();
-    assert!(report(&desk.plan, None, None).milestones[0].reached);
+    assert!(desk.report().milestones[0].reached);
 }
 
 #[test]
@@ -1190,6 +1217,7 @@ fn the_command_line_settles_and_its_log_replays_every_record() {
     );
     run("delivery apply", &|e| {
         Deliver::Apply {
+            allow_incompatible_readers: true,
             file: records.clone(),
         }
         .apply(e)
@@ -1227,6 +1255,7 @@ fn the_command_line_settles_and_its_log_replays_every_record() {
     let removal = file("two", json!({"remove":{"targets":["t"]}}));
     let (removed, (revision, plan), log) = run("delivery apply", &|e| {
         Deliver::Apply {
+            allow_incompatible_readers: true,
             file: removal.clone(),
         }
         .apply(e)
@@ -1295,7 +1324,11 @@ fn an_event_of_a_host_whose_clock_is_behind_follows_the_one_before() {
             &with_events("delivery apply", None),
             |e| {
                 e.delay_clock(behind);
-                Deliver::Apply { file: file.clone() }.apply(e)
+                Deliver::Apply {
+                    allow_incompatible_readers: true,
+                    file: file.clone(),
+                }
+                .apply(e)
             },
         )
         .unwrap();
@@ -1386,7 +1419,7 @@ fn an_output_that_comes_before_its_ticket_ends_makes_no_chain() {
     desk.give(&json!({
         "delivers":[{"ticket":"EX-1", "deliverable":"import", "part":"reader",
             "output":{"provider":"EX-1", "output":"o"}}],
-        "needs":[{"ticket":"EX-4", "deliverable":"import", "part":"reader", "reason":"it reads the file"}]
+        "needs":[{"ticket":"EX-4", "deliverable":"import", "part":"reader", "why":why("import/reader",Level::InPlace,"it reads the file")}]
     }))
     .unwrap();
     // Without the output EX-4 waits for the end of EX-1, and that is a chain.
@@ -1404,4 +1437,365 @@ fn a_proof_counts_when_the_work_was_finished_on_a_faster_clock() {
     desk.plan.status_mut("EX-3").unwrap().since_ms += 60_000;
     desk.mark("guide", Level::Proven).unwrap();
     assert_eq!(desk.reached("guide"), Some(Level::Proven));
+}
+
+#[test]
+#[trace("FR-097-AC-8")]
+fn cancelled_contribution_holds_other_levels_until_removed() {
+    let mut desk = planned();
+    let entry = json!({"ticket":"EX-4", "deliverable":"guide", "level":"agreed"});
+    desk.give(&json!({"delivers":[entry]})).unwrap();
+    desk.need("EX-5", "guide", Level::InPlace).unwrap();
+    desk.end("EX-3");
+    desk.settled(|e| e.move_item("EX-4", "drop", None)).unwrap();
+    assert_eq!(desk.reached("guide"), None);
+    assert!(desk.gates().contains_key("EX-5"));
+    let report = desk.report();
+    let guide = report
+        .deliverables
+        .iter()
+        .find(|row| row.name == "guide")
+        .unwrap();
+    assert!(guide.missing.iter().any(|gap| gap.cause
+        == Cause::Cancelled {
+            ticket: "EX-4".into()
+        }));
+    desk.give(&json!({"remove":{"delivers":[entry]}})).unwrap();
+    assert_eq!(desk.reached("guide"), Some(Level::InPlace));
+    assert!(!desk.gates().contains_key("EX-5"));
+}
+
+#[test]
+#[trace("FR-097-AC-8")]
+fn an_existing_record_cannot_qualify_an_ambiguous_terminal_outcome() {
+    let mut desk = planned();
+    desk.end("EX-3");
+    desk.plan.status_mut("EX-3").unwrap().lifecycle = "EARLIER".into();
+    let before = desk.plan.clone();
+    let error = desk
+        .give(&json!({"delivers":[{"ticket":"EX-3", "deliverable":"import"}]}))
+        .unwrap_err();
+    assert!(error.message.contains("EX-3"));
+    assert_eq!(desk.plan, before);
+}
+
+#[test]
+#[trace("FR-097-AC-8", "FR-098-AC-8")]
+fn a_terminal_bit_without_known_disposition_cannot_release_delivery() {
+    let mut desk = planned();
+    desk.need("EX-4", "guide", Level::InPlace).unwrap();
+    desk.end("EX-3");
+    let unqualified = report(&desk.plan, None, None);
+    let guide = unqualified
+        .deliverables
+        .iter()
+        .find(|row| row.name == "guide")
+        .unwrap();
+    assert!(!guide.done);
+    assert!(
+        matches!(guide.missing.first().map(|gap| &gap.cause), Some(Cause::OutcomeUnknown { ticket }) if ticket=="EX-3")
+    );
+    assert!(!desk.gates().contains_key("EX-4"));
+    desk.plan.status_mut("EX-3").unwrap().state = "unrecognised".into();
+    assert!(desk.gates().contains_key("EX-4"));
+    assert!(queue::next(&desk.plan, &desk.rules, LANE).is_err());
+}
+
+#[test]
+#[trace("FR-097-AC-11", "FR-097-CON-1", "FR-098-AC-8")]
+fn legacy_reason_remains_readable_but_never_releases_a_need() {
+    let mut desk = planned();
+    desk.end("EX-3");
+    let legacy = json!({"ticket":"EX-4", "deliverable":"guide", "reason":"approved"});
+    assert!(desk.give(&json!({"needs":[legacy]})).is_err());
+    desk.plan.delivery.needs = serde_json::from_value(json!([legacy])).unwrap();
+    assert_eq!(
+        serde_json::to_value(&desk.plan.delivery.needs[0]).unwrap(),
+        legacy
+    );
+    assert!(desk.gates().contains_key("EX-4"));
+    assert!(!desk.queue(LANE).contains(&"EX-4".to_owned()));
+    desk.need("EX-4", "guide", Level::InPlace).unwrap();
+    assert!(!desk.gates().contains_key("EX-4"));
+    assert!(desk.queue(LANE).contains(&"EX-4".to_owned()));
+}
+
+#[test]
+#[trace("FR-097-AC-11", "FR-097-AC-13")]
+fn reason_definition_and_subject_are_pinned_and_replayed() {
+    let mut desk = planned();
+    let mut reason = why("guide", Level::InPlace, "diagnostic only");
+    reason["kind"] = json!("handbook");
+    let need = json!({"ticket":"EX-4", "deliverable":"guide", "why":reason});
+    assert!(desk.give(&json!({"needs":[need]})).is_err());
+    let definition = json!({"id":"handbook","revision":1,"subject_schema":"deliverable","subject_revision":1,"producer_required":false,"evidence_owner":"M04","evaluator":"FR-097","evaluator_revision":1});
+    let events = desk
+        .give(&json!({"reason_kinds":[definition],"needs":[need]}))
+        .unwrap();
+    assert_eq!(events.len(), 2);
+    let before = desk.plan.clone();
+    for (path, value) in [
+        ("/why/kind_revision", json!(2)),
+        ("/why/subject/deliverable", json!("import")),
+        ("/why/subject/level", json!("proven")),
+    ] {
+        let mut changed = need.clone();
+        *changed.pointer_mut(path).unwrap() = value;
+        assert!(desk.give(&json!({"needs":[changed]})).is_err());
+        assert_eq!(desk.plan, before);
+    }
+    desk.end("EX-3");
+    assert!(!desk.gates().contains_key("EX-4"));
+    desk.plan.delivery.reason_kinds.clear();
+    assert!(desk.gates().contains_key("EX-4"));
+}
+
+#[test]
+#[trace("FR-097-AC-8")]
+fn conflicting_current_terminal_operation_holds_the_contribution() {
+    let mut desk = planned();
+    desk.end("EX-3");
+    assert_eq!(desk.reached("guide"), Some(Level::InPlace));
+    let time = desk.plan.status("EX-3").unwrap().since_ms;
+    let mut move_record = desk
+        .plan
+        .history
+        .iter()
+        .find(|event| event.item == "EX-3" && event.operation.is_some())
+        .unwrap()
+        .clone();
+    move_record.operation = Some("drop".into());
+    move_record.at_ms = time;
+    move_record.to = Some("Done".into());
+    desk.plan.history.push(move_record);
+    assert_eq!(desk.reached("guide"), None);
+}
+
+#[test]
+#[trace("FR-097-AC-11", "FR-097-AC-13", "FR-098-AC-8")]
+fn typed_external_edges_hold_controller_assignment_and_queue_until_owner_readback() {
+    let mut desk = planned();
+    let edge = json!({"id":"approval","waiting_task":{"kind":"change","id":"EX-4","revision":2},
+        "producing_task":{"kind":"change","id":"EX-3","revision":3},
+        "source":{"type":"tracker","reference":"relation-1"},
+        "why":{"kind":"decision","kind_revision":1,"subject":{"decision":"design","disposition":"approved"}}});
+    let before = desk.plan.clone();
+    let events = desk.give(&json!({"dependency_edges":[edge]})).unwrap();
+    assert_eq!(events.len(), 1);
+    for (path, replacement) in [
+        ("/waiting_task/revision", json!(0)),
+        ("/producing_task/id", json!("EX-4")),
+        ("/producing_task/id", json!("EX-99")),
+        ("/why/kind", json!("unknown")),
+        ("/source/reference", json!("")),
+    ] {
+        let mut change = edge.clone();
+        *change.pointer_mut(path).unwrap() = replacement;
+        assert!(desk.give(&json!({"dependency_edges":[change]})).is_err());
+    }
+    let mut cycle = edge.clone();
+    cycle["id"] = json!("reverse");
+    cycle["waiting_task"] = edge["producing_task"].clone();
+    cycle["producing_task"] = edge["waiting_task"].clone();
+    assert!(desk.give(&json!({"dependency_edges":[cycle]})).is_err());
+    desk.end("EX-3");
+    assert!(desk.gates().contains_key("EX-4"));
+    assert!(!desk.queue(LANE).contains(&"EX-4".into()));
+    assert!(
+        desk.try_as("assign", |e| e.assign("EX-4", Some(LANE)))
+            .is_err()
+    );
+    let mut e = Editor::new(
+        desk.plan.clone(),
+        &desk.rules,
+        "controller",
+        "test",
+        desk.now_ms,
+    );
+    e.controller().unwrap();
+    assert!(e.skipped.iter().any(|s| s.item == "EX-4"
+        && s.operation == "readiness"
+        && s.reason.contains("original cause")));
+    let removed = desk
+        .give(&json!({"remove":{"dependency_edges":["approval"]}}))
+        .unwrap();
+    assert_eq!(removed.len(), 1);
+    assert_eq!(desk.plan.delivery, before.delivery);
+    assert!(!desk.gates().contains_key("EX-4"));
+}
+
+#[test]
+#[trace("FR-098-AC-1")]
+fn assignment_checks_delivery_holds_without_named_handoffs() {
+    let mut desk = planned();
+    desk.need("EX-4", "guide", Level::InPlace).unwrap();
+    assert!(
+        desk.try_as("assign", |e| e.assign("EX-4", Some(LANE)))
+            .is_err()
+    );
+    desk.end("EX-3");
+    desk.try_as("assign", |e| e.assign("EX-4", Some(LANE)))
+        .unwrap();
+}
+
+#[test]
+#[trace("FR-097-CON-1", "FR-097-AC-13")]
+fn dependency_edges_require_reader_confirmation_and_omit_empty_sets() {
+    let mut desk = planned();
+    let document = serde_json::to_value(&desk.plan).unwrap();
+    assert!(document["delivery"].get("dependency_edges").is_none());
+    assert!(
+        crate::program_review::PROGRAM_READER_CAPABILITIES.contains(&"delivery.dependency-edges")
+    );
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("typed.json");
+    let edge = json!({"id":"approval","waiting_task":{"kind":"change","id":"EX-4","revision":2},
+        "source":{"type":"plan"},"why":{"kind":"decision","kind_revision":1,"subject":{"decision":"d","disposition":"approved"}}});
+    std::fs::write(&file, json!({"dependency_edges":[edge]}).to_string()).unwrap();
+    let refused = desk
+        .settled(|editor| {
+            Deliver::Apply {
+                file,
+                allow_incompatible_readers: false,
+            }
+            .apply(editor)
+        })
+        .unwrap_err();
+    assert!(refused.message.contains("delivery.dependency-edges"));
+    assert_eq!(serde_json::to_value(&desk.plan).unwrap(), document);
+}
+
+#[test]
+#[trace("FR-097-AC-1", "FR-097-AC-9", "FR-097-AC-13")]
+fn ticket_delivery_declares_empty_sets_and_replays_one_ticket_atomically() {
+    let mut desk = planned();
+    let old = desk.plan.clone();
+    let mut declarations = tickets(1..=6).into_iter().map(|ticket| {
+        let rows:Vec<_> = desk.plan.delivery.delivers.iter().filter(|r|r.ticket==ticket)
+            .map(|r|json!({"ticket":ticket,"deliverable":r.deliverable,"part":r.part,"level":r.level})).collect();
+        json!({"ticket":ticket,"delivers":rows,"needs":[]})
+    }).collect::<Vec<_>>();
+    assert!(
+        desk.give(&json!({"ticket_delivery": &declarations[..5]}))
+            .is_err()
+    );
+    declarations[5].as_object_mut().unwrap().remove("needs");
+    assert!(
+        desk.give(&json!({"ticket_delivery": declarations}))
+            .is_err()
+    );
+    declarations[5]["needs"] = json!([]);
+    assert_eq!(desk.plan.delivery, old.delivery);
+    let events = desk.give(&json!({"ticket_delivery":declarations})).unwrap();
+    assert_eq!(events.len(), 6);
+    assert!(crate::plan::delivery::anchored(&desk.plan));
+    let mut replay = old;
+    for event in &events {
+        crate::plan::handoff::apply_activity(&mut replay, event, true);
+    }
+    assert_eq!(replay.delivery, desk.plan.delivery);
+    assert!(
+        desk.give(&json!({"remove":{"ticket_delivery":["EX-6"]}}))
+            .is_err()
+    );
+    assert!(
+        desk.give(&json!({"remove":{"delivers":[{"ticket":"EX-3","deliverable":"guide"}]}}))
+            .is_err()
+    );
+    let edit = desk
+        .settled(|e| {
+            Deliver::Deliver {
+                ticket: "EX-3".into(),
+                piece: "guide".into(),
+                level: Level::default(),
+                output: None,
+                remove: true,
+            }
+            .apply(e)
+        })
+        .unwrap();
+    assert_eq!(edit.len(), 1);
+    assert!(desk.plan.delivery.ticket_delivery[2].delivers.is_empty());
+    let mut reverse = desk.plan.clone();
+    crate::plan::handoff::apply_activity(&mut reverse, &edit[0], false);
+    assert_eq!(reverse.delivery, replay.delivery);
+    desk.plan.delivery.ticket_delivery.pop();
+    assert!(!desk.queue(LANE).contains(&"EX-6".into()));
+}
+
+#[test]
+#[trace("FR-097-AC-11")]
+fn controller_checks_local_declarations_before_requesting_e325() {
+    let mut desk = Desk::with_jobs(1);
+    desk.rules = cancelling();
+    desk.give(
+        &json!({"ticket_delivery":[{"ticket":"EX-1","delivers":[],"needs":[]}],
+        "deliverables":[{"name":"guide","title":"Guide","done_when":"published"}]}),
+    )
+    .unwrap();
+    let reason = |desk: &Desk| {
+        let mut editor = Editor::new(
+            desk.plan.clone(),
+            &desk.rules,
+            "controller",
+            "fixture",
+            desk.now_ms,
+        );
+        editor.controller().unwrap();
+        editor
+            .skipped
+            .iter()
+            .find(|s| s.operation == "commit_governing_plan")
+            .unwrap()
+            .reason
+            .clone()
+    };
+    assert!(reason(&desk).contains("owners"));
+    desk.plan.delivery.deliverables[0].owner = Some("team".into());
+    assert!(reason(&desk).contains("planning-controller"));
+}
+
+#[test]
+#[trace("FR-097-AC-8")]
+fn controller_keeps_terminal_projection_separate_from_original_satisfaction() {
+    let mut desk = Desk::with_jobs(2);
+    desk.rules = cancelling();
+    let held = |desk: &Desk| {
+        let mut editor = Editor::new(
+            desk.plan.clone(),
+            &desk.rules,
+            "controller",
+            "fixture",
+            desk.now_ms,
+        );
+        editor.controller().unwrap();
+        let result = editor
+            .skipped
+            .iter()
+            .find(|s| s.operation == "commit_satisfaction")
+            .map(|s| s.reason.clone());
+        assert!(
+            editor
+                .events()
+                .iter()
+                .all(|e| e.operation.as_deref() != Some("commit_satisfaction"))
+        );
+        result
+    };
+    desk.end("EX-1");
+    assert_eq!(held(&desk), None);
+    desk.give(&json!({"ticket_delivery":[
+        {"ticket":"EX-1","delivers":[],"needs":[]},
+        {"ticket":"EX-2","delivers":[],"needs":[]}
+    ]}))
+    .unwrap();
+    assert_eq!(held(&desk), None);
+    desk.end("EX-2");
+    let reason = held(&desk).unwrap();
+    assert!(reason.contains("E029") && reason.contains("M06") && reason.contains("E326"));
+    assert_eq!(held(&desk), Some(reason));
+    desk.plan.delivery.ticket_delivery.pop();
+    assert!(held(&desk).unwrap().contains("declarations"));
+    desk.plan.delivery.ticket_delivery.clear();
+    assert_eq!(held(&desk), None);
 }

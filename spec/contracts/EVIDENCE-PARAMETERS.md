@@ -6,7 +6,7 @@ object: value_object
 ---
 # Evidence policy parameters and code-readiness gates
 
-Normative repository declarations consume the current decision register read on2026-12-30. D082/D083/D110 are coordinator-adopted provisional decisions, subject to explicit owner override. D102/D105 deliberately leave values unset until before the code ticket; these declarations complete the SPEC parameter requirement. The knowledge base is not runtime configuration.
+Normative repository declarations consume the current decision register read on2026-12-30. D083/D110 are coordinator-adopted provisional decisions, subject to explicit owner override. D102/D105 deliberately leave values unset until before the code ticket; these declarations complete the SPEC parameter requirement. The knowledge base is not runtime configuration.
 
 ## Properties
 
@@ -29,7 +29,7 @@ owner_role is a display/profile alias. owner_authority_binding resolves EVIDENCE
 
 | Decision | Scope | Normative value and authority | Override and safe boundary |
 |---|---|---|---|
-| D082 | Real shared production credential; background quota reservation | Existing Relay Redis provides atomic reservations keyed by exact quota identity, dimension and reset generation, in addition to local run accounting | Owner may override; unavailable shared reservation defers background. Operator work retains the server-evidence path and common reserve/backoff guards. Unrelated credential pools are never combined |
+| D082 | Ordinary Board source reads | Use one SQLite rate limiter and run ledger for each physical request | Existing unresolved liabilities stay charged. Operator and background work retain applicable reserve, reset and backoff rules. |
 | D083 | Initial request reserve policy at the T1 measured request pool | Common reserve250 requests; additional operator reserve500 requests; positive server-evidence horizon60s bounded by verified provider reset | Coordinator provisional adoption2026-12-30; owner may override. Background floor750, operator floor250. Other dimensions use their declared configured policy; never reinterpret request counts as complexity quantities |
 | D110 | Wake30-minute and triage2-hour missed instances | Lapse provisionally; triage may explicitly carry in a revisioned declaration | Owner may override. Lapse needs its exact captured policy and a newer due instance; it never proves completion or removes recurrence. No implicit carry |
 

@@ -10,6 +10,7 @@
 
 pub mod analysis;
 pub mod assign;
+pub(crate) mod authority;
 mod build_state;
 pub mod cli;
 pub mod controller;

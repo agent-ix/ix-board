@@ -3,13 +3,44 @@
 
 use ix_trace_rs::trace;
 use serde_json::{Value, json};
+use std::cell::Cell;
 
 use super::*;
+use crate::lead::{HaltMode, project_halt_facts, read_stop_reviews_with, tests as lead_fixtures};
 use crate::review::tests::recorded_review;
 
 const NOW: i64 = 1_767_225_780_000;
 const SINCE: i64 = 1_767_225_600_000;
 const PR: &str = "https://github.com/example-org/example-repo/pull/42";
+
+#[cfg(target_os = "linux")]
+#[test]
+#[trace("FR-057-AC-32")]
+fn hosted_stop_callback_passes_original_input_and_bounds_the_reply() {
+    let original = b"{\n  \"hook_event_name\": \"Stop\"\n}\n";
+    let soon = || LauncherDeadline::after(Duration::from_secs(2)).unwrap();
+    assert_eq!(
+        read_callback(&mut Command::new("/bin/cat"), original, soon()).as_deref(),
+        Some(original.as_slice()),
+    );
+    assert!(
+        read_callback(
+            Command::new("/usr/bin/head").args(["-c", "8193", "/dev/zero"]),
+            original,
+            soon()
+        )
+        .is_none()
+    );
+    assert!(read_callback(&mut Command::new("/bin/false"), original, soon()).is_none());
+    assert!(
+        read_callback(
+            Command::new("/bin/sleep").arg("30"),
+            original,
+            LauncherDeadline::after(Duration::from_millis(75)).unwrap(),
+        )
+        .is_none()
+    );
+}
 
 fn readback(fixed_at: Option<char>) -> Value {
     let comments = recorded_review(fixed_at);
@@ -261,6 +292,87 @@ fn flow_audit_stop_uses_the_assigned_review_and_exact_head_dispositions() {
         .unwrap()
         .remove("linear_review_readback");
     assert!(accepted(self_reported, config.required_review_methods.clone()).is_none());
+}
+
+#[test]
+#[trace("FR-057-AC-18")]
+fn registered_stop_uses_placement_observed_during_the_protected_read() {
+    let (config, _, mut work, pr, pull) = fixture();
+    let (program, unmodified_work, mut snapshot, pulls) = lead_fixtures::pr_fixture(42);
+    let ticket = "EX-7";
+    let mut report = crate::lead::decide(
+        lead_fixtures::LANE,
+        &program,
+        &unmodified_work,
+        &snapshot,
+        lead_fixtures::NOW,
+        &pulls,
+    )
+    .unwrap();
+    let scope = work.scope.as_mut().unwrap();
+    scope.refs.retain(|reference| reference.id == "QSL-2");
+    scope.refs[0].id = ticket.into();
+    scope.set_at_ms = SINCE;
+    report.assigned = vec![ticket.into()];
+    report.scope_set_at_ms = SINCE;
+    snapshot.issues[1].identifier = ticket.into();
+    snapshot.issues[1].state_type = crate::WorkflowStateType::Completed;
+    snapshot.issues[1].pull_requests = vec![pr.clone()];
+    let raw_event = json!({
+        "hook_event_name":"Stop","session_id":work.binding.session,"stop_hook_active":false,
+        "last_assistant_message":format!("HALT {}", json!({
+            "ticket":ticket,"state":"done","evidence":format!("{}@{}",pr.url,pull.head)
+        }))
+    });
+    let event: Event = serde_json::from_value(raw_event.clone()).unwrap();
+    let raw_event = serde_json::to_vec(&raw_event).unwrap();
+    let mode = HaltMode {
+        authority: Some(Path::new("fixture-controller")),
+        deadline: Instant::now(),
+        raw_event: &raw_event,
+        managed_code_lead: false,
+    };
+    let clock = Cell::new(NOW - 1);
+    let (review, decided_at) = read_stop_reviews_with(
+        &program,
+        &work,
+        &report,
+        (Some(&mode), Some(&event)),
+        false,
+        |_| panic!("protected Stop must not read the ordinary review cache"),
+        |_, event, work| {
+            let mut projection: Projection = serde_json::from_value(native_readback()).unwrap();
+            projection.required_review_methods = config.required_review_methods.clone();
+            assert!(!projection.matches(&config, event, work, clock.get()));
+            clock.set(NOW);
+            assert!(projection.matches(&config, event, work, clock.get()));
+            Some(projection)
+        },
+        || clock.get(),
+    );
+    assert_eq!(decided_at, NOW);
+    let pulls = [(pr.url.clone(), pull)].into();
+    let facts = project_halt_facts(
+        &program, &work, &snapshot, &report, &review, &pulls, decided_at,
+    );
+    let context = crate::halt::Context {
+        program: &program.program,
+        lane: lead_fixtures::LANE,
+        session: &work.binding.session,
+        child: None,
+    };
+    let refusal = event
+        .halt
+        .check_with_journal(&context, Ok(&facts), None, |events| {
+            assert_eq!(events.last().unwrap()["answer"], "allow");
+            assert_eq!(events[0]["source_evidence"]["current"], true);
+            Ok(())
+        });
+    assert!(refusal.is_none());
+    assert_eq!(
+        facts.tickets[ticket].review.as_ref().unwrap().case_revision,
+        5
+    );
 }
 
 #[test]
