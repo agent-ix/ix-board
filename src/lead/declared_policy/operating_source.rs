@@ -63,7 +63,9 @@ impl OperatingSource {
                 .as_ref()
                 .and_then(|keys| keys.get("operating_contract"))
                 .is_some_and(|availability| {
-                    availability.state == AvailabilityState::Available && !availability.lossy
+                    // The engine composes frontmatter after table availability. NotApplicable
+                    // denotes no body table; a present typed record below remains required.
+                    availability.state != AvailabilityState::Unavailable && !availability.lossy
                 })
         {
             return Err(malformed());
@@ -192,6 +194,47 @@ impl OperatingSource {
     pub(crate) fn source(&self) -> &SubjectRevision {
         &self.source
     }
+
+    #[cfg(test)]
+    pub(crate) fn test_rows(
+        &self,
+    ) -> impl Iterator<Item = (&MachineTransitionBinding, &TransitionDecl)> {
+        self.contract.transitions.iter().map(|binding| {
+            (
+                binding,
+                &self.model.transitions.as_ref().unwrap()[self.rows[&binding.id]],
+            )
+        })
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_machine_context(path: &str) -> SemanticContext {
+    let module = quire_rs::SemanticModule {
+        contract_version: "1.0.0".into(),
+        package: "agent-ix/ix-board".into(),
+        exports: vec!["state_machine".into()],
+        imports: BTreeMap::new(),
+        import_types: BTreeMap::new(),
+        targets: vec![],
+        compatibility_posture: "strict".into(),
+        legacy_forms: "forbid".into(),
+        mappings: vec![],
+    };
+    let dsl = serde_json::from_value(serde_json::json!({"yield_pattern":{"match":{
+        "states":{"from":"table_row","under_section":"States","assert":{"columns":["State","Description"]}},
+        "transitions":{"from":"table_row","under_section":"Transitions","assert":{"columns":["From","To","Trigger","Guard","Emits"],"optional_columns":["Guard","Emits"]}}
+    }}})).unwrap();
+    SemanticContext::new(module, path, quire_rs::BundleIndex::default())
+        .with_source_identity("ix://agent-ix/ix-board/spec")
+        .with_object_type("state_machine")
+        .with_record_schema(
+            &serde_json::json!({"type":"object","properties":{
+                "operating_contract":{"type":"object","properties":{}}
+            }}),
+            &BTreeMap::new(),
+        )
+        .with_body_extraction(&dsl)
 }
 
 #[cfg(test)]

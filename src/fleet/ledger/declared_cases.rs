@@ -5,6 +5,7 @@
 
 pub(crate) mod adopt;
 pub(crate) mod original;
+mod protected_effect;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -27,7 +28,7 @@ use crate::{
     plan::assign::AssignmentTransition,
 };
 
-const SCHEMA: i64 = 2;
+const SCHEMA: i64 = 3;
 const MAX_CASE_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -229,6 +230,7 @@ impl CaseStore {
             )
             .map_err(|_| "declared case database initialization failed")?;
             original::initialize(&tx).map_err(|_| "original case schema initialization failed")?;
+            protected_effect::initialize(&tx).map_err(|_| "M31 schema initialization failed")?;
             tx.pragma_update(None, "user_version", SCHEMA)
                 .map_err(|_| "declared case database initialization failed")?;
             tx.commit()
@@ -238,11 +240,20 @@ impl CaseStore {
                 .unchecked_transaction()
                 .map_err(|_| "original case migration unavailable")?;
             original::initialize(&tx).map_err(|_| "original case migration failed")?;
+            protected_effect::initialize(&tx).map_err(|_| "M31 schema migration failed")?;
             tx.pragma_update(None, "user_version", SCHEMA)
                 .map_err(|_| "original case migration version failed")?;
             tx.commit()
                 .map_err(|_| "original case migration commit failed")?;
-        } else if found != SCHEMA && !(found == 1 && !write) {
+        } else if found == 2 && write {
+            let tx = connection
+                .unchecked_transaction()
+                .map_err(|_| "M31 migration unavailable")?;
+            protected_effect::initialize(&tx).map_err(|_| "M31 migration failed")?;
+            tx.pragma_update(None, "user_version", SCHEMA)
+                .map_err(|_| "M31 migration version failed")?;
+            tx.commit().map_err(|_| "M31 migration commit failed")?;
+        } else if found != SCHEMA && !([1, 2].contains(&found) && !write) {
             return Err("declared case database has an unsupported version".into());
         }
         Ok(Self { connection })

@@ -105,7 +105,10 @@ fn stored_commit(connection: &Connection, key: &[u8]) -> Result<Option<Vec<u8>>,
         .map_err(|_| unavailable())
 }
 
-fn joins_case(record: &OriginalDecisionRecord, case: &CaseRecord) -> Result<(), ContractError> {
+pub(super) fn joins_case(
+    record: &OriginalDecisionRecord,
+    case: &CaseRecord,
+) -> Result<(), ContractError> {
     let scope = &record.scope;
     if scope.case.issued_id != case.case_id
         || scope.pre_revision != case.revision.to_string()
@@ -169,6 +172,28 @@ fn record_decision(
 }
 
 fn verify_commit(
+    decision: &OriginalDecisionRecord,
+    commit: &OriginalMoveCommit,
+    prior: &CaseRecord,
+    next: &CaseRecord,
+) -> Result<(), ContractError> {
+    verify_commit_shape(decision, commit, prior, next)?;
+    if matches!(
+        decision.outcome,
+        SelectionResult::Move {
+            protected: true,
+            ..
+        }
+    ) {
+        return Err(ContractError::new(
+            ErrorCode::UnsupportedBoundary,
+            "protected commit requires actual qualified native claim and provider receipt adapters",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn verify_commit_shape(
     decision: &OriginalDecisionRecord,
     commit: &OriginalMoveCommit,
     prior: &CaseRecord,
@@ -242,12 +267,6 @@ fn verify_commit(
         if !(requirement.cardinality.minimum..=requirement.cardinality.maximum).contains(&count) {
             return Err(mismatch());
         }
-    }
-    if *protected {
-        return Err(ContractError::new(
-            ErrorCode::UnsupportedBoundary,
-            "protected commit requires actual qualified native claim and provider receipt adapters",
-        ));
     }
     Ok(())
 }
@@ -327,7 +346,7 @@ fn read_original(
             "historical cases have no original record",
         ));
     }
-    if schema != super::SCHEMA {
+    if schema != super::SCHEMA && schema != 2 {
         return Err(ContractError::new(
             ErrorCode::UnsupportedVersion,
             "unsupported case store schema",
@@ -379,4 +398,4 @@ fn read_original(
 }
 
 #[cfg(all(test, unix))]
-mod tests;
+pub(super) mod tests;

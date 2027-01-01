@@ -11,7 +11,7 @@ use ix_factory_contracts::{
 };
 use ix_trace_rs::trace;
 
-fn reference(id: &str) -> QualifiedRef {
+pub(in crate::fleet::ledger::declared_cases) fn reference(id: &str) -> QualifiedRef {
     QualifiedRef {
         kind: "test-record".into(),
         issuer: "test-owner".into(),
@@ -19,21 +19,22 @@ fn reference(id: &str) -> QualifiedRef {
     }
 }
 
-fn revision(id: &str) -> SubjectRevision {
+pub(in crate::fleet::ledger::declared_cases) fn revision(id: &str) -> SubjectRevision {
     SubjectRevision {
         subject: reference(id),
         revision: "r1".into(),
     }
 }
 
-fn evidence(id: &str) -> OriginalEvidence {
+pub(in crate::fleet::ledger::declared_cases) fn evidence(id: &str) -> OriginalEvidence {
     OriginalEvidence {
         source: revision(id),
         bytes: vec![1, 2, 3],
     }
 }
 
-fn fixture_store() -> (tempfile::TempDir, CaseStore, CaseRecord) {
+pub(in crate::fleet::ledger::declared_cases) fn fixture_store()
+-> (tempfile::TempDir, CaseStore, CaseRecord) {
     use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt};
     let directory = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
@@ -87,7 +88,36 @@ fn fixture_store() -> (tempfile::TempDir, CaseStore, CaseRecord) {
 
 const NOW: i64 = 10_042;
 
-fn original(case: &CaseRecord) -> OriginalDecisionRecord {
+pub(in crate::fleet::ledger::declared_cases) fn store_original_fixture(
+    store: &mut CaseStore,
+    case: &CaseRecord,
+) -> OriginalDecisionRecord {
+    let record = original(case);
+    record_decision(store, case, &record).unwrap();
+    record
+}
+
+pub(in crate::fleet::ledger::declared_cases) fn store_correction_fixture(
+    store: &mut CaseStore,
+    case: &CaseRecord,
+) -> OriginalMoveCommit {
+    let mut record = original(case);
+    record.key.move_attempt = reference("corrective-E160");
+    record.key.causal_fact = reference("corrective-cause");
+    record.causal_source = evidence("corrective-cause");
+    record.decision = revision("corrective-E159");
+    record_decision(store, case, &record).unwrap();
+    let mut c = commit(&record);
+    c.owning_commit = revision("corrective-commit");
+    c.e161 = revision("corrective-E161");
+    c.outbox = reference("corrective-outbox");
+    commit_original_move(store, case, next_case(case), &c).unwrap();
+    c
+}
+
+pub(in crate::fleet::ledger::declared_cases) fn original(
+    case: &CaseRecord,
+) -> OriginalDecisionRecord {
     let scope = CaseAuthorityCut {
         program: revision(&case.program),
         case: reference(&case.case_id),
@@ -146,7 +176,7 @@ fn original(case: &CaseRecord) -> OriginalDecisionRecord {
     }
 }
 
-fn next_case(case: &CaseRecord) -> CaseRecord {
+pub(in crate::fleet::ledger::declared_cases) fn next_case(case: &CaseRecord) -> CaseRecord {
     let mut next = case.clone();
     next.state = "Fixing".into();
     next.transition = CaseTransition {
@@ -160,7 +190,9 @@ fn next_case(case: &CaseRecord) -> CaseRecord {
     next
 }
 
-fn commit(record: &OriginalDecisionRecord) -> OriginalMoveCommit {
+pub(in crate::fleet::ledger::declared_cases) fn commit(
+    record: &OriginalDecisionRecord,
+) -> OriginalMoveCommit {
     OriginalMoveCommit {
         key: record.key.clone(),
         decision: record.decision.clone(),
@@ -447,7 +479,9 @@ fn version_one_migration_preserves_history_without_inventing_originals() {
     store
         .connection
         .execute_batch(
-            "DROP TABLE original_factory_outbox;
+            "DROP TABLE m31_outbox; DROP TABLE m31_commit; DROP TABLE m31_reference;
+        DROP TABLE m31_slot; DROP TABLE m31_original; DROP TABLE m31_history; DROP TABLE m31_current;
+        DROP TABLE original_factory_outbox;
         DROP TABLE original_move_commit; DROP TABLE original_decision; PRAGMA user_version=1;",
         )
         .unwrap();

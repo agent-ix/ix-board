@@ -12,6 +12,68 @@ use ix_factory_contracts::{
 use ix_trace_rs::trace;
 use quire_rs::semantic::{EnumValueDecl, IdentityDecl, SourceLocus};
 
+#[test]
+#[trace("FR-1592-AC-6")]
+fn actual_owned_machine_frontmatter_parses_without_weakening_missing_or_duplicate_refusal() {
+    let (source, _, _) = fixture();
+    let bytes = include_bytes!("../../../..//spec/machines/change/machine.md");
+    let context = test_machine_context("spec/machines/change/machine.md");
+    let extracted = extract_semantic(
+        std::str::from_utf8(bytes).unwrap(),
+        &context,
+        &RequiredSections::default(),
+    );
+    assert!(
+        extracted.diagnostics.is_empty(),
+        "{:?}",
+        extracted.diagnostics
+    );
+    assert_eq!(
+        extracted.availability.record_keys.as_ref().unwrap()["operating_contract"].state,
+        AvailabilityState::NotApplicable
+    );
+    let parsed = OperatingSource::parse(&source, bytes, &context, &RequiredSections::default())
+        .unwrap_or_else(|error| panic!("{error:?}"));
+    assert_eq!(
+        parsed
+            .transition("M06-SubmitManagedBuilding", &source)
+            .unwrap()
+            .1
+            .to,
+        "Building"
+    );
+    let raw = std::str::from_utf8(bytes).unwrap();
+    let missing = raw.replace("operating_contract:", "missing_contract:");
+    assert!(
+        OperatingSource::parse(
+            &source,
+            missing.as_bytes(),
+            &context,
+            &RequiredSections::default()
+        )
+        .is_err()
+    );
+    let duplicate = raw.replacen(
+        "operating_contract:",
+        "operating_contract: {}\noperating_contract:",
+        1,
+    );
+    assert!(
+        OperatingSource::parse(
+            &source,
+            duplicate.as_bytes(),
+            &context,
+            &RequiredSections::default()
+        )
+        .is_err()
+    );
+    let unavailable=test_machine_context("spec/machines/change/machine.md").with_record_schema(
+        &serde_json::json!({"type":"object","properties":{"operating_contract":{"$ref":"missing.json"}}}),&BTreeMap::new());
+    assert!(
+        OperatingSource::parse(&source, bytes, &unavailable, &RequiredSections::default()).is_err()
+    );
+}
+
 fn locus() -> SourceLocus {
     SourceLocus {
         source_identity: "ix://agent-ix/ix-board/spec".into(),

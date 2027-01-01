@@ -50,3 +50,24 @@ pub(crate) fn read_original(request: &M29ReadRequest) -> Result<M29ReadResponse,
     request.validate()?;
     require_original_assignment(&request.key, &request.expected_scope)
 }
+
+#[implements("FR-1592-AC-8")]
+pub(crate) fn protected_transition(
+    identity: &ix_factory_contracts::protected_effect::EffectIdentity,
+    input: &ix_factory_contracts::protected_effect::EffectInput,
+) -> Result<ix_factory_contracts::protected_effect::EffectRecord, ContractError> {
+    identity.validate()?;
+    input.validate()?;
+    require_original_assignment(&identity.decision.key, &identity.decision.scope)
+}
+
+#[implements("FR-1592-AC-8")]
+pub(crate) fn protected_lookup(
+    request: &ix_factory_contracts::protected_effect::EffectLookup,
+) -> Result<ix_factory_contracts::protected_effect::EffectReadback, ContractError> {
+    request.validate()?;
+    require_original_assignment(
+        &request.identity.decision.key,
+        &request.identity.decision.scope,
+    )
+}

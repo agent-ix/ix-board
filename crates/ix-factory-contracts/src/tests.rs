@@ -270,7 +270,8 @@ fn largest_permission_key() -> SourcePermissionKey {
 /// Provenance: SWM-1669 Runtime-owner counterexample, exact admitted pend/readback composition.
 #[test]
 #[trace("FR-1592-AC-7")]
-fn maximum_accepted_pend_and_maximum_receipt_metadata_compose_without_losing_original_bytes() {
+fn member_readback_maximum_accepted_pend_and_maximum_receipt_metadata_compose_without_losing_original_bytes()
+ {
     let pend = PendSourcePermission {
         operation: largest_reference(),
         key: largest_permission_key(),
@@ -335,6 +336,69 @@ fn maximum_accepted_pend_and_maximum_receipt_metadata_compose_without_losing_ori
     assert_eq!(
         codec::encode(&oversized_receipt).unwrap_err().code,
         ErrorCode::InvalidInput
+    );
+}
+
+#[test]
+#[trace("FR-1592-AC-6")]
+fn member_readback_requires_exact_admitted_request_operation_and_key() {
+    let pend = PendSourcePermission {
+        operation: reference("pend"),
+        key: largest_permission_key(),
+        invalidation: largest_evidence(),
+        causal_input: largest_evidence(),
+        previous_owner_revision: "r1".into(),
+        reason: "withdrawn".into(),
+    };
+    let bytes = codec::encode(&pend).unwrap();
+    let receipt = OriginalPermissionDisposition {
+        operation: pend.operation.clone(),
+        request_bytes: bytes.clone(),
+        native_commit: revision("native"),
+        audit: largest_evidence(),
+        status: PermissionStatus::PendingInvalidation,
+        key: pend.key.clone(),
+    };
+    let encoded = codec::encode(&receipt).unwrap();
+    assert_eq!(
+        codec::decode::<OriginalPermissionDisposition>(&encoded)
+            .unwrap()
+            .request_bytes,
+        bytes
+    );
+    let mut malformed = receipt.clone();
+    malformed.request_bytes = b"not an envelope".to_vec();
+    assert!(codec::encode(&malformed).is_err());
+    let mut foreign = receipt.clone();
+    foreign.operation = reference("other-operation");
+    assert!(codec::encode(&foreign).is_err());
+    let mut foreign = receipt;
+    foreign.key.participant_epoch = "other-epoch".into();
+    assert!(codec::encode(&foreign).is_err());
+
+    let registration = crate::permission::SourcePermissionRegistration {
+        operation: pend.operation.clone(),
+        key: pend.key.clone(),
+        authority: revision("source-authority"),
+        adapter: revision("adapter"),
+        endpoint: revision("endpoint"),
+        decoder: revision("decoder"),
+        adoption: evidence("adoption"),
+    };
+    let request = codec::encode(&registration).unwrap();
+    let receipt = OriginalPermissionDisposition {
+        operation: registration.operation,
+        request_bytes: request.clone(),
+        native_commit: revision("native"),
+        audit: evidence("audit"),
+        status: PermissionStatus::Unknown,
+        key: registration.key,
+    };
+    assert_eq!(
+        codec::decode::<OriginalPermissionDisposition>(&codec::encode(&receipt).unwrap())
+            .unwrap()
+            .request_bytes,
+        request
     );
 }
 

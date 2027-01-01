@@ -264,6 +264,18 @@ impl Validate for OriginalPermissionDisposition {
         self.native_commit.validate()?;
         self.audit.validate()?;
         self.key.validate()?;
+        let (operation, key) =
+            crate::codec::decode::<SourcePermissionRegistration>(&self.request_bytes)
+                .map(|request| (request.operation, request.key))
+                .or_else(|_| {
+                    crate::codec::decode::<PendSourcePermission>(&self.request_bytes)
+                        .map(|request| (request.operation, request.key))
+                })?;
+        if operation != self.operation || key != self.key {
+            return Err(ContractError::invalid(
+                "member disposition differs from its original request",
+            ));
+        }
         let mut metadata = self.clone();
         metadata.request_bytes.clear();
         if crate::codec::envelope_size(&metadata)? > crate::codec::MAX_PERMISSION_METADATA_BYTES {
