@@ -16,6 +16,7 @@ mod change;
 pub(crate) mod grant;
 pub(crate) mod intake;
 pub(crate) mod program;
+pub(crate) mod readiness;
 #[allow(dead_code)] // Requires the original M06 cut and owner commit, absent from legacy plans.
 mod satisfaction;
 

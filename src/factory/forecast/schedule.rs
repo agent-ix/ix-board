@@ -198,6 +198,20 @@ pub(super) fn predecessors_with(
     id: &str,
     evidence: &Evidence,
 ) -> Result<Vec<(String, Constraint)>, Finish> {
+    for edge in plan
+        .delivery
+        .dependency_edges
+        .iter()
+        .filter(|e| e.waiting_task.id == id)
+    {
+        if let Some(owner) = crate::plan::authority::readiness::unresolved(plan, edge) {
+            return Err(missing(
+                format!("{id} waits for {} from {owner}", edge.id),
+                0,
+                1,
+            ));
+        }
+    }
     let mut after = Vec::new();
     for hold in eligibility(plan, id, &[], evidence) {
         match hold {

@@ -194,6 +194,12 @@ pub struct OpenMilestone {
 pub(crate) enum Held {
     Need(OpenNeed),
     Milestone(OpenMilestone),
+    Dependency {
+        id: String,
+        tickets: Vec<String>,
+        missing: Vec<Gap>,
+        owner: &'static str,
+    },
 }
 
 impl Held {
@@ -201,6 +207,7 @@ impl Held {
         match self {
             Self::Need(need) => &need.tickets,
             Self::Milestone(milestone) => &milestone.tickets,
+            Self::Dependency { tickets, .. } => tickets,
         }
     }
 
@@ -208,6 +215,7 @@ impl Held {
         match self {
             Self::Need(need) => &need.missing,
             Self::Milestone(milestone) => &milestone.missing,
+            Self::Dependency { missing, .. } => missing,
         }
     }
 }
@@ -548,6 +556,15 @@ impl<'a> State<'a> {
     /// Whether the ticket says itself what it needs, and so follows that and no milestone.
     #[implements("FR-098-AC-4")]
     pub(crate) fn names_needs(&self, ticket: &str) -> bool {
+        if self
+            .plan
+            .delivery
+            .dependency_edges
+            .iter()
+            .any(|e| e.waiting_task.id == ticket)
+        {
+            return true;
+        }
         self.plan
             .delivery
             .needs
@@ -603,6 +620,30 @@ impl<'a> State<'a> {
             .filter_map(|need| self.need(need))
             .map(|(need, certain)| (Held::Need(need), certain))
             .collect();
+        for edge in delivery
+            .dependency_edges
+            .iter()
+            .filter(|e| e.waiting_task.id == ticket)
+        {
+            if let Some(owner) = crate::plan::authority::readiness::unresolved(self.plan, edge) {
+                let missing = vec![Gap {
+                    piece: edge.id.clone(),
+                    cause: Cause::ReasonUnknown {
+                        ticket: ticket.to_owned(),
+                    },
+                }];
+                let tickets = edge.producing_task.iter().map(|p| p.id.clone()).collect();
+                held.push((
+                    Held::Dependency {
+                        id: edge.id.clone(),
+                        tickets,
+                        missing,
+                        owner,
+                    },
+                    super::edges::predecessor(edge).into_iter().collect(),
+                ));
+            }
+        }
         if self.names_needs(ticket) {
             return held;
         }

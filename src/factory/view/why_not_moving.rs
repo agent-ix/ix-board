@@ -209,6 +209,13 @@ pub(crate) fn eligibility(
                     .into_iter()
                     .filter(|held| !within(held, &footprint.tickets))
                     .map(|held| match held {
+                        Held::Dependency {
+                            id, tickets, owner, ..
+                        } => Hold::DependencyOpen {
+                            ticket: tickets.into_iter().next().unwrap_or_else(|| ticket.clone()),
+                            state: format!("{id} requires {owner}"),
+                            source: Source::Plan,
+                        },
                         Held::Need(need) => Hold::DeliverableOpen {
                             need: Box::new(need),
                         },

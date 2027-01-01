@@ -153,6 +153,10 @@ pub(crate) enum Value {
         key: String,
         value: Vec<delivery::Delivers>,
     },
+    DependencyEdge {
+        key: String,
+        value: Option<Box<delivery::DependencyEdge>>,
+    },
     ReasonKinds {
         key: String,
         value: Vec<delivery::ReasonKind>,
@@ -226,6 +230,12 @@ impl Value {
             Self::Delivers { key, value } => {
                 replace(&mut delivery.delivers, &key, value, |d| &d.ticket);
             }
+            Self::DependencyEdge { key, value } => replace(
+                &mut delivery.dependency_edges,
+                &key,
+                value.map(|v| *v),
+                |row| &row.id,
+            ),
             Self::ReasonKinds { key, value } => {
                 replace(&mut delivery.reason_kinds, &key, value, |kind| &kind.id)
             }

@@ -610,7 +610,7 @@ impl<'a> Editor<'a> {
 
     #[implements("FR-055-AC-27")]
     pub(super) fn check_handoff_assignment(&self, id: &str, lane: &str) -> Result<(), PlanError> {
-        if self.plan.handoffs.is_empty() {
+        if self.plan.handoffs.is_empty() && self.plan.delivery.is_empty() {
             return Ok(());
         }
         let affected = if self.plan.change(id).is_some() {
@@ -619,6 +619,19 @@ impl<'a> Editor<'a> {
             members(&self.plan, id)
         };
         if !self.plan.handoffs.concerns(&affected) {
+            let state = super::delivery::State::new(&self.plan, Some(self.base.at_ms))
+                .with_rules(self.rules.of(Kind::Change).ok());
+            for ticket in &affected {
+                if let Some(hold) = state.holds(ticket).into_iter().find(|held| {
+                    !held.missing().is_empty()
+                        || held.tickets().iter().any(|t| !affected.contains(t))
+                }) {
+                    return Err(PlanError::new(
+                        PlanCode::Handoff,
+                        format!("{ticket} is held: {hold:?}"),
+                    ));
+                }
+            }
             return Ok(());
         }
         let mut proposed = self.plan.clone();

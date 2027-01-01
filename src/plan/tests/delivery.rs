@@ -1570,3 +1570,70 @@ fn conflicting_current_terminal_operation_holds_the_contribution() {
     desk.plan.history.push(move_record);
     assert_eq!(desk.reached("guide"), None);
 }
+
+#[test]
+#[trace("FR-097-AC-11", "FR-097-AC-13", "FR-098-AC-8")]
+fn typed_external_edges_hold_controller_assignment_and_queue_until_owner_readback() {
+    let mut desk = planned();
+    let edge = json!({"id":"approval","waiting_task":{"kind":"change","id":"EX-4","revision":2},
+        "producing_task":{"kind":"change","id":"EX-3","revision":3},
+        "source":{"type":"tracker","reference":"relation-1"},
+        "why":{"kind":"decision","kind_revision":1,"subject":{"decision":"design","disposition":"approved"}}});
+    let before = desk.plan.clone();
+    let events = desk.give(&json!({"dependency_edges":[edge]})).unwrap();
+    assert_eq!(events.len(), 1);
+    for (path, replacement) in [
+        ("/waiting_task/revision", json!(0)),
+        ("/producing_task/id", json!("EX-4")),
+        ("/producing_task/id", json!("EX-99")),
+        ("/why/kind", json!("unknown")),
+        ("/source/reference", json!("")),
+    ] {
+        let mut change = edge.clone();
+        *change.pointer_mut(path).unwrap() = replacement;
+        assert!(desk.give(&json!({"dependency_edges":[change]})).is_err());
+    }
+    let mut cycle = edge.clone();
+    cycle["id"] = json!("reverse");
+    cycle["waiting_task"] = edge["producing_task"].clone();
+    cycle["producing_task"] = edge["waiting_task"].clone();
+    assert!(desk.give(&json!({"dependency_edges":[cycle]})).is_err());
+    desk.end("EX-3");
+    assert!(desk.gates().contains_key("EX-4"));
+    assert!(!desk.queue(LANE).contains(&"EX-4".into()));
+    assert!(
+        desk.try_as("assign", |e| e.assign("EX-4", Some(LANE)))
+            .is_err()
+    );
+    let mut e = Editor::new(
+        desk.plan.clone(),
+        &desk.rules,
+        "controller",
+        "test",
+        desk.now_ms,
+    );
+    e.controller().unwrap();
+    assert!(e.skipped.iter().any(|s| s.item == "EX-4"
+        && s.operation == "readiness"
+        && s.reason.contains("original cause")));
+    let removed = desk
+        .give(&json!({"remove":{"dependency_edges":["approval"]}}))
+        .unwrap();
+    assert_eq!(removed.len(), 1);
+    assert_eq!(desk.plan.delivery, before.delivery);
+    assert!(!desk.gates().contains_key("EX-4"));
+}
+
+#[test]
+#[trace("FR-098-AC-1")]
+fn assignment_checks_delivery_holds_without_named_handoffs() {
+    let mut desk = planned();
+    desk.need("EX-4", "guide", Level::InPlace).unwrap();
+    assert!(
+        desk.try_as("assign", |e| e.assign("EX-4", Some(LANE)))
+            .is_err()
+    );
+    desk.end("EX-3");
+    desk.try_as("assign", |e| e.assign("EX-4", Some(LANE)))
+        .unwrap();
+}

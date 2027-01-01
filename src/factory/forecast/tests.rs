@@ -1138,3 +1138,22 @@ fn a_corrected_item_never_ends_before_one_that_it_waits_for() {
         assert!(end("A") <= end("F"));
     }
 }
+
+#[test]
+#[trace("FR-098-AC-8")]
+fn typed_external_dependency_is_undated_even_when_its_producer_ended() {
+    let mut plan = crate::factory::tests::plan();
+    let (a, b) = (
+        plan.changes[0].ticket.clone(),
+        plan.changes[1].ticket.clone(),
+    );
+    plan.changes[0].status.ended = true;
+    plan.delivery.dependency_edges=serde_json::from_value(json!([{
+        "id":"authority","source":{"type":"tracker","reference":"relation-1"},
+        "waiting_task":{"kind":"change","id":b,"revision":1},"producing_task":{"kind":"change","id":a,"revision":2},
+        "why":{"kind":"decision","kind_revision":1,"subject":{"decision":"review","disposition":"approved"}}
+    }])).unwrap();
+    assert!(
+        matches!(super::schedule::predecessors(&plan,&b),Err(Finish::NoEstimate{reason,..}) if reason.contains("authority")&&reason.contains("M04"))
+    );
+}

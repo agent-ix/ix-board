@@ -471,6 +471,30 @@ impl Reader<'_> {
                 }
             })
             .collect();
+        for edge in delivery
+            .dependency_edges
+            .iter()
+            .filter(|e| e.waiting_task.id == ticket)
+        {
+            let owner = crate::plan::authority::readiness::unresolved(self.plan, edge);
+            rows.push(NeedRow {
+                on: edge.id.clone(),
+                level: None,
+                reason: Some(owner.map_or_else(|| edge.why.kind.clone(), |s| s.into())),
+                direct: true,
+                met: owner.is_none(),
+                tickets: edge.producing_task.iter().map(|p| p.id.clone()).collect(),
+                missing: owner
+                    .map(|_| Gap {
+                        piece: edge.id.clone(),
+                        cause: Cause::ReasonUnknown {
+                            ticket: ticket.into(),
+                        },
+                    })
+                    .into_iter()
+                    .collect(),
+            });
+        }
         rows.extend(self.dependencies(ticket).iter().map(|other| {
             let met = self.plan.status(other).is_some_and(|status| status.ended);
             NeedRow {

@@ -220,6 +220,9 @@ pub struct Mark {
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Delivery {
+    /// Materialized typed constraints supplied by plan owners.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependency_edges: Vec<super::dependency::DependencyEdge>,
     /// Additional reason definitions supplied by the program.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reason_kinds: Vec<super::dependency::ReasonKind>,

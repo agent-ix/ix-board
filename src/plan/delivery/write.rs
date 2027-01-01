@@ -120,6 +120,7 @@ struct Key {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Removals {
+    dependency_edges: Vec<String>,
     reason_kinds: Vec<KindKey>,
     deliverables: Vec<String>,
     delivers: Vec<Key>,
@@ -132,6 +133,7 @@ struct Removals {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Input {
+    dependency_edges: Vec<super::DependencyEdge>,
     reason_kinds: Vec<ReasonKind>,
     deliverables: Vec<Deliverable>,
     delivers: Vec<Delivers>,
@@ -147,6 +149,14 @@ struct Input {
 struct KindKey {
     id: String,
     revision: u64,
+}
+
+impl Keyed for super::DependencyEdge {
+    type Key = String;
+    const WORD: &'static str = "dependency edge";
+    fn key(&self) -> String {
+        self.id.clone()
+    }
 }
 
 impl Keyed for ReasonKind {
@@ -306,6 +316,18 @@ fn check(plan: &Plan) -> Result<(), PlanError> {
             )));
         }
     }
+    for edge in &delivery.dependency_edges {
+        check_name("dependency edge", &edge.id)?;
+        if !super::edges::valid(plan, edge) {
+            return Err(PlanError::refused(format!(
+                "invalid dependency edge {} or missing endpoint",
+                edge.id
+            )));
+        }
+        if let crate::factory::model::dependency::Subject::Delivery(subject) = &edge.why.subject {
+            piece(&edge.id, &subject.deliverable, subject.part.as_ref())?;
+        }
+    }
     for kind in &delivery.reason_kinds {
         check_name("reason kind", &kind.id)?;
         if kind.id == "deliverable" || !kind.supports_delivery() {
@@ -428,7 +450,8 @@ fn same_waits(one: &Plan, other: &Plan) -> bool {
     };
     let (a, b) = (&one.delivery, &other.delivery);
     let (c, d) = (&one.handoffs, &other.handoffs);
-    a.reason_kinds == b.reason_kinds
+    a.dependency_edges == b.dependency_edges
+        && a.reason_kinds == b.reason_kinds
         && a.deliverables == b.deliverables
         && a.delivers == b.delivers
         && a.needs == b.needs
@@ -497,7 +520,12 @@ impl Command {
                 allow_incompatible_readers,
             } => {
                 let input = read(file)?;
-                if !input.needs.is_empty() || !input.reason_kinds.is_empty() {
+                if !input.needs.is_empty()
+                    || !input.reason_kinds.is_empty()
+                    || !input.dependency_edges.is_empty()
+                    || !input.remove.dependency_edges.is_empty()
+                    || !input.remove.reason_kinds.is_empty()
+                {
                     check_readers(*allow_incompatible_readers)?;
                 }
                 put(editor, &input)
@@ -606,6 +634,11 @@ fn put(editor: &mut Editor<'_>, input: &Input) -> Result<(), PlanError> {
         check_endings(editor, &input.delivers)?;
     }
     let next = &mut editor.plan.delivery;
+    merge(
+        &mut next.dependency_edges,
+        &input.dependency_edges,
+        &input.remove.dependency_edges,
+    )?;
     merge(
         &mut next.reason_kinds,
         &input.reason_kinds,
@@ -829,6 +862,7 @@ fn works_on(plan: &Plan, ticket: &str, lane: &str) -> bool {
 /// Checks the records as a whole and journals what changed.
 fn finish(editor: &mut Editor<'_>, before: &Delivery) -> Result<(), PlanError> {
     let next = &mut editor.plan.delivery;
+    next.dependency_edges.sort_by(|a, b| a.id.cmp(&b.id));
     next.reason_kinds
         .sort_by(|a, b| (&a.id, a.revision).cmp(&(&b.id, b.revision)));
     next.deliverables.sort_by(|a, b| a.name.cmp(&b.name));
@@ -905,6 +939,7 @@ fn differences(before: &Delivery, after: &Delivery) -> Vec<Edit> {
             }
         };
     }
+    diff!(dependency_edges, one, id, DependencyEdge);
     diff!(reason_kinds, all, id, ReasonKinds);
     diff!(deliverables, one, name, Deliverable);
     diff!(delivers, all, ticket, Delivers);
