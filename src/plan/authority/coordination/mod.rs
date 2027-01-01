@@ -15,6 +15,7 @@ use crate::{program_registry::ProgramDefinition, program_store::CoordinationSnap
 
 pub(crate) mod control;
 pub(crate) mod observation;
+pub(crate) mod obligation;
 pub(crate) mod pass;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

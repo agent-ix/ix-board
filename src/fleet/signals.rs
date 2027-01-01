@@ -93,8 +93,7 @@ impl Signals {
         self.ready_for_prompt()
             && !self.request_only
             && self.continuation.as_ref().is_some_and(|c| {
-                matches!(c.status.as_str(), "NO_START" | "COMPLETE")
-                    || (self.scope_set_at_ms.is_none() && c.gaps == ["no assignment"])
+                c.native_complete && c.gaps.is_empty() && matches!(c.status.as_str(),"UNASSIGNED"|"COMPLETE")
             })
     }
 
@@ -111,7 +110,7 @@ impl Signals {
     #[implements("FR-059-AC-5")]
     pub(crate) fn next_duty(&self) -> Option<(&str, &str)> {
         let result = self.continuation.as_ref()?;
-        if !self.ready_for_prompt() || result.status != "CONTINUE" {
+        if !self.ready_for_prompt() || !result.native_complete || result.status != "CONTINUE" {
             return None;
         }
         Some((result.ticket.as_deref()?, result.action.as_deref()?))
