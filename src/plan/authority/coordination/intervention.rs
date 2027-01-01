@@ -11,6 +11,354 @@ use crate::{
 use ix_factory_contracts::{identity::SubjectRevision, protected_effect::ReconciliationRead};
 use ix_trace_rs::implements;
 
+/// Investigation scope never invents assignment coordinates for a source duty.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) enum InvestigationScope {
+    Assigned(Box<ix_factory_contracts::scope::CaseAuthorityCut>),
+    Change(super::super::Case),
+    Source(SubjectRevision),
+}
+
+impl InvestigationScope {
+    pub(super) fn validate(&self) -> Result<(), Hold> {
+        use ix_factory_contracts::Validate;
+        match self {
+            Self::Assigned(cut) => cut.validate(),
+            Self::Change(case) => {
+                return if case.valid() {
+                    Ok(())
+                } else {
+                    Err(Hold::Conflict)
+                };
+            }
+            Self::Source(source) => source.validate(),
+        }
+        .map_err(|_| Hold::Unverified("M14 investigation scope"))
+    }
+}
+
+/// M14 owns the original clock and continuing investigation independently of inquiry phase.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Investigation {
+    pub(super) id: Original,
+    pub(super) occurrence: Original,
+    pub(super) condition: SubjectRevision,
+    pub(super) admission: ix_factory_contracts::scope::OriginalEvidence,
+    pub(super) scope: InvestigationScope,
+    pub(super) owner: SubjectRevision,
+    pub(super) missing: Vec<SubjectRevision>,
+    pub(super) policy: SubjectRevision,
+    pub(super) clock: ix_factory_contracts::identity::QualifiedRef,
+    pub(super) started_at: i64,
+    pub(super) duration_ms: i64,
+    pub(super) due_at: i64,
+    pub(super) revision: u64,
+    pub(super) disposition: Option<InvestigationDisposition>,
+}
+
+impl Investigation {
+    #[implements("FR-1593-AC-4")]
+    pub(super) fn validate(&self) -> Result<(), Hold> {
+        use ix_factory_contracts::Validate;
+        self.scope.validate()?;
+        for r in [&self.owner, &self.condition, &self.policy] {
+            r.validate().map_err(|_| Hold::Conflict)?;
+        }
+        self.admission.validate().map_err(|_| Hold::Conflict)?;
+        self.clock.validate().map_err(|_| Hold::Conflict)?;
+        for r in &self.missing {
+            r.validate().map_err(|_| Hold::Conflict)?;
+        }
+        if self.id.issuer != "M14"
+            || !self.id.valid()
+            || self.occurrence.issuer != "M32"
+            || !self.occurrence.valid()
+            || self.admission.source.subject.kind != "E084"
+            || self.missing.is_empty()
+            || self.duration_ms <= 0
+            || self.started_at.checked_add(self.duration_ms) != Some(self.due_at)
+            || self.revision == 0
+        {
+            return Err(Hold::Conflict);
+        }
+        Ok(())
+    }
+
+    #[implements("FR-1593-AC-3")]
+    pub(super) fn active(&self) -> bool {
+        !matches!(
+            self.disposition.as_ref().map(|d| &d.outcome),
+            Some(InvestigationOutcome::Settled)
+        )
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) enum InvestigationOutcome {
+    Settled,
+    Adopted(SubjectRevision),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct InvestigationDisposition {
+    pub(super) investigation: Original,
+    pub(super) revision: u64,
+    pub(super) receipt: ix_factory_contracts::scope::OriginalEvidence,
+    pub(super) outcome: InvestigationOutcome,
+}
+
+#[implements("FR-1593-AC-1", "FR-1593-AC-3", "FR-1593-AC-4")]
+pub(super) fn prepare_investigation(
+    j: &mut Journal<'_>,
+    op: &Original,
+    request: &divergence::Request,
+    investigation: &Investigation,
+) -> Result<(), Hold> {
+    investigation.validate()?;
+    if investigation.revision != 1 || investigation.disposition.is_some() {
+        return Err(Hold::Conflict);
+    }
+    if let InvestigationScope::Assigned(cut) = &investigation.scope {
+        assignment::qualify(&j.rows, cut, true)?;
+    }
+    if let InvestigationScope::Change(case) = &investigation.scope
+        && super::super::change::assignment::current_case(j, case)?.0 != *case
+    {
+        return Err(Hold::Stale);
+    }
+    fresh_investigation(j, investigation)?;
+    for owner in ["Case", "Seat", "Reconciliation"] {
+        ingress::require(j, owner, &(op, request))?;
+    }
+    Ok(())
+}
+
+#[implements("FR-1593-AC-1")]
+pub(super) fn fresh_investigation(
+    j: &Journal<'_>,
+    investigation: &Investigation,
+) -> Result<(), Hold> {
+    investigation.validate()?;
+    if divergence::investigations(&j.rows).any(|i| i.id == investigation.id) {
+        return Err(Hold::Conflict);
+    }
+    if current(j, &investigation.id).is_some() {
+        return Err(Hold::Unverified(
+            "M14 original investigation duration and policy join",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct InvestigationDue {
+    pub(super) investigation: Original,
+    pub(super) revision: u64,
+    pub(super) policy: SubjectRevision,
+    pub(super) clock: ix_factory_contracts::identity::QualifiedRef,
+    pub(super) due_at: i64,
+    pub(super) evaluated_at: i64,
+}
+
+#[implements("FR-1593-AC-4")]
+pub(super) fn verify_investigation_due(
+    i: &Investigation,
+    proof: &ix_factory_contracts::scope::OriginalEvidence,
+) -> Result<(), Hold> {
+    use ix_factory_contracts::Validate;
+    proof.validate().map_err(|_| Hold::Conflict)?;
+    let due: InvestigationDue = serde_json::from_slice(&proof.bytes)
+        .map_err(|_| Hold::Unverified("M14 original due read"))?;
+    if proof.source.subject.kind != "E085"
+        || due.investigation != i.id
+        || due.revision == 0
+        || due.revision > i.revision
+        || due.policy != i.policy
+        || due.clock != i.clock
+        || due.due_at != i.due_at
+        || due.evaluated_at < i.due_at
+        || !i.active()
+    {
+        return Err(Hold::Conflict);
+    }
+    Ok(())
+}
+
+#[implements("FR-1593-AC-4")]
+pub(super) fn record_investigation_deadline(
+    j: &mut Journal<'_>,
+    op: &Original,
+    id: &Original,
+) -> Result<(), Hold> {
+    record_deadline_at(j, op, id, crate::work_scope::now_ms()).map(drop)
+}
+
+#[implements("FR-1593-AC-3", "FR-1593-AC-4")]
+pub(super) fn record_deadline_at(
+    j: &mut Journal<'_>,
+    op: &Original,
+    id: &Original,
+    now: i64,
+) -> Result<ix_factory_contracts::scope::OriginalEvidence, Hold> {
+    let i = read_investigation(&j.rows, id)?.clone();
+    let expected = journal::key("E085", &(id, &i.policy, &i.clock, i.due_at))?;
+    if *op != expected {
+        return Err(Hold::Conflict);
+    }
+    if let Some(proof) = investigation_deadline(&j.rows, id) {
+        return Ok(proof.clone());
+    }
+    if !i.active() || now < i.due_at {
+        return Err(Hold::Unverified("M14 original investigation not due"));
+    }
+    if i.clock.issuer != "Board" || i.clock.kind != "clock" || i.clock.issued_id != "unix-ms" {
+        return Err(Hold::Unverified("M14 original deadline clock adapter"));
+    }
+    for owner in ["Case", "Custody"] {
+        ingress::require(j, owner, &(op, id, &i.policy, &i.clock, i.due_at))?;
+    }
+    let due = InvestigationDue {
+        investigation: id.clone(),
+        revision: i.revision,
+        policy: i.policy,
+        clock: i.clock,
+        due_at: i.due_at,
+        evaluated_at: now,
+    };
+    let original = ix_factory_contracts::scope::OriginalEvidence {
+        source: SubjectRevision {
+            subject: ix_factory_contracts::identity::QualifiedRef {
+                kind: "E085".into(),
+                issuer: "Board".into(),
+                issued_id: op.id.clone(),
+            },
+            revision: "1".into(),
+        },
+        bytes: serde_json::to_vec(&due).map_err(|_| Hold::Conflict)?,
+    };
+    commit(
+        j,
+        op,
+        Movement::InvestigationDeadline {
+            investigation: id.clone(),
+            original: original.clone(),
+        },
+    )?;
+    Ok(original)
+}
+
+#[implements("FR-1593-AC-4")]
+pub(super) fn investigation_deadline<'a>(
+    rows: &'a [journal::Record],
+    id: &Original,
+) -> Option<&'a ix_factory_contracts::scope::OriginalEvidence> {
+    records(rows).find_map(|(_, r)| match &r.movement {
+        Movement::InvestigationDeadline {
+            investigation,
+            original,
+        } if investigation == id => Some(original),
+        _ => None,
+    })
+}
+
+#[implements("FR-1593-AC-2")]
+pub(super) fn verify_divergence_read(
+    j: &Journal<'_>,
+    occurrence: &Original,
+    read: &divergence::Read,
+) -> Result<(), Hold> {
+    verify_divergence_read_at(j, occurrence, read, crate::work_scope::now_ms())
+}
+
+#[implements("FR-1593-AC-2")]
+fn verify_divergence_read_at(
+    j: &Journal<'_>,
+    occurrence: &Original,
+    read: &divergence::Read,
+    now: i64,
+) -> Result<(), Hold> {
+    let ledger = current(j, &read.obligation)
+        .ok_or(Hold::Unverified("M14 original independent read obligation"))?;
+    let claim = ledger
+        .claim
+        .as_ref()
+        .ok_or(Hold::Unverified("M14 original independent read claim"))?;
+    if ledger.duty != Duty::ReconcileOwnership
+        || ledger.subject != occurrence.id
+        || occurrence.issuer != "M32"
+        || ledger.phase != Phase::Claimed
+        || ledger.held
+        || ledger.valid_until <= now
+        || claim.expires <= now
+        || claim.attempt != read.attempt
+        || claim.executor != read.principal.subject.issued_id
+        || claim.ordinal != read.ordinal
+        || ledger.maximum != read.maximum
+        || read.claim.source.subject.issued_id != claim.attempt.id
+        || read.claim.source.subject.issuer != "Board"
+        || serde_json::from_slice::<Claim>(&read.claim.bytes)
+            .as_ref()
+            .ok()
+            != Some(claim)
+    {
+        return Err(Hold::Conflict);
+    }
+    Ok(())
+}
+
+#[implements("FR-1593-AC-3", "FR-1593-AC-4")]
+pub(super) fn read_investigation<'a>(
+    rows: &'a [journal::Record],
+    id: &Original,
+) -> Result<&'a Investigation, Hold> {
+    // Journal order, rather than a caller's deadline or inquiry state, selects custody.
+    for (_, record) in records(rows).rev() {
+        let candidate = match &record.movement {
+            Movement::Investigation(i) => Some(i.as_ref()),
+            Movement::Divergence(t) => Some(&t.state.investigation),
+            Movement::DivergentChange { divergence, .. } => Some(&divergence.state.investigation),
+            _ => None,
+        };
+        if let Some(i) = candidate.filter(|i| &i.id == id) {
+            i.validate()?;
+            return Ok(i);
+        }
+    }
+    Err(Hold::Unverified("M14 original investigation"))
+}
+
+#[implements("FR-1593-AC-3")]
+pub(super) fn apply_investigation_disposition(
+    j: &mut Journal<'_>,
+    op: &Original,
+    disposition: InvestigationDisposition,
+) -> Result<(), Hold> {
+    use ix_factory_contracts::Validate;
+    let current = read_investigation(&j.rows, &disposition.investigation)?;
+    if current.disposition.as_ref() == Some(&disposition) {
+        return Ok(());
+    }
+    if !current.active() || current.revision != disposition.revision {
+        return Err(Hold::Stale);
+    }
+    disposition.receipt.validate().map_err(|_| Hold::Conflict)?;
+    if let InvestigationOutcome::Adopted(owner) = &disposition.outcome {
+        owner.validate().map_err(|_| Hold::Conflict)?;
+    }
+    let mut next = current.clone();
+    for owner in ["Case", "Custody", "Reconciliation"] {
+        ingress::require(j, owner, &(op, &disposition))?;
+    }
+    next.revision = next.revision.checked_add(1).ok_or(Hold::Stale)?;
+    next.disposition = Some(disposition);
+    commit(j, op, Movement::Investigation(Box::new(next)))
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 enum Duty {
     AssignEligibleWork,
@@ -751,6 +1099,56 @@ pub(crate) mod tests {
         }
     }
 
+    pub(in crate::plan::authority::coordination) fn divergence_claim_fixture(
+        db: &mut crate::program_store::MemoryStore,
+        p: &ProgramDefinition,
+        occurrence: &Original,
+        read: &mut divergence::Read,
+    ) {
+        let now = crate::work_scope::now_ms();
+        let mut j = Journal::recover(db, p).unwrap();
+        let mut ledger = observed();
+        ledger.obligation = journal::key("M14", &("read", occurrence)).unwrap();
+        ledger.condition = journal::key("E084", &("read", occurrence)).unwrap();
+        ledger.duty = Duty::ReconcileOwnership;
+        ledger.subject = occurrence.id.clone();
+        ledger.valid_until = now + 600_000;
+        ledger.next_at = now;
+        commit(
+            &mut j,
+            &ledger.condition,
+            Movement::Intervention(Box::new(ledger.clone())),
+        )
+        .unwrap();
+        let due = ledger
+            .apply(
+                &mut j,
+                &journal::key("E085", occurrence).unwrap(),
+                Input::Due,
+                now,
+            )
+            .unwrap();
+        let claimed = due
+            .apply(
+                &mut j,
+                &journal::key("E086", occurrence).unwrap(),
+                attempt(),
+                now,
+            )
+            .unwrap();
+        let claim = claimed.claim.as_ref().unwrap();
+        read.obligation = ledger.obligation;
+        read.attempt = claim.attempt.clone();
+        read.ordinal = claim.ordinal;
+        read.maximum = ledger.maximum;
+        read.principal.subject.issued_id = claim.executor.clone();
+        read.claim.source.subject.issuer = "Board".into();
+        read.claim.source.subject.kind = "E086".into();
+        read.claim.source.subject.issued_id = claim.attempt.id.clone();
+        read.claim.source.revision = claimed.revision.to_string();
+        read.claim.bytes = serde_json::to_vec(claim).unwrap();
+    }
+
     pub(in crate::plan::authority) fn uptake_duty(
         order: &Original,
         condition: &Original,
@@ -941,6 +1339,103 @@ pub(crate) mod tests {
             generation: key("M26"),
             attempt: key("attempt"),
         }
+    }
+
+    #[test]
+    #[trace("FR-1593-AC-2")]
+    fn divergence_read_joins_the_real_m14_claim_and_preserves_its_budget() {
+        use ix_factory_contracts::{identity::QualifiedRef, scope::OriginalEvidence};
+        let (mut db, p) = enrolled();
+        let mut j = Journal::open(&mut db, &p).unwrap();
+        let mut ledger = observed();
+        ledger.duty = Duty::ReconcileOwnership;
+        let occurrence = Original {
+            issuer: "M32".into(),
+            id: ledger.subject.clone(),
+        };
+        commit(
+            &mut j,
+            &ledger.condition,
+            Movement::Intervention(Box::new(ledger.clone())),
+        )
+        .unwrap();
+        let due = ledger.apply(&mut j, &key("E085"), Input::Due, 100).unwrap();
+        let claimed = due.apply(&mut j, &key("E086"), attempt(), 101).unwrap();
+        let claim = claimed.claim.as_ref().unwrap();
+        let reference = |kind: &str, issuer: &str, id: &str| SubjectRevision {
+            subject: QualifiedRef {
+                kind: kind.into(),
+                issuer: issuer.into(),
+                issued_id: id.into(),
+            },
+            revision: "1".into(),
+        };
+        let read = divergence::Read {
+            claim: OriginalEvidence {
+                source: reference("E086", "Board", &claim.attempt.id),
+                bytes: serde_json::to_vec(claim).unwrap(),
+            },
+            principal: reference("principal", "Board", &claim.executor),
+            source: reference("provider", "GitHub", "exact"),
+            obligation: ledger.obligation.clone(),
+            attempt: claim.attempt.clone(),
+            ordinal: claim.ordinal,
+            maximum: ledger.maximum,
+            containment: Vec::new(),
+            authorization: OriginalEvidence {
+                source: reference("read_authorization", "GitHub", "read"),
+                bytes: vec![1],
+            },
+        };
+        verify_divergence_read_at(&j, &occurrence, &read, 102).unwrap();
+        assert_eq!(
+            verify_divergence_read_at(&j, &occurrence, &read, claim.expires),
+            Err(Hold::Conflict)
+        );
+        let mut foreign = read.clone();
+        foreign.attempt.id.push_str("-foreign");
+        assert_eq!(
+            verify_divergence_read_at(&j, &occurrence, &foreign, 102),
+            Err(Hold::Conflict)
+        );
+        let mut foreign = read.clone();
+        foreign.claim.bytes.clear();
+        assert_eq!(
+            verify_divergence_read_at(&j, &occurrence, &foreign, 102),
+            Err(Hold::Conflict)
+        );
+        assert_eq!(
+            current(&j, &ledger.obligation).unwrap().debited,
+            claimed.debited
+        );
+    }
+
+    #[test]
+    #[trace("FR-1593-AC-1")]
+    fn a_legacy_m14_ledger_identity_cannot_be_reallocated_as_an_investigation() {
+        let (mut db, p) = enrolled();
+        let mut j = Journal::recover(&mut db, &p).unwrap();
+        let ledger = observed();
+        commit(
+            &mut j,
+            &ledger.condition,
+            Movement::Intervention(Box::new(ledger.clone())),
+        )
+        .unwrap();
+        let request = divergence::tests::admission();
+        let divergence::Evidence::Admit {
+            mut investigation, ..
+        } = request.evidence
+        else {
+            unreachable!()
+        };
+        investigation.id = ledger.obligation;
+        assert_eq!(
+            fresh_investigation(&j, &investigation),
+            Err(Hold::Unverified(
+                "M14 original investigation duration and policy join"
+            ))
+        );
     }
     #[test]
     #[trace("FR-1574-AC-1", "FR-1574-AC-2", "FR-1574-AC-3")]

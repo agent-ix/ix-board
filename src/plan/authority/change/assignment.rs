@@ -88,6 +88,8 @@ pub(in crate::plan::authority) struct PrematureClosure {
     pub(in crate::plan::authority) current: Case,
     pub(in crate::plan::authority) prior: Original,
     pub(in crate::plan::authority) tracker_receipt: Original,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::plan::authority) investigation: Option<Box<coordination::divergence::Request>>,
 }
 
 /// An Assigned-to-Assigned owner revision preserves the assignment epoch.
@@ -103,15 +105,28 @@ pub(in crate::plan::authority) struct Revision {
     reconciliation: Original,
 }
 
+impl Revision {
+    pub(in crate::plan::authority) fn custody(&self) -> (&Original, &Original, &Case) {
+        (&self.divergence, &self.reconciliation, &self.successor)
+    }
+}
+
 /// Commit the exact M06 premature-closure disposition before it can supply
 /// current case evidence. The independently qualified delivery comparison
 /// authorizes reconciliation, while case state and epoch stay Assigned.
-#[implements("FR-1584-AC-5")]
+#[implements("FR-1584-AC-5", "FR-1593-AC-1", "FR-1593-AC-3", "FR-1593-AC-4")]
 pub(in crate::plan::authority) fn retain_closure(
     j: &mut Journal<'_>,
     op: &Original,
     request: PrematureClosure,
 ) -> Result<(), Hold> {
+    if let Some(original) = coordination::change_revisions(&j.rows).find(|r| r.event == *op) {
+        return if original.before == request {
+            Ok(())
+        } else {
+            Err(Hold::Conflict)
+        };
+    }
     let (current, prior) = current_case(j, &request.current)?;
     if op.issuer != "E205"
         || !op.valid()
@@ -132,19 +147,18 @@ pub(in crate::plan::authority) fn retain_closure(
         revision: current.revision.checked_add(1).ok_or(Hold::Stale)?,
         ..current
     };
-    coordination::change_revision(
-        j,
-        op,
-        Revision {
-            event: op.clone(),
-            before: request,
-            successor,
-            tracker,
-            incomplete_delivery,
-            divergence: journal::key("M32", op)?,
-            reconciliation: journal::key("M14", op)?,
-        },
-    )
+    let divergence = coordination::divergence::prepare_change(j, op, &request, &successor)?;
+    let (occurrence, investigation) = divergence.identities();
+    let revision = Revision {
+        event: op.clone(),
+        before: request,
+        successor,
+        tracker,
+        incomplete_delivery,
+        divergence: occurrence,
+        reconciliation: investigation,
+    };
+    coordination::change_with_divergence(j, op, revision, divergence)
 }
 
 #[implements("FR-1572-AC-2", "FR-1572-AC-5")]

@@ -2718,11 +2718,12 @@ impl ScopedStop<'_> {
             .filter(|_| assignment.is_ok())
             .and_then(|report| independent_wait_obligation(report, input));
         input
-            .check_with_journal(
+            .check_protected_journal(
                 &context,
                 assignment,
                 refusal.or(pending.as_deref()),
-                |events| {
+                report.map(|report| report.program_revision),
+                |events, membership| {
                     let candidate = stop
                         .and_then(|stop| stop.id_for(&context))
                         .and_then(|_| events.last().cloned());
@@ -2732,8 +2733,9 @@ impl ScopedStop<'_> {
                             .as_ref()
                             .map(|fence| (fence, report.program_revision))
                     });
-                    let original =
-                        crate::halt::append_declared_stop(&context, events, declared, fence);
+                    let original = crate::halt::append_declared_stop(
+                        &context, events, declared, fence, membership,
+                    );
                     if let (Some(stop), Some(candidate)) = (stop, candidate) {
                         let policy = report
                             .and_then(|report| report.declared_evaluation.as_ref())

@@ -205,6 +205,20 @@ pub(super) struct Move {
     offer_withdrawal: Option<Box<OfferWithdrawal>>,
 }
 
+#[implements("FR-1593-AC-3")]
+pub(super) fn change_identity(rows: &[journal::Record], subject: &QualifiedRef) -> Option<Case> {
+    moves(rows)
+        .rev()
+        .flat_map(|m| &m.proposal.members)
+        .find_map(|member| {
+            if &member.case.subject == subject {
+                member.change.as_ref().map(|(case, _)| case.clone())
+            } else {
+                None
+            }
+        })
+}
+
 fn moves(rows: &[journal::Record]) -> impl DoubleEndedIterator<Item = &Move> {
     records(rows)
         .flat_map(|(_, r)| match &r.movement {
@@ -3436,13 +3450,20 @@ pub(crate) mod tests {
             let p = f.fetch();
             let j = Journal::open(&mut f.db, &p).unwrap();
             let (current, prior) = change::assignment::historical(&j, req).unwrap();
+            let successor = Case {
+                revision: current.revision + 1,
+                ..current.clone()
+            };
+            let tracker_receipt = key("Linear");
+            let investigation = divergence::tests::closure_fixture(&successor, &tracker_receipt);
             let request = change::assignment::PrematureClosure {
                 current,
                 prior,
-                tracker_receipt: key("Linear"),
+                tracker_receipt,
+                investigation: Some(Box::new(investigation)),
             };
             let e205 = key("E205");
-            ingress::witness(&mut f.db, &f.name, &["Case"], &(&e205, &request));
+            ingress::witness(&mut f.db, &f.name, &["Case", "Seat"], &(&e205, &request));
             ingress::witness(
                 &mut f.db,
                 &f.name,
@@ -3452,9 +3473,19 @@ pub(crate) mod tests {
             ingress::stage(
                 &mut f.db,
                 &e205,
-                ingress::Command::ChangeRevision(Box::new(request)),
+                ingress::Command::ChangeRevision(Box::new(request.clone())),
             );
             f.run(&e205).unwrap();
+            let p = f.fetch();
+            let mut j = Journal::recover(&mut f.db, &p).unwrap();
+            change::assignment::retain_closure(&mut j, &e205, request.clone()).unwrap();
+            assert_eq!(j.program.revision(), p.revision());
+            let mut conflicting = request;
+            conflicting.tracker_receipt.id.push_str("-different");
+            assert_eq!(
+                change::assignment::retain_closure(&mut j, &e205, conflicting),
+                Err(Hold::Conflict)
+            );
         }
         let op = f.stage_adopt(&uptake, &native, standalone);
         let case = f.db.owner_sources.remove("Case").unwrap();
@@ -3499,7 +3530,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[trace("FR-1584-AC-3", "FR-1584-AC-4")]
+    #[trace("FR-1584-AC-3", "FR-1584-AC-4", "FR-1593-AC-1", "FR-1593-AC-3")]
     fn m21_exact_case_mismatch_is_one_owner_refusal_for_ticket_and_standalone() {
         handoff_case_mismatch(false, Route::Relay);
         handoff_case_mismatch(true, Route::Native);

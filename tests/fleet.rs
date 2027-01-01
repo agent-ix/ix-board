@@ -117,16 +117,17 @@ fn relay_timeout_preserves_turn_classes_and_marks_missing_hook_corroboration() {
         series: Some(Arc::new(FakeSeries { hosts, slow: None })),
     };
     let mut report = build_report(&FleetConfig::default(), &sources, NOW);
-    let known = |open, last_record, ended| ActivityInput {
-        host_probe: ActivityObservation {
+    let known = |open, last_record, ended| {
+        let mut input = ActivityInput::default();
+        input.host_probe = ActivityObservation {
             value: Some(true),
             unknown: None,
-        },
-        workers: ActivityObservation {
+        };
+        input.workers = ActivityObservation {
             value: Some(Vec::new()),
             unknown: None,
-        },
-        turn: ActivityObservation {
+        };
+        input.turn = ActivityObservation {
             value: Some(ix_board::fleet::evidence::TurnFacts {
                 session_id: ix_board::fleet::contract::Fact::known("session".into(), 1_000_000),
                 turn_open: ix_board::fleet::contract::Fact::known(open, 1_000_000),
@@ -140,12 +141,12 @@ fn relay_timeout_preserves_turn_classes_and_marks_missing_hook_corroboration() {
                 live_children: ix_board::fleet::contract::Fact::known(Vec::new(), 1_000_000),
             }),
             unknown: None,
-        },
-        builds: ActivityObservation {
+        };
+        input.builds = ActivityObservation {
             value: Some(ix_board::fleet::activity::Builds::default()),
             unknown: None,
-        },
-        ..ActivityInput::default()
+        };
+        input
     };
     let inputs = BTreeMap::from([
         ("h:w:open".to_owned(), known(true, 999_995, None)),
@@ -2023,16 +2024,18 @@ fn only_scope_lanes_are_evaluated_and_an_unregistered_one_is_dead_unless_a_live_
         "h:w:paused".into(),
     ]);
     world.relay.lane_pauses = BTreeMap::from([("h:w:paused".to_owned(), lane_pause("h:w:paused"))]);
-    let no_pane = || ActivityInput {
-        turn: ActivityObservation {
+    let no_pane = || {
+        let mut input = ActivityInput::default();
+        input.turn = ActivityObservation {
             value: None,
             unknown: Some("no live pane for registered lane".to_owned()),
-        },
-        ..ActivityInput::default()
+        };
+        input
     };
-    let live_pane = || ActivityInput {
-        pane_live: true,
-        ..ActivityInput::default()
+    let live_pane = || {
+        let mut input = ActivityInput::default();
+        input.pane_live = true;
+        input
     };
 
     // No live pane anywhere: the unregistered scope lanes stay DEAD and the report is complete.
