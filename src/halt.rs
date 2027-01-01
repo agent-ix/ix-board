@@ -18,6 +18,7 @@ use crate::lead::codex_wake::{self, LeaseEvidence, StopExpected, request::StopEv
 mod wait_journal;
 
 type WakeLookup = Result<Option<LeaseEvidence>, &'static str>;
+type HandoffLookup = (Option<bool>, HandoffSourceEvidence);
 
 #[derive(Default, Deserialize)]
 pub(crate) struct Input {
@@ -80,10 +81,22 @@ struct Declaration {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 enum Disposition {
-    Done { evidence: String },
-    Blocked { blocker: String, evidence: String },
-    Waiting { job: String, wake: String },
-    HandedOff { recipient: String, receipt: String },
+    Done {
+        evidence: String,
+    },
+    Blocked {
+        blocker: String,
+        evidence: String,
+    },
+    Waiting {
+        job: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        wake: String,
+    },
+    HandedOff {
+        recipient: String,
+        receipt: String,
+    },
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -98,6 +111,8 @@ pub(crate) struct TicketFacts {
     pub(crate) blockers: BTreeMap<String, String>,
     pub(crate) builds: BTreeSet<String>,
     pub(crate) builds_available: bool,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) finished_builds: BTreeSet<String>,
     #[serde(skip)]
     pub(crate) codex_epoch_ms: Option<i64>,
     #[serde(skip)]
@@ -139,6 +154,8 @@ pub(crate) struct ReviewerTurnProof {
 pub(crate) struct Facts {
     pub(crate) since_ms: i64,
     pub(crate) tickets: BTreeMap<String, TicketFacts>,
+    #[serde(skip)]
+    pub(crate) ordinary_wait: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) dependency_held_request: Option<String>,
     #[serde(skip)]
@@ -607,16 +624,32 @@ fn acted(
     let Ok(page) = serde_json::from_str::<ReceiptPage>(&output) else {
         return (None, evidence);
     };
+    verify_handoff_receipts(
+        evidence,
+        &page,
+        (context.lane, ticket, id),
+        (target.as_str(), session.as_str()),
+        since_ms.max(scope.set_at_ms)..=now,
+    )
+}
+
+#[implements("FR-054-AC-26", "FR-057-AC-18")]
+fn verify_handoff_receipts(
+    mut evidence: HandoffSourceEvidence,
+    page: &ReceiptPage,
+    (sender, ticket, id): (&str, &str, &str),
+    (target, session): (&str, &str),
+    interval: std::ops::RangeInclusive<i64>,
+) -> (Option<bool>, HandoffSourceEvidence) {
     evidence.receipt_page_complete = Some(page.complete);
     evidence.receipt_page_has_more = Some(page.has_more);
-    let interval = since_ms.max(scope.set_at_ms)..=now;
     let matching_event = page.events.iter().map(|row| &row.event).find(|event| {
         event.original_id == id
-            && event.sender.eq_ignore_ascii_case(context.lane)
-            && event.target == target.as_str()
+            && event.sender.eq_ignore_ascii_case(sender)
+            && event.target == target
             && interval.contains(&event.observed_at_ms)
             && event.outcome == "acted"
-            && event.session.as_deref() == Some(session.as_str())
+            && event.session.as_deref() == Some(session)
             && event
                 .expect_ticket
                 .as_deref()
@@ -863,7 +896,19 @@ impl Input {
         facts: &Facts,
         source_evidence: &mut Option<SourceEvidence>,
     ) -> Result<(), EvidenceFailure<'static>> {
-        self.verify_with_wake_lookup(
+        self.verify_with_handoff(context, declaration, facts, source_evidence, acted)
+    }
+
+    #[implements("FR-054-AC-26", "FR-057-AC-18")]
+    fn verify_with_handoff(
+        &self,
+        context: &Context<'_>,
+        declaration: &Declaration,
+        facts: &Facts,
+        source_evidence: &mut Option<SourceEvidence>,
+        read_handoff: impl FnOnce(&Context<'_>, &str, &str, &str, i64) -> HandoffLookup,
+    ) -> Result<(), EvidenceFailure<'static>> {
+        self.verify_with_sources(
             context,
             declaration,
             facts,
@@ -877,10 +922,11 @@ impl Input {
                     codex_wake::read_stop_lease(id, expected)
                 }
             },
+            read_handoff,
         )
     }
 
-    #[implements("FR-054-AC-26", "FR-057-AC-18")]
+    #[cfg(test)]
     fn verify_with_wake_lookup(
         &self,
         context: &Context<'_>,
@@ -888,6 +934,26 @@ impl Input {
         facts: &Facts,
         source_evidence: &mut Option<SourceEvidence>,
         read_lease: impl FnOnce(&str, &StopExpected<'_>) -> WakeLookup,
+    ) -> Result<(), EvidenceFailure<'static>> {
+        self.verify_with_sources(
+            context,
+            declaration,
+            facts,
+            source_evidence,
+            read_lease,
+            acted,
+        )
+    }
+
+    #[implements("FR-054-AC-26", "FR-057-AC-18")]
+    fn verify_with_sources(
+        &self,
+        context: &Context<'_>,
+        declaration: &Declaration,
+        facts: &Facts,
+        source_evidence: &mut Option<SourceEvidence>,
+        read_lease: impl FnOnce(&str, &StopExpected<'_>) -> WakeLookup,
+        read_handoff: impl FnOnce(&Context<'_>, &str, &str, &str, i64) -> HandoffLookup,
     ) -> Result<(), EvidenceFailure<'static>> {
         let ticket = declaration.ticket.to_ascii_uppercase();
         let Some(facts_for_ticket) = facts.tickets.get(&ticket) else {
@@ -990,57 +1056,13 @@ impl Input {
                         read_lease,
                     );
                 }
-                let live = facts_for_ticket
-                    .builds_available
-                    .then(|| context.child.is_none() && facts_for_ticket.builds.contains(job));
-                let prefix = format!("RESUME {ticket} {job}");
-                let matching = self
-                    .session_crons
-                    .as_deref()
-                    .unwrap_or_default()
-                    .iter()
-                    .filter(|entry| entry.id == *wake)
-                    .take(8)
-                    .map(|entry| {
-                        let prompt_matches = entry.prompt == prefix
-                            || entry
-                                .prompt
-                                .strip_prefix(&prefix)
-                                .is_some_and(|tail| tail.starts_with(char::is_whitespace));
-                        WakeEntryEvidence {
-                            id: bounded(&entry.id, 128),
-                            schedule: bounded(&entry.schedule, 128),
-                            recurring: entry.recurring,
-                            prompt_matches,
-                            bounded_recurring: entry.bounded_recurring(),
-                        }
-                    })
-                    .collect::<Vec<_>>();
-                let wake_available = self.session_crons.is_some();
-                let accepted = live.filter(|_| wake_available).map(|live| {
-                    live && matching
-                        .iter()
-                        .any(|entry| entry.bounded_recurring && entry.prompt_matches)
-                });
-                *source_evidence = Some(SourceEvidence::Wake {
-                    job: JobEvidence {
-                        id: bounded(job, 128),
-                        live,
-                    },
-                    registry: WakeRegistryEvidence {
-                        available: wake_available,
-                        requested_id: bounded(wake, 128),
-                        matching_entries: matching,
-                        codex: None,
-                        codex_request: None,
-                    },
-                    verified: accepted,
-                });
-                accepted.ok_or(EvidenceFailure::Unknown(if live.is_none() {
-                    "build inventory unavailable"
-                } else {
-                    "native wake registry unavailable"
-                }))?
+                return self.verify_native_wait(
+                    context,
+                    (ticket.as_str(), job, wake),
+                    facts_for_ticket,
+                    facts.ordinary_wait,
+                    source_evidence,
+                );
             }
             Disposition::HandedOff { recipient, receipt } => {
                 let (accepted, evidence, unavailable) = if context.child.is_some() {
@@ -1051,7 +1073,7 @@ impl Input {
                     )
                 } else {
                     let (accepted, evidence) =
-                        acted(context, &ticket, recipient, receipt, facts.since_ms);
+                        read_handoff(context, &ticket, recipient, receipt, facts.since_ms);
                     (
                         accepted,
                         evidence,
@@ -1067,6 +1089,87 @@ impl Input {
             }
         };
         accepted.then_some(()).ok_or(EvidenceFailure::Refused(
+            "the named evidence does not verify this disposition",
+        ))
+    }
+
+    #[implements("FR-057-AC-18")]
+    fn verify_native_wait(
+        &self,
+        context: &Context<'_>,
+        (ticket, job, wake): (&str, &str, &str),
+        facts: &TicketFacts,
+        ordinary: bool,
+        source_evidence: &mut Option<SourceEvidence>,
+    ) -> Result<(), EvidenceFailure<'static>> {
+        let top_level = context.child.is_none();
+        let live = facts
+            .builds_available
+            .then(|| top_level && facts.builds.contains(job));
+        let prefix = format!("RESUME {ticket} {job}");
+        let matching: Vec<_> = self
+            .session_crons
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .filter(|entry| entry.id == wake)
+            .take(8)
+            .map(|entry| WakeEntryEvidence {
+                id: bounded(&entry.id, 128),
+                schedule: bounded(&entry.schedule, 128),
+                recurring: entry.recurring,
+                prompt_matches: entry.prompt == prefix
+                    || entry
+                        .prompt
+                        .strip_prefix(&prefix)
+                        .is_some_and(|tail| tail.starts_with(char::is_whitespace)),
+                bounded_recurring: entry.bounded_recurring(),
+            })
+            .collect();
+        let registered = self.session_crons.as_ref().map(|_| {
+            matching
+                .iter()
+                .any(|entry| entry.bounded_recurring && entry.prompt_matches)
+        });
+        let result = if ordinary {
+            if !top_level || job.trim().is_empty() || job.len() > 128 || wake.len() > 128 {
+                Err(EvidenceFailure::Refused(
+                    "wait requires an exact job in the current main session",
+                ))
+            } else if facts.finished_builds.contains(job) {
+                Err(EvidenceFailure::Refused("the exact build already ended"))
+            } else if wake.is_empty() {
+                live.ok_or(EvidenceFailure::Unknown("build inventory unavailable"))
+            } else {
+                registered.ok_or(EvidenceFailure::Unknown("native wake registry unavailable"))
+            }
+        } else {
+            live.ok_or(EvidenceFailure::Unknown("build inventory unavailable"))
+                .and_then(|live| {
+                    registered
+                        .map(|registered| live && registered)
+                        .ok_or(EvidenceFailure::Unknown("native wake registry unavailable"))
+                })
+        };
+        *source_evidence = Some(SourceEvidence::Wake {
+            job: JobEvidence {
+                id: bounded(job, 128),
+                live,
+            },
+            registry: WakeRegistryEvidence {
+                available: registered.is_some(),
+                requested_id: bounded(wake, 128),
+                matching_entries: matching,
+                codex: None,
+                codex_request: None,
+            },
+            verified: match result {
+                Ok(accepted) => Some(accepted),
+                Err(EvidenceFailure::Refused(_)) => Some(false),
+                Err(EvidenceFailure::Unknown(_)) => None,
+            },
+        });
+        result?.then_some(()).ok_or(EvidenceFailure::Refused(
             "the named evidence does not verify this disposition",
         ))
     }
@@ -1117,6 +1220,18 @@ impl Input {
         open_obligation: Option<&str>,
         record: impl FnOnce(Vec<Value>) -> Result<(), &'static str>,
     ) -> Option<String> {
+        self.check_with_handoff(context, assignment, open_obligation, record, acted)
+    }
+
+    #[implements("FR-054-AC-26", "FR-057-AC-18")]
+    fn check_with_handoff(
+        &self,
+        context: &Context<'_>,
+        assignment: Result<&Facts, &str>,
+        open_obligation: Option<&str>,
+        record: impl FnOnce(Vec<Value>) -> Result<(), &'static str>,
+        read_handoff: impl Fn(&Context<'_>, &str, &str, &str, i64) -> HandoffLookup,
+    ) -> Option<String> {
         let mut seen = BTreeSet::new();
         let mut events = Vec::new();
         let mut source_summary = Vec::new();
@@ -1155,7 +1270,13 @@ impl Input {
                 Some(declaration) => assignment
                     .map_err(EvidenceFailure::Unknown)
                     .and_then(|facts| {
-                        self.verify(context, declaration, facts, &mut source_evidence)
+                        self.verify_with_handoff(
+                            context,
+                            declaration,
+                            facts,
+                            &mut source_evidence,
+                            &read_handoff,
+                        )
                     })
                     .err(),
                 None => Some(EvidenceFailure::Refused("invalid halt declaration")),
@@ -2087,5 +2208,82 @@ mod tests {
         assert_eq!(value["delivered_at_ms"], 100);
         assert_eq!(value["event_time_ms"], 101);
         assert_eq!(bounded(&"x".repeat(512), 128).len(), 128);
+    }
+
+    #[test]
+    #[trace("FR-057-AC-18")]
+    fn ordinary_stop_handoff_requires_an_acted_receipt_for_the_exact_current_recipient() {
+        let context = Context {
+            program: "FACTORY",
+            lane: "titan:dev:lead",
+            session: "sender-session",
+            child: None,
+        };
+        let ticket = "SWM-1380";
+        let recipient = "titan:dev:recipient";
+        let target = "titan:recipient-session";
+        let facts = Facts {
+            since_ms: 95,
+            tickets: BTreeMap::from([(ticket.into(), TicketFacts::default())]),
+            ..Default::default()
+        };
+        let input: Input = serde_json::from_value(json!({
+            "last_assistant_message":format!("HALT {}",json!({"ticket":ticket,"state":"handed_off","recipient":recipient,"receipt":"r-1"}))
+        })).unwrap();
+        let matching = json!({"original_id":"r-1","outcome":"acted","sender":context.lane,"target":target,"expect_ticket":ticket,"session":"recipient-session","delivered_at_ms":110,"event_time_ms":111,"observed_at_ms":112});
+        for (field, replacement, answer) in [
+            ("outcome", json!("acted"), "allow"),
+            ("outcome", json!("delivered"), "refuse"),
+            ("target", json!("titan:other-session"), "refuse"),
+            ("session", json!("superseded-session"), "refuse"),
+            ("expect_ticket", json!("SWM-999"), "refuse"),
+            ("original_id", json!("r-2"), "refuse"),
+            ("delivered_at_ms", json!(99), "refuse"),
+            ("unavailable", json!(null), "cannot_decide"),
+        ] {
+            let mut event = matching.clone();
+            event[field] = replacement;
+            let refusal = input.check_with_handoff(
+                &context,
+                Ok(&facts),
+                None,
+                |events| {
+                    assert_eq!(events.last().unwrap()["answer"], answer, "{field}");
+                    let receipt = &events[0]["source_evidence"]["relay"]["matching_receipt"];
+                    if answer == "allow" {
+                        assert_eq!(receipt["original_id"], "r-1");
+                        assert_eq!(receipt["session"], "recipient-session");
+                    } else {
+                        assert!(receipt.is_null());
+                    }
+                    Ok(())
+                },
+                |context, ticket, address, receipt, since| {
+                    assert_eq!(address, recipient);
+                    if field == "unavailable" {
+                        return (None, HandoffSourceEvidence::default());
+                    }
+                    let page = serde_json::from_value(
+                        json!({"complete":true,"has_more":false,"events":[{"event":event}]}),
+                    )
+                    .unwrap();
+                    let scope = HandoffSourceEvidence {
+                        recipient_valid: Some(true),
+                        recipient_is_current_lane: Some(false),
+                        recipient_in_scope: Some(true),
+                        recipient_session_verified: Some(true),
+                        ..Default::default()
+                    };
+                    verify_handoff_receipts(
+                        scope,
+                        &page,
+                        (context.lane, ticket, receipt),
+                        (target, "recipient-session"),
+                        since.max(100)..=120,
+                    )
+                },
+            );
+            assert_eq!(refusal.is_none(), answer == "allow", "{field}");
+        }
     }
 }
