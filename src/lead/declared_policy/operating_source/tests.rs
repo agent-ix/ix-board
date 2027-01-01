@@ -18,8 +18,8 @@ fn locus() -> SourceLocus {
         path: "spec/machines/change/machine.md".into(),
         start_line: 1,
         start_column: 1,
-        end_line: 1,
-        end_column: 2,
+        end_line: Some(1),
+        end_column: Some(2),
     }
 }
 
