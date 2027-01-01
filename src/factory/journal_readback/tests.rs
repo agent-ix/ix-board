@@ -14,7 +14,9 @@ struct Sources {
     protected: BTreeMap<String, ProtectedRecord>,
     conflicts: BTreeMap<String, ConflictRecord>,
     checkpoints: BTreeMap<u64, CheckpointRecord>,
-    disposed_through: Option<u64>,
+    prior: Option<AdmissionCursor>,
+    manifests: BTreeMap<String, StageAManifest>,
+    publication: Option<PublicationRecord>,
 }
 
 impl OriginalSources for Sources {
@@ -61,8 +63,19 @@ impl OriginalSources for Sources {
             .ok_or(Hold::CheckpointUnavailable)
     }
 
-    fn cursor_sequence(&self, _: &StreamCut) -> Result<u64, Hold> {
-        self.disposed_through.ok_or(Hold::CheckpointUnavailable)
+    fn prior_cursor(&self, _: &StreamCut) -> Result<AdmissionCursor, Hold> {
+        self.prior.clone().ok_or(Hold::CheckpointUnavailable)
+    }
+
+    fn manifest(&self, _: &StreamCut, batch: &str) -> Result<StageAManifest, Hold> {
+        self.manifests
+            .get(batch)
+            .cloned()
+            .ok_or(Hold::ManifestUnavailable)
+    }
+
+    fn publication(&self, _: &StreamCut, _: &str) -> Result<PublicationRecord, Hold> {
+        self.publication.clone().ok_or(Hold::PublicationUnavailable)
     }
 }
 
@@ -70,6 +83,7 @@ fn fact(sequence: u64, position: u64) -> FactKey {
     FactKey {
         stream: StreamCut {
             program: ProgramId::new("program").unwrap(),
+            program_instance: "original-program-instance".into(),
             scope_revision: 2,
             stream: "source-stream".into(),
             generation: 3,
@@ -113,7 +127,10 @@ fn checkpoint(reader: &mut JournalReadback<Sources>, fact: &FactKey) {
             owner: disposition.owner,
             protected: disposition.protected,
             divergence: disposition.divergence,
-            reference: format!("checkpoint-{}", fact.sequence),
+            value: StoredValue {
+                identity: format!("checkpoint-{}", fact.sequence),
+                bytes: format!("checkpoint exact bytes {}", fact.sequence).into_bytes(),
+            },
         },
     );
 }
@@ -127,7 +144,11 @@ fn journal_readback_known_original_unknown_is_distinct_from_lookup_and_checkpoin
         reason: "owner's original missing evidence".into(),
     };
     let mut reader = JournalReadback::bind(Sources {
-        disposed_through: Some(0),
+        prior: Some(AdmissionCursor {
+            batch: None,
+            sequence: 0,
+            position: None,
+        }),
         ..Sources::default()
     });
     assert_eq!(
@@ -151,10 +172,10 @@ fn journal_readback_known_original_unknown_is_distinct_from_lookup_and_checkpoin
     );
     assert!(disposition.case_move().is_none());
     assert!(disposition.divergence().is_none());
+    manifest(&mut reader, std::slice::from_ref(&fact));
     let request = PrefixRequest {
         stream: &fact.stream,
-        previous_sequence: 0,
-        facts: std::slice::from_ref(&fact),
+        batch: "batch",
     };
     assert_eq!(
         reader.durable_prefix(&request).unwrap_err(),
@@ -173,28 +194,47 @@ fn journal_readback_rejects_missing_sequence_changed_bytes_and_later_cut() {
     let first = fact(2, 10);
     let second = fact(3, 14);
     let mut reader = JournalReadback::bind(Sources {
-        disposed_through: Some(1),
+        prior: Some(AdmissionCursor {
+            batch: Some("previous".into()),
+            sequence: 1,
+            position: Some(5),
+        }),
         ..Sources::default()
     });
-    for fact in [&first, &second] {
-        admit(&mut reader, fact, OwnerResult::Observed);
-        checkpoint(&mut reader, fact);
-    }
-    let mut facts = [first.clone(), second.clone()];
-    let read = |facts: &[FactKey]| {
-        reader.durable_prefix(&PrefixRequest {
-            stream: &first.stream,
-            previous_sequence: 1,
-            facts,
-        })
+    manifest(&mut reader, &[first.clone(), second.clone()]);
+    admit(&mut reader, &first, OwnerResult::Observed);
+    checkpoint(&mut reader, &first);
+    let request = PrefixRequest {
+        stream: &first.stream,
+        batch: "batch",
     };
-    assert_eq!(read(&facts).unwrap().checkpoints().len(), 2);
-    assert_eq!(read(&facts[1..]).unwrap_err(), Hold::Prefix);
-    facts[1].line.push(b'!');
-    assert_eq!(read(&facts).unwrap_err(), Hold::Mismatch);
-    facts[1] = second;
-    facts[1].evidence_cut = "newer and unrelated".into();
-    assert_eq!(read(&facts).unwrap_err(), Hold::Mismatch);
+    // A relevant fact dropped from both mutable lookup sets cannot escape the independent manifest.
+    assert_eq!(
+        reader.durable_prefix(&request).unwrap_err(),
+        Hold::AdmissionUnavailable
+    );
+    admit(&mut reader, &second, OwnerResult::Observed);
+    assert_eq!(
+        reader.durable_prefix(&request).unwrap_err(),
+        Hold::CheckpointUnavailable
+    );
+    checkpoint(&mut reader, &second);
+    // Positions 11–13 are unrelated raw program records and need no scoped checkpoint.
+    assert_eq!(
+        reader.durable_prefix(&request).unwrap().checkpoints().len(),
+        2
+    );
+    reader
+        .sources
+        .admissions
+        .get_mut(&14)
+        .unwrap()
+        .line
+        .push(b'!');
+    assert_eq!(reader.durable_prefix(&request).unwrap_err(), Hold::Mismatch);
+    reader.sources.admissions.insert(14, second);
+    reader.sources.admissions.get_mut(&14).unwrap().evidence_cut = "later cut".into();
+    assert_eq!(reader.durable_prefix(&request).unwrap_err(), Hold::Mismatch);
 }
 
 #[test]
@@ -304,4 +344,87 @@ fn journal_readback_waits_for_original_m32_conflict_and_keeps_its_occurrence() {
         },
     );
     assert_eq!(reader.original(&fact).unwrap().divergence(), Some(&result));
+}
+
+fn manifest(reader: &mut JournalReadback<Sources>, facts: &[FactKey]) {
+    let end = facts.last().unwrap();
+    reader.sources.manifests.insert(
+        "batch".into(),
+        StageAManifest {
+            stream: end.stream.clone(),
+            previous: reader.sources.prior.clone().unwrap(),
+            end: AdmissionCursor {
+                batch: Some("batch".into()),
+                sequence: end.sequence,
+                position: Some(end.position),
+            },
+            identity: "original-manifest-identity".into(),
+            canonical: b"original manifest bytes".to_vec(),
+            facts: facts.to_vec(),
+        },
+    );
+}
+
+#[test]
+// Pinned transition rows: M55-T13, M55-T16 and M55-T26.
+fn journal_readback_publication_requires_exact_current_owner_in_the_same_domain() {
+    let fact = fact(1, 10);
+    let mut reader = JournalReadback::bind(Sources {
+        prior: Some(AdmissionCursor {
+            batch: None,
+            sequence: 0,
+            position: None,
+        }),
+        ..Sources::default()
+    });
+    manifest(&mut reader, std::slice::from_ref(&fact));
+    admit(&mut reader, &fact, OwnerResult::Observed);
+    checkpoint(&mut reader, &fact);
+    let request = PrefixRequest {
+        stream: &fact.stream,
+        batch: "batch",
+    };
+    assert!(matches!(
+        reader.publication_fence(&request, "relay-a"),
+        Err(Hold::PublicationUnavailable)
+    ));
+    let current = StoredValue {
+        identity: "control-instance".into(),
+        bytes: b"enrollment and checkpoint revision 1".to_vec(),
+    };
+    reader.sources.publication = Some(PublicationRecord {
+        relay_domain: "relay-a".into(),
+        batch: "batch".into(),
+        stream: fact.stream.clone(),
+        current: current.clone(),
+        manifests: vec![StoredValue {
+            identity: "original-manifest-identity".into(),
+            bytes: b"original manifest bytes".to_vec(),
+        }],
+        checkpoints: vec![reader.sources.checkpoints[&10].value.clone()],
+        receipts: vec![StoredValue {
+            identity: "original-e239".into(),
+            bytes: b"sealed owner receipt bytes".to_vec(),
+        }],
+    });
+    assert!(matches!(
+        reader.publication_fence(&request, "relay-b"),
+        Err(Hold::PublicationUnavailable)
+    ));
+    let fence = reader.publication_fence(&request, "relay-a").unwrap();
+    assert_eq!(fence.owner_values().count(), 4);
+    assert_eq!(fence.check_current("relay-a", &current), Ok(()));
+    let changed = StoredValue {
+        bytes: b"enrollment and checkpoint revision 2".to_vec(),
+        ..current
+    };
+    // No raw journal append or program revision change accompanies this owner change.
+    assert_eq!(
+        fence.check_current("relay-a", &changed),
+        Err(Hold::PublicationUnavailable)
+    );
+    assert_eq!(
+        reader.durable_prefix(&request).unwrap().checkpoints().len(),
+        1
+    );
 }

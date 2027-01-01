@@ -9,6 +9,7 @@ use super::{event::EventId, model::ProgramId};
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct StreamCut {
     pub(crate) program: ProgramId,
+    pub(crate) program_instance: String,
     pub(crate) scope_revision: u64,
     pub(crate) stream: String,
     pub(crate) generation: u64,
@@ -45,11 +46,81 @@ pub(crate) struct FactKey {
     pub(crate) case: Option<CaseCut>,
 }
 
-/// First position in a candidate prefix after the original durable cursor.
+/// Original Stage A batch lookup. Membership comes only from the protected journal.
 pub(crate) struct PrefixRequest<'a> {
     pub(crate) stream: &'a StreamCut,
-    pub(crate) previous_sequence: u64,
-    pub(crate) facts: &'a [FactKey],
+    pub(crate) batch: &'a str,
+}
+
+/// Owner-persisted prior cursor and its original admission identity.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct AdmissionCursor {
+    pub(crate) batch: Option<String>,
+    pub(crate) sequence: u64,
+    pub(crate) position: Option<u64>,
+}
+
+/// Immutable Stage A batch written in the original append transaction.
+#[derive(Clone)]
+pub(crate) struct StageAManifest {
+    pub(crate) stream: StreamCut,
+    pub(crate) previous: AdmissionCursor,
+    pub(crate) end: AdmissionCursor,
+    pub(crate) identity: String,
+    pub(crate) canonical: Vec<u8>,
+    pub(crate) facts: Vec<FactKey>,
+}
+
+/// A key and exact current value read from the owner transaction domain.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct StoredValue {
+    pub(crate) identity: String,
+    pub(crate) bytes: Vec<u8>,
+}
+
+/// Original protected owner publication witness. No SQLite owner can supply this port.
+#[derive(Clone)]
+pub(crate) struct PublicationRecord {
+    pub(crate) relay_domain: String,
+    pub(crate) batch: String,
+    pub(crate) stream: StreamCut,
+    pub(crate) current: StoredValue,
+    pub(crate) manifests: Vec<StoredValue>,
+    pub(crate) checkpoints: Vec<StoredValue>,
+    pub(crate) receipts: Vec<StoredValue>,
+}
+
+/// Opaque expected owner values for Tools to compare with the program/raw stream atomically.
+pub(crate) struct PublicationFence(PublicationRecord);
+
+impl PublicationFence {
+    pub(crate) fn relay_domain(&self) -> &str {
+        &self.0.relay_domain
+    }
+    pub(crate) fn stream(&self) -> &StreamCut {
+        &self.0.stream
+    }
+    pub(crate) fn owner_values(&self) -> impl Iterator<Item = &StoredValue> {
+        std::iter::once(&self.0.current)
+            .chain(&self.0.manifests)
+            .chain(&self.0.checkpoints)
+            .chain(&self.0.receipts)
+    }
+
+    /// Called by the protected sink with its actual domain and current value.
+    /// This check belongs inside the aggregate transaction, beside exact comparisons
+    /// of all immutable owner values and program/raw stream state.
+    pub(crate) fn check_current(
+        &self,
+        relay_domain: &str,
+        current: &StoredValue,
+    ) -> Result<(), Hold> {
+        if self.0.relay_domain == relay_domain && &self.0.current == current {
+            Ok(())
+        } else {
+            Err(Hold::PublicationUnavailable)
+        }
+    }
 }
 
 /// Why an exact disposition or checkpoint could not be proved.
@@ -71,6 +142,10 @@ pub(crate) enum Hold {
     Prefix,
     #[error("owner readback disagrees with original admission or checkpoint")]
     Mismatch,
+    #[error("original Stage A manifest is unavailable")]
+    ManifestUnavailable,
+    #[error("publication owner values cannot be fenced in this Relay domain")]
+    PublicationUnavailable,
 }
 
 /// Authenticated original owner nonacceptance kind (T12).
@@ -196,7 +271,7 @@ impl OriginalDisposition {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Checkpoint {
     disposition: OriginalDisposition,
-    reference: String,
+    value: StoredValue,
 }
 
 impl Checkpoint {
@@ -205,17 +280,20 @@ impl Checkpoint {
     }
 
     pub(crate) fn reference(&self) -> &str {
-        &self.reference
+        &self.value.identity
     }
 }
 
 /// Validated durable Stage B prefix. Tools performs the Stage C compare-and-swap.
 #[derive(Debug)]
-pub(crate) struct DurablePrefix(Vec<Checkpoint>);
+pub(crate) struct DurablePrefix {
+    manifests: Vec<StoredValue>,
+    checkpoints: Vec<Checkpoint>,
+}
 
 impl DurablePrefix {
     pub(crate) fn checkpoints(&self) -> &[Checkpoint] {
-        &self.0
+        &self.checkpoints
     }
 }
 
@@ -225,7 +303,7 @@ pub(crate) struct CheckpointRecord {
     pub(crate) owner: OwnerRecord,
     pub(crate) protected: Option<ProtectedRecord>,
     pub(crate) divergence: Option<Divergence>,
-    pub(crate) reference: String,
+    pub(crate) value: StoredValue,
 }
 
 /// Trusted composition boundary for the native journal and independent owners.
@@ -239,7 +317,11 @@ pub(crate) trait OriginalSources {
     fn m31(&self, original: &FactKey, key: &ProtectedKey) -> Result<ProtectedRecord, Hold>;
     fn m32(&self, original: &FactKey, observation: &str) -> Result<ConflictRecord, Hold>;
     fn checkpoint(&self, original: &FactKey) -> Result<CheckpointRecord, Hold>;
-    fn cursor_sequence(&self, stream: &StreamCut) -> Result<u64, Hold>;
+    fn prior_cursor(&self, stream: &StreamCut) -> Result<AdmissionCursor, Hold>;
+    fn manifest(&self, stream: &StreamCut, batch: &str) -> Result<StageAManifest, Hold>;
+    fn publication(&self, _: &StreamCut, _: &str) -> Result<PublicationRecord, Hold> {
+        Err(Hold::PublicationUnavailable)
+    }
 }
 
 /// Default adapter for an unenrolled journal.
@@ -271,8 +353,12 @@ impl OriginalSources for Unenrolled {
         Err(Hold::CheckpointUnavailable)
     }
 
-    fn cursor_sequence(&self, _: &StreamCut) -> Result<u64, Hold> {
+    fn prior_cursor(&self, _: &StreamCut) -> Result<AdmissionCursor, Hold> {
         Err(Hold::CheckpointUnavailable)
+    }
+
+    fn manifest(&self, _: &StreamCut, _: &str) -> Result<StageAManifest, Hold> {
+        Err(Hold::ManifestUnavailable)
     }
 }
 
@@ -396,38 +482,125 @@ impl<S: OriginalSources> JournalReadback<S> {
         request: &PrefixRequest<'_>,
     ) -> Result<DurablePrefix, Hold> {
         self.sources.authorize_reader(request.stream)?;
-        let prior = self.sources.cursor_sequence(request.stream)?;
-        if request.facts.is_empty() || prior != request.previous_sequence {
-            return Err(Hold::Prefix);
+        let prior = self.sources.prior_cursor(request.stream)?;
+        let mut chain = self.manifest_chain(request, &prior)?;
+        let mut result = DurablePrefix {
+            manifests: Vec::new(),
+            checkpoints: Vec::new(),
+        };
+        while let Some(batch) = chain.pop() {
+            result.manifests.push(StoredValue {
+                identity: batch.identity,
+                bytes: batch.canonical,
+            });
+            for fact in batch.facts {
+                let original = self.original(&fact)?;
+                let checkpoint = self.sources.checkpoint(&fact)?;
+                if checkpoint.owner != original.owner
+                    || checkpoint.protected != original.protected
+                    || checkpoint.divergence != original.divergence
+                    || checkpoint.value.identity.trim().is_empty()
+                    || checkpoint.value.bytes.is_empty()
+                {
+                    return Err(Hold::Mismatch);
+                }
+                result.checkpoints.push(Checkpoint {
+                    disposition: original,
+                    value: checkpoint.value,
+                });
+            }
         }
-        let mut sequence = request.previous_sequence;
-        let mut position = None;
-        let mut result = Vec::with_capacity(request.facts.len());
-        for fact in request.facts {
-            if &fact.stream != request.stream
-                || sequence.checked_add(1) != Some(fact.sequence)
-                || position.is_some_and(|previous| fact.position <= previous)
+        Ok(result)
+    }
+
+    fn manifest_chain(
+        &self,
+        request: &PrefixRequest<'_>,
+        prior: &AdmissionCursor,
+    ) -> Result<Vec<StageAManifest>, Hold> {
+        let mut batch = request.batch.to_owned();
+        let mut expected = None;
+        let mut chain = Vec::new();
+        loop {
+            let manifest = self.sources.manifest(request.stream, &batch)?;
+            if &manifest.stream != request.stream
+                || manifest.end.batch.as_deref() != Some(batch.as_str())
+                || expected.as_ref().is_some_and(|end| &manifest.end != end)
+                || manifest.previous.sequence < prior.sequence
             {
                 return Err(Hold::Prefix);
             }
-            let original = self.original(fact)?;
-            let checkpoint = self.sources.checkpoint(fact)?;
-            if checkpoint.owner != original.owner
-                || checkpoint.protected != original.protected
-                || checkpoint.divergence != original.divergence
-                || checkpoint.reference.trim().is_empty()
-            {
-                return Err(Hold::Mismatch);
+            validate_manifest(&manifest)?;
+            let reached_prior = &manifest.previous == prior;
+            expected = Some(manifest.previous.clone());
+            if !reached_prior {
+                batch = manifest.previous.batch.clone().ok_or(Hold::Prefix)?;
             }
-            result.push(Checkpoint {
-                disposition: original,
-                reference: checkpoint.reference,
-            });
-            sequence = fact.sequence;
-            position = Some(fact.position);
+            chain.push(manifest);
+            if reached_prior {
+                return Ok(chain);
+            }
         }
-        Ok(DurablePrefix(result))
     }
+
+    /// Bind the complete independently admitted prefix and original scoped E239 records
+    /// to an authoritative owner record in the aggregate sink's Relay transaction domain.
+    pub(crate) fn publication_fence(
+        &self,
+        request: &PrefixRequest<'_>,
+        relay_domain: &str,
+    ) -> Result<PublicationFence, Hold> {
+        let prefix = self.durable_prefix(request)?;
+        let record = self.sources.publication(request.stream, request.batch)?;
+        if record.relay_domain != relay_domain
+            || record.batch != request.batch
+            || relay_domain.trim().is_empty()
+            || &record.stream != request.stream
+            || request.stream.program_instance.trim().is_empty()
+            || record.manifests != prefix.manifests
+            || record.checkpoints.iter().ne(prefix
+                .checkpoints
+                .iter()
+                .map(|checkpoint| &checkpoint.value))
+            || record.receipts.is_empty()
+        {
+            return Err(Hold::PublicationUnavailable);
+        }
+        let fence = PublicationFence(record);
+        let mut identities = std::collections::BTreeSet::new();
+        if fence.owner_values().any(|value| {
+            value.identity.trim().is_empty()
+                || value.bytes.is_empty()
+                || !identities.insert(&value.identity)
+        }) {
+            return Err(Hold::PublicationUnavailable);
+        }
+        Ok(fence)
+    }
+}
+
+fn validate_manifest(manifest: &StageAManifest) -> Result<(), Hold> {
+    let mut sequence = manifest.previous.sequence;
+    let mut position = manifest.previous.position;
+    for fact in &manifest.facts {
+        if fact.stream != manifest.stream
+            || sequence.checked_add(1) != Some(fact.sequence)
+            || position.is_some_and(|previous| fact.position <= previous)
+        {
+            return Err(Hold::Prefix);
+        }
+        sequence = fact.sequence;
+        position = Some(fact.position);
+    }
+    if manifest.facts.is_empty()
+        || manifest.identity.trim().is_empty()
+        || manifest.canonical.is_empty()
+        || manifest.end.sequence != sequence
+        || manifest.end.position != position
+    {
+        return Err(Hold::Prefix);
+    }
+    Ok(())
 }
 
 fn present<'a>(references: impl IntoIterator<Item = &'a String>) -> bool {

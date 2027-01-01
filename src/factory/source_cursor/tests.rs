@@ -286,3 +286,176 @@ fn source_cursor_confirm_preserves_a_watermark_beyond_the_repaired_interval() {
     assert_eq!(receipt.repair().request.through, time(200));
     assert_eq!(state(&cursor, &repair).0.watermark, Some(time(300)));
 }
+
+struct WorkFixture {
+    plan: WorkPlan,
+    claims: BTreeMap<u64, Claim>,
+    reject_compare: bool,
+}
+
+impl WorkStore for WorkFixture {
+    fn plan(&self, _: &WorkCut) -> Result<WorkPlan, Hold> {
+        Ok(self.plan.clone())
+    }
+
+    fn compare(
+        &mut self,
+        prior: &WorkPlan,
+        next: &WorkPlan,
+        claim: Option<&Claim>,
+    ) -> Result<(), Hold> {
+        if self.reject_compare || self.plan != *prior {
+            return Err(Hold::Stale);
+        }
+        if let Some(claim) = claim {
+            assert!(!self.claims.contains_key(&claim.revision));
+            self.claims.insert(claim.revision, claim.clone());
+        }
+        self.plan = next.clone();
+        Ok(())
+    }
+
+    fn original_claim(&self, _: &WorkCut, revision: u64) -> Result<Claim, Hold> {
+        self.claims
+            .get(&revision)
+            .cloned()
+            .ok_or(Hold::WorkUnavailable)
+    }
+
+    fn claim_for_operation(&self, _: &WorkCut, operation: &str) -> Result<Option<Claim>, Hold> {
+        Ok(self
+            .claims
+            .values()
+            .find(|claim| claim.operation == operation)
+            .cloned())
+    }
+
+    fn checked_progress(&self, claim: &Claim, original_result: &str) -> Result<WorkProgress, Hold> {
+        match original_result {
+            "partial" => Ok(WorkProgress {
+                claim: claim.clone(),
+                details: BTreeSet::from(["verified detail".into()]),
+                continuation: Some("qualified source continuation".into()),
+                seal: None,
+            }),
+            "complete" => Ok(WorkProgress {
+                claim: claim.clone(),
+                details: BTreeSet::new(),
+                continuation: None,
+                seal: Some("sealed exact interval".into()),
+            }),
+            _ => Err(Hold::CoverageUnavailable),
+        }
+    }
+
+    fn authorize_release(&self, _: &Claim) -> Result<(), Hold> {
+        Ok(())
+    }
+}
+
+#[test]
+// Pinned transition rows: M54-T04, M54-T07, M54-T13, M54-T16 and M54-T17.
+fn source_cursor_rotates_across_wakes_preserving_claim_cut_and_completed_detail() {
+    let (_, repair) = fixture();
+    let later = Repository::new("owner/second").unwrap();
+    let cut = WorkCut {
+        request: RepoRequest {
+            repositories: vec![repair.repository.clone(), later.clone()],
+            ..repair.request
+        },
+        program_instance: "program-incarnation".into(),
+        stream: repair.stream,
+        generation: repair.generation,
+        account: "account".into(),
+        credential_namespace: "namespace".into(),
+        model_revision: repair.model_revision,
+        original_cut: repair.cut,
+    };
+    let entries = cut
+        .request
+        .repositories
+        .iter()
+        .map(|repository| WorkEntry {
+            item: WorkItem {
+                repository: repository.clone(),
+                immutable_repository: format!("immutable-{repository}"),
+                facet: Facet::Membership,
+                partition: "original partition".into(),
+                pull: None,
+            },
+            active: None,
+            details: BTreeSet::new(),
+            continuation: None,
+            seal: None,
+        })
+        .collect();
+    let mut owner = WorkRotation::bind(WorkFixture {
+        plan: WorkPlan {
+            cut: cut.clone(),
+            revision: 0,
+            next: 0,
+            entries,
+        },
+        claims: BTreeMap::new(),
+        reject_compare: true,
+    });
+    assert!(matches!(
+        owner.claim(&cut, "first", &mut 1),
+        Err(Hold::Stale)
+    ));
+    assert!(owner.0.claims.is_empty());
+    owner.0.reject_compare = false;
+    let mut first_budget = 1;
+    let first = owner
+        .claim(&cut, "first", &mut first_budget)
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.item.repository, cut.request.repositories[0]);
+    assert!(
+        owner
+            .claim(&cut, "no-budget", &mut first_budget)
+            .unwrap()
+            .is_none()
+    );
+
+    // The first repository stalled. On the next wake the persisted rotation
+    // reaches the second without claiming the first again or redating the cut.
+    let mut restarted = WorkRotation::bind(owner.0);
+    let second = restarted.claim(&cut, "second", &mut 1).unwrap().unwrap();
+    assert_eq!(second.item.repository, later);
+    assert_eq!(second.cut.request.through, time(200));
+    assert_eq!(restarted.original(&cut, first.revision).unwrap(), first);
+    assert_eq!(
+        restarted.claim(&cut, "first", &mut 0).unwrap(),
+        Some(first.clone())
+    );
+    restarted.record(&second, "complete").unwrap();
+    restarted.record(&first, "partial").unwrap();
+    let next = restarted.claim(&cut, "third", &mut 1).unwrap().unwrap();
+    assert_eq!(next.item.repository, first.item.repository);
+    assert!(next.details.contains("verified detail"));
+    assert_eq!(
+        next.continuation.as_deref(),
+        Some("qualified source continuation")
+    );
+    assert_eq!(restarted.record(&first, "complete"), Err(Hold::Stale));
+    assert_eq!(
+        restarted.record(&next, "mutable page only"),
+        Err(Hold::CoverageUnavailable)
+    );
+    restarted.release(&next).unwrap();
+    let mut invalidated = cut.clone();
+    invalidated.generation += 1;
+    assert!(matches!(
+        restarted.claim(&invalidated, "invalidated", &mut 1),
+        Err(Hold::Stale)
+    ));
+    assert_eq!(
+        restarted
+            .claim(&cut, "fourth", &mut 1)
+            .unwrap()
+            .unwrap()
+            .details,
+        next.details
+    );
+}

@@ -3,7 +3,7 @@
 
 //! M54-T15 protected cursor commit and immutable E239 readback.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -72,6 +72,8 @@ pub(crate) enum Hold {
     Stale,
     #[error("original key names different evidence")]
     Conflict,
+    #[error("bounded repair work is unavailable")]
+    WorkUnavailable,
 }
 
 /// Protected controller identity, constructed only by the owner adapter.
@@ -415,6 +417,225 @@ fn commit(
     .map_err(|_| Hold::StoreUnavailable)?;
     tx.commit().map_err(|_| Hold::StoreUnavailable)?;
     Ok(ResumeReceipt(receipt.clone()))
+}
+
+/// One bounded provider-specific partition within the original Repo cut.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct WorkItem {
+    pub(crate) repository: Repository,
+    pub(crate) immutable_repository: String,
+    pub(crate) facet: Facet,
+    pub(crate) partition: String,
+    pub(crate) pull: Option<PullCut>,
+}
+
+/// Exact controller work scope. The original upper bound is in `request.through`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct WorkCut {
+    pub(crate) request: RepoRequest,
+    pub(crate) program_instance: String,
+    pub(crate) stream: String,
+    pub(crate) generation: u64,
+    pub(crate) account: String,
+    pub(crate) credential_namespace: String,
+    pub(crate) model_revision: String,
+    pub(crate) original_cut: String,
+}
+
+/// Original durable claim. Its identity is the non-reused owner revision within the cut.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Claim {
+    pub(crate) operation: String,
+    pub(crate) cut: WorkCut,
+    pub(crate) item: WorkItem,
+    pub(crate) revision: u64,
+    pub(crate) details: BTreeSet<String>,
+    pub(crate) continuation: Option<String>,
+}
+
+/// Current work item state under the controller's revision fence.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct WorkEntry {
+    pub(crate) item: WorkItem,
+    pub(crate) active: Option<u64>,
+    pub(crate) details: BTreeSet<String>,
+    pub(crate) continuation: Option<String>,
+    pub(crate) seal: Option<String>,
+}
+
+/// Protected snapshot containing the frozen plan and next selection position.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct WorkPlan {
+    pub(crate) cut: WorkCut,
+    pub(crate) revision: u64,
+    pub(crate) next: usize,
+    pub(crate) entries: Vec<WorkEntry>,
+}
+
+/// Progress independently qualified for exactly the original claim. Unqualified
+/// mutable pagination has no continuation here. A missing seal keeps work pending.
+pub(crate) struct WorkProgress {
+    pub(crate) claim: Claim,
+    pub(crate) details: BTreeSet<String>,
+    pub(crate) continuation: Option<String>,
+    pub(crate) seal: Option<String>,
+}
+
+/// Trusted controller store. Its compare commits the exact plan and optional original
+/// claim together, preserving immutable claim records. All reads use protected custody.
+pub(crate) trait WorkStore {
+    fn plan(&self, cut: &WorkCut) -> Result<WorkPlan, Hold>;
+    fn compare(
+        &mut self,
+        prior: &WorkPlan,
+        next: &WorkPlan,
+        claim: Option<&Claim>,
+    ) -> Result<(), Hold>;
+    fn original_claim(&self, cut: &WorkCut, revision: u64) -> Result<Claim, Hold>;
+    fn claim_for_operation(&self, cut: &WorkCut, operation: &str) -> Result<Option<Claim>, Hold>;
+    fn checked_progress(&self, claim: &Claim, original_result: &str) -> Result<WorkProgress, Hold>;
+    fn authorize_release(&self, claim: &Claim) -> Result<(), Hold>;
+}
+
+/// Bound to the protected owner store by the controller, never by a Repo caller.
+pub(crate) struct WorkRotation<S>(S);
+
+impl<S: WorkStore> WorkRotation<S> {
+    pub(crate) fn bind(owner: S) -> Self {
+        Self(owner)
+    }
+
+    /// Claim at most one item if an existing shared-deadline budget can spend
+    /// a permit. Advance the rotation before doing provider work.
+    pub(crate) fn claim(
+        &mut self,
+        cut: &WorkCut,
+        operation: &str,
+        budget: &mut usize,
+    ) -> Result<Option<Claim>, Hold> {
+        if operation.trim().is_empty() {
+            return Err(Hold::WorkUnavailable);
+        }
+        if let Some(original) = self.0.claim_for_operation(cut, operation)? {
+            return if &original.cut == cut && original.operation == operation {
+                Ok(Some(original))
+            } else {
+                Err(Hold::Conflict)
+            };
+        }
+        if *budget == 0 {
+            return Ok(None);
+        }
+        let prior = self.plan(cut)?;
+        let repositories = &prior.cut.request.repositories;
+        let mut indices = (prior.next..repositories.len()).chain(0..prior.next);
+        let Some((repository, index)) = indices.find_map(|index| {
+            let repository = &repositories[index];
+            prior
+                .entries
+                .iter()
+                .position(|entry| {
+                    &entry.item.repository == repository
+                        && entry.active.is_none()
+                        && entry.seal.is_none()
+                })
+                .map(|entry| (index, entry))
+        }) else {
+            return Ok(None);
+        };
+
+        let mut next = prior.clone();
+        next.revision = prior.revision.checked_add(1).ok_or(Hold::Stale)?;
+        next.next = (repository + 1) % repositories.len();
+        let mut entry = next.entries.remove(index);
+        entry.active = Some(next.revision);
+        let claim = Claim {
+            operation: operation.to_owned(),
+            cut: cut.clone(),
+            item: entry.item.clone(),
+            revision: next.revision,
+            details: entry.details.clone(),
+            continuation: entry.continuation.clone(),
+        };
+        next.entries.push(entry);
+        *budget -= 1;
+        self.0.compare(&prior, &next, Some(&claim))?;
+        Ok(Some(claim))
+    }
+
+    /// Recover the exact original claim without claiming a new item or rereading a page.
+    pub(crate) fn original(&self, cut: &WorkCut, revision: u64) -> Result<Claim, Hold> {
+        let claim = self.0.original_claim(cut, revision)?;
+        if &claim.cut != cut || claim.revision != revision {
+            return Err(Hold::Conflict);
+        }
+        Ok(claim)
+    }
+
+    /// Accept only owner-qualified original progress; merge immutable details and keep unfinished work.
+    pub(crate) fn record(&mut self, claim: &Claim, original_result: &str) -> Result<(), Hold> {
+        let progress = self.0.checked_progress(claim, original_result)?;
+        if progress.claim != *claim
+            || progress
+                .details
+                .iter()
+                .any(|detail| detail.trim().is_empty())
+            || progress
+                .continuation
+                .as_ref()
+                .is_some_and(|value| value.trim().is_empty())
+            || progress
+                .seal
+                .as_ref()
+                .is_some_and(|value| value.trim().is_empty())
+            || (progress.seal.is_some() && progress.continuation.is_some())
+        {
+            return Err(Hold::Conflict);
+        }
+        self.settle(claim, |entry| {
+            entry.details.extend(progress.details);
+            entry.continuation = progress.continuation;
+            entry.seal = progress.seal;
+        })
+    }
+
+    /// Release a stalled original claim only after the controller resolves its custody.
+    pub(crate) fn release(&mut self, claim: &Claim) -> Result<(), Hold> {
+        self.0.authorize_release(claim)?;
+        self.settle(claim, |_| {})
+    }
+
+    fn plan(&self, cut: &WorkCut) -> Result<WorkPlan, Hold> {
+        let prior = self.0.plan(cut)?;
+        if &prior.cut != cut
+            || prior.entries.is_empty()
+            || prior.next >= prior.cut.request.repositories.len()
+        {
+            return Err(Hold::Stale);
+        }
+        Ok(prior)
+    }
+
+    fn settle(&mut self, claim: &Claim, update: impl FnOnce(&mut WorkEntry)) -> Result<(), Hold> {
+        let next_claim = self.original(&claim.cut, claim.revision)?;
+        if next_claim != *claim {
+            return Err(Hold::Conflict);
+        }
+        let prior = self.plan(&claim.cut)?;
+        let mut next = prior.clone();
+        let item = next
+            .entries
+            .iter_mut()
+            .find(|entry| {
+                entry.item == next_claim.item && entry.active == Some(next_claim.revision)
+            })
+            .ok_or(Hold::Stale)?;
+        update(item);
+        item.active = None;
+        next.revision = prior.revision.checked_add(1).ok_or(Hold::Stale)?;
+        self.0.compare(&prior, &next, None)?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
