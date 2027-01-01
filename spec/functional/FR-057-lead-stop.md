@@ -53,6 +53,15 @@ An empty start queue carries no claim that the lead has completed its duties.
 | FR-057-AC-30 | For a registered Codex code lead with declared child dispatch, authenticate stock SessionStart before requiring assignment. Establish a bounded, versioned native journal for a fresh thread only while the initial assignment is verified absent in the same commit. Same-thread resume preserves the original journal and pending operations. Named startup refusals return failure. Derive occupancy and child inventory from the same complete journal revision. A paired spawn occupies a slot immediately, but binding still requires FR-057-AC-24. An exact paired close releases only that slot. Refuse resume and send input at PreToolUse without reserving them. Keep admitted calls pending through assignment and process changes until exact provider readback settles the original operation under the current assignment and journal fence. Report missing, pending, conflicting and unsupported evidence distinctly. Include the observed unsupported version. | Native callback, projection and transaction tests |
 | FR-057-AC-31 | Compare the exact journal revision and assignment in the same protected operation that reserves or completes a native child operation or commits an accepted declared Stop. Keep exact case, request and lease verification for a build wait. Adoption and assignment recording share one immutable protected first-writer record per program and ticket. Fence adoption publication on the observed journal and assignment. Preserve the original timestamp and provenance, exact retry and atomic multi-ticket assignment. Both writers and dependent readers recover a lost SQLite projection by restoring the original current row and first history record together without replacing later history. A competing assignment cannot replace the first record or grant its authority under a new assignment. | Native Stop races, case publication, projection and recovery tests |
 
+Board retains one immutable typed outcome receipt from authenticated original
+PostToolUse for FR-057-AC-30. Match the original PID and native start generation,
+assignment generation, parent thread and turn, call and operation before
+accepting the receipt. To settle an orphaned operation, declared reconciliation
+verifies that original receipt and independently compares the current assignment
+and journal in the settlement commit. Exact replay preserves the first result.
+Recovery grants no current ticket binding. Missing or conflicting evidence,
+a changed current fence and raw rollout data leave the operation held.
+
 For the declared Codex build-only wait, verify the exact protected case, current
 Relay scope and ticket epochs, native session, live attributed attempt, and
 matching registered lease. Do not open or consult a tracker source or cached
