@@ -3,6 +3,7 @@
 
 //! Production M04 controller. External owners supply member and blocker cuts,
 //! never the Board verdict or the governing commit.
+use ix_trace_rs::implements;
 use super::*;
 use crate::{program_registry::ProgramDefinition, program_store::ProgramStore};
 use journal::{Fact, Journal};
@@ -28,6 +29,7 @@ pub(crate) struct Record {
 }
 
 impl Record {
+    #[implements("FR-1572-AC-5")]
     pub(in crate::plan::authority) fn member(
         &self,
         plan: &Original,

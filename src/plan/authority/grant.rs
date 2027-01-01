@@ -3,6 +3,7 @@
 
 //! M05. A queue projection may narrow its lanes, never add authority.
 
+use ix_trace_rs::implements;
 use super::*;
 use crate::{automation::Queue, program_review::ProgramScope};
 
@@ -75,6 +76,7 @@ mod custody {
         pub(in crate::plan::authority) e036: Original,
     }
     impl Claim {
+        #[implements("FR-1572-AC-1", "FR-061-AC-2")]
         pub(in crate::plan::authority) fn qualify(
             &self,
             p: &crate::program_registry::ProgramDefinition,
@@ -116,6 +118,7 @@ mod custody {
             .reserve(self)?;
             Ok(())
         }
+        #[implements("FR-1572-AC-1", "FR-061-AC-2")]
         pub(in crate::plan::authority) fn spend(
             &self,
             assignment: &Original,

@@ -214,7 +214,7 @@ impl TickSettings {
     }
 
     /// Fills the roles, leads and planner from the program.
-    #[implements("FR-038-AC-27", "FR-055-AC-9", "FR-038-AC-35")]
+    #[implements("FR-1574-AC-1", "FR-038-AC-27", "FR-055-AC-9", "FR-038-AC-35")]
     pub fn apply_program(&mut self, program: &crate::program_registry::ProgramDefinition) {
         let scope = program.scope();
         self.governed_program = scope.protected().then(|| program.name().to_owned());

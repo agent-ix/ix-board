@@ -277,7 +277,7 @@ pub struct SaturationSampleInput<'a> {
 /// # Errors
 ///
 /// A blank host, an unknown trigger, an existing open run or a ledger failure.
-#[implements("FR-041-AC-14")]
+#[implements("FR-1573-AC-3", "FR-041-AC-14")]
 pub fn start(
     path: &Path,
     config: &FleetConfig,
@@ -426,7 +426,7 @@ pub fn record_event(
 
 /// Records a draining mark and its six-hour step-down ceiling in one ledger transaction.
 #[implements("FR-041-AC-14")]
-#[implements("FR-041-AC-20")]
+#[implements("FR-041-AC-28", "FR-041-AC-20")]
 pub fn mark_draining(
     path: &Path,
     config: &FleetConfig,
@@ -677,7 +677,7 @@ pub fn record_saturation_samples(
 /// # Errors
 ///
 /// The run is closed or has an active window, the values are invalid, or the ledger fails.
-#[implements("FR-041-AC-11")]
+#[implements("FR-1573-AC-3", "FR-041-AC-11")]
 pub fn open_step(
     path: &Path,
     config: &FleetConfig,
@@ -900,7 +900,7 @@ pub fn measure_open_step(
 /// # Errors
 ///
 /// The run is closed, its hold is still open, its reason is unknown, or the ledger fails.
-#[implements("FR-041-AC-13")]
+#[implements("FR-1573-AC-3", "FR-041-AC-13")]
 pub fn end(
     path: &Path,
     config: &FleetConfig,
@@ -1793,7 +1793,7 @@ pub fn record_window(
 }
 
 #[implements("FR-041-AC-11")]
-#[implements("FR-041-AC-12")]
+#[implements("FR-1573-AC-3", "FR-041-AC-12")]
 fn record_window_inner(
     path: &Path,
     config: &FleetConfig,

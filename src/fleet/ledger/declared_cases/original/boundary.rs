@@ -3,6 +3,7 @@
 
 //! Entry points join the protected Board stream before touching a case.
 //! A historical read never mints current role or dispatch authority.
+use ix_trace_rs::implements;
 use super::super::protected_effect;
 use super::*;
 use crate::plan::authority::coordination::protection::Owner;
@@ -56,6 +57,7 @@ fn denied<T>(_: T) -> ContractError {
     )
 }
 
+#[implements("FR-1572-AC-2")]
 fn with_owner<T>(
     key: &OriginalDecisionKey,
     scope: &CaseAuthorityCut,
@@ -93,6 +95,7 @@ fn cases(write: bool) -> Result<CaseStore, ContractError> {
     }
 }
 
+#[implements("FR-1572-AC-2")]
 fn prior(store: &CaseStore, scope: &CaseAuthorityCut) -> Result<CaseRecord, ContractError> {
     let mut query = store
         .connection
@@ -128,7 +131,7 @@ fn prior(store: &CaseStore, scope: &CaseAuthorityCut) -> Result<CaseRecord, Cont
     Ok(case)
 }
 
-#[implements("FR-1592-AC-8")]
+#[implements("FR-1572-AC-2", "FR-1592-AC-8")]
 pub(crate) fn record_decision(record: &OriginalDecisionRecord) -> Result<Vec<u8>, ContractError> {
     record.validate()?;
     with_owner(&record.key, &record.scope, |owner| {
@@ -139,7 +142,7 @@ pub(crate) fn record_decision(record: &OriginalDecisionRecord) -> Result<Vec<u8>
     })
 }
 
-#[implements("FR-1592-AC-8")]
+#[implements("FR-1572-AC-2", "FR-1592-AC-8")]
 pub(crate) fn commit_move(
     decision: &OriginalDecisionRecord,
     commit: &OriginalMoveCommit,
@@ -162,7 +165,7 @@ pub(crate) fn commit_move(
     })
 }
 
-#[implements("FR-1592-AC-8")]
+#[implements("FR-1572-AC-2", "FR-1592-AC-8")]
 pub(crate) fn read_original(request: &M29ReadRequest) -> Result<M29ReadResponse, ContractError> {
     request.validate()?;
     with_owner(&request.key, &request.expected_scope, |owner| {
@@ -175,7 +178,7 @@ pub(crate) fn read_original(request: &M29ReadRequest) -> Result<M29ReadResponse,
     })
 }
 
-#[implements("FR-1592-AC-8")]
+#[implements("FR-1572-AC-2", "FR-1592-AC-8")]
 pub(crate) fn protected_transition(
     identity: &EffectIdentity,
     input: &EffectInput,
@@ -197,7 +200,7 @@ pub(crate) fn protected_transition(
     })
 }
 
-#[implements("FR-1592-AC-8")]
+#[implements("FR-1572-AC-2", "FR-1592-AC-8")]
 pub(crate) fn protected_lookup(request: &EffectLookup) -> Result<EffectReadback, ContractError> {
     lookup(request, false)
 }

@@ -8,6 +8,7 @@ use crate::{
     fleet::{FleetConfig, ledger::LedgerError},
     program_registry,
 };
+use ix_trace_rs::implements;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(super) enum Status {
@@ -41,6 +42,7 @@ pub(super) struct Capacity {
 }
 
 impl Capacity {
+    #[implements("FR-1573-AC-1", "FR-1573-AC-2")]
     pub(super) fn classify(
         &mut self,
         kind: &str,
@@ -78,6 +80,7 @@ impl Capacity {
         };
     }
 
+    #[implements("FR-1573-AC-1", "FR-1573-AC-2")]
     pub(super) fn room(&self, kind: &str, now: i64) -> Option<u32> {
         if self.retired
             || self.status != Status::Available
@@ -148,6 +151,7 @@ pub(super) struct Campaign {
 }
 
 impl Campaign {
+    #[implements("FR-1573-AC-3", "FR-1573-AC-4")]
     pub(super) fn fence(&self, index: &mut Index) -> Result<(), Hold> {
         for host in &self.hosts {
             let k = digest(&("campaign", host))?;
@@ -163,6 +167,7 @@ impl Campaign {
         }
         Ok(())
     }
+    #[implements("FR-1573-AC-3", "FR-1573-AC-4")]
     fn advance(&mut self, op: &Original, command: &Command, minimum: i64) -> Result<(), Hold> {
         if self.ended {
             return Err(Hold::Stale);
@@ -223,6 +228,7 @@ impl Campaign {
     }
 }
 
+#[implements("FR-1573-AC-3", "FR-1573-AC-4")]
 fn record(
     j: &mut Journal<'_>,
     host: &str,
@@ -281,6 +287,7 @@ fn record(
 
 /// Governed commands commit the owner result before updating the local
 /// projection. Retrying the same projection resolves the original operation.
+#[implements("FR-1573-AC-3", "FR-1573-AC-4")]
 pub(crate) fn command(
     config: &FleetConfig,
     host: &str,

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
+use ix_trace_rs::implements;
 use super::*;
 use crate::{
     fleet::assign::AssignReport, program_registry::ProgramDefinition, program_store::ProgramStore,
@@ -183,6 +184,7 @@ fn spend(
     )?;
     Ok(spent)
 }
+#[implements("FR-1572-AC-1")]
 pub(crate) fn assign(
     store: &mut dyn ProgramStore,
     p: &ProgramDefinition,
@@ -193,6 +195,7 @@ pub(crate) fn assign(
     coordination::assignment::assign(store, p, actor, tickets, lane)
 }
 
+#[implements("FR-1572-AC-1")]
 pub(crate) fn spent(
     rows: &[journal::Record],
     ticket: &str,

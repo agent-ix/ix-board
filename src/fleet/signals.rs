@@ -88,7 +88,7 @@ pub struct Signals {
 
 impl Signals {
     /// A general-purpose lane can return to the ready pool after exhausting its assignment.
-    #[implements("FR-059-AC-5")]
+    #[implements("FR-1571-AC-3", "FR-1571-AC-4", "FR-059-AC-5")]
     pub(crate) fn can_staff(&self) -> bool {
         self.ready_for_prompt()
             && !self.request_only
@@ -109,7 +109,7 @@ impl Signals {
     }
 
     /// Return only a duty selected by the shared engine, preserving its assignment.
-    #[implements("FR-059-AC-5")]
+    #[implements("FR-1571-AC-3", "FR-1571-AC-4", "FR-059-AC-5")]
     pub(crate) fn next_duty(&self) -> Option<(&str, &str)> {
         let result = self.continuation.as_ref()?;
         if !self.ready_for_prompt() || !result.native_complete || result.status != "CONTINUE" {

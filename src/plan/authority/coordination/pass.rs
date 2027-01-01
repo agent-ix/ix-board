@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Agent-IX
 
 //! M07. Replay validates each predecessor and recomputes the result.
+use ix_trace_rs::implements;
 use super::*;
 use crate::program_store::ProgramStore;
 
@@ -146,6 +147,7 @@ fn end(wait: &Wait, receipt: &Original, reason: &End) -> bool {
         }
 }
 
+#[implements("FR-054-AC-28")]
 fn advance(p: &mut Pass, request: &Request) -> Result<Option<&'static str>, Hold> {
     if p.id != request.pass || p.revision != request.expected || p.phase == Phase::Settled {
         return Err(Hold::Stale);
@@ -276,6 +278,7 @@ fn advance(p: &mut Pass, request: &Request) -> Result<Option<&'static str>, Hold
     Ok(event)
 }
 
+#[implements("FR-054-AC-28")]
 fn reduce(prior: Option<Pass>, request: &Request, coordinator: &str) -> Result<Move, Hold> {
     let holder = &request.holder;
     if holder.coordinator != coordinator
@@ -317,6 +320,7 @@ fn reduce(prior: Option<Pass>, request: &Request, coordinator: &str) -> Result<M
     })
 }
 
+#[implements("FR-054-AC-28")]
 fn recover(j: &Journal<'_>) -> Result<Option<Pass>, Hold> {
     let id = activation(&j.program)?;
     let coordinator = j
@@ -345,6 +349,7 @@ fn recover(j: &Journal<'_>) -> Result<Option<Pass>, Hold> {
     Ok(current)
 }
 
+#[implements("FR-054-AC-28")]
 pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: &Request) -> Result<(), Hold> {
     if j.get(op, "coordination.v1").is_some() {
         return apply(j, op, request).map(drop);
@@ -429,6 +434,7 @@ pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: &Request) -> R
     apply(j, op, request).map(drop)
 }
 
+#[implements("FR-054-AC-28")]
 fn apply(j: &mut Journal<'_>, op: &Original, request: &Request) -> Result<Pass, Hold> {
     if let Some((_, record)) = records(&j.rows).find(|(id, _)| *id == op) {
         let Movement::Pass(movement) = &record.movement else {
@@ -467,6 +473,7 @@ fn apply(j: &mut Journal<'_>, op: &Original, request: &Request) -> Result<Pass, 
     Ok(next)
 }
 
+#[implements("FR-054-AC-28")]
 pub(super) fn working(j: &Journal<'_>, actor: &str) -> Result<(Original, u64, Original), Hold> {
     let p = recover(j)?.ok_or(Hold::Unverified("M07 original pass"))?;
     if p.phase != Phase::Working
@@ -480,6 +487,7 @@ pub(super) fn working(j: &Journal<'_>, actor: &str) -> Result<(Original, u64, Or
     Ok((p.id, p.revision, p.holder.authority))
 }
 
+#[implements("FR-054-AC-28")]
 pub(crate) fn settled(
     store: &mut dyn ProgramStore,
     p: &ProgramDefinition,

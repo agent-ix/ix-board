@@ -3,6 +3,7 @@
 
 //! Original E039 delivery and M06-T05 acceptance share one idempotency
 //! key. A rejection is an original diagnostic and never unwinds M05.
+use ix_trace_rs::implements;
 use super::super::coordination::{
     self,
     assignment::{self, Member},
@@ -21,6 +22,7 @@ pub(in crate::plan::authority) struct Request {
     binding: Member,
 }
 impl Request {
+    #[implements("FR-1572-AC-2", "FR-1572-AC-5")]
     pub(in crate::plan::authority) fn new(
         case: &Case,
         lane: &str,
@@ -45,6 +47,7 @@ pub(in crate::plan::authority) struct Outcome {
     status: Status,
 }
 
+#[implements("FR-1572-AC-2", "FR-1572-AC-5")]
 fn original<'a>(j: &'a Journal<'_>, req: &Request) -> Result<Option<&'a Outcome>, Hold> {
     let mut matches = coordination::change_outcomes(&j.rows).filter(|o| o.request.key == req.key);
     let found = matches.next();
@@ -54,6 +57,7 @@ fn original<'a>(j: &'a Journal<'_>, req: &Request) -> Result<Option<&'a Outcome>
     Ok(found)
 }
 
+#[implements("FR-1572-AC-2", "FR-1572-AC-5")]
 pub(in crate::plan::authority) fn apply(j: &mut Journal<'_>, req: &Request) -> Result<(), Hold> {
     if let Some(result) = original(j, req)? {
         return if result.successor.is_some() {
@@ -133,6 +137,7 @@ pub(in crate::plan::authority) fn apply(j: &mut Journal<'_>, req: &Request) -> R
     }
 }
 
+#[implements("FR-1572-AC-2", "FR-1572-AC-5")]
 pub(in crate::plan::authority) fn successor(j: &Journal<'_>, req: &Request) -> Result<Case, Hold> {
     let outcome = original(j, req)?.ok_or(Hold::Unverified("M06 original E039"))?;
     let case = outcome.successor.as_ref().ok_or(Hold::Refused("M06-T06"))?;

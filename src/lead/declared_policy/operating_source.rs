@@ -198,6 +198,7 @@ impl OperatingSource {
 
     /// The Board M31 release carries the same source bytes as the accepted
     /// declaration. Approval of this exact revision is checked by the owner.
+    #[implements("FR-1592-AC-6")]
     pub(crate) fn installed_m31(source: &SubjectRevision) -> Result<Self, ContractError> {
         use sha2::{Digest, Sha256};
         let bytes = include_bytes!(concat!(

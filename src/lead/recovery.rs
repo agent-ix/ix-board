@@ -227,7 +227,7 @@ pub(super) fn wake_request(
         .map_err(|_| "invalid wake request")
 }
 
-#[implements("FR-058-AC-1", "FR-058-AC-2")]
+#[implements("FR-1574-AC-1", "FR-1571-AC-4", "FR-058-AC-1", "FR-058-AC-2")]
 fn request(report: &Report, mode: Mode, key: &str) -> Result<Reply, &'static str> {
     if report.governed && mode != Mode::Observe {
         crate::plan::authority::coordination::intervention::reminder(

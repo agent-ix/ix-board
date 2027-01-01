@@ -3,6 +3,7 @@
 
 //! Coordination originals share the plan owner chain. A deployment grant
 //! names the whole installed set separately from the confirmed releases.
+use ix_trace_rs::implements;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,7 @@ use super::{
 };
 use crate::{program_registry::ProgramDefinition, program_store::CoordinationSnapshot};
 
+#[implements("FR-055-AC-28")]
 pub(crate) fn install_readers(name: &str, operation: &str) -> Result<(), Hold> {
     let mut store =
         crate::program_registry::connect().map_err(|_| Hold::Unverified("operator enrollment"))?;
@@ -25,6 +27,7 @@ pub(crate) fn install_readers(name: &str, operation: &str) -> Result<(), Hold> {
         .map_err(|_| Hold::Unverified("operator enrollment"))
 }
 
+#[implements("FR-055-AC-28")]
 fn verify_enrollment(
     name: &str,
     active: &str,
@@ -147,6 +150,7 @@ fn records(rows: &[journal::Record]) -> impl DoubleEndedIterator<Item = (&Origin
     })
 }
 
+#[implements("FR-055-AC-29")]
 pub(super) fn verify_head(
     p: &ProgramDefinition,
     rows: &[journal::Record],
@@ -169,6 +173,7 @@ pub(super) fn verify_head(
 }
 
 impl Record {
+    #[implements("FR-055-AC-28")]
     pub(super) fn admit(
         &self,
         p: &ProgramDefinition,
@@ -220,6 +225,7 @@ impl Record {
     }
 }
 
+#[implements("FR-055-AC-29")]
 fn commit(j: &mut Journal<'_>, operation: &Original, movement: Movement) -> Result<(), Hold> {
     let record = Record {
         activation: activation(&j.program)?,

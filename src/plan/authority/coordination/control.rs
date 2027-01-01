@@ -3,6 +3,7 @@
 
 //! M09. A pause can hide a drain, but never consumes its original identity.
 use super::*;
+use ix_trace_rs::implements;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -65,6 +66,7 @@ pub(super) struct Move {
     event: Option<String>,
 }
 
+#[implements("FR-041-AC-28")]
 fn transition(
     old: &State,
     action: &Action,
@@ -194,6 +196,7 @@ fn transition(
     })
 }
 
+#[implements("FR-041-AC-28")]
 fn current<'a>(j: &'a Journal<'_>, lane: &str) -> Result<Option<&'a Move>, Hold> {
     if j.program
         .scope()
@@ -239,6 +242,7 @@ fn current<'a>(j: &'a Journal<'_>, lane: &str) -> Result<Option<&'a Move>, Hold>
 }
 
 /// Only the activation verified by Journal::open can bootstrap a lane.
+#[implements("FR-041-AC-28")]
 pub(super) fn enabled(j: &mut Journal<'_>, lane: &str) -> Result<u64, Hold> {
     if let Some(m) = current(j, lane)? {
         return if m.state == State::Enabled {
@@ -270,6 +274,7 @@ pub(super) struct Request {
     at: i64,
 }
 
+#[implements("FR-041-AC-28")]
 pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Result<(), Hold> {
     let source = match request.action {
         Action::Expire(_) | Action::Due(_) => "Relay",
@@ -303,6 +308,7 @@ pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Re
     commit(j, op, Movement::Control(movement))
 }
 
+#[implements("FR-041-AC-28")]
 pub(super) fn drain(
     j: &mut Journal<'_>,
     lane: &str,

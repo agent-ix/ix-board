@@ -11,6 +11,7 @@ use ix_factory_contracts::{
     identity::{QualifiedRef, SubjectRevision},
     scope::{CaseAuthorityCut, DeclarationBinding, OriginalEvidence},
 };
+use ix_trace_rs::implements;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -148,6 +149,7 @@ fn current<'a>(rows: &'a [journal::Record], id: &Original) -> Option<&'a Move> {
     moves(rows).rev().find(|m| &m.proposal.id == id)
 }
 
+#[implements("FR-1572-AC-1", "FR-1572-AC-3")]
 pub(super) fn verify_claims(index: &Index, rows: &[journal::Record]) -> Result<(), Hold> {
     let mut seen = BTreeSet::new();
     for movement in moves(rows).rev() {
@@ -165,6 +167,7 @@ pub(super) fn verify_claims(index: &Index, rows: &[journal::Record]) -> Result<(
 }
 
 impl Proposal {
+    #[implements("FR-1572-AC-1", "FR-1572-AC-5")]
     fn validate(&self, j: &mut Journal<'_>) -> Result<(), Hold> {
         if !self.id.valid()
             || self.id.issuer != "M12"
@@ -256,6 +259,7 @@ impl Proposal {
 }
 
 impl Move {
+    #[implements("FR-1572-AC-6")]
     fn missed(&self, now: i64) -> Result<i64, Hold> {
         let deadline = self
             .proposal
@@ -274,6 +278,7 @@ impl Move {
         Ok(deadline)
     }
 
+    #[implements("FR-1572-AC-1", "FR-1572-AC-3")]
     fn claims(&self) -> Result<BTreeSet<String>, Hold> {
         let mut claims = BTreeSet::new();
         if self.phase == Phase::Proposed || self.phase.terminal() {
@@ -299,6 +304,7 @@ impl Move {
         }
         Ok(claims)
     }
+    #[implements("FR-1572-AC-1", "FR-1572-AC-3")]
     pub(super) fn fence(&self, index: &mut Index, rows: &[journal::Record]) -> Result<(), Hold> {
         let id = &self.proposal.id;
         let prior = current(rows, id);
@@ -335,6 +341,7 @@ impl Move {
         commit(j, op, Movement::Assignment(Box::new(self.clone())))?;
         Ok(self)
     }
+    #[implements("FR-1572-AC-1", "FR-1572-AC-3")]
     fn propose(j: &mut Journal<'_>, proposal: Proposal) -> Result<Self, Hold> {
         if let Some(prior) = current(&j.rows, &proposal.id) {
             return if prior.proposal == proposal {
@@ -365,6 +372,7 @@ impl Move {
         }
         .save(j, &op, event)
     }
+    #[implements("FR-1572-AC-1", "FR-1572-AC-3")]
     fn reserve(mut self, j: &mut Journal<'_>) -> Result<Self, Hold> {
         if self.phase != Phase::Proposed {
             return Err(Hold::Stale);
@@ -389,6 +397,7 @@ impl Move {
         let event = self.proposal.projection("E072")?;
         self.save(j, &op, event)
     }
+    #[implements("FR-1572-AC-1", "FR-1572-AC-3")]
     fn issue(mut self, j: &mut Journal<'_>) -> Result<Self, Hold> {
         if self.phase != Phase::Reserved || current(&j.rows, &self.proposal.id) != Some(&self) {
             return Err(Hold::Stale);
@@ -416,6 +425,7 @@ impl Move {
         self.phase = Phase::Committed;
         self.save(j, &op, event)
     }
+    #[implements("FR-1572-AC-2")]
     fn deliver_changes(&self, j: &mut Journal<'_>) -> Result<(), Hold> {
         let issue = self.issue.as_ref().ok_or(Hold::Stale)?;
         if current(&j.rows, &self.proposal.id).and_then(|m| m.issue.as_ref()) != Some(issue) {
@@ -426,6 +436,7 @@ impl Move {
         }
         Ok(())
     }
+    #[implements("FR-1572-AC-2")]
     fn relay(mut self, j: &mut Journal<'_>, receipt: Receipt) -> Result<Self, Hold> {
         let p = &self.proposal;
         if p.route != Route::Relay
@@ -469,6 +480,7 @@ impl Move {
         }
         self.save(j, &op, None)
     }
+    #[implements("FR-1572-AC-2")]
     fn acknowledge(
         mut self,
         j: &mut Journal<'_>,
@@ -505,6 +517,7 @@ impl Move {
         self.uptake = Some(native);
         self.save(j, &op, None)
     }
+    #[implements("FR-1572-AC-2")]
     fn adopt(mut self, j: &mut Journal<'_>, native: &Native) -> Result<Self, Hold> {
         if self.uptake.as_ref() != Some(native)
             || self.adopted.is_some()
@@ -562,6 +575,7 @@ impl Move {
     }
 }
 
+#[implements("FR-1572-AC-2")]
 pub(in crate::plan::authority) fn issued_change(
     rows: &[journal::Record],
     request: &change::assignment::Request,
@@ -576,6 +590,7 @@ pub(in crate::plan::authority) fn issued_change(
     })
 }
 
+#[implements("FR-1572-AC-1", "FR-1572-AC-3")]
 pub(in crate::plan::authority) fn spends(
     rows: &[journal::Record],
 ) -> impl Iterator<Item = &grant::Spend> {
@@ -613,6 +628,7 @@ pub(super) struct Request {
     input: Input,
 }
 
+#[implements("FR-1572-AC-1", "FR-1572-AC-2", "FR-1572-AC-5")]
 fn authorize(j: &mut Journal<'_>, p: &Proposal) -> Result<(), Hold> {
     ingress::require(j, "Seat", &(p, &p.pass))?;
     ingress::require(j, "Declaration", &(&p.role, &p.members))?;
@@ -631,6 +647,7 @@ fn authorize(j: &mut Journal<'_>, p: &Proposal) -> Result<(), Hold> {
     Ok(())
 }
 
+#[implements("FR-1572-AC-1", "FR-1572-AC-2", "FR-1572-AC-5")]
 pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Result<(), Hold> {
     let prior = current(&j.rows, &request.assignment).cloned();
     if prior.as_ref().map_or(0, |m| m.revision) != request.revision {
@@ -701,6 +718,7 @@ pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Re
     Ok(())
 }
 
+#[implements("FR-1572-AC-1", "FR-1572-AC-2", "FR-1572-AC-5")]
 pub(in crate::plan::authority) fn assign(
     store: &mut dyn ProgramStore,
     p: &ProgramDefinition,
@@ -756,6 +774,7 @@ pub(in crate::plan::authority) fn assign(
 }
 
 impl Move {
+    #[implements("FR-1572-AC-3", "FR-1572-AC-4")]
     fn update(
         mut self,
         j: &mut Journal<'_>,
@@ -911,6 +930,7 @@ enum Disposition {
 
 /// Admission by exact original joins precedes the separate current claim.
 /// Historical inspection intentionally survives an M12 fence.
+#[implements("FR-1572-AC-1", "FR-1572-AC-2", "FR-1572-AC-5")]
 pub(super) fn qualify<'a>(
     rows: &'a [journal::Record],
     scope: &CaseAuthorityCut,

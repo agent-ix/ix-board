@@ -87,6 +87,7 @@ fn parse_timeout(value: &str) -> Result<u64, String> {
     Ok(seconds)
 }
 
+#[implements("FR-054-AC-29")]
 pub(crate) fn published(program: &str) -> Option<Report> {
     let (config, name, entry) = super::load(program).ok()?;
     let store = Store::open(&config.state_path).ok()?;
@@ -656,7 +657,7 @@ fn require_completion(
     )
 }
 
-#[implements("FR-054-AC-25", "FR-054-AC-26")]
+#[implements("FR-054-AC-28", "FR-054-AC-25", "FR-054-AC-26")]
 fn require_completion_with_halt_evidence(
     name: &str,
     config: &super::Config,

@@ -6,6 +6,7 @@
 //! values remain watched until the document, index and original commit.
 use super::*;
 use crate::program_registry;
+use ix_trace_rs::implements;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,6 +38,7 @@ struct Envelope {
 
 /// A source can authorize only its own port. A decoded proposal, the
 /// controller's identity and an enrollment are never owner receipts.
+#[implements("FR-055-AC-29", "FR-1572-AC-5")]
 pub(super) fn require(
     j: &mut Journal<'_>,
     owner: &'static str,
@@ -62,12 +64,14 @@ pub(super) fn require(
     Ok(record.operation)
 }
 
+#[implements("FR-055-AC-29", "FR-1572-AC-5")]
 pub(crate) fn advance(name: &str, id: &str) -> Result<(), Hold> {
     let mut db = program_registry::connect().map_err(|_| Hold::Unverified("program store"))?;
     let p = program_registry::fetch(&mut db, name).map_err(|_| Hold::Unverified("M03 program"))?;
     apply(&mut Journal::open(&mut db, &p)?, id)
 }
 
+#[implements("FR-055-AC-29", "FR-1572-AC-5")]
 fn apply(j: &mut Journal<'_>, id: &str) -> Result<(), Hold> {
     let raw = j
         .pin()?

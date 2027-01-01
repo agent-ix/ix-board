@@ -201,6 +201,7 @@ pub trait ProgramStore {
     /// Read the operator's deployment confirmation and current custody index.
     /// # Errors
     /// The backend cannot fence these values or either record is missing.
+    #[implements("FR-055-AC-28")]
     fn coordination_snapshot(&mut self, _name: &str) -> Result<CoordinationSnapshot, StoreError> {
         Err(StoreError::Changed)
     }
@@ -208,6 +209,7 @@ pub trait ProgramStore {
     /// Commit the whole owner operation against the original admission cut.
     /// # Errors
     /// Any changed input or unavailable protection refuses the commit.
+    #[implements("FR-055-AC-29")]
     fn put_coordination(
         &mut self,
         _write: &CoordinationWrite<'_>,
@@ -439,6 +441,7 @@ impl RelayStore {
         self.relay.recovery_spent(lane).ok()
     }
 
+    #[implements("FR-055-AC-28")]
     pub(crate) fn install_readers(
         &self,
         name: &str,
@@ -483,7 +486,7 @@ impl RelayStore {
 }
 
 impl RelayStore {
-    #[implements("FR-088-AC-20")]
+    #[implements("FR-055-AC-29", "FR-088-AC-20")]
     fn write_batch(
         &mut self,
         name: &str,
@@ -588,12 +591,14 @@ impl ProgramStore for RelayStore {
         self.write_batch(name, expected, body, updated_by, batch, None)
     }
 
+    #[implements("FR-055-AC-28")]
     fn coordination_snapshot(&mut self, name: &str) -> Result<CoordinationSnapshot, StoreError> {
         self.stream
             .coordination_snapshot(name)
             .map_err(StoreError::Relay)
     }
 
+    #[implements("FR-055-AC-29")]
     fn put_coordination(
         &mut self,
         write: &CoordinationWrite<'_>,
@@ -738,6 +743,7 @@ impl MemoryStore {
 
 #[cfg(any(test, feature = "test-support"))]
 impl ProgramStore for MemoryStore {
+    #[implements("FR-055-AC-28")]
     fn coordination_snapshot(&mut self, name: &str) -> Result<CoordinationSnapshot, StoreError> {
         Ok(CoordinationSnapshot {
             sources: self.owner_sources.clone(),
@@ -750,6 +756,7 @@ impl ProgramStore for MemoryStore {
         })
     }
 
+    #[implements("FR-055-AC-29")]
     fn put_coordination(
         &mut self,
         write: &CoordinationWrite<'_>,

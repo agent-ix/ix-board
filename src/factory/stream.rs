@@ -352,6 +352,7 @@ impl RelayStream {
 
     // The deployment principal alone may write the enrollment proposal.
     // The owner copies its exact bytes to the installed revision under WATCH.
+    #[implements("FR-055-AC-28")]
     fn coordination_keys(&self, program: &str) -> Vec<String> {
         let mut keys = vec![
             format!("{}board:readers:{program}", self.prefix),
@@ -365,6 +366,7 @@ impl RelayStream {
         keys
     }
 
+    #[implements("FR-055-AC-28")]
     pub(crate) fn install_readers(
         &self,
         name: &str,
@@ -395,6 +397,7 @@ impl RelayStream {
         Ok(())
     }
 
+    #[implements("FR-055-AC-28")]
     pub(crate) fn coordination_snapshot(&self, name: &str) -> Result<CoordinationSnapshot, String> {
         let keys = self.coordination_keys(name);
         let values: Vec<Option<String>> = self
@@ -404,6 +407,7 @@ impl RelayStream {
         Self::owner_snapshot(values).ok_or_else(|| "missing enrollment or custody index".to_owned())
     }
 
+    #[implements("FR-055-AC-28")]
     fn owner_snapshot(values: Vec<Option<String>>) -> Option<CoordinationSnapshot> {
         let mut values = values.into_iter();
         let enrollment = values.next()??;
@@ -699,6 +703,7 @@ impl RelayStream {
         self.put_fenced(program, expected, text, updated_by, keep, batch, None)
     }
 
+    #[implements("FR-055-AC-29")]
     pub(crate) fn put_fenced(
         &self,
         program: &str,

@@ -8,6 +8,7 @@ use crate::{
     fleet::tick::{Action, ActionKind},
     program_registry,
 };
+use ix_trace_rs::implements;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 enum Duty {
@@ -41,6 +42,7 @@ enum Duty {
     RestoreRoleAuthority,
 }
 impl Duty {
+    #[implements("FR-1574-AC-4")]
     fn uptake(self, source: &str) -> bool {
         use Duty::*;
         match self {
@@ -72,6 +74,7 @@ impl Duty {
             RestoreRoleAuthority => source == "E075",
         }
     }
+    #[implements("FR-1574-AC-4")]
     fn permits(self, kind: ActionKind) -> bool {
         use Duty::*;
         match kind {
@@ -203,6 +206,7 @@ impl Ledger {
             .as_ref()
             .is_none_or(|c| self.debited.contains(&(c.budget, c.ordinal)))
     }
+    #[implements("FR-1574-AC-1", "FR-1574-AC-2", "FR-1574-AC-3")]
     fn apply(
         &self,
         j: &mut Journal<'_>,
@@ -221,6 +225,7 @@ impl Ledger {
         Ok(next)
     }
 
+    #[implements("FR-1574-AC-1", "FR-1574-AC-2", "FR-1574-AC-3")]
     fn reduce(&mut self, op: &Original, input: &Input, now: i64) -> Result<(), Hold> {
         use Phase::*;
         if let Input::Reconciled(c, spent) = input {
@@ -387,6 +392,7 @@ pub(super) enum Request {
     },
 }
 
+#[implements("FR-1572-AC-6")]
 pub(super) fn missed_uptake(
     j: &mut Journal<'_>,
     condition: &Original,
@@ -415,6 +421,7 @@ pub(super) fn missed_uptake(
     accept(j, condition, Request::Observe(Box::new(request.clone())))
 }
 
+#[implements("FR-1574-AC-1", "FR-1574-AC-2", "FR-1574-AC-3")]
 pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Result<(), Hold> {
     let now = crate::work_scope::now_ms();
     let subject = (op, &request);
@@ -471,6 +478,7 @@ pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Re
     }
 }
 
+#[implements("FR-1574-AC-1", "FR-1574-AC-4")]
 fn claim(
     name: &str,
     subject: &str,
@@ -518,6 +526,7 @@ fn claim(
     next.claim.ok_or(Hold::Conflict)
 }
 
+#[implements("FR-1574-AC-1", "FR-1574-AC-4")]
 pub(crate) fn tick(name: &str, action: &Action, executor: &str, now: i64) -> Result<(), Hold> {
     let payload = digest(&(
         action.kind,
@@ -537,6 +546,7 @@ pub(crate) fn tick(name: &str, action: &Action, executor: &str, now: i64) -> Res
     .map(|_| ())
 }
 
+#[implements("FR-1574-AC-1", "FR-1574-AC-4")]
 pub(crate) fn reminder(
     name: &str,
     subject: &str,

@@ -3,6 +3,7 @@
 
 //! The M08 partition is evaluated once on the sealed run. A scoped gap
 //! does not invalidate independently proved work on another lane.
+use ix_trace_rs::implements;
 use crate::coordinator::ResultKind;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -22,6 +23,7 @@ pub(crate) struct Cut {
 }
 
 impl Cut {
+    #[implements("FR-054-AC-29")]
     pub(crate) fn evaluate(&self) -> (ResultKind, Option<Gap>) {
         let global = if !self.roster {
             Some(Gap::RosterUnavailable)

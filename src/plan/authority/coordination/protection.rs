@@ -4,6 +4,7 @@
 //! The durable conflict claim is the linearization point for M31 dispatch.
 //! A lost writer reply leaves the original attempt in custody. Recovery can
 //! inspect the immutable attempt after a fence without authorizing a caller.
+use ix_trace_rs::implements;
 use super::*;
 use ix_factory_contracts::{
     Validate,
@@ -33,6 +34,7 @@ impl Protection {
             .filter(|p| p.settlement.is_none())
     }
 
+    #[implements("FR-1572-AC-1", "FR-1572-AC-3")]
     pub(super) fn fence(&self, index: &mut Index, rows: &[journal::Record]) -> Result<(), Hold> {
         if let Some(prior) = Self::outstanding(rows, &self.key) {
             let mut expected = prior.clone();
@@ -56,6 +58,7 @@ impl Protection {
     }
 }
 
+#[implements("FR-1572-AC-1", "FR-1572-AC-3")]
 pub(super) fn busy(
     rows: &[journal::Record],
     assignment: &Original,
@@ -79,6 +82,7 @@ impl<'a> Owner<'a> {
             .map_err(|_| Hold::Unverified("M03 program"))?;
         Ok(Self(Journal::open(store, &program)?))
     }
+    #[implements("FR-1572-AC-2", "FR-1592-AC-8")]
     pub(crate) fn current(
         &mut self,
         scope: &CaseAuthorityCut,
@@ -86,6 +90,7 @@ impl<'a> Owner<'a> {
     ) -> Result<(), Hold> {
         current(&mut self.0, scope, action)
     }
+    #[implements("FR-1572-AC-2", "FR-1592-AC-8")]
     pub(crate) fn original(
         &mut self,
         identity: &EffectIdentity,
@@ -93,6 +98,7 @@ impl<'a> Owner<'a> {
     ) -> Result<(), Hold> {
         original(&mut self.0, identity, action)
     }
+    #[implements("FR-1572-AC-2", "FR-1592-AC-8")]
     pub(crate) fn transition(
         &mut self,
         identity: &EffectIdentity,
@@ -100,6 +106,7 @@ impl<'a> Owner<'a> {
     ) -> Result<(), Hold> {
         transition(&mut self.0, identity, input)
     }
+    #[implements("FR-1572-AC-2", "FR-1592-AC-8")]
     pub(crate) fn settle(
         &mut self,
         identity: &EffectIdentity,
@@ -108,6 +115,7 @@ impl<'a> Owner<'a> {
         settle(&mut self.0, identity, input)
     }
 }
+#[implements("FR-1572-AC-2", "FR-1592-AC-8")]
 fn current(
     j: &mut Journal<'_>,
     scope: &CaseAuthorityCut,
@@ -129,6 +137,7 @@ fn coordinates(identity: &EffectIdentity) -> Result<(String, Original), Hold> {
     ))
 }
 
+#[implements("FR-1572-AC-2", "FR-1592-AC-8")]
 fn original(
     j: &mut Journal<'_>,
     identity: &EffectIdentity,
@@ -155,6 +164,7 @@ pub(crate) fn reconciliation(input: &EffectInput) -> bool {
         )
 }
 
+#[implements("FR-1572-AC-2", "FR-1592-AC-8")]
 fn transition(
     j: &mut Journal<'_>,
     identity: &EffectIdentity,
@@ -221,6 +231,7 @@ fn transition(
 
 /// The caller supplies an exact settlement after durable M31 readback.
 /// Neither interruption nor a handoff alone can release custody.
+#[implements("FR-1572-AC-2", "FR-1592-AC-8")]
 fn settle(j: &mut Journal<'_>, identity: &EffectIdentity, input: &EffectInput) -> Result<(), Hold> {
     if !matches!(
         input.row_id.as_str(),

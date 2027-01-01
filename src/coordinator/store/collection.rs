@@ -3,6 +3,7 @@
 
 //! M56. A short writer elects one collector. Joined supervisors never launch
 //! a worker or take reminder custody. Each immutable result has its own key.
+use ix_trace_rs::implements;
 use super::*;
 use crate::coordinator::now_ms;
 use std::{collections::BTreeSet, time::Instant};
@@ -23,6 +24,7 @@ pub(in crate::coordinator) enum Collection {
 }
 
 impl Store {
+    #[implements("FR-054-AC-29")]
     pub(in crate::coordinator) fn is_published(&self, report: &Report) -> Result<bool, GuardError> {
         let body = serde_json::to_string(report).map_err(error)?;
         self.0.query_row("SELECT EXISTS(SELECT 1 FROM guard_collections WHERE generation=?1 AND program=?2 AND coordinator=?3 AND revision=?4 AND sealed IS NOT NULL AND result=?5 AND decision='published')",params![report.generation,report.program,report.coordinator,report.scope_revision,body],|row|row.get(0)).map_err(error)
@@ -118,7 +120,7 @@ impl Store {
     }
 
     /// E058 is immutable even if the evaluator or publisher subsequently fails.
-    #[implements("FR-054-AC-8")]
+    #[implements("FR-054-AC-29", "FR-054-AC-8")]
     pub(in crate::coordinator) fn seal(
         &self,
         generation: &str,
@@ -161,6 +163,7 @@ impl Store {
     }
 }
 
+#[implements("FR-054-AC-29")]
 pub(super) fn qualified(
     db: &Connection,
     generation: &str,
@@ -177,6 +180,7 @@ pub(super) fn qualified(
     }
 }
 
+#[implements("FR-054-AC-29")]
 pub(super) fn publish(tx: Transaction<'_>, report: &Report, older: bool) -> Result<(), GuardError> {
     let body = serde_json::to_string(report).map_err(error)?;
     let disposition = if older {

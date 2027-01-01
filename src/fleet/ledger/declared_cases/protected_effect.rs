@@ -965,6 +965,7 @@ fn owns_commit(
 
 /// Hold the prior SQLite revision through reduction and compare it again
 /// during apply. A Board claim lost between stores stays in custody.
+#[implements("FR-1592-AC-4", "FR-1572-AC-2")]
 pub(super) fn accept(
     store: &mut CaseStore,
     owner: &mut crate::plan::authority::coordination::protection::Owner<'_>,

@@ -3,6 +3,8 @@
 
 //! M11 consumes per-case selections. Assignment order is used only after
 //! the individual case owner has resolved each candidate.
+use ix_trace_rs::implements;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Label {
     Paused,
@@ -15,6 +17,7 @@ pub(crate) enum Label {
     Complete,
 }
 impl Label {
+    #[implements("FR-1571-AC-4")]
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Paused => "PAUSED",
@@ -44,6 +47,7 @@ pub(crate) struct Role {
 }
 
 impl Role {
+    #[implements("FR-1571-AC-1", "FR-1571-AC-2", "FR-1571-AC-3")]
     pub(crate) fn select(&self) -> Label {
         if self.paused && !(self.pause_exempt && self.due && !self.shared_gap) {
             Label::Paused

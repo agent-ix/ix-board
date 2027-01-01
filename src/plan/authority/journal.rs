@@ -3,6 +3,7 @@
 
 //! A single ProgramStore compare seals the original, its program head and any
 //! companion facts. Only the owner codecs can construct these operations.
+use ix_trace_rs::implements;
 use super::*;
 use crate::{
     factory::{
@@ -118,6 +119,7 @@ impl<'a> Journal<'a> {
         journal.read()?;
         Ok(journal)
     }
+    #[implements("FR-055-AC-29")]
     fn read(&mut self) -> Result<(), Hold> {
         let name = self.program.name();
         let lines = self
@@ -166,6 +168,7 @@ impl<'a> Journal<'a> {
         self.rows = rows;
         Ok(())
     }
+    #[implements("FR-055-AC-28")]
     pub(super) fn pin(&mut self) -> Result<&crate::program_store::CoordinationSnapshot, Hold> {
         if self.pinned.is_none() {
             self.pinned = Some(
@@ -185,6 +188,7 @@ impl<'a> Journal<'a> {
     pub(super) fn append(&mut self, op: &Original, stage: &str, fact: Fact) -> Result<(), Hold> {
         self.commit(op, stage, fact, |_, _| Ok(vec![]))
     }
+    #[implements("FR-055-AC-29")]
     pub(super) fn commit(
         &mut self,
         op: &Original,

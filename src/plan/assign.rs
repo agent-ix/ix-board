@@ -709,7 +709,7 @@ mod declared_case_tests {
 
 /// A protected assignment has a single M12 epoch/spend owner. Never send a
 /// second ordinary assignment when this route refuses or loses its reply.
-#[implements("FR-061-AC-2")]
+#[implements("FR-1572-AC-1", "FR-061-AC-2")]
 pub fn protected(
     program: &ProgramDefinition,
     actor: &str,
