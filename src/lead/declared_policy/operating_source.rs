@@ -48,6 +48,12 @@ impl OperatingSource {
             return Err(malformed());
         }
         let raw = std::str::from_utf8(bytes).map_err(|_| malformed())?;
+        let header = quire_rs::parser::frontmatter::extract_frontmatter(raw);
+        if header.status != quire_rs::parser::frontmatter::FrontmatterStatus::Present
+            || !header.repeated_keys.is_empty()
+        {
+            return Err(malformed());
+        }
         let extracted = extract_semantic(raw, context, required);
         if !extracted.diagnostics.is_empty()
             || !extracted
