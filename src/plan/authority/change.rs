@@ -205,6 +205,11 @@ fn freeze(
             }
         }
     }
+    // T24 retains the existing candidate and returns to review without
+    // issuing fresh run or output credit. M47 must adjudicate again.
+    if stage == Freeze::Unchanged {
+        return Ok(());
+    }
     let mut runs = BTreeSet::new();
     let mut outputs = BTreeSet::new();
     for (test, required) in &current.required {

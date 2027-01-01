@@ -8241,6 +8241,27 @@ mod source_command_tests {
             ix_board::quota::declares_linear(&matches, op)
         };
         assert!(allows("ix-board --json host check", "HostCheck"));
+        assert!(allows(
+            "ix-board factory ingest --program ABC --source tracker",
+            "FactoryIssueHistories"
+        ));
+        assert!(!allows(
+            "ix-board factory ingest --program ABC --source repo",
+            "FactoryIssueHistories"
+        ));
+        assert!(allows(
+            "ix-board lead check --program ABC --lane h:w:t",
+            "LeadRecords"
+        ));
+        assert!(!allows(
+            "ix-board lead check --program ABC --lane h:w:t --build-wake a",
+            "LeadRecords"
+        ));
+        assert!(allows("ix-board fleet status", "LaneAuthorComments"));
+        assert!(!allows(
+            "ix-board coordinator hook --program ABC",
+            "LaneAuthorComments"
+        ));
         assert!(!allows("ix-board auth status", "HostCheck"));
         assert!(!allows(
             "ix-board coordinator hook --program ABC",

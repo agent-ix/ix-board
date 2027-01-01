@@ -248,3 +248,67 @@ fn a_reviewer_record_that_lost_its_sr_id_is_ignored() {
     let alone = comment("p", NOW - 1_000, initial().replace("FAIL", "PASS"));
     assert!(!failed(&[alone]));
 }
+
+#[test]
+#[trace("FR-031-AC-8", "FR-064-AC-1", "FR-034-AC-28", "FR-088-AC-6")]
+fn parsed_tracker_lead_and_activity_operations_reach_their_exact_transports() {
+    use crate::source::operation::with_parsed;
+    use clap::{Arg, ArgAction, Command};
+    let leaf = |top: &'static str, name: &'static str, args: &[&str]| {
+        Command::new("ix-board")
+            .subcommand(
+                Command::new(top).subcommand(
+                    Command::new(name)
+                        .arg(Arg::new("sources").long("source").action(ArgAction::Append)),
+                ),
+            )
+            .get_matches_from(
+                ["ix-board", top, name]
+                    .into_iter()
+                    .chain(args.iter().copied()),
+            )
+    };
+    let page = json!({"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}});
+    let comments = json!({"data":{"comments":page}});
+    let (endpoint, server) = crate::linear::mock_linear_http(vec![
+        (
+            200,
+            vec![],
+            json!({"data":{"issue0":{"id":"one","history":page}}}),
+        ),
+        (
+            200,
+            vec![],
+            json!({"data":{"comments":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}),
+        ),
+        (200, vec![], comments),
+    ]);
+    let source = LinearGraphQlSource::with_endpoint("fixture-only", endpoint).unwrap();
+    with_parsed(&leaf("factory", "ingest", &["--source", "repo"]), || {
+        assert!(source.fetch_factory_issue_histories(&["one"]).is_err())
+    });
+    with_parsed(&leaf("factory", "ingest", &["--source", "tracker"]), || {
+        assert_eq!(
+            source
+                .fetch_factory_issue_histories(&["one"])
+                .unwrap()
+                .len(),
+            1
+        )
+    });
+    let (_, _, data, _) = pr_fixture(5769);
+    with_parsed(&leaf("lead", "check", &[]), || {
+        assert!(
+            fetch(&source, &[(&data.issues[1], NOW - 1000)], NOW)
+                .unwrap()
+                .is_empty()
+        )
+    });
+    with_parsed(&leaf("fleet", "status", &[]), || {
+        assert_eq!(source.latest_author_comment("author").unwrap(), None)
+    });
+    let sent = server.join().unwrap();
+    assert_eq!(sent[0]["variables"]["id0"], "one");
+    assert_eq!(sent[1]["variables"]["ids"], json!([data.issues[1].id.0]));
+    assert_eq!(sent[2]["variables"]["author"], "author");
+}

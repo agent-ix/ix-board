@@ -42,6 +42,7 @@ struct Run {
     profile: Profile,
     class: RequestClass,
     tracker: bool,
+    build_wake: bool,
     review: bool,
     repo: bool,
     planning: bool,
@@ -104,6 +105,7 @@ impl Run {
             profile,
             class,
             tracker: selected("tracker"),
+            build_wake: supplied(matches, "build_wake"),
             review: selected("review"),
             repo: selected("repo"),
             planning: flag(matches, "planning_details"),
@@ -115,6 +117,31 @@ impl Run {
     #[implements("FR-031-AC-8", "FR-032-AC-14")]
     fn allows(&self, operation: &str) -> bool {
         use Profile::*;
+        match operation {
+            "FactoryIssueHistories" => return self.leaf == "factory ingest" && self.tracker,
+            "LeadRecords" => {
+                return matches!(self.leaf.as_str(), "lead check" | "lead defer-cleanup")
+                    && !self.build_wake;
+            }
+            "LaneAuthorComments" => {
+                return self.profile != Local
+                    && matches!(
+                        self.leaf.as_str(),
+                        "agents"
+                            | "lead list"
+                            | "fleet status"
+                            | "fleet tick"
+                            | "fleet saturation"
+                            | "fleet saturation collect"
+                            | "coordinator check"
+                            | "coordinator hook"
+                            | "retro snapshot"
+                            | "retro backfill"
+                            | "retro eval"
+                    );
+            }
+            _ => {}
+        }
         let workspace = matches!(
             operation,
             "WorkspaceProjects"
@@ -216,18 +243,49 @@ pub(crate) fn install(matches: &ArgMatches) {
 }
 
 pub(crate) fn admit(operation: Option<&str>) -> Result<RequestClass, Error> {
+    #[cfg(test)]
+    if let Some(result) =
+        TEST_RUN.with(|slot| slot.borrow().as_ref().map(|run| allowed(run, operation)))
+    {
+        return result;
+    }
     let Some(command) = RUN.get() else {
         return Ok(RequestClass::Background);
     };
     let run = command
         .as_ref()
         .map_err(|reason| Error::InvalidQuotaReservation { reason })?;
+    allowed(run, operation)
+}
+
+fn allowed(run: &Run, operation: Option<&str>) -> Result<RequestClass, Error> {
     if !operation.is_some_and(|op| run.allows(op)) {
         return Err(Error::InvalidQuotaReservation {
             reason: "E228: undeclared Linear operation for parsed command and mode",
         });
     }
     Ok(run.class)
+}
+
+#[cfg(test)]
+thread_local! { static TEST_RUN:std::cell::RefCell<Option<Run>>=const{std::cell::RefCell::new(None)}; }
+
+#[cfg(test)]
+pub(crate) fn with_parsed<T>(matches: &ArgMatches, run: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_RUN.with(|slot| slot.take());
+        }
+    }
+    TEST_RUN.with(|slot| {
+        assert!(
+            slot.replace(Some(Run::parse(matches, false).unwrap()))
+                .is_none()
+        )
+    });
+    let _reset = Reset;
+    run()
 }
 
 #[cfg(test)]

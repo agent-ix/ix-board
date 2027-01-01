@@ -120,7 +120,19 @@ fn freeze_and_refreeze_require_original_green_runs_outputs_environment_and_curre
         success: true,
         outputs: [("evidence".into(), id("m36", "output"))].into(),
     };
-    for stage in [Freeze::Initial, Freeze::NewHead, Freeze::Unchanged] {
+    assert_eq!(
+        freeze(
+            &policy,
+            &policy,
+            Freeze::Unchanged,
+            false,
+            &[],
+            Some(&[Finding::Terminal])
+        ),
+        Ok(())
+    );
+    assert!(freeze(&policy, &policy, Freeze::Unchanged, false, &[], None).is_err());
+    for stage in [Freeze::Initial, Freeze::NewHead] {
         let check = |result: &ResultRecord| {
             freeze(
                 &policy,

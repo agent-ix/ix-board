@@ -556,6 +556,44 @@ pub struct Reservation {
     reserved_at: i64,
 }
 
+impl Reservation {
+    // Bind all accounting inputs without retaining provider response bodies.
+    fn result_identity(
+        &self,
+        status: u16,
+        headers: &HeaderMap,
+        graphql: Option<&Value>,
+    ) -> Result<(i64, String), Error> {
+        use sha2::{Digest, Sha256};
+        let evidence: std::collections::BTreeMap<_, Vec<_>> = headers
+            .keys()
+            .filter(|name| {
+                name.as_str().starts_with("x-ratelimit-")
+                    || matches!(name.as_str(), "retry-after" | "x-complexity")
+            })
+            .map(|name| {
+                (
+                    name.as_str(),
+                    headers.get_all(name).iter().map(|v| v.as_bytes()).collect(),
+                )
+            })
+            .collect();
+        let bytes = serde_json::to_vec(&(
+            &self.database_identity,
+            self.id,
+            self.generation,
+            self.server_complexity_generation,
+            self.reserved_at,
+            self.estimated_cost,
+            status,
+            evidence,
+            graphql,
+        ))
+        .map_err(Error::CacheEncode)?;
+        Ok((self.id, format!("{:x}", Sha256::digest(bytes))))
+    }
+}
+
 /// One observation of Linear's leaky bucket, which refills by its capacity every window.
 #[derive(Clone, Copy)]
 struct Refill {
@@ -961,7 +999,38 @@ impl QuotaGate {
         // A client without the reserved_at column leaves 0; two generations back is at
         // least one whole window ago.
         const RETIRED: &str = "paired_owner=1 AND CASE WHEN reserved_at>0 THEN ?1-reserved_at>?2
-            ELSE generation<(SELECT local_generation FROM linear_shared_quota WHERE singleton=1)-1 END";
+            ELSE generation<(SELECT local_generation FROM linear_shared_quota WHERE singleton=1)-1 END
+            AND NOT EXISTS(SELECT 1 FROM source_attempts a WHERE a.reservation=linear_quota_reservations.id
+                AND (a.dispatched IS NULL OR a.settled IS NULL))";
+        // Terminal uncertainty has no actual cost. Seal the original before
+        // removing its old-window liability. A late reply cannot reprice it.
+        let mut query=connection.prepare("SELECT a.attempt FROM source_attempts a JOIN linear_quota_reservations q
+            ON q.id=a.reservation AND q.generation=a.generation AND q.estimate=a.estimate AND q.paired_owner=1
+            WHERE a.dispatched IS NOT NULL AND a.settled IS NULL AND a.expired IS NULL
+            AND q.reserved_at>0 AND ?1-q.reserved_at>?2 AND EXISTS
+            (SELECT 1 FROM source_attempt_events e WHERE e.attempt=a.attempt AND kind='E224')").map_err(Error::Cache)?;
+        let expired = query
+            .query_map([now, window], |r| r.get::<_, String>(0))
+            .and_then(Iterator::collect::<Result<Vec<_>, _>>)
+            .map_err(Error::Cache)?;
+        drop(query);
+        for key in expired {
+            if crate::source::attempt::external_liability(connection, &key)? {
+                continue;
+            }
+            connection
+                .execute(
+                    "UPDATE source_attempts SET settled=?2 WHERE attempt=?1 AND settled IS NULL",
+                    params![key, now],
+                )
+                .map_err(Error::Cache)?;
+            connection
+                .execute(
+                    "INSERT INTO source_attempt_events VALUES (?1,'E234',?2)",
+                    params![key, now],
+                )
+                .map_err(Error::Cache)?;
+        }
         let (count, cost): (i64, i64) = connection
             .query_row(
                 &format!("SELECT COUNT(*),COALESCE(SUM(estimate),0) FROM linear_quota_reservations WHERE {RETIRED}"),
@@ -1614,6 +1683,16 @@ impl QuotaGate {
         deadline: Option<&Deadline<'_>>,
     ) -> Result<QuotaDecision, Error> {
         self.transaction(deadline, |transaction| {
+            let identity=reservation.as_ref().map(|r| r.result_identity(status,headers,graphql)).transpose()?;
+            if let Some((id,hash))=&identity {
+                let prior:Option<(String,Vec<u8>)>=transaction.query_row(
+                    "SELECT result_hash,decision FROM source_settlements WHERE reservation=?1",[id],
+                    |r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(Error::Cache)?;
+                if let Some((stored,bytes))=prior {
+                    if &stored!=hash {return Err(Error::InvalidQuotaReservation{reason:"conflicting original settlement"});}
+                    return serde_json::from_slice(&bytes).map_err(Error::CacheDecode);
+                }
+            }
             let now = self.effective_now(transaction)?;
             self.advance(transaction, now)?;
             let requested_at = reservation.as_ref().map_or(now, |reservation| reservation.reserved_at);
@@ -1670,7 +1749,13 @@ impl QuotaGate {
                     .filter(|until|*until>now).max().unwrap_or_else(|| now.saturating_add(60_000));
                 transaction.execute("UPDATE linear_shared_quota SET cooldown=MAX(cooldown,?1) WHERE singleton=1", [until]).map_err(Error::Cache)?;
             }
-            Ok(self.evaluate(transaction, UNKNOWN_COMPLEXITY, now, RequestClass::Operator)?.0)
+            let decision=self.evaluate(transaction, UNKNOWN_COMPLEXITY, now, RequestClass::Operator)?.0;
+            if let Some((id,hash))=identity {
+                let bytes=serde_json::to_vec(&decision).map_err(Error::CacheEncode)?;
+                transaction.execute("INSERT INTO source_settlements SELECT reservation,?2,?3 FROM source_attempts
+                    WHERE reservation=?1 AND actual IS NOT NULL AND settled IS NOT NULL",params![id,hash,bytes]).map_err(Error::Cache)?;
+            }
+            Ok(decision)
         })
     }
 
@@ -1697,6 +1782,18 @@ impl QuotaGate {
             && now.saturating_sub(reservation.reserved_at) > self.config.window_millis()
         {
             // Retired after a whole window without an answer: its charge is already gone.
+            let sealed: bool = transaction
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM source_attempts WHERE reservation=?1)",
+                    [reservation.id],
+                    |r| r.get(0),
+                )
+                .map_err(Error::Cache)?;
+            if sealed {
+                return Err(Error::InvalidQuotaReservation {
+                    reason: "attempt already retired without an answer",
+                });
+            }
             return Ok(());
         }
         if stored
@@ -2174,6 +2271,76 @@ mod tests {
         assert_eq!(
             gate.status().expect("one actual charge").complexity_used,
             100
+        );
+    }
+
+    #[test]
+    #[trace("FR-032-AC-16")]
+    fn physical_settlement_replays_and_old_window_uncertainty_is_terminal() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("gate");
+        let gate = QuotaGate::open(&path, &QuotaConfig::default()).unwrap();
+        let caller = RequestCaller {
+            command: "plan.controller".into(),
+            program: None,
+            lane: None,
+        };
+        let sent = || {
+            let proposal = crate::source::attempt::Proposal::linear(
+                "fixture",
+                b"query",
+                RequestClass::Background,
+            )
+            .unwrap();
+            let r = gate
+                .reserve_attempt(
+                    100,
+                    &caller,
+                    crate::request_runs::RequestLabel::of("query Fixture { a }", false),
+                    None,
+                    Some(&proposal),
+                )
+                .unwrap();
+            gate.dispatch(&proposal, &r, None).unwrap();
+            r
+        };
+        let original = sent();
+        let token = || Reservation {
+            id: original.id,
+            generation: original.generation,
+            estimated_cost: original.estimated_cost,
+            database_identity: original.database_identity.clone(),
+            server_complexity_generation: original.server_complexity_generation,
+            reserved_at: original.reserved_at,
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert("x-complexity", "7".parse().unwrap());
+        let decision = gate
+            .observe_evaluated_within(token(), 200, &headers, None, None)
+            .unwrap();
+        let unanswered = sent();
+        assert_eq!(
+            gate.observe_evaluated_within(token(), 200, &headers, None, None)
+                .unwrap(),
+            decision
+        );
+        assert_eq!(gate.status().unwrap().complexity_used, 107);
+        assert!(gate.observe(token(), 429, &headers, None).is_err());
+        let later = unanswered.reserved_at + gate.config.window_millis() + 1;
+        gate.transaction(None, |tx| {
+            gate.advance(tx, later)?;
+            gate.advance(tx, later)
+        })
+        .unwrap();
+        let db = Connection::open(&path).unwrap();
+        let count:usize=db.query_row("SELECT COUNT(*) FROM source_attempts a JOIN source_attempt_events e ON a.attempt=e.attempt
+            WHERE e.kind='E234' AND a.reservation=?1 AND a.actual IS NULL AND a.settled IS NOT NULL",[unanswered.id],|r|r.get(0)).unwrap();
+        assert_eq!(count, 1);
+        assert!(gate.observe(unanswered, 200, &headers, None).is_err());
+        assert_eq!(
+            gate.observe_evaluated_within(token(), 200, &headers, None, None)
+                .unwrap(),
+            decision
         );
     }
 }

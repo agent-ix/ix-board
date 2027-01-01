@@ -25,6 +25,9 @@ pub(crate) fn migrate(connection: &Connection) -> Result<(), Error> {
           CHECK (settled IS NULL OR dispatched IS NOT NULL)
         );
         CREATE INDEX IF NOT EXISTS source_attempt_run ON source_attempts(run_id);
+        CREATE TABLE IF NOT EXISTS source_settlements(
+          reservation INTEGER PRIMARY KEY REFERENCES source_attempts(reservation),
+          result_hash TEXT NOT NULL, decision BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS source_attempt_events (
           attempt TEXT NOT NULL, kind TEXT NOT NULL, recorded INTEGER NOT NULL,
           PRIMARY KEY (attempt,kind)
@@ -47,7 +50,7 @@ fn refused(reason: &'static str) -> Error {
 /// An older draft could record a second liability before local admission.
 /// Never send or refund it from the ordinary ledger, even if the local row
 /// looks confirmed. New ledgers have no such table.
-fn external_liability(db: &Connection, key: &str) -> Result<bool, Error> {
+pub(crate) fn external_liability(db: &Connection, key: &str) -> Result<bool, Error> {
     let exists:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='source_shared_attempts')", [], |row|row.get(0)).map_err(Error::Cache)?;
     if !exists {
         return Ok(false);

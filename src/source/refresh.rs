@@ -2,14 +2,17 @@
 // Copyright (C) 2026 Agent-IX
 
 //! M51 local refresh custody. A claim is a row, never an open transaction during I/O.
-//! Recover only a proven dead owner. Wall-clock age is not proof of death.
+//! Expiry ends publication authority even if the old worker is still running.
 
 use ix_trace_rs::implements;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS source_refresh (
     namespace TEXT NOT NULL, projection TEXT NOT NULL, generation INTEGER NOT NULL,
-    pid INTEGER, incarnation TEXT, PRIMARY KEY(namespace, projection))";
+    pid INTEGER, incarnation TEXT, PRIMARY KEY(namespace, projection));
+    CREATE TABLE IF NOT EXISTS source_refresh_lease(
+    namespace TEXT NOT NULL, projection TEXT NOT NULL, generation INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL, PRIMARY KEY(namespace,projection))";
 
 #[derive(Debug)]
 pub(crate) struct Claim {
@@ -90,14 +93,30 @@ impl Claim {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(error)?;
         tx.execute_batch(SCHEMA).map_err(error)?;
+        let now = crate::work_scope::now_ms();
+        let expires =
+            now.saturating_add(crate::cache::ORDINARY_REFRESH_LOCK_WAIT.as_millis() as i64);
         let existing = tx.query_row(
             "SELECT generation, pid, incarnation FROM source_refresh WHERE namespace=?1 AND projection=?2",
             params![namespace, projection],
             |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<u32>>(1)?, row.get::<_, Option<String>>(2)?)),
         ).optional().map_err(error)?;
         let generation = match existing {
-            Some((_, Some(owner), ref birth)) if !retired(owner, birth.as_deref()) => {
-                return Ok(None);
+            Some((generation, Some(owner), ref birth)) if !retired(owner, birth.as_deref()) => {
+                // Start one bounded grace period for claims written by an old
+                // binary. Repeated waiters must never extend that period.
+                tx.execute("INSERT INTO source_refresh_lease VALUES(?1,?2,?3,?4)
+                    ON CONFLICT(namespace,projection) DO UPDATE SET generation=excluded.generation,expires_at=excluded.expires_at
+                    WHERE generation<>excluded.generation",params![namespace,projection,generation,expires]).map_err(error)?;
+                let until:i64=tx.query_row("SELECT expires_at FROM source_refresh_lease WHERE namespace=?1 AND projection=?2",
+                    params![namespace,projection],|r|r.get(0)).map_err(error)?;
+                if until > now && until <= expires {
+                    tx.commit().map_err(error)?;
+                    return Ok(None);
+                }
+                generation
+                    .checked_add(1)
+                    .ok_or("refresh generation exhausted")?
             }
             Some((generation, _, _)) => generation
                 .checked_add(1)
@@ -107,6 +126,11 @@ impl Claim {
         tx.execute(
             "INSERT OR REPLACE INTO source_refresh VALUES (?1,?2,?3,?4,?5)",
             params![namespace, projection, generation, pid, incarnation],
+        )
+        .map_err(error)?;
+        tx.execute(
+            "INSERT OR REPLACE INTO source_refresh_lease VALUES (?1,?2,?3,?4)",
+            params![namespace, projection, generation, expires],
         )
         .map_err(error)?;
         tx.commit().map_err(error)?;
@@ -127,13 +151,15 @@ impl Claim {
         let current = database
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM source_refresh WHERE namespace=?1 AND projection=?2
-             AND generation=?3 AND pid=?4 AND incarnation IS ?5)",
+             AND generation=?3 AND pid=?4 AND incarnation IS ?5
+             AND EXISTS(SELECT 1 FROM source_refresh_lease WHERE namespace=?1 AND projection=?2 AND generation=?3 AND expires_at>?6))",
                 params![
                     self.namespace,
                     self.projection,
                     self.generation,
                     self.pid,
-                    self.incarnation
+                    self.incarnation,
+                    crate::work_scope::now_ms()
                 ],
                 |row| row.get::<_, bool>(0),
             )
@@ -176,5 +202,53 @@ impl Claim {
             params![self.namespace, self.projection, self.generation, self.pid, self.incarnation],
         ).map_err(error)?;
         Ok(())
+    }
+}
+
+#[test]
+#[ix_trace_rs::trace("FR-071-AC-15")]
+fn a_stale_or_unidentifiable_claim_expires_without_reviving_its_writer() {
+    let mut db = Connection::open_in_memory().unwrap();
+    for scope in ["missing-incarnation", "previous-boot"] {
+        let first = Claim::acquire(&mut db, scope, "workspace").unwrap();
+        let previous = if scope == "previous-boot" {
+            Some("prior:boot:0")
+        } else {
+            None
+        };
+        db.execute(
+            "UPDATE source_refresh SET incarnation=?1 WHERE namespace=?2",
+            params![previous, scope],
+        )
+        .unwrap();
+        db.execute(
+            "DELETE FROM source_refresh_lease WHERE namespace=?1",
+            [scope],
+        )
+        .unwrap();
+        assert!(
+            Claim::try_acquire(&mut db, scope, "workspace")
+                .unwrap()
+                .is_none()
+        );
+        db.execute(
+            "UPDATE source_refresh_lease SET expires_at=0 WHERE namespace=?1",
+            [scope],
+        )
+        .unwrap();
+        let second = Claim::acquire(&mut db, scope, "workspace").unwrap();
+        assert!(second.generation > first.generation);
+        assert!(first.write(&mut db).is_err());
+        first.release(&db).unwrap();
+        second.verify(&db).unwrap();
+        db.execute(
+            "UPDATE source_refresh_lease SET expires_at=0 WHERE namespace=?1",
+            [scope],
+        )
+        .unwrap();
+        assert!(second.write(&mut db).is_err());
+        let third = Claim::acquire(&mut db, scope, "workspace").unwrap();
+        second.release(&db).unwrap();
+        third.verify(&db).unwrap();
     }
 }
