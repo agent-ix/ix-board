@@ -330,17 +330,17 @@ enum Refusal {
     MissingRuntime,
 }
 
-impl From<Refusal> for Hold {
-    fn from(value: Refusal) -> Self {
-        match value {
-            Refusal::Model => Self::Unverified("pinned delivery model"),
-            Refusal::Stale => Self::Stale,
-            Refusal::Conflict => Self::Conflict,
-            Refusal::Scope => Self::Refused("delivery input scope"),
-            Refusal::Unknown(_) => Self::Unverified("delivery owner evidence"),
-            Refusal::Reconcile(_) => Self::Unverified("original delivery reconciliation"),
-            Refusal::MissingRuntime => Self::Unverified("native protected effect boundary"),
-            Refusal::NoTransition => Self::Refused("delivery transition does not apply"),
+impl Refusal {
+    fn hold(self) -> Hold {
+        match self {
+            Refusal::Model => Hold::Unverified("pinned delivery model"),
+            Refusal::Stale => Hold::Stale,
+            Refusal::Conflict => Hold::Conflict,
+            Refusal::Scope => Hold::Refused("delivery input scope"),
+            Refusal::Unknown(_) => Hold::Unverified("delivery owner evidence"),
+            Refusal::Reconcile(_) => Hold::Unverified("original delivery reconciliation"),
+            Refusal::MissingRuntime => Hold::Unverified("native protected effect boundary"),
+            Refusal::NoTransition => Hold::Refused("delivery transition does not apply"),
         }
     }
 }
@@ -420,6 +420,7 @@ fn transition(
                 }
             }
             let (row, step) = selected.ok_or_else(|| unknown.unwrap_or(Refusal::NoTransition))?;
+            if row.guard.is_empty() { return Err(Refusal::Model); }
             (row.binding.id.clone(), row.to.clone(), step)
         }
     };
@@ -525,7 +526,7 @@ pub(super) fn prepare(
     batch::exclusive(records, &input, prior)?;
     landing::exclusive(records, &input, prior)?;
     merge::exclusive(records, &input, prior)?;
-    let record = transition(prior, &input, evidence)?;
+    let record = transition(prior, &input, evidence).map_err(Refusal::hold)?;
     Ok(Some(record))
 }
 
