@@ -23,10 +23,10 @@ A reference to this contract is qualified by the exact operating transition_bind
 | Row | Exact effect boundary |
 |---|---|
 | M53-T01 | Compute cost estimate per dimension |
-| M53-T02 | One SQLite transaction: decrement run budget, insert reservation; for shared-production-credential background work also an atomic Relay Redis reservation keyed by real quota identity, dimension and reset generation (D082/T1 8.5); operator work retains the server-evidence path without a background Redis reservation |
+| M53-T02 | Debit the run budget and record one reservation and original physical attempt in the same SQLite transaction after M52 admission. |
 | M53-T03 | Record hold reason and retry time; nothing dispatched |
 | M53-T04 | Record `CommandLimit`; unfinished work retained |
-| M53-T05 | Shared-production-credential background work defers while its atomic Relay Redis reservation is unavailable; operator work retains M52 server-evidence admission and no background-store bypass is granted |
+| M53-T05 | If the ordinary ledger is unavailable, defer background work without sending. Operator requests still require M52 admission and a local reservation. |
 | M53-T06 | Before any provider call, atomically consume reservation and commit Dispatched with immutable invocation fence, owner and original deadline; only that fenced worker may invoke once. Sending follows the committed fence, never precedes it |
 | M53-T07 | Expire/refund only the verified unconsumed reservation; missing or unreadable evidence does not prove absence |
 | M53-T08 | Record actual complexity and server evidence |
@@ -38,5 +38,5 @@ A reference to this contract is qualified by the exact operating transition_bind
 | M53-T14 | Refused; a retry needs a new reservation |
 | M53-T15 | As T07 only for proven unconsumed reservation; unknown fence/store remains charged and blocked for reconciliation, never refunded |
 | M53-T16 | Stay charged at full estimate; M31 reconciles Mutation. Crash before actual call is still uncertain unless final nonexecution is proved |
-| M53-T17 | No shared-credential spend, including operator bypass; name missing policy |
+| M53-T17 | Hold the unsent attempt and report invalid or unavailable ordinary quota configuration. Preserve unresolved historical liabilities. |
 | M53-T18 | Return recorded settlement; no second refund |
