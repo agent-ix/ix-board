@@ -2009,6 +2009,7 @@ impl Adapter for Fixed {
 
     fn read(&self, since: Option<Timestamp>) -> Result<Facts, Unreadable> {
         Ok(Facts {
+            gap: None,
             facts: self
                 .0
                 .iter()

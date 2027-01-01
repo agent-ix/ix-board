@@ -548,6 +548,12 @@ impl PullRequestReads {
         }
     }
 
+    /// Absolute deadline shared by command and HTTP reads.
+    #[implements("FR-088-AC-27")]
+    pub(crate) fn deadline(&self) -> Instant {
+        self.deadline
+    }
+
     /// A reader for github.com with the configured GitHub token. It keeps the activity records it
     /// reads in a file, so a later run asks GitHub only about what may have changed.
     pub fn live(timeout: Duration) -> Self {

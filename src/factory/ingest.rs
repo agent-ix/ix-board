@@ -45,6 +45,8 @@ pub struct Unreadable(pub String);
 /// What an adapter read.
 #[derive(Clone, Debug, Default)]
 pub struct Facts {
+    /// Read-specific reason for incomplete coverage alongside verified facts.
+    pub gap: Option<String>,
     /// The facts, each with the time the source gave it.
     pub facts: Vec<NewEvent>,
     /// Lines of the source that were refused.
@@ -339,7 +341,7 @@ const BUILD_LINE_FIELDS: [&str; 17] = [
 /// # Errors
 ///
 /// [`FactoryErrorCode::Store`] when the log cannot be read or written.
-#[implements("FR-088-AC-2", "FR-088-AC-6", "FR-088-AC-11")]
+#[implements("FR-088-AC-2", "FR-088-AC-6", "FR-088-AC-11", "FR-088-AC-27")]
 pub fn ingest(
     log: &mut FactoryLog<'_>,
     program: &ProgramId,
@@ -358,7 +360,7 @@ pub fn ingest(
             Ok(read) => {
                 report.refused.extend(read.refused);
                 facts.extend(read.facts);
-                if let Some(reason) = adapter.gap() {
+                if let Some(reason) = read.gap.as_deref().or_else(|| adapter.gap()) {
                     eprintln!("factory ingest: {source} was partially read: {reason}");
                     unread.push(source);
                     required_unread.push(source);

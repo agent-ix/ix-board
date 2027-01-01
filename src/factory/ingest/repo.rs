@@ -3,8 +3,7 @@
 
 //! GitHub pull request facts for `factory ingest` (FR-088).
 
-use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ix_trace_rs::implements;
 use serde::Deserialize;
@@ -45,62 +44,100 @@ impl RepoEvents {
     }
 }
 
+type GitHubCommand<'a> = dyn Fn(&[String], Instant) -> Result<Vec<u8>, String> + 'a;
+type PushRead<'a> = dyn Fn(&str, &str) -> Result<Vec<Push>, String> + 'a;
+
+struct Scan<'a> {
+    command: &'a GitHubCommand<'a>,
+    pushes: &'a PushRead<'a>,
+    deadline: Instant,
+}
+
+impl Scan<'_> {
+    #[implements("FR-088-AC-27")]
+    fn run(&self, args: &[&str]) -> Result<Vec<u8>, String> {
+        let args = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        (self.command)(&args, self.deadline)
+    }
+}
+
 impl Adapter for RepoEvents {
     fn source(&self) -> Source {
         Source::Repo
     }
 
-    #[implements("FR-088-AC-11")]
+    #[implements("FR-088-AC-11", "FR-088-AC-27")]
     fn read(&self, since: Option<Timestamp>) -> Result<Facts, Unreadable> {
         if let Some(reason) = &self.unavailable {
             return Err(Unreadable(reason.clone()));
         }
         let github = PullRequestReads::live(Duration::from_secs(10));
+        Ok(self.observe(
+            since,
+            &Scan {
+                deadline: github.deadline(),
+                command: &crate::reconcile::github_command_until,
+                pushes: &|repo, branch| github.pushes(repo, branch),
+            },
+        ))
+    }
+}
+
+impl RepoEvents {
+    #[implements("FR-088-AC-27")]
+    fn observe(&self, since: Option<Timestamp>, scan: &Scan<'_>) -> Facts {
         let mut facts = Facts::default();
         for repository in &self.repositories {
-            visit_recent_pulls(repository, since, read_pull_page, |pull, scope| {
-                let (pushes, events) = if scope == PullScope::History {
-                    let pushes = if let Some(repo) = &pull.head.repo {
-                        github
-                            .pushes(&repo.full_name, &pull.head.r#ref)
-                            .map_err(|error| {
+            let result = visit_recent_pulls(
+                repository,
+                since,
+                |repo, endpoint| read_pull_page(scan, repo, endpoint),
+                |pull, scope| {
+                    let (pushes, events) = if scope == PullScope::History {
+                        let pushes = if let Some(repo) = &pull.head.repo {
+                            (scan.pushes)(&repo.full_name, &pull.head.r#ref).map_err(|error| {
                                 Unreadable(format!(
                                     "GitHub pushes for {} pull {}: {error}",
                                     repo.full_name, pull.number
                                 ))
                             })?
+                        } else {
+                            Vec::new()
+                        };
+                        (pushes, read_pull_events(scan, repository, pull.number)?)
                     } else {
-                        Vec::new()
+                        (Vec::new(), Vec::new())
                     };
-                    (pushes, read_pull_events(repository, pull.number)?)
-                } else {
-                    (Vec::new(), Vec::new())
-                };
-                let head = CommitId::new(pull.head.sha.clone())
-                    .map_err(|error| Unreadable(error.to_string()))?;
-                let checks = read_checks(repository, pull.number, &head)?;
-                let mergeability = read_mergeability(repository, pull.number)?;
-                let observed_at = Timestamp::from_millis(crate::work_scope::now_ms())
-                    .map_err(|error| Unreadable(error.to_string()))?;
-                facts.facts.extend(
-                    pull.into_events(
-                        repository,
-                        &self.issues,
-                        pushes,
-                        events,
-                        PullEventContext {
-                            checks,
-                            mergeability,
-                            since,
-                            observed_at,
-                        },
-                    )
-                    .map_err(|error| Unreadable(error.to_string()))?,
-                );
-                Ok(())
-            })?;
+                    let head = CommitId::new(pull.head.sha.clone())
+                        .map_err(|error| Unreadable(error.to_string()))?;
+                    let checks = read_checks(scan, repository, pull.number, &head)?;
+                    let mergeability = read_mergeability(scan, repository, pull.number)?;
+                    let observed_at = Timestamp::from_millis(crate::work_scope::now_ms())
+                        .map_err(|error| Unreadable(error.to_string()))?;
+                    facts.facts.extend(
+                        pull.into_events(
+                            repository,
+                            &self.issues,
+                            pushes,
+                            events,
+                            PullEventContext {
+                                checks,
+                                mergeability,
+                                since,
+                                observed_at,
+                            },
+                        )
+                        .map_err(|error| Unreadable(error.to_string()))?,
+                    );
+                    Ok(())
+                },
+            );
+            if let Err(error) = result {
+                facts.gap = Some(format!("{repository} since {since:?}: {}", error.0));
+                break;
+            }
         }
-        Ok(facts)
+        facts
     }
 }
 
@@ -121,25 +158,22 @@ struct GitHubPull {
 
 const PULL_PAGE_SIZE: usize = 100;
 
-fn read_pull_page(repository: &Repository, endpoint: &str) -> Result<Vec<GitHubPull>, Unreadable> {
+#[implements("FR-088-AC-27")]
+fn read_pull_page(
+    scan: &Scan<'_>,
+    repository: &Repository,
+    endpoint: &str,
+) -> Result<Vec<GitHubPull>, Unreadable> {
     const FIELDS: &str = ".[] | {
         number,state,draft,created_at,updated_at,title,closed_at,merged_at,merge_commit_sha,
         head:{sha:.head.sha,ref:.head.ref,repo:(
             if .head.repo == null then null else {full_name:.head.repo.full_name} end
         )}
     }";
-    let output = Command::new("gh")
-        .args(["api", "--jq", FIELDS, endpoint])
-        .stdin(Stdio::null())
-        .output()
+    let output = scan
+        .run(&["api", "--jq", FIELDS, endpoint])
         .map_err(|error| Unreadable(format!("gh pull requests for {repository}: {error}")))?;
-    if !output.status.success() {
-        return Err(Unreadable(format!(
-            "gh pull requests for {repository}: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
-    let text = String::from_utf8(output.stdout)
+    let text = String::from_utf8(output)
         .map_err(|error| Unreadable(format!("gh pull requests for {repository}: {error}")))?;
 
     text.lines()
@@ -289,31 +323,24 @@ struct GitHubSha {
     sha: String,
 }
 
+#[implements("FR-088-AC-27")]
 fn read_mergeability(
+    scan: &Scan<'_>,
     repository: &Repository,
     number: u64,
 ) -> Result<Option<(bool, CommitId, CommitId)>, Unreadable> {
-    let output = Command::new("gh")
-        .args([
+    let output = scan.run(&[
             "api",
             "--jq",
             "{mergeable,base:(if .base == null then null else {sha:.base.sha} end),head:(if .head == null then null else {sha:.head.sha} end)}",
             &format!("repos/{}/pulls/{number}", repository.as_str()),
         ])
-        .stdin(Stdio::null())
-        .output()
         .map_err(|error| {
             Unreadable(format!(
                 "gh mergeability for {repository} pull {number}: {error}"
             ))
         })?;
-    if !output.status.success() {
-        return Err(Unreadable(format!(
-            "gh mergeability for {repository} pull {number}: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
-    decode_mergeability(&output.stdout).map_err(|error| {
+    decode_mergeability(&output).map_err(|error| {
         Unreadable(format!(
             "gh mergeability for {repository} pull {number}: {error}"
         ))
@@ -332,12 +359,14 @@ fn decode_mergeability(bytes: &[u8]) -> Result<Option<(bool, CommitId, CommitId)
     Ok(Some((mergeable, base, head)))
 }
 
+#[implements("FR-088-AC-27")]
 fn read_pull_events(
+    scan: &Scan<'_>,
     repository: &Repository,
     number: u64,
 ) -> Result<Vec<GitHubPullEvent>, Unreadable> {
-    let output = Command::new("gh")
-        .args([
+    let output = scan
+        .run(&[
             "api",
             "--paginate",
             "--jq",
@@ -347,18 +376,10 @@ fn read_pull_events(
                 repository.as_str()
             ),
         ])
-        .stdin(Stdio::null())
-        .output()
         .map_err(|error| {
             Unreadable(format!("gh events for {repository} pull {number}: {error}"))
         })?;
-    if !output.status.success() {
-        return Err(Unreadable(format!(
-            "gh events for {repository} pull {number}: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
-    String::from_utf8(output.stdout)
+    String::from_utf8(output)
         .map_err(|error| Unreadable(error.to_string()))?
         .lines()
         .filter(|line| !line.trim().is_empty())
@@ -366,13 +387,15 @@ fn read_pull_events(
         .collect()
 }
 
+#[implements("FR-088-AC-27")]
 fn read_checks(
+    scan: &Scan<'_>,
     repository: &Repository,
     number: u64,
     head: &CommitId,
 ) -> Result<Option<(ChecksState, Timestamp, &'static str)>, Unreadable> {
-    let output = Command::new("gh")
-        .args([
+    let output = scan
+        .run(&[
             "api",
             "--jq",
             "{state,statuses:[.statuses[] | {updated_at}]}",
@@ -382,18 +405,10 @@ fn read_checks(
                 head.as_str()
             ),
         ])
-        .stdin(Stdio::null())
-        .output()
         .map_err(|error| {
             Unreadable(format!("gh checks for {repository} pull {number}: {error}"))
         })?;
-    if !output.status.success() {
-        return Err(Unreadable(format!(
-            "gh checks for {repository} pull {number}: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
-    let status = serde_json::from_slice::<GitHubStatus>(&output.stdout).map_err(|error| {
+    let status = serde_json::from_slice::<GitHubStatus>(&output).map_err(|error| {
         Unreadable(format!("gh checks for {repository} pull {number}: {error}"))
     })?;
     let state = match status.state.as_str() {
@@ -650,6 +665,84 @@ mod tests {
     use super::*;
 
     use ix_trace_rs::trace;
+
+    struct Observed(Facts);
+
+    impl Adapter for Observed {
+        fn source(&self) -> Source {
+            Source::Repo
+        }
+        fn read(&self, _: Option<Timestamp>) -> Result<Facts, Unreadable> {
+            Ok(self.0.clone())
+        }
+    }
+
+    #[trace("FR-088-AC-27", "FR-088-AC-2", "FR-088-AC-6", "FR-088-AC-11")]
+    #[test]
+    fn repo_deadline_retains_verified_facts_and_one_gap_on_retry() {
+        use crate::factory::ingest::{FactoryLog, ProgramId, ingest};
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let source = RepoEvents::new(
+            vec![
+                Repository::new("agent-ix/first").unwrap(),
+                Repository::new("agent-ix/second").unwrap(),
+            ],
+            vec![],
+        );
+        let calls = std::cell::Cell::new(0);
+        let scan = Scan {
+            deadline,
+            command: &|args, end| {
+                assert_eq!(end, deadline);
+                calls.set(calls.get() + 1);
+                let url = args.last().unwrap();
+                if url.contains("/second/") {
+                    return Err("source deadline exceeded".into());
+                }
+                if url.contains("pulls?") {
+                    return Ok(br#"{"number":7,"state":"open","draft":false,"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","title":"work","head":{"sha":"head","ref":"branch","repo":{"full_name":"agent-ix/first"}}}"#.to_vec());
+                }
+                if url.contains("/issues/") {
+                    return Ok(vec![]);
+                }
+                if url.ends_with("/status") {
+                    return Ok(br#"{"state":"pending","statuses":[]}"#.to_vec());
+                }
+                assert!(url.ends_with("/pulls/7"));
+                Ok(br#"{"mergeable":null}"#.to_vec())
+            },
+            pushes: &|repo, branch| {
+                assert_eq!((repo, branch), ("agent-ix/first", "branch"));
+                Ok(vec![Push {
+                    at: 1,
+                    head: "head".into(),
+                }])
+            },
+        };
+        let read = source.observe(None, &scan);
+        assert_eq!(calls.get(), 5);
+        let reason = read.gap.as_deref().unwrap();
+        assert!(reason.contains("second") && reason.contains("deadline"));
+        let program = ProgramId::new("p").unwrap();
+        let mut store = crate::program_store::MemoryStore::default();
+        let mut log = FactoryLog::new(&mut store, &program);
+        let now = Timestamp::parse("2026-01-02T00:00:00Z").unwrap();
+        let adapter = Observed(read);
+        for expected in [2, 0] {
+            let result = ingest(&mut log, &program, &[&adapter], None, now).unwrap();
+            assert_eq!(result.unread, [Source::Repo]);
+            assert_eq!(result.appended, expected);
+        }
+        let events = log.read().unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].id.as_str(), "repo:agent-ix/first#7:pull_opened");
+        assert_eq!(
+            events[0].event_time,
+            Some(Timestamp::parse("2026-01-01T00:00:00Z").unwrap())
+        );
+        assert_eq!(events[0].time_quality, TimeQuality::Exact);
+        assert!(matches!(events[1].payload, Payload::LogSourceGap(_)));
+    }
 
     fn pull(number: u64, updated_at: &str) -> GitHubPull {
         GitHubPull {
