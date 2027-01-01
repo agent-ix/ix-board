@@ -549,7 +549,7 @@ impl PullRequestReads {
     }
 
     /// Absolute deadline shared by command and HTTP reads.
-    #[implements("FR-088-AC-27")]
+    #[implements("FR-088-AC-28")]
     pub(crate) fn deadline(&self) -> Instant {
         self.deadline
     }

@@ -341,7 +341,7 @@ const BUILD_LINE_FIELDS: [&str; 17] = [
 /// # Errors
 ///
 /// [`FactoryErrorCode::Store`] when the log cannot be read or written.
-#[implements("FR-088-AC-2", "FR-088-AC-6", "FR-088-AC-11", "FR-088-AC-27")]
+#[implements("FR-088-AC-2", "FR-088-AC-6", "FR-088-AC-11", "FR-088-AC-28")]
 pub fn ingest(
     log: &mut FactoryLog<'_>,
     program: &ProgramId,

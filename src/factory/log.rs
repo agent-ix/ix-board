@@ -84,7 +84,7 @@ struct ExpectedAppend {
 }
 
 impl ExpectedAppend {
-    #[implements("FR-088-AC-29")]
+    #[implements("FR-088-AC-30")]
     fn derive(held: &[Event], batch: &[Candidate]) -> Result<Self, FactoryError> {
         let mut originals = BTreeMap::new();
         let mut conflicts = BTreeMap::<String, BTreeSet<String>>::new();
@@ -151,7 +151,7 @@ impl ExpectedAppend {
         })
     }
 
-    #[implements("FR-088-AC-29")]
+    #[implements("FR-088-AC-30")]
     fn verify(&self, prefix: &[String], actual: &[String]) -> Result<(), StoreError> {
         if !actual
             .strip_prefix(prefix)
@@ -241,7 +241,7 @@ impl<'a> FactoryLog<'a> {
 
     /// Derive gap markers from the exact log prefix this batch follows. A competing writer
     /// invalidates only the derived part, so a retry never reads an adapter twice.
-    #[implements("FR-088-AC-6", "FR-088-AC-13", "FR-088-AC-29")]
+    #[implements("FR-088-AC-6", "FR-088-AC-13", "FR-088-AC-30")]
     pub(super) fn append_derived(
         &mut self,
         facts: &[NewEvent],
@@ -277,7 +277,7 @@ impl<'a> FactoryLog<'a> {
 
     /// Asks the stream to append, answers a conflict with a `source_conflict` event and counts
     /// the duplicates. `observed_time` is set here and nowhere else.
-    #[implements("FR-088-AC-2", "FR-088-AC-3", "FR-088-AC-13", "FR-088-AC-29")]
+    #[implements("FR-088-AC-2", "FR-088-AC-3", "FR-088-AC-13", "FR-088-AC-30")]
     fn write(
         &mut self,
         pending: Pending,
@@ -435,7 +435,7 @@ mod receipt_tests {
         .unwrap()
     }
 
-    #[trace("FR-088-AC-29", "FR-088-AC-2")]
+    #[trace("FR-088-AC-30", "FR-088-AC-2")]
     #[test]
     fn derived_lost_reply_recovers_exact_records_and_preserves_conflict() {
         let mut store = MemoryStore::default();
@@ -461,7 +461,7 @@ mod receipt_tests {
         assert_eq!(held, log.read().unwrap());
     }
 
-    #[trace("FR-088-AC-29")]
+    #[trace("FR-088-AC-30")]
     #[test]
     fn derived_receipt_checks_every_position_including_prior_bytes() {
         let now = Timestamp::from_millis(2000).unwrap();

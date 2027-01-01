@@ -54,7 +54,7 @@ struct Scan<'a> {
 }
 
 impl Scan<'_> {
-    #[implements("FR-088-AC-27")]
+    #[implements("FR-088-AC-28")]
     fn run(&self, args: &[&str]) -> Result<Vec<u8>, String> {
         let args = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
         (self.command)(&args, self.deadline)
@@ -66,7 +66,7 @@ impl Adapter for RepoEvents {
         Source::Repo
     }
 
-    #[implements("FR-088-AC-11", "FR-088-AC-27")]
+    #[implements("FR-088-AC-11", "FR-088-AC-28")]
     fn read(&self, since: Option<Timestamp>) -> Result<Facts, Unreadable> {
         if let Some(reason) = &self.unavailable {
             return Err(Unreadable(reason.clone()));
@@ -84,7 +84,7 @@ impl Adapter for RepoEvents {
 }
 
 impl RepoEvents {
-    #[implements("FR-088-AC-27")]
+    #[implements("FR-088-AC-28")]
     fn observe(&self, since: Option<Timestamp>, scan: &Scan<'_>) -> Facts {
         let mut facts = Facts::default();
         for repository in &self.repositories {
@@ -158,7 +158,7 @@ struct GitHubPull {
 
 const PULL_PAGE_SIZE: usize = 100;
 
-#[implements("FR-088-AC-27")]
+#[implements("FR-088-AC-28")]
 fn read_pull_page(
     scan: &Scan<'_>,
     repository: &Repository,
@@ -323,7 +323,7 @@ struct GitHubSha {
     sha: String,
 }
 
-#[implements("FR-088-AC-27")]
+#[implements("FR-088-AC-28")]
 fn read_mergeability(
     scan: &Scan<'_>,
     repository: &Repository,
@@ -359,7 +359,7 @@ fn decode_mergeability(bytes: &[u8]) -> Result<Option<(bool, CommitId, CommitId)
     Ok(Some((mergeable, base, head)))
 }
 
-#[implements("FR-088-AC-27")]
+#[implements("FR-088-AC-28")]
 fn read_pull_events(
     scan: &Scan<'_>,
     repository: &Repository,
@@ -387,7 +387,7 @@ fn read_pull_events(
         .collect()
 }
 
-#[implements("FR-088-AC-27")]
+#[implements("FR-088-AC-28")]
 fn read_checks(
     scan: &Scan<'_>,
     repository: &Repository,
@@ -677,7 +677,7 @@ mod tests {
         }
     }
 
-    #[trace("FR-088-AC-27", "FR-088-AC-2", "FR-088-AC-6", "FR-088-AC-11")]
+    #[trace("FR-088-AC-28", "FR-088-AC-2", "FR-088-AC-6", "FR-088-AC-11")]
     #[test]
     fn repo_deadline_retains_verified_facts_and_one_gap_on_retry() {
         use crate::factory::ingest::{FactoryLog, ProgramId, ingest};
