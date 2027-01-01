@@ -227,7 +227,11 @@ pub(in crate::lead) fn handle(
                     return Err("native spawn conflicts with the original operation".into());
                 }
             } else {
-                current.as_ref().ok_or("native spawn has no protected admission")?.1.clone()
+                current
+                    .as_ref()
+                    .ok_or("native spawn has no protected admission")?
+                    .1
+                    .clone()
             };
             let (dispatch, envelope_digest) = parse_envelope(&input.message, &allowed)?;
             Operation::Spawn {
@@ -265,12 +269,14 @@ pub(in crate::lead) fn handle(
     };
     match event.phase() {
         Phase::PreToolUse => {
-            let (parent, _) = current.as_ref().ok_or("native child admission requires current assignment")?;
+            let (parent, _) = current
+                .as_ref()
+                .ok_or("native child admission requires current assignment")?;
             next.reserve(parent.clone(), call.clone(), operation, now)
                 .map_err(|error| error.to_string())?;
-            observed.replace(&mut conn, &prefix, parent, &next, verify)
             next.bind_original_generation(&call, callback.generation())
                 .map_err(|error| error.to_string())?;
+            observed.replace(&mut conn, &prefix, parent, &next, verify)
         }
         Phase::PostToolUse => {
             let original =
@@ -310,10 +316,24 @@ pub(in crate::lead) fn handle(
                 },
             ) {
                 next.invalidate();
-                observed.retain_original(&mut conn, &prefix, program, &original.parent.binding, &next, verify)?;
+                observed.retain_original(
+                    &mut conn,
+                    &prefix,
+                    program,
+                    &original.parent.binding,
+                    &next,
+                    verify,
+                )?;
                 return Err(error.to_string());
             }
-            observed.retain_original(&mut conn, &prefix, program, &original.parent.binding, &next, verify)?;
+            observed.retain_original(
+                &mut conn,
+                &prefix,
+                program,
+                &original.parent.binding,
+                &next,
+                verify,
+            )?;
             let Some((parent, _)) = current.as_ref() else {
                 return Ok(());
             };
