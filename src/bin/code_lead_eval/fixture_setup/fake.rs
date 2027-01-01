@@ -12,10 +12,10 @@ use std::{
 use ix_board::fixture_network;
 use ix_trace_rs::implements;
 use reqwest::blocking::Client;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Result, evidence};
+use super::{super::live_table::Table, Result, evidence};
 
 pub(super) const MODE: &str = "fake-run";
 const PROVIDERS: &str = "IX_BOARD_EVAL_FAKE_PROVIDERS";
@@ -27,12 +27,29 @@ const BUNDLE_ROOT: &str = "/mnt/build/s1500";
 pub(super) struct Configuration {
     bundle: PathBuf,
     service_config: PathBuf,
+    #[serde(default)]
+    checks: Vec<String>,
+    #[serde(default)]
+    observe_seconds: u64,
 }
 
 pub(super) struct Providers {
     pub(super) bundle: PathBuf,
     pub(super) service_config: PathBuf,
+    pub(super) checks: Vec<String>,
+    pub(super) observe_seconds: u64,
     address: SocketAddrV4,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ScenarioReport {
+    pub(super) session: String,
+    pub(super) original: String,
+    pub(super) scope_at_ms: i64,
+    pub(super) tickets: Vec<String>,
+    pub(super) b2_candidate: bool,
+    pub(super) table: Table,
 }
 
 impl Providers {
@@ -48,6 +65,19 @@ impl Providers {
             return Err("fake_providers is available through fixture fake-run".into());
         }
         fixture_network::verify_start()?;
+        let mut checks = std::collections::BTreeSet::new();
+        if config.observe_seconds > 16_200
+            || config.checks.iter().any(|check| {
+                check == "B2"
+                    || !super::super::live_table::CHECKS.contains(&check.as_str())
+                    || !checks.insert(check.as_str())
+            })
+        {
+            return Err("fake-run requires unique checklist items apart from cohort B2 and at most 16200 seconds of observation".into());
+        }
+        if checks.contains("E2") && config.observe_seconds < 14_400 {
+            return Err("fake E2 requires at least 14400 seconds of native observation".into());
+        }
         let bundle = config.bundle.canonicalize()?;
         let service_config = config.service_config.canonicalize()?;
         if !bundle.starts_with(BUNDLE_ROOT)
@@ -63,6 +93,8 @@ impl Providers {
         Ok(Some(Self {
             bundle,
             service_config,
+            checks: config.checks.clone(),
+            observe_seconds: config.observe_seconds,
             address,
         }))
     }

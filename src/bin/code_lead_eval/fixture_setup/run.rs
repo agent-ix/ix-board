@@ -1878,6 +1878,7 @@ impl NativeRun {
         let rollout = transfer.rollout;
         let original = original_proof.original.as_str();
         let dry = self.fleet_dry_only || self.wait.as_ref().is_some_and(|options| options.dry);
+        let opened = std::time::Instant::now();
         let e1 = (self.e1_evidence && !dry)
             .then(|| {
                 e1::Collector::prepare(
@@ -1929,12 +1930,12 @@ impl NativeRun {
             |(turn, _watcher, resources)| {
                 let prepared = transfer.prepared(self, original, &turn);
                 if let Some(options) = &self.wait {
-                    return wait_measure::measure(
+                    wait_measure::measure(
                         &prepared,
                         options,
                         resources.ok_or("measured wait needs its verified fixture resources")?,
-                    )
-                    .map_err(Into::into);
+                    )?;
+                    return self.fake_table(&prepared, opened);
                 }
                 let mut observer = if blocked && self.tickets.len() == 2 {
                     Some(
@@ -1962,6 +1963,10 @@ impl NativeRun {
                         });
                 }
                 if self.legacy_blocked_observation.is_some() {
+                    if self.fake.is_some() {
+                        observed?;
+                        return self.fake_table(&prepared, opened);
+                    }
                     let tables = wait_measure::report_legacy_blocked(&prepared);
                     return match (observed, tables) {
                         (Err(primary), Err(tables)) => {
@@ -1971,9 +1976,111 @@ impl NativeRun {
                         (Ok(()), result) => result.map_err(Into::into),
                     };
                 }
-                observed
+                observed?;
+                self.fake_table(&prepared, opened)
             },
         )
+    }
+
+    #[implements("FR-057-AC-38")]
+    fn fake_table(&self, prepared: &PreparedNative<'_>, opened: std::time::Instant) -> Result<()> {
+        let Some(providers) = &self.fake else {
+            return Ok(());
+        };
+        let verify = || -> Result<()> {
+            let work = self.native_work(&self.lane)?;
+            if work["binding"]["session"] != prepared.session
+                || work["binding"]["address"] != self.lane
+                || work["scope"]["set_at_ms"] != prepared.scope_timestamp
+            {
+                return Err(
+                    "fake-provider scenario changed its native session or Fleet assignment".into(),
+                );
+            }
+            Ok(())
+        };
+        let duration = Duration::from_secs(providers.observe_seconds);
+        while let Some(remaining) = duration.checked_sub(opened.elapsed()) {
+            verify()?;
+            std::thread::sleep(remaining.min(Duration::from_secs(30)));
+        }
+        verify()?;
+        use crate::code_lead_eval::live_table::Table;
+        let table = if providers.checks.is_empty() {
+            Table {
+                program: self.program.clone(),
+                lane: self.lane.clone(),
+                rows: Vec::new(),
+            }
+        } else {
+            let mut command = self.command(&self.executable);
+            command.args([
+                "run",
+                "--json",
+                "--program",
+                &self.program,
+                "--lane",
+                &self.lane,
+                "--only",
+                &providers.checks.join(","),
+            ]);
+            let watcher = self.root.join("board-watcher.jsonl");
+            if watcher.is_file() {
+                command.arg("--watcher-log").arg(watcher);
+            }
+            let output = command.output()?;
+            evidence::write_once(&self.root.join("fake-checklist.stderr"), &output.stderr)?;
+            serde_json::from_slice(&output.stdout)?
+        };
+        verify()?;
+        let expected: std::collections::BTreeSet<_> =
+            providers.checks.iter().map(String::as_str).collect();
+        let observed: std::collections::BTreeSet<_> =
+            table.rows.iter().map(|row| row.check.as_str()).collect();
+        if table.program != self.program
+            || table.lane != self.lane
+            || observed != expected
+            || table.rows.len() != expected.len()
+        {
+            return Err(
+                "fake-provider table changed its exact scenario scope or check selection".into(),
+            );
+        }
+        let scenario = fake::ScenarioReport {
+            session: prepared.session.into(),
+            original: prepared.original.into(),
+            scope_at_ms: prepared.scope_timestamp,
+            tickets: self.tickets.clone(),
+            b2_candidate: self.measured_fixture == Some(MeasuredFixture::B2),
+            table,
+        };
+        if scenario.b2_candidate {
+            let identity =
+                evidence::read_json(&self.root.join("fleet-consumed-scope-authority.json"))?;
+            evidence::write_json(&self.root.join("fake-b2-work.json"), &identity["work"])?;
+            for (from, to) in [
+                ("adopt-declared-check.json", "fake-b2-check.json"),
+                ("post-turn-events.json", "fake-b2-events.json"),
+            ] {
+                let capture = evidence::read_json(&self.root.join(from))?;
+                if capture["exit"] != 0 {
+                    return Err(format!("B2 native capture failed: {from}").into());
+                }
+                let original: Value =
+                    serde_json::from_str(evidence::exact_text(&capture, "stdout")?)?;
+                evidence::write_json(&self.root.join(to), &original)?;
+            }
+        }
+        evidence::write_json(
+            &self.root.join("fake-checklist.json"),
+            &serde_json::to_value(&scenario)?,
+        )?;
+        if scenario.table.rows.iter().any(|row| row.status != "PASS") {
+            return Err(
+                "fake-provider native scenario has a failed or unobserved checklist item".into(),
+            );
+        }
+        Ok(())
     }
 
     fn confirm_fleet_delivery(

@@ -11,6 +11,7 @@ mod evidence;
 mod fake;
 mod fleet;
 mod preflight;
+mod qualification;
 mod real_adoption;
 mod review;
 mod run;
@@ -161,6 +162,7 @@ pub(crate) fn dispatch(args: &[String], preflight: bool) -> std::result::Result<
             return ix_board::fixture_network::verify_start()
                 .and_then(|()| super::fake_services::serve(std::path::Path::new(file)));
         }
+        [mode, file] if mode == "qualify-fake" => qualification::run(std::path::Path::new(file)),
         [command, mode] if command == "worker" => run::worker(mode),
         [mode, root] if mode == "retire" => runtime::retire_assets(root),
         [mode, root] if mode == "plan-tickets" => ticket_plan::prepare(root),
@@ -168,12 +170,12 @@ pub(crate) fn dispatch(args: &[String], preflight: bool) -> std::result::Result<
         [mode, id, input] if mode == "seal-tickets" => ticket_plan::seal(id, input),
         [mode, root, action] if mode == "coordinate" => coord::native(root, action),
         [mode, root] if mode == "observe-d2" => d2::observe(root),
-        _ => Err("usage: ix-board-lead-eval fixture {preflight|fleet-preflight|dry|run|fake-run} PRIVATE_LAUNCH_JSON, fixture plan-tickets DECLARATION, fixture mint-ticket DECLARATION TICKET_SPEC, fixture seal-tickets DECLARATION CASE_INPUT, fixture retire RUN_ROOT, or fixture adopt-real CONFIG [--preflight]".into()),
+        _ => Err("usage: ix-board-lead-eval fixture {preflight|fleet-preflight|dry|run|fake-run} PRIVATE_LAUNCH_JSON, fixture qualify-fake MANIFEST, fixture plan-tickets DECLARATION, fixture mint-ticket DECLARATION TICKET_SPEC, fixture seal-tickets DECLARATION CASE_INPUT, fixture retire RUN_ROOT, or fixture adopt-real CONFIG [--preflight]".into()),
     };
     result.map_err(|error| error.to_string())
 }
 
-pub(super) fn fake_cli(name: &str, args: &[String]) -> std::result::Result<(), String> {
+pub(crate) fn fake_cli(name: &str, args: &[String]) -> std::result::Result<(), String> {
     fake::cli(name, args).map_err(|error| error.to_string())
 }
 

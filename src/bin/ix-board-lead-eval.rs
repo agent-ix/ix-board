@@ -96,6 +96,9 @@ enum Command {
         /// Retained native Stop series for the three-role B2 check.
         #[arg(long)]
         b2_series: Option<PathBuf>,
+        /// Emit the scoped checklist table as JSON.
+        #[arg(long)]
+        json: bool,
         /// Freeze C1–C3 to this exact ix-build request.
         #[arg(long)]
         wait_request: Option<String>,
@@ -696,6 +699,7 @@ fn run(cli: Cli) -> ExitCode {
             only,
             watcher_log,
             b2_series,
+            json,
             wait_request,
             queued_wait,
             fixture_queue_window,
@@ -731,6 +735,7 @@ fn run(cli: Cli) -> ExitCode {
             code_lead_eval::live_table::WatcherOptions {
                 path: watcher_log.as_deref(),
                 b2_series: b2_series.as_deref(),
+                json,
                 samples: usize::try_from(samples).unwrap_or(1),
                 interval_ms,
                 timeout_ms,

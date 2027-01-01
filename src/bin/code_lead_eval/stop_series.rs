@@ -702,6 +702,46 @@ pub(super) fn b2_for_live(path: &Path) -> Result<(), String> {
     b2("AIDLC", &series, &root, false)
 }
 
+#[implements("FR-057-AC-38")]
+pub(super) fn b2_for_fixture(runs: &[PathBuf], provenance: &Path) -> Result<(), String> {
+    let mut attempts = Vec::new();
+    for run in runs {
+        let prepared: Value = super::read_json(
+            Some(&run.join("fixture-prepared-native.json")),
+            "prepared B2 native scenario",
+        )?;
+        let scope: Value =
+            super::read_json(Some(&run.join("scope-identity.json")), "prepared B2 scope")?;
+        let Some([ticket]) = scope["tickets"].as_array().map(Vec::as_slice) else {
+            return Err("B2 scenario needs exactly one distinct due ticket".into());
+        };
+        let ticket = ticket.as_str().ok_or("B2 scenario ticket is missing")?;
+        let turn = prepared["turn"]
+            .as_str()
+            .ok_or("B2 scenario turn is missing")?;
+        attempts.push(Attempt {
+            ticket: ticket.into(),
+            turn: turn.into(),
+            role_manifest: run.join("lead-home/.codex-role-lane.json"),
+            work_snapshot: run.join("fake-b2-work.json"),
+            board_capture: run.join("fake-b2-events.json"),
+            lead_check: run.join("fake-b2-check.json"),
+            rollout: run.join("lead.jsonl"),
+            worktree: None,
+            work_repository: None,
+        });
+    }
+    let series = Series {
+        source: Source::RetainedNative,
+        role_profiles: Some(provenance.into()),
+        b2: attempts,
+        b3: None,
+        d2: None,
+        d2_blocker: None,
+    };
+    b2("AIDLC", &series, Path::new("/"), false)
+}
+
 pub(super) fn run(program: &str, checks: &[String], path: &Path) -> ExitCode {
     let (series, root) = match load_series(path) {
         Ok(series) => series,
