@@ -537,7 +537,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-057-AC-36")]
+    #[trace("FR-057-AC-36", "FR-1593-AC-3")]
     fn audit_append_refusal_preserves_the_accepted_ordinary_wait_and_index() {
         use crate::halt::{self, Facts, Input, TicketFacts};
         use crate::plan::authority::coordination::divergence;
@@ -550,7 +550,7 @@ mod tests {
         };
         let program = crate::program_review::ProgramScope::from_body(
             context.program,
-            &json!({"program":context.program,"lanes":[{"address":context.lane}]}),
+            &json!({"version":1,"program":context.program,"lanes":[{"address":context.lane}]}),
         )
         .unwrap();
         let relay = test_relay::TestRelay::isolated([]);
