@@ -330,7 +330,18 @@ fn release_owner_route_reads_the_original_active_m12_epoch() {
     let program =
         crate::program_registry::fetch(&mut db, &member.program.subject.issued_id).unwrap();
     let tracker = release::tracker_fixture(&member);
-    drive(db, program, release::opening_fixture(member, Some(tracker)));
+    let input = release::opening_fixture(member, Some(tracker));
+    let record = transition(None, &input, vec![]).unwrap();
+    assert!(record.same_subject(&input));
+    assert!(record.same_occurrence(&input));
+    let mut successor_epoch = input.clone();
+    successor_epoch.scope.subject.revision = "91".into();
+    assert!(!record.same_subject(&successor_epoch));
+    assert!(!record.same_occurrence(&successor_epoch));
+    let mut sibling = input.clone();
+    sibling.scope.subject.subject.issued_id = "T-3".into();
+    assert!(!record.same_occurrence(&sibling));
+    drive(db, program, input);
 }
 
 #[test]

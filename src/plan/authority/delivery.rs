@@ -305,12 +305,15 @@ impl Record {
             && self.input.scope.subject.subject == input.scope.subject.subject
             && match (&self.input.data, &input.data) {
                 (Data::MergeClock(old), Data::MergeClock(new)) => old.slot() == new.slot(),
+                (Data::Release(_), Data::Release(_)) => {
+                    self.input.scope.subject.revision == input.scope.subject.revision
+                }
                 _ => true,
             }
     }
 
     pub(super) fn same_occurrence(&self, input: &Input) -> bool {
-        self.input.occurrence.source == input.occurrence.source
+        self.same_subject(input) && self.input.occurrence.source == input.occurrence.source
     }
 
     fn revision(&self) -> Result<u64, Refusal> {
