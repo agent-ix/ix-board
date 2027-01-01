@@ -25,7 +25,7 @@ pub(in crate::plan::authority) struct Dispatch {
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[cfg_attr(not(test), allow(dead_code))]
 enum Outcome<T> {
-    Original(NativeClaimRead),
+    Original(Box<NativeClaimRead>),
     Invoked(T),
 }
 
@@ -190,7 +190,7 @@ fn unsupported() -> ContractError {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::plan::authority) enum Pending {
-    Compare(PendSourcePermissionDomain),
+    Compare(Box<PendSourcePermissionDomain>),
     NotEnrolled(OriginalEvidence),
 }
 
@@ -220,7 +220,7 @@ pub(super) fn pending_with(
                 reason: next.row.clone(),
             };
             codec::encode(&request).map_err(|_| Refusal::Scope)?;
-            Ok(Pending::Compare(request))
+            Ok(Pending::Compare(Box::new(request)))
         }
         Domain::NotEnrolled(original) => {
             valid(&original)?;
@@ -260,7 +260,7 @@ pub(super) fn pend_with(
         Err(_) => return Err(Refusal::Reconcile("original native source pend")),
     };
     valid(&receipt)?;
-    let bytes = codec::encode(request).map_err(|_| Refusal::Scope)?;
+    let bytes = codec::encode(request.as_ref()).map_err(|_| Refusal::Scope)?;
     if receipt.operation != request.operation
         || receipt.domain != request.domain
         || receipt.request_bytes != bytes
@@ -428,7 +428,7 @@ mod tests {
             {
                 let mut durable = self.durable.lock().unwrap();
                 if let Some(original) = &*durable {
-                    return Ok(Outcome::Original(original.clone()));
+                    return Ok(Outcome::Original(Box::new(original.clone())));
                 }
                 *durable = Some(self.claim.clone());
             }
@@ -476,7 +476,7 @@ mod tests {
                     || Ok(writes.fetch_add(1, Ordering::Relaxed)),
                 );
                 done_reading.wait();
-                assert_eq!(replay, Ok(Outcome::Original(spend.clone())));
+                assert_eq!(replay, Ok(Outcome::Original(Box::new(spend.clone()))));
                 assert_eq!(fresh.join().unwrap(), Ok(Outcome::Invoked(0)));
             });
             assert_eq!(writes.load(Ordering::Relaxed), 1, "{provider}");
@@ -523,7 +523,7 @@ mod tests {
                     |_| panic!("replay callback"),
                     || panic!("replay write"),
                 );
-                assert_eq!(recovered, Ok(Outcome::Original(spend.clone())));
+                assert_eq!(recovered, Ok(Outcome::Original(Box::new(spend.clone()))));
             }
             let denied = execute::<()>(
                 &Unavailable,
@@ -595,7 +595,7 @@ mod permission_tests {
             pends: 0,
             lose_reply: true,
         };
-        let expected = Pending::Compare(PendSourcePermissionDomain {
+        let expected = Pending::Compare(Box::new(PendSourcePermissionDomain {
             operation: reference("invalidation", "original"),
             domain: SourcePermissionDomain {
                 native_authority: reference("authority", "runtime"),
@@ -612,7 +612,7 @@ mod permission_tests {
             causal_input: original("cause", "withdrawal"),
             previous_owner_revision: "4".into(),
             reason: "review withdrawn".into(),
-        });
+        }));
         assert!(matches!(
             pend_with(&mut participant, &expected),
             Err(Refusal::Reconcile(_))

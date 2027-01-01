@@ -147,7 +147,7 @@ impl Attempt {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Verdict {
+enum TestOutcome {
     Live,
     Passed,
     Failed,
@@ -161,7 +161,7 @@ struct Verification {
     pin: SubjectRevision,
     scope: String,
     commands: QualifiedMap<String>,
-    verdict: Verdict,
+    verdict: TestOutcome,
 }
 
 impl Verification {
@@ -267,19 +267,19 @@ enum Effect {
         subject: QualifiedRef,
     },
     Invoke {
-        attempt: Attempt,
+        attempt: Box<Attempt>,
     },
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 enum State {
-    Batch(batch::State),
-    Landing(landing::State),
-    Merge(merge::State),
-    MergeClock(merge::ClockProjection),
-    Closure(closure::State),
-    Release(release::State),
+    Batch(Box<batch::State>),
+    Landing(Box<landing::State>),
+    Merge(Box<merge::State>),
+    MergeClock(Box<merge::ClockProjection>),
+    Closure(Box<closure::State>),
+    Release(Box<release::State>),
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

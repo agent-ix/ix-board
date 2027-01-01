@@ -132,7 +132,7 @@ pub(super) enum Input {
     Amend(Definition),
     Test(Verification),
     MemberTest(QualifiedRef),
-    Review(ReviewEvidence),
+    Review(Box<ReviewEvidence>),
     MissingPass,
     HeadChanged {
         old: Member,
@@ -141,11 +141,11 @@ pub(super) enum Input {
         no_dispatch: Option<OriginalEvidence>,
     },
     BeginLanding {
-        review: ReviewEvidence,
+        review: Box<ReviewEvidence>,
         admission: OriginalEvidence,
     },
     Merge {
-        receipt: MergeReceipt,
+        receipt: Box<MergeReceipt>,
         delivery: OriginalEvidence,
         final_delivery: QualifiedMap<OriginalEvidence>,
     },
@@ -196,7 +196,7 @@ pub(super) fn found(command: &super::Input, data: &Input) -> Result<Step, Refusa
         return Err(Refusal::Scope);
     }
     Ok(Step {
-        next: super::State::Batch(State {
+        next: super::State::Batch(Box::new(State {
             definition: definition.clone(),
             test: None,
             held: None,
@@ -204,7 +204,7 @@ pub(super) fn found(command: &super::Input, data: &Input) -> Result<Step, Refusa
             merged: QualifiedMap::default(),
             historical: Vec::new(),
             terminal: None,
-        }),
+        })),
         effects: vec![publish("E216", &command.scope.subject.subject)],
     })
 }
@@ -321,7 +321,7 @@ pub(super) fn apply(
                 effects.push(request("return_member", &former.case.subject));
             }
             if let Some(test) = &state.test
-                && test.verdict == Verdict::Live
+                && test.verdict == TestOutcome::Live
             {
                 effects.push(request("cancel_original_test", &test.request));
             }
@@ -329,11 +329,11 @@ pub(super) fn apply(
             next.test = None;
             next.review = None;
         }
-        (10, Input::Test(test)) if test.verdict == Verdict::Live => {
+        (10, Input::Test(test)) if test.verdict == TestOutcome::Live => {
             test.validate(&state.definition.membership, &state.definition.scope()?)?;
             if test.commands != state.definition.verification
                 || state.test.as_ref().is_some_and(|prior| {
-                    matches!(prior.verdict, Verdict::Live | Verdict::Passed)
+                    matches!(prior.verdict, TestOutcome::Live | TestOutcome::Passed)
                         || prior.request == test.request
                 })
             {
@@ -350,19 +350,19 @@ pub(super) fn apply(
                 return Err(Refusal::Scope);
             }
             match (row, result.verdict) {
-                (12, Verdict::Passed) if test.verdict == Verdict::Live => {
+                (12, TestOutcome::Passed) if test.verdict == TestOutcome::Live => {
                     effects.push(request("obtain_review", subject))
                 }
-                (13, Verdict::Failed) if test.verdict == Verdict::Live => {
+                (13, TestOutcome::Failed) if test.verdict == TestOutcome::Live => {
                     effects.push(request("correct_batch", subject))
                 }
-                (14, Verdict::NoVerdict) if test.verdict == Verdict::Live => {
+                (14, TestOutcome::NoVerdict) if test.verdict == TestOutcome::Live => {
                     effects.push(request("evaluate_new_verification", subject))
                 }
-                (78, Verdict::Failed) if test == result => {
+                (78, TestOutcome::Failed) if test == result => {
                     effects.push(request("correct_batch", subject))
                 }
-                (79, Verdict::NoVerdict) if test == result => {
+                (79, TestOutcome::NoVerdict) if test == result => {
                     effects.push(request("evaluate_new_verification", subject))
                 }
                 _ => return Ok(None),
@@ -391,7 +391,7 @@ pub(super) fn apply(
                 ));
             } else {
                 if let Some(test) = &state.test
-                    && test.verdict == Verdict::Live
+                    && test.verdict == TestOutcome::Live
                 {
                     effects.push(request("cancel_original_test", &test.request));
                 }
@@ -407,7 +407,7 @@ pub(super) fn apply(
                 && !state
                     .test
                     .as_ref()
-                    .is_some_and(|test| test.verdict == Verdict::Passed)
+                    .is_some_and(|test| test.verdict == TestOutcome::Passed)
             {
                 return Err(Refusal::Unknown("exact batch pass"));
             }
@@ -420,13 +420,13 @@ pub(super) fn apply(
                     &review.subject.reference.subject,
                 ));
             }
-            next.review = Some(review.clone());
+            next.review = Some(review.as_ref().clone());
         }
         (17, Input::MissingPass)
             if !state
                 .test
                 .as_ref()
-                .is_some_and(|test| test.verdict == Verdict::Passed) => {}
+                .is_some_and(|test| test.verdict == TestOutcome::Passed) => {}
         (22, Input::BeginLanding { review, admission }) => {
             review.validate(&state.definition)?;
             valid(admission)?;
@@ -435,7 +435,7 @@ pub(super) fn apply(
             {
                 return Err(Refusal::Scope);
             }
-            next.review = Some(review.clone());
+            next.review = Some(review.as_ref().clone());
         }
         (
             23 | 24,
@@ -455,7 +455,7 @@ pub(super) fn apply(
             {
                 return Err(Refusal::Scope);
             }
-            next.merged.insert(case.clone(), receipt.clone());
+            next.merged.insert(case.clone(), receipt.as_ref().clone());
             let all = next.merged.len() == state.definition.members.len();
             if (row == 24) != all {
                 return Ok(None);
@@ -547,17 +547,17 @@ pub(super) fn apply(
                 let test = state
                     .test
                     .as_ref()
-                    .ok_or_else(|| Refusal::Unknown("M36 retained test"))?;
+                    .ok_or(Refusal::Unknown("M36 retained test"))?;
                 let read = readback
                     .as_ref()
-                    .ok_or_else(|| Refusal::Unknown("M36 original test readback"))?;
+                    .ok_or(Refusal::Unknown("M36 original test readback"))?;
                 if !test.same_request(read) {
                     return Err(Refusal::Scope);
                 }
                 let qualifies = match row {
-                    61 | 62 | 72 => read.verdict == Verdict::Live,
-                    63 | 64 | 73 => read.verdict == Verdict::Passed,
-                    _ => matches!(read.verdict, Verdict::Failed | Verdict::NoVerdict),
+                    61 | 62 | 72 => read.verdict == TestOutcome::Live,
+                    63 | 64 | 73 => read.verdict == TestOutcome::Passed,
+                    _ => matches!(read.verdict, TestOutcome::Failed | TestOutcome::NoVerdict),
                 };
                 if !qualifies {
                     return Ok(None);
@@ -627,7 +627,7 @@ pub(super) fn apply(
     }
     next.historical.push(command.occurrence.clone());
     Ok(Some(Step {
-        next: super::State::Batch(next),
+        next: super::State::Batch(Box::new(next)),
         effects,
     }))
 }
@@ -659,7 +659,7 @@ pub(super) fn pending_release(
     }
     saved.release = Some(command.occurrence.clone());
     Ok(Some(Step {
-        next: super::State::Batch(next),
+        next: super::State::Batch(Box::new(next)),
         effects: vec![request(
             "reconcile_batch_hold_release",
             &command.scope.subject.subject,
@@ -699,7 +699,7 @@ pub(super) fn hold_fixture() {
         pin: state.definition.membership.clone(),
         scope: state.definition.scope().unwrap(),
         commands: state.definition.verification.clone(),
-        verdict: Verdict::Live,
+        verdict: TestOutcome::Live,
     };
     state.test = Some(test.clone());
     let hold = original("E218", "hold");
@@ -724,7 +724,7 @@ pub(super) fn hold_fixture() {
         .binding
         .actor
         .clone();
-    test.verdict = Verdict::Failed;
+    test.verdict = TestOutcome::Failed;
     command.data = Data::Batch(Box::new(Input::Resume {
         hold,
         condition,

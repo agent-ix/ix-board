@@ -168,7 +168,7 @@ pub(super) fn found(command: &super::Input, data: &Input) -> Result<Step, Refusa
         return Err(Refusal::Scope);
     }
     Ok(Step {
-        next: super::State::Landing(State {
+        next: super::State::Landing(Box::new(State {
             definition: definition.clone(),
             expected_base: definition.base.clone(),
             test: None,
@@ -177,7 +177,7 @@ pub(super) fn found(command: &super::Input, data: &Input) -> Result<Step, Refusa
             partition: None,
             pending_dissolution: None,
             terminal: None,
-        }),
+        })),
         effects: vec![publish("E220", &command.scope.subject.subject)],
     })
 }
@@ -241,7 +241,7 @@ fn dissolve(
         return Err(Refusal::Conflict);
     }
     if let Some(test) = &state.test
-        && test.verdict == Verdict::Live
+        && test.verdict == TestOutcome::Live
     {
         effects.push(request("cancel_original_combined_test", &test.request));
     }
@@ -269,13 +269,13 @@ pub(super) fn apply(
     let mut effects = Vec::new();
     let subject = &command.scope.subject.subject;
     match (row, data) {
-        (1, Input::Test(test)) if test.verdict == Verdict::Live => {
+        (1, Input::Test(test)) if test.verdict == TestOutcome::Live => {
             test.validate(
                 &state.definition.membership,
                 &state.definition.test_scope()?,
             )?;
             if state.test.as_ref().is_some_and(|prior| {
-                prior.verdict != Verdict::NoVerdict || prior.request == test.request
+                prior.verdict != TestOutcome::NoVerdict || prior.request == test.request
             }) || test.commands != state.definition.union()?
             {
                 return Err(Refusal::Conflict);
@@ -290,11 +290,11 @@ pub(super) fn apply(
                 return Err(Refusal::Scope);
             }
             match (row, result.verdict) {
-                (2, Verdict::Passed) => {
+                (2, TestOutcome::Passed) => {
                     effects.push(request("qualify_next_ordered_merge", subject))
                 }
-                (3, Verdict::Failed) => effects.push(request("dissolve_failed_group", subject)),
-                (4, Verdict::NoVerdict) => {
+                (3, TestOutcome::Failed) => effects.push(request("dissolve_failed_group", subject)),
+                (4, TestOutcome::NoVerdict) => {
                     effects.push(request("qualify_new_combined_test", subject))
                 }
                 _ => return Ok(None),
@@ -323,7 +323,7 @@ pub(super) fn apply(
                 return Err(Refusal::Scope);
             }
             if let Some(test) = &state.test
-                && test.verdict == Verdict::Live
+                && test.verdict == TestOutcome::Live
             {
                 effects.push(request("cancel_original_combined_test", &test.request));
             }
@@ -380,7 +380,7 @@ pub(super) fn apply(
                 || state.pending_dissolution.is_some()
                 || state.inflight.is_some()
                 || !state.test.as_ref().is_some_and(|original| {
-                    original.verdict == Verdict::Passed && &original.request == test
+                    original.verdict == TestOutcome::Passed && &original.request == test
                 })
             {
                 return Err(Refusal::Scope);
@@ -471,7 +471,7 @@ pub(super) fn apply(
         _ => return Ok(None),
     }
     Ok(Some(Step {
-        next: super::State::Landing(next),
+        next: super::State::Landing(Box::new(next)),
         effects,
     }))
 }
@@ -528,7 +528,7 @@ pub(super) fn partial_fixture() {
         pin: definition.membership.clone(),
         scope: definition.test_scope().unwrap(),
         commands: definition.union().unwrap(),
-        verdict: Verdict::Passed,
+        verdict: TestOutcome::Passed,
     });
     let attempt = Attempt {
         intent: revision("intent", "merge"),
@@ -602,7 +602,7 @@ pub(super) fn holds_member(
         && state
             .test
             .as_ref()
-            .is_some_and(|test| test.verdict == Verdict::Passed)
+            .is_some_and(|test| test.verdict == TestOutcome::Passed)
 }
 
 pub(super) fn formation(input: &Input) -> Option<(&SubjectRevision, &[Member])> {

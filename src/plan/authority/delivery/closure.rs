@@ -39,7 +39,7 @@ pub(super) struct Part {
 #[serde(deny_unknown_fields)]
 pub(super) enum PartProof {
     Merge {
-        receipt: MergeReceipt,
+        receipt: Box<MergeReceipt>,
         ancestry: OriginalEvidence,
     },
     Exception {
@@ -298,7 +298,7 @@ pub(super) fn found(command: &super::Input, input: &Input) -> Result<Step, Refus
         _ => return Err(Refusal::Scope),
     }
     Ok(Step {
-        next: super::State::Closure(state),
+        next: super::State::Closure(Box::new(state)),
         effects: vec![],
     })
 }
@@ -449,7 +449,7 @@ pub(super) fn apply(
             && state.dispatched.is_none() =>
         {
             effects.push(Effect::Invoke {
-                attempt: authorization.attempt.clone(),
+                attempt: Box::new(authorization.attempt.clone()),
             });
         }
         ("m48_t14_dispatch", Input::Dispatched(attempt)) if state.attempt(attempt) => {
@@ -583,7 +583,7 @@ pub(super) fn apply(
         _ => return Ok(None),
     }
     Ok(Some(Step {
-        next: super::State::Closure(next),
+        next: super::State::Closure(Box::new(next)),
         effects,
     }))
 }
@@ -701,7 +701,7 @@ pub(super) fn premature_fixture() {
         attempt: None,
     };
     let wrapped = |receipt| PartProof::Merge {
-        receipt,
+        receipt: Box::new(receipt),
         ancestry: original("ancestry", "main"),
     };
     assert!(matches!(
@@ -822,7 +822,7 @@ pub(super) fn opening_fixture() -> super::Input {
             original_merge: Some((
                 candidate.pull,
                 PartProof::Merge {
-                    receipt,
+                    receipt: Box::new(receipt),
                     ancestry: original("ancestry", "main"),
                 },
             )),

@@ -320,7 +320,7 @@ impl State {
         let authorization = self
             .authorization
             .as_ref()
-            .ok_or_else(|| Refusal::Unknown("M47 E198"))?;
+            .ok_or(Refusal::Unknown("M47 E198"))?;
         if !self.same_attempt(attempt)
             || !authorization.clock.before(now)
             || &authorization.cut != cut
@@ -349,7 +349,7 @@ pub(super) fn found(command: &super::Input, data: &Input) -> Result<Step, Refusa
         return Err(Refusal::Scope);
     }
     Ok(Step {
-        next: super::State::Merge(State {
+        next: super::State::Merge(Box::new(State {
             candidate: candidate.clone(),
             cut: None,
             authorization: None,
@@ -357,7 +357,7 @@ pub(super) fn found(command: &super::Input, data: &Input) -> Result<Step, Refusa
             dispatch: None,
             merged: None,
             finality: None,
-        }),
+        })),
         effects: vec![],
     })
 }
@@ -508,7 +508,7 @@ pub(super) fn apply(
             state.admit(attempt, cut, *observed_at)?;
             effects.push(publish("E199", subject));
             effects.push(Effect::Invoke {
-                attempt: attempt.clone(),
+                attempt: Box::new(attempt.clone()),
             });
         }
         (17, Input::PinMismatch(candidate)) if state.candidate != *candidate => {
@@ -723,7 +723,7 @@ pub(super) fn apply(
         _ => return Ok(None),
     }
     Ok(Some(Step {
-        next: super::State::Merge(next),
+        next: super::State::Merge(Box::new(next)),
         effects,
     }))
 }
@@ -796,7 +796,7 @@ pub(super) fn found_clock(command: &super::Input, data: &ClockProjection) -> Res
         return Err(Refusal::Scope);
     }
     Ok(Step {
-        next: super::State::MergeClock(data.clone()),
+        next: super::State::MergeClock(Box::new(data.clone())),
         effects: vec![],
     })
 }
@@ -822,7 +822,7 @@ pub(super) fn apply_clock(
         return Ok(None);
     }
     Ok(Some(Step {
-        next: super::State::MergeClock(data.clone()),
+        next: super::State::MergeClock(Box::new(data.clone())),
         effects: vec![publish(emitted, &command.scope.subject.subject)],
     }))
 }

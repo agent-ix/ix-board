@@ -141,7 +141,7 @@ pub(super) fn found(command: &super::Input, data: &Input) -> Result<Step, Refusa
         .chain(&scope.waits)
         .try_for_each(valid)?;
     Ok(Step {
-        next: super::State::Release(State {
+        next: super::State::Release(Box::new(State {
             scope: scope.clone(),
             outcome: None,
             child_settlement: None,
@@ -153,7 +153,7 @@ pub(super) fn found(command: &super::Input, data: &Input) -> Result<Step, Refusa
             release: None,
             capacity: None,
             clock: None,
-        }),
+        })),
         effects: vec![],
     })
 }
@@ -441,7 +441,7 @@ pub(super) fn apply(
         effects.push(publish("E428", subject));
     }
     Ok(Some(Step {
-        next: super::State::Release(next),
+        next: super::State::Release(Box::new(next)),
         effects,
     }))
 }
@@ -580,7 +580,7 @@ pub(super) fn reopen_after_release(
         return Err(Refusal::Scope);
     }
     Ok(Some(Step {
-        next: super::State::Release(state.clone()),
+        next: super::State::Release(Box::new(state.clone())),
         effects: vec![request("open_successor_case", ticket)],
     }))
 }
