@@ -14,6 +14,9 @@ use std::{
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 
+#[cfg(target_os = "linux")]
+use ix_trace_rs::implements;
+
 /// A single running local watcher authenticated by exact command, PID and stdout inode.
 pub(crate) struct WatcherSource {
     pub(crate) path: PathBuf,
@@ -80,6 +83,36 @@ impl WatcherSource {
         }
         Ok(())
     }
+
+    /// Verify the already authenticated private watcher's exact ix-build command environment.
+    #[implements("FR-057-AC-38", "FR-062-AC-2")]
+    pub(crate) fn verify_fixture_build_store(
+        &self,
+        binary: &Path,
+        state: &Path,
+        policy: &Path,
+    ) -> Result<u32, String> {
+        ix_board::fixture_network::verify()?;
+        self.verify()?;
+        let mut environment = Vec::new();
+        File::open(self.proc_dir.join("environ"))
+            .and_then(|file| file.take(65_537).read_to_end(&mut environment))
+            .map_err(|_| "the private watcher build environment is unavailable")?;
+        if environment.len() > 65_536
+            || !matching_private_build_environment(&environment, binary, state, policy)
+        {
+            return Err(
+                "private watcher does not read the worker's pinned ix-build store and policy"
+                    .into(),
+            );
+        }
+        self.verify()?;
+        self.proc_dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|pid| pid.parse().ok())
+            .ok_or_else(|| "private watcher PID is unavailable".into())
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -91,6 +124,37 @@ impl WatcherSource {
     pub(crate) fn verify(&self) -> Result<(), String> {
         Err("watcher discovery requires the matching local Linux host".into())
     }
+
+    pub(crate) fn verify_fixture_build_store(
+        &self,
+        _: &Path,
+        _: &Path,
+        _: &Path,
+    ) -> Result<u32, String> {
+        Err("private watcher build-store verification requires isolated Linux".into())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn matching_private_build_environment(
+    environment: &[u8],
+    binary: &Path,
+    state: &Path,
+    policy: &Path,
+) -> bool {
+    let variable = |prefix: &[u8]| {
+        let mut values = environment
+            .split(|byte| *byte == 0)
+            .filter_map(|entry| entry.strip_prefix(prefix));
+        let value = values.next()?;
+        values.next().is_none().then_some(value)
+    };
+    variable(b"IX_BUILD_STATE=") == Some(state.as_os_str().as_encoded_bytes())
+        && variable(b"IX_BUILD_CONFIG=") == Some(policy.as_os_str().as_encoded_bytes())
+        && binary.parent().is_some_and(|directory| {
+            variable(b"PATH=").and_then(|path| path.split(|byte| *byte == b':').next())
+                == Some(directory.as_os_str().as_encoded_bytes())
+        })
 }
 
 #[cfg(target_os = "linux")]
@@ -441,6 +505,37 @@ fn valid_lane(lane: &str) -> bool {
 mod tests {
     use super::*;
     use ix_trace_rs::trace;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[trace("FR-057-AC-38", "FR-062-AC-2")]
+    fn private_watcher_requires_exact_store_policy_and_first_ix_build_directory() {
+        let binary = Path::new("/private/artifacts/c6/ix-build");
+        let state = Path::new("/private/state");
+        let policy = Path::new("/private/policy.json");
+        let expected = b"IX_BUILD_STATE=/private/state\0IX_BUILD_CONFIG=/private/policy.json\0PATH=/private/artifacts/c6:/usr/bin\0";
+        assert!(matching_private_build_environment(
+            expected, binary, state, policy
+        ));
+        assert!(!matching_private_build_environment(
+            expected,
+            binary,
+            Path::new("/other/store"),
+            policy
+        ));
+        assert!(!matching_private_build_environment(
+            expected,
+            Path::new("/different/ix-build"),
+            state,
+            policy
+        ));
+        assert!(!matching_private_build_environment(
+            b"PATH=/private/artifacts/c6\0",
+            binary,
+            state,
+            policy
+        ));
+    }
     use std::io::Write;
 
     const PROGRAM: &str = "TEST";

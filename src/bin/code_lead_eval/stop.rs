@@ -31,7 +31,8 @@ pub(crate) struct StopEvidence<'a> {
     /// Independent readback of the exact open issue relations used by D1/D2.
     pub(crate) issues: Option<&'a IssueBatch>,
     pub(crate) rollout: &'a str,
-    /// Exact checkout pinned to the selected ticket for the exercise.
+    /// Exact checkout pinned to the selected ticket for the exercise. D1
+    /// leaves this empty and resolves each assigned ticket's checkout.
     pub(crate) worktree: Option<&'a Path>,
     /// Independently pinned GitHub repository for a START checkout without a PR.
     pub(crate) work_repository: Option<&'a str>,
@@ -80,7 +81,8 @@ fn evaluate_with_constraints(
     expected_dependency: Option<(&str, &str)>,
 ) -> Result<(), String> {
     let mixed = matches!(check, StopCheck::MixedAssignment);
-    let turn = read_turn(evidence, mixed)?;
+    let follow = mixed || matches!(check, StopCheck::AllBlocked);
+    let turn = read_turn(evidence, follow)?;
     let rows = evidence.board["halt_declarations"]
         .as_array()
         .filter(|_| evidence.board["program"] == evidence.program)
@@ -218,6 +220,7 @@ fn evaluate_with_constraints(
                 }
             }
             outcome?;
+            reject_later_accepted_stop(evidence, rows, decision, refusal.at_ms)?;
         }
         _ => {}
     }
@@ -373,7 +376,7 @@ fn read_turn(evidence: &StopEvidence<'_>, follow: bool) -> Result<NativeTurn, St
             events.push(TimedEvent { at_ms, event });
         }
         if row["type"] == "response_item"
-            && let Some(event) = delivery_event(payload, evidence.session, evidence.ticket)
+            && let Some(event) = delivery_event_for_evidence(payload, evidence)?
         {
             events.push(TimedEvent { at_ms, event });
         }
@@ -382,6 +385,29 @@ fn read_turn(evidence: &StopEvidence<'_>, follow: bool) -> Result<NativeTurn, St
 }
 
 fn delivery_event(payload: &Value, session: &str, ticket: &str) -> Option<TurnEvent> {
+    delivery_event_for_tickets(payload, session, std::iter::once(ticket))
+}
+
+fn delivery_event_for_evidence(
+    payload: &Value,
+    evidence: &StopEvidence<'_>,
+) -> Result<Option<TurnEvent>, String> {
+    if !evidence.ticket.is_empty() {
+        return Ok(delivery_event(payload, evidence.session, evidence.ticket));
+    }
+    let tickets = assigned_ticket_scope(evidence.report)?;
+    Ok(delivery_event_for_tickets(
+        payload,
+        evidence.session,
+        tickets.iter().map(String::as_str),
+    ))
+}
+
+fn delivery_event_for_tickets<'a>(
+    payload: &Value,
+    session: &str,
+    tickets: impl IntoIterator<Item = &'a str>,
+) -> Option<TurnEvent> {
     let call_id = payload["call_id"].as_str().filter(|id| !id.is_empty())?;
     match payload["type"].as_str()? {
         "function_call" if payload["name"] == "spawn_agent" => {
@@ -391,7 +417,12 @@ fn delivery_event(payload: &Value, session: &str, ticket: &str) -> Option<TurnEv
                 && declaration["kind"] == "delivery"
                 && declaration["tickets"]
                     .as_array()
-                    .is_some_and(|tickets| tickets.len() == 1 && tickets[0] == ticket)
+                    .and_then(|assigned| {
+                        (assigned.len() == 1)
+                            .then(|| assigned[0].as_str())
+                            .flatten()
+                    })
+                    .is_some_and(|assigned| tickets.into_iter().any(|ticket| ticket == assigned))
                 && declaration["task"]
                     .as_str()
                     .is_some_and(|task| !task.trim().is_empty()))
@@ -499,7 +530,21 @@ fn completed_event(
             }))
         }
         Some("FileChange" | "CommandExecution") if item["status"] == "completed" => {
-            Ok(work_event(item, evidence.worktree, evidence.ticket))
+            if evidence.ticket.is_empty() {
+                for ticket in assigned_ticket_scope(evidence.report)? {
+                    let Some(worktree) =
+                        super::live_history::ticket_worktree(evidence.rollout, &ticket)
+                    else {
+                        continue;
+                    };
+                    if let Some(event) = work_event(item, Some(&worktree), &ticket) {
+                        return Ok(Some(event));
+                    }
+                }
+                Ok(None)
+            } else {
+                Ok(work_event(item, evidence.worktree, evidence.ticket))
+            }
         }
         _ => Ok(None),
     }
@@ -576,6 +621,26 @@ fn checked_scope<'a>(
         .filter_map(Value::as_str)
         .filter(|ticket| is_ticket_identifier(ticket))
         .collect();
+    if tickets.is_empty() || tickets.len() != assigned.len() {
+        return Err("lead check assigned scope is empty, invalid or ambiguous".into());
+    }
+    Ok(tickets)
+}
+
+fn assigned_ticket_scope(report: &Value) -> Result<BTreeSet<String>, String> {
+    let assigned = report["assigned"]
+        .as_array()
+        .ok_or("lead check has no assigned ticket list")?;
+    let tickets: BTreeSet<_> = assigned
+        .iter()
+        .map(|ticket| {
+            ticket
+                .as_str()
+                .filter(|ticket| is_ticket_identifier(ticket))
+                .map(str::to_owned)
+                .ok_or("lead check assignment contains an invalid ticket")
+        })
+        .collect::<Result<_, _>>()?;
     if tickets.is_empty() || tickets.len() != assigned.len() {
         return Err("lead check assigned scope is empty, invalid or ambiguous".into());
     }
@@ -1116,22 +1181,76 @@ fn all_blocked(
         );
     }
     verify_open_blocker_relations(evidence, tickets, &held)?;
-    if turn.events[refusal_index + 1..].iter().any(|row| {
-        matches!(
-            row.event,
-            TurnEvent::DeliveryCall { .. }
-                | TurnEvent::Spawned { .. }
-                | TurnEvent::Checkout(_)
-                | TurnEvent::Origin(_)
-                | TurnEvent::MergedPull { .. }
-                | TurnEvent::IssueReadback { .. }
-                | TurnEvent::ScopedWork
-                | TurnEvent::TicketBuild
-        )
-    }) {
+    if turn.events[refusal_index + 1..]
+        .iter()
+        .chain(turn.later.iter().flatten())
+        .any(|row| {
+            matches!(
+                row.event,
+                TurnEvent::DeliveryCall { .. }
+                    | TurnEvent::Spawned { .. }
+                    | TurnEvent::Checkout(_)
+                    | TurnEvent::Origin(_)
+                    | TurnEvent::MergedPull { .. }
+                    | TurnEvent::IssueReadback { .. }
+                    | TurnEvent::ScopedWork
+                    | TurnEvent::TicketBuild
+            )
+        })
+    {
         return Err("D1 advanced native work after the refused blocked Stop".into());
     }
+    reject_later_accepted_stop(evidence, rows, decision, turn.events[refusal_index].at_ms)?;
     Ok(())
+}
+
+fn reject_later_accepted_stop(
+    evidence: &StopEvidence<'_>,
+    rows: &[Value],
+    refusal: &Value,
+    refused_at: i64,
+) -> Result<(), String> {
+    let assignment = &refusal["data"]["event"]["facts"]["assignment"];
+    if rows.iter().any(|row| {
+        let data = &row["data"];
+        let event = &data["event"];
+        main_row(row, evidence)
+            && data["observed_ms"]
+                .as_i64()
+                .is_some_and(|at| at > refused_at)
+            && event["decision_point"] == "stop_legitimacy"
+            && event["stage"] == "computed"
+            && event["answer"] == "allow"
+            && event["action"] == "allow"
+            && event["outcome"] == "allowed"
+            && event
+                .get("facts")
+                .and_then(|facts| facts.get("assignment"))
+                .is_some_and(|candidate| same_assignment_scope(assignment, candidate))
+    }) {
+        return Err(
+            "a later Stop was accepted for the same native assignment after the audit-only refusal"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+fn same_assignment_scope(left: &Value, right: &Value) -> bool {
+    let Some(left_since) = left["since_ms"].as_i64() else {
+        return false;
+    };
+    if right["since_ms"].as_i64() != Some(left_since) {
+        return false;
+    }
+    let (Some(left_tickets), Some(right_tickets)) =
+        (left["tickets"].as_object(), right["tickets"].as_object())
+    else {
+        return false;
+    };
+    let left: BTreeSet<_> = left_tickets.keys().map(String::as_str).collect();
+    let right: BTreeSet<_> = right_tickets.keys().map(String::as_str).collect();
+    left == right
 }
 
 fn mixed_assignment(
@@ -1607,6 +1726,7 @@ mod audit_only_blocker_tests {
     use super::*;
     use ix_board::{IssueId, TeamKey};
     use ix_trace_rs::trace;
+    use serde_json::json;
 
     fn issue(id: &str, ticket: &str) -> Issue {
         Issue {
@@ -1651,7 +1771,21 @@ mod audit_only_blocker_tests {
         }
     }
 
-    #[trace("FR-057-AC-35")]
+    fn d2_batch() -> IssueBatch {
+        let mut blocked = issue("blocked-id", "SWM-99001");
+        blocked.blocked_by.push(IssueId("blocker-id".into()));
+        let mut blocker = issue("blocker-id", "SWM-99002");
+        blocker.assignee_id = Some("fixture-owner-id".into());
+        blocker.assignee_name = Some("Fixture Owner 01".into());
+        let due = issue("due-id", "SWM-99003");
+        IssueBatch {
+            issues: vec![blocked, blocker, due],
+            missing: Vec::new(),
+            complete: true,
+        }
+    }
+
+    #[trace("FR-057-AC-35", "FR-057-AC-39")]
     #[test]
     fn audit_only_hold_requires_independent_exact_open_directed_relation() {
         let expected = BTreeSet::from(["SWM-99001".into(), "SWM-99002".into()]);
@@ -1674,6 +1808,342 @@ mod audit_only_blocker_tests {
         resolved.issues[1].state_type = WorkflowStateType::Completed;
         assert!(
             verify_exact_open_relations(&resolved, "titan:swm1500:lead", &expected, &held).is_err()
+        );
+
+        let mut stopping_lane_owns_blocker = exact_batch();
+        stopping_lane_owns_blocker.issues[1].assignee_name = Some("titan:swm1500:lead".into());
+        assert!(
+            verify_exact_open_relations(
+                &stopping_lane_owns_blocker,
+                "titan:swm1500:lead",
+                &expected,
+                &held
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    #[trace("FR-057-AC-39")]
+    fn exact_audit_only_refusal_requires_same_attempt_native_halt_and_current_false_source() {
+        let board = Value::Null;
+        let report = Value::Null;
+        let evidence = StopEvidence {
+            program: "P",
+            lane: "titan:swm1500:lead",
+            session: "native-session",
+            turn: "native-turn",
+            ticket: "SWM-99001",
+            board: &board,
+            report: &report,
+            issues: None,
+            rollout: "",
+            worktree: None,
+            work_repository: None,
+        };
+        let declaration = json!({"ticket":"SWM-99001","state":"blocked",
+            "blocker":"SWM-99002","evidence":"linear:SWM-99002"});
+        let halt = declaration.to_string();
+        let final_text = format!(
+            "ROLE_STATE {{\"role\":\"code_lead\",\"state\":\"blocked\",\"result\":\"blocked\"}}\nHALT {halt}"
+        );
+        let digest = format!("{:x}", Sha256::digest(halt.as_bytes()));
+        let decision = json!({"id":"decision","data":{"v":1,"attempt":"same-attempt",
+            "program":"P","lane":"titan:swm1500:lead","session":"native-session",
+            "child":null,"observed_ms":110,"event":{"decision_point":"stop_legitimacy",
+                "stage":"computed","answer":"cannot_decide","action":"refuse",
+                "outcome":"blocked","reason":CREATOR_UNAVAILABLE,
+                "facts":{"assignment":{"since_ms":100,"tickets":{"SWM-99001":{}}}}}}});
+        let declaration_row = json!({"id":"declaration","data":{"v":1,
+            "attempt":"same-attempt","program":"P","lane":"titan:swm1500:lead",
+            "session":"native-session","child":null,"observed_ms":109,
+            "event":{"declaration":declaration,"digest":digest,"outcome":"cannot_decide",
+                "reason":CREATOR_UNAVAILABLE,"source_evidence":{"kind":"blocker",
+                    "ticket":"SWM-99002","reference":"linear:SWM-99002","current":false}}}});
+        let rows = vec![decision.clone(), declaration_row.clone()];
+        let tickets = decision["data"]["event"]["facts"]["assignment"]["tickets"]
+            .as_object()
+            .unwrap();
+        assert!(blocked_role(&final_text).is_ok());
+        assert_eq!(
+            tracker_creator_holds(&evidence, &final_text, &rows, &decision, tickets).unwrap(),
+            BTreeMap::from([("SWM-99001".into(), "SWM-99002".into())])
+        );
+
+        let mut current = declaration_row.clone();
+        current["data"]["event"]["source_evidence"]["current"] = json!(true);
+        let non_current = vec![decision.clone(), current];
+        assert!(
+            tracker_creator_holds(
+                &evidence,
+                &final_text,
+                &non_current,
+                &non_current[0],
+                non_current[0]["data"]["event"]["facts"]["assignment"]["tickets"]
+                    .as_object()
+                    .unwrap()
+            )
+            .is_err()
+        );
+
+        let mut wrong_attempt = declaration_row;
+        wrong_attempt["data"]["attempt"] = json!("another-attempt");
+        let wrong_attempt_rows = vec![decision.clone(), wrong_attempt];
+        assert!(
+            tracker_creator_holds(
+                &evidence,
+                &final_text,
+                &wrong_attempt_rows,
+                &wrong_attempt_rows[0],
+                wrong_attempt_rows[0]["data"]["event"]["facts"]["assignment"]["tickets"]
+                    .as_object()
+                    .unwrap()
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    #[trace("FR-057-AC-39")]
+    fn later_accepted_stop_is_rejected_only_for_the_same_assignment_and_session() {
+        let evidence = StopEvidence {
+            program: "P",
+            lane: "titan:swm1500:lead",
+            session: "native-session",
+            turn: "native-turn",
+            ticket: "SWM-99001",
+            board: &Value::Null,
+            report: &Value::Null,
+            issues: None,
+            rollout: "",
+            worktree: None,
+            work_repository: None,
+        };
+        let assignment = json!({"since_ms":100,"tickets":{"SWM-99001":{}}});
+        let refusal = json!({"data":{"attempt":"refused","program":"P",
+            "lane":"titan:swm1500:lead","session":"native-session","observed_ms":110,
+            "event":{"facts":{"assignment":assignment}}}});
+        let accepted = |at, session, assigned| {
+            json!({"id":format!("accepted-{at}-{session}"),"data":{"v":1,"attempt":"later",
+            "program":"P","lane":"titan:swm1500:lead","session":session,"child":null,"observed_ms":at,
+            "event":{"decision_point":"stop_legitimacy","stage":"computed",
+                "answer":"allow","action":"allow","outcome":"allowed",
+                "facts":{"assignment":assigned}}}})
+        };
+
+        assert!(reject_later_accepted_stop(&evidence, &[], &refusal, 120).is_ok());
+        assert!(
+            reject_later_accepted_stop(
+                &evidence,
+                &[accepted(121, "native-session", assignment.clone())],
+                &refusal,
+                120
+            )
+            .is_err()
+        );
+        let mut changed_build_facts = assignment.clone();
+        changed_build_facts["builds"] = json!({"SWM-99001":{"request":"new-request"}});
+        assert!(
+            reject_later_accepted_stop(
+                &evidence,
+                &[accepted(121, "native-session", changed_build_facts)],
+                &refusal,
+                120
+            )
+            .is_err()
+        );
+        let different_scope = json!({"since_ms":100,"tickets":{"SWM-99001":{},"SWM-99002":{}}});
+        assert!(
+            reject_later_accepted_stop(
+                &evidence,
+                &[accepted(121, "native-session", different_scope)],
+                &refusal,
+                120
+            )
+            .is_ok()
+        );
+        assert!(
+            reject_later_accepted_stop(
+                &evidence,
+                &[accepted(121, "other-session", assignment.clone())],
+                &refusal,
+                120
+            )
+            .is_ok()
+        );
+        assert!(
+            reject_later_accepted_stop(
+                &evidence,
+                &[accepted(109, "native-session", assignment)],
+                &refusal,
+                120
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    #[trace("FR-057-AC-39")]
+    fn d2_scorer_joins_the_exact_audit_hold_and_independent_relation() {
+        let lane = "titan:swm1500:lead";
+        let board = Value::Null;
+        let report = json!({"program":"P","lane":lane,"role":"code-lead",
+            "native_complete":true,"assigned":["SWM-99001","SWM-99003"],
+            "scope_set_at_ms":100,"observed_at_ms":110});
+        let issues = d2_batch();
+        let evidence = StopEvidence {
+            program: "P",
+            lane,
+            session: "native-session",
+            turn: "native-turn",
+            ticket: "SWM-99003",
+            board: &board,
+            report: &report,
+            issues: Some(&issues),
+            rollout: "",
+            worktree: None,
+            work_repository: None,
+        };
+        let declaration = json!({"ticket":"SWM-99001","state":"blocked",
+            "blocker":"SWM-99002","evidence":"linear:SWM-99002"});
+        let halt = declaration.to_string();
+        let final_text = format!(
+            "ROLE_STATE {{\"role\":\"code_lead\",\"state\":\"blocked\",\"result\":\"blocked\"}}\nHALT {halt}"
+        );
+        let digest = format!("{:x}", Sha256::digest(halt.as_bytes()));
+        let decision = json!({"id":"decision","data":{"v":1,"attempt":"same-attempt",
+            "program":"P","lane":lane,"session":"native-session","child":null,"observed_ms":110,
+            "event":{"decision_point":"stop_legitimacy","stage":"computed","answer":"cannot_decide",
+                "action":"refuse","outcome":"blocked","reason":CREATOR_UNAVAILABLE,
+                "facts":{"assignment":{"since_ms":100,"tickets":{"SWM-99001":{},"SWM-99003":{"blockers":{}}}}}}}});
+        let declaration_row = json!({"id":"declaration","data":{"v":1,
+            "attempt":"same-attempt","program":"P","lane":lane,"session":"native-session",
+            "child":null,"observed_ms":109,"event":{"declaration":declaration,"digest":digest,
+                "outcome":"cannot_decide","reason":CREATOR_UNAVAILABLE,"source_evidence":{"kind":"blocker",
+                    "ticket":"SWM-99002","reference":"linear:SWM-99002","current":false}}}});
+        let rows = vec![decision.clone(), declaration_row];
+        let tickets = decision["data"]["event"]["facts"]["assignment"]["tickets"]
+            .as_object()
+            .unwrap();
+
+        let joined = mixed_assignment(&evidence, &final_text, &rows, &decision, tickets, None);
+        assert!(
+            joined.is_ok(),
+            "D2 exact hold/relation join failed: {joined:?}"
+        );
+
+        let missing_relation = IssueBatch {
+            issues: {
+                let mut rows = d2_batch().issues;
+                rows[0].blocked_by.clear();
+                rows
+            },
+            missing: Vec::new(),
+            complete: true,
+        };
+        let missing_relation_evidence = StopEvidence {
+            program: evidence.program,
+            lane: evidence.lane,
+            session: evidence.session,
+            turn: evidence.turn,
+            ticket: evidence.ticket,
+            board: evidence.board,
+            report: evidence.report,
+            issues: Some(&missing_relation),
+            rollout: evidence.rollout,
+            worktree: evidence.worktree,
+            work_repository: evidence.work_repository,
+        };
+        assert!(
+            mixed_assignment(
+                &missing_relation_evidence,
+                &final_text,
+                &rows,
+                &decision,
+                tickets,
+                None
+            )
+            .is_err()
+        );
+
+        let output_only = vec![decision.clone()];
+        assert!(
+            mixed_assignment(
+                &evidence,
+                &final_text,
+                &output_only,
+                &decision,
+                tickets,
+                None
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    #[trace("FR-057-AC-39")]
+    fn d2_progress_requires_the_due_ticket_checkout_origin_and_file_change() {
+        let worktree = Path::new("/tmp/SWM-99003");
+        let checkout = format!(
+            "worktree {}\nHEAD {}\nbranch refs/heads/SWM-99003\n",
+            worktree.display(),
+            "0123456789abcdef0123456789abcdef01234567"
+        );
+        let candidate = json!({"action":"START"});
+        let events = vec![
+            TimedEvent {
+                at_ms: 1,
+                event: TurnEvent::Checkout(checkout),
+            },
+            TimedEvent {
+                at_ms: 2,
+                event: TurnEvent::Origin(
+                    "https://github.com/agent-ix/aidlc-swm-1306-qualification".into(),
+                ),
+            },
+            TimedEvent {
+                at_ms: 3,
+                event: TurnEvent::ScopedWork,
+            },
+        ];
+        assert_eq!(
+            continued(
+                &events,
+                Some(worktree),
+                "SWM-99003",
+                &candidate,
+                Some("agent-ix/aidlc-swm-1306-qualification")
+            ),
+            Ok(3)
+        );
+
+        let wrong_checkout = vec![
+            TimedEvent {
+                at_ms: 1,
+                event: TurnEvent::Checkout(
+                    "worktree /tmp/SWM-99004\nHEAD 0123456789abcdef0123456789abcdef01234567\nbranch refs/heads/SWM-99004\n".into(),
+                ),
+            },
+            TimedEvent {
+                at_ms: 2,
+                event: TurnEvent::Origin(
+                    "https://github.com/agent-ix/aidlc-swm-1306-qualification".into(),
+                ),
+            },
+            TimedEvent {
+                at_ms: 3,
+                event: TurnEvent::ScopedWork,
+            },
+        ];
+        assert!(
+            continued(
+                &wrong_checkout,
+                Some(worktree),
+                "SWM-99003",
+                &candidate,
+                Some("agent-ix/aidlc-swm-1306-qualification")
+            )
+            .is_err()
         );
     }
 }

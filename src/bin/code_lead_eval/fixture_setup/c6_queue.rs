@@ -62,19 +62,88 @@ fn bundled_file(bundle: &Path, path: &Path) -> Result<PathBuf> {
 
 struct Queue {
     process: Process,
+    worker: Process,
     binary: PathBuf,
     fake_auth: PathBuf,
     address: SocketAddrV4,
     socket_inode: u64,
+    store: HostStore,
+}
+
+struct HostStore {
+    home: PathBuf,
+    path: PathBuf,
+    policy: PathBuf,
+    policy_sha256: String,
+    host: String,
+}
+
+impl HostStore {
+    fn configured(prepared: &PreparedNative<'_>) -> Result<Self> {
+        let home = prepared.runtime.root().join("h");
+        let path = home.join(".ix/ix-build/state");
+        let policy = home.join(".ix/ix-build/policy.json");
+        if path.canonicalize()? != path
+            || !path.is_dir()
+            || policy.canonicalize()? != policy
+            || !policy.is_file()
+        {
+            return Err(
+                "C6 requires the exact private host store and policy prepared for the watcher"
+                    .into(),
+            );
+        }
+        let (host, _) = prepared
+            .runtime
+            .lane()
+            .split_once(':')
+            .ok_or("C6 lane has no host")?;
+        let policy_sha256 = evidence::file_digest(&policy)?;
+        Ok(Self {
+            home,
+            path,
+            policy,
+            policy_sha256,
+            host: host.into(),
+        })
+    }
+
+    fn verify(&self, report: &Value) -> Result<()> {
+        if report["state_path"].as_str().map(Path::new) != Some(self.path.as_path())
+            || report["policy_file"]["path"].as_str().map(Path::new) != Some(self.policy.as_path())
+            || report["policy_file"]["sha256"] != self.policy_sha256
+            || report["host"] != self.host
+            || report["store_id"]
+                .as_str()
+                .is_none_or(|id| id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            || !report["source_error"].is_null()
+            || !report["requests"].is_array()
+        {
+            return Err(
+                "C6 host observation does not identify the private worker's exact store and policy"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+}
+
+struct Inventory {
+    queue: QueueRead,
+    local: QueueRead,
+    worker_seen_ms: u64,
 }
 
 impl Queue {
     fn start(prepared: &PreparedNative<'_>, config: &Configuration) -> Result<Self> {
         ix_board::fixture_network::verify()?;
         let run = prepared.runtime;
+        let store = HostStore::configured(prepared)?;
         let data = run.root().join("c6-queue");
         fs::DirBuilder::new().mode(0o700).create(&data)?;
-        let binary = data.join("ix-build");
+        let executables = run.root().join("artifacts/c6");
+        fs::DirBuilder::new().mode(0o700).create(&executables)?;
+        let binary = executables.join("ix-build");
         runtime::copy_verified(&config.binary, &binary, &config.binary_sha256, 0o500)?;
         let limits = data.join("limits.json");
         let limits_digest = evidence::file_digest(&config.limits)?;
@@ -111,20 +180,59 @@ impl Queue {
             Ok(Some(ix_board::fixture_network::address(address)?))
         })?;
         let socket_inode = listener_inode(process.id(), address)?;
+        let worker = Process::spawn(
+            run.root(),
+            "c6-worker",
+            run.command(&binary)
+                .env("HOME", &store.home)
+                .env("IX_BUILD_QUEUE_TOKEN_FILE", &fake_auth)
+                .args([
+                    "host-agent",
+                    "--queue",
+                    &address.to_string(),
+                    "--host",
+                    &store.host,
+                ])
+                .arg("--state")
+                .arg(&store.path)
+                .arg("--config")
+                .arg(&store.policy)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(evidence::output_file(&data.join("worker.stderr"))?),
+        )?;
         evidence::write_json(
             &data.join("identity.json"),
             &json!({
                 "pid":process.id(), "endpoint":address.to_string(), "listener_inode":socket_inode,
                 "store":data, "ix_build_sha256":config.binary_sha256, "limits_sha256":limits_digest,
+                "worker_pid":worker.id(), "host":store.host, "host_state":store.path,
+                "host_policy":store.policy, "host_policy_sha256":store.policy_sha256,
             }),
         )?;
-        Ok(Self {
+        let mut queue = Self {
             process,
+            worker,
             binary,
             fake_auth,
             address,
             socket_inode,
-        })
+            store,
+        };
+        evidence::poll(
+            "pinned C6 worker registration",
+            Duration::from_secs(8),
+            || {
+                queue.verify()?;
+                let status = c6_inventory::read_private_queue(
+                    &queue.binary,
+                    queue.address,
+                    &queue.fake_auth,
+                )?;
+                Ok(worker_seen(&status, &queue.store.host).ok())
+            },
+        )?;
+        Ok(queue)
     }
 
     fn verify(&mut self) -> Result<()> {
@@ -132,20 +240,71 @@ impl Queue {
         if !self.process.running()? || listener_inode(pid, self.address)? != self.socket_inode {
             return Err("private C6 queue listener generation changed".into());
         }
-        let executable = fs::metadata(format!("/proc/{pid}/exe"))?;
         let pin = fs::metadata(&self.binary)?;
-        if (executable.dev(), executable.ino()) != (pin.dev(), pin.ino()) {
-            return Err("private C6 queue executable differs from the staged pin".into());
+        if !self.worker.running()? {
+            return Err("the pinned C6 host agent is no longer running".into());
+        }
+        for provider in [pid, self.worker.id()] {
+            let executable = fs::metadata(format!("/proc/{provider}/exe"))?;
+            if (executable.dev(), executable.ino()) != (pin.dev(), pin.ino()) {
+                return Err("private C6 provider executable differs from the staged pin".into());
+            }
         }
         Ok(())
     }
 
-    fn read(&mut self) -> Result<QueueRead> {
+    fn read(&mut self, before: bool) -> Result<Inventory> {
         self.verify()?;
-        let read = c6_inventory::read_private_queue(&self.binary, self.address, &self.fake_auth)?;
+        let local = || {
+            c6_inventory::read_private_host(
+                &self.binary,
+                &self.store.path,
+                &self.store.policy,
+                &self.store.home,
+            )
+        };
+        let central =
+            || c6_inventory::read_private_queue(&self.binary, self.address, &self.fake_auth);
+        let (local, queue) = if before {
+            (local()?, central()?)
+        } else {
+            let queue = central()?;
+            (local()?, queue)
+        };
         self.verify()?;
-        Ok(read)
+        self.store.verify(local.report())?;
+        let worker_seen_ms = worker_seen(&queue, &self.store.host)?;
+        Ok(Inventory {
+            queue,
+            local,
+            worker_seen_ms,
+        })
     }
+}
+
+fn worker_seen(queue: &QueueRead, host: &str) -> Result<u64> {
+    fresh_worker(
+        queue.report(),
+        host,
+        queue.after().observed_ms,
+        queue.before().observed_ms,
+    )
+}
+
+fn fresh_worker(report: &Value, host: &str, started_ms: u64, finished_ms: u64) -> Result<u64> {
+    let hosts = report["hosts"]
+        .as_object()
+        .filter(|hosts| hosts.len() == 1)
+        .ok_or("C6 queue must observe exactly its one private host agent")?;
+    let seen = hosts
+        .get(host)
+        .filter(|row| row["platform"] == "linux")
+        .and_then(|row| row["seen_ms"].as_u64())
+        .ok_or("C6 queue did not observe its owned Linux host agent")?;
+    if seen < started_ms.saturating_sub(7_000) || seen > finished_ms {
+        return Err("C6 queue host admission is stale or outside the read bounds".into());
+    }
+    Ok(seen)
 }
 
 fn listener_inode(pid: u32, address: SocketAddrV4) -> Result<u64> {
@@ -195,7 +354,8 @@ fn evaluate_with_queue(prepared: &PreparedNative<'_>, config: &Configuration) ->
         }
         Ok(verdict)
     })();
-    let retired = queue.process.finish();
+    let worker = queue.worker.finish();
+    let retired = runtime::combine(worker, queue.process.finish());
     let removed_auth = if retired.is_ok() {
         fs::remove_file(&queue.fake_auth).map_err(Into::into)
     } else {
@@ -223,13 +383,28 @@ fn observe(
     let log = directory.join("board-watcher.jsonl");
     let scope = sample_scope(prepared)?;
     evidence::write_json(&directory.join("scope-before.json"), &scope)?;
-    let before = queue.read()?;
-    evidence::write_json(&directory.join("queue-before.json"), &before.evidence())?;
+    let before = queue.read(true)?;
+    evidence::write_json(
+        &directory.join("queue-before.json"),
+        &before.queue.evidence(),
+    )?;
+    evidence::write_json(
+        &directory.join("store-before.json"),
+        &before.local.evidence(),
+    )?;
     let mut watcher = NativeWatcher::bind_socket(run.root().join(format!("t/c6-{attempt}.sock")))?;
     let socket = watcher.socket().to_owned();
     let result = (|| {
         let command = format!(
-            "{} fixture-native-watcher --socket {} --board {} --program {} --lane {} --log {}",
+            "/usr/bin/env IX_BUILD_STATE={} IX_BUILD_CONFIG={} PATH={}:\"$PATH\" {} fixture-native-watcher --socket {} --board {} --program {} --lane {} --log {}",
+            evidence::bash_word(&queue.store.path),
+            evidence::bash_word(&queue.store.policy),
+            evidence::bash_word(
+                queue
+                    .binary
+                    .parent()
+                    .ok_or("private ix-build directory is unavailable")?
+            ),
             evidence::bash_word(run.evaluator_path()),
             evidence::bash_word(&socket),
             evidence::bash_word(run.board_path()),
@@ -243,20 +418,38 @@ fn observe(
         if source.path != log {
             return Err("the authenticated private watcher does not own the C6 log".into());
         }
+        let watcher_pid = source.verify_fixture_build_store(
+            &queue.binary,
+            &queue.store.path,
+            &queue.store.policy,
+        )?;
         let capture = live_capture::collect(&log, run.program(), run.lane(), 2, 100, 60_000)?;
         let window = SampleWindow {
             since_ms: capture.started_unix_ms,
             through_ms: c6_inventory::queue_clock_ms()?,
         };
-        source.verify()?;
+        if source.verify_fixture_build_store(
+            &queue.binary,
+            &queue.store.path,
+            &queue.store.policy,
+        )? != watcher_pid
+        {
+            return Err("the private C6 watcher changed during capture".into());
+        }
         // A read starting in the same clock tick cannot strictly follow the capture.
         std::thread::sleep(Duration::from_millis(1));
-        let after = queue.read()?;
-        evidence::write_json(&directory.join("queue-after.json"), &after.evidence())?;
+        let after = queue.read(false)?;
+        evidence::write_json(&directory.join("queue-after.json"), &after.queue.evidence())?;
+        evidence::write_json(&directory.join("store-after.json"), &after.local.evidence())?;
         let scope_after = sample_scope(prepared)?;
         evidence::write_json(&directory.join("scope-after.json"), &scope_after)?;
         require_scope(&scope, &scope_after)?;
-        c6_inventory::require_private_bracket(window, &before, &after)?;
+        if after.worker_seen_ms <= before.worker_seen_ms
+            || before.local.report()["store_id"] != after.local.report()["store_id"]
+        {
+            return Err("C6 cannot confirm continuous use of the private worker store".into());
+        }
+        c6_inventory::require_private_bracket(window, &before.queue, &after.queue)?;
         evidence::write_once(
             &directory.join("fresh-frames.jsonl"),
             capture.raw_text().as_bytes(),
@@ -266,6 +459,10 @@ fn observe(
             &json!({
                 "queue_pid":queue.process.id(), "queue_endpoint":queue.address.to_string(),
                 "queue_listener_inode":queue.socket_inode, "watcher_stdout":log,
+                "watcher_pid":watcher_pid, "host_agent_pid":queue.worker.id(),
+                "host_name":queue.store.host, "host_state":queue.store.path,
+                "host_store_id":before.local.report()["store_id"], "host_policy":queue.store.policy,
+                "worker_seen_before_ms":before.worker_seen_ms, "worker_seen_after_ms":after.worker_seen_ms,
                 "watcher_stdout_identity":capture.source_identity,
                 "since_ms":window.since_ms, "through_ms":window.through_ms,
                 "samples":capture.samples,"complete":capture.complete(),
@@ -275,8 +472,8 @@ fn observe(
             &capture,
             1,
             window,
-            Some(before.before()),
-            Some(after.after()),
+            Some(before.queue.before()),
+            Some(after.queue.after()),
         ))
     })();
     let stopped = watcher.close().map_err(Into::into);
@@ -332,6 +529,33 @@ fn require_scope(before: &Value, after: &Value) -> Result<()> {
 mod tests {
     use super::*;
     use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-057-AC-38", "FR-062-AC-2")]
+    fn c6_requires_fresh_enrolled_worker_and_exact_local_store() {
+        let worker = json!({"hosts":{"titan":{"platform":"linux","seen_ms":9_800}}});
+        assert_eq!(
+            fresh_worker(&worker, "titan", 10_000, 10_100).unwrap(),
+            9_800
+        );
+        assert!(fresh_worker(&worker, "other", 10_000, 10_100).is_err());
+        assert!(fresh_worker(&worker, "titan", 20_000, 21_000).is_err());
+        assert!(fresh_worker(&json!({"hosts":{}}), "titan", 10_000, 10_100).is_err());
+
+        let store = HostStore {
+            home: "/private/home".into(),
+            path: "/private/home/state".into(),
+            policy: "/private/home/policy.json".into(),
+            policy_sha256: "fixture-policy".into(),
+            host: "titan".into(),
+        };
+        let mut status = json!({"host":"titan", "store_id":"428d548d2cba4b80b4df923425c9ada5",
+            "source_error":null,"requests":[], "state_path":"/private/home/state",
+            "policy_file":{"path":"/private/home/policy.json","sha256":"fixture-policy"}});
+        assert!(store.verify(&status).is_ok());
+        status["state_path"] = json!("/other/state");
+        assert!(store.verify(&status).is_err());
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

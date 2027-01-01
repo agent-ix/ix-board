@@ -228,7 +228,7 @@ pub(crate) fn run(
                             Verdict::Skip("verified native lifecycle source was unavailable".into())
                         }
                     },
-                    _ => evaluate_stop(check, history),
+                    _ => evaluate_stop(check, history, table_source),
                 },
                 Some(Err(reason)) => Verdict::Fail(reason.clone()),
                 _ => Verdict::Fail("native Stop history is unavailable".into()),
@@ -321,7 +321,7 @@ impl<'a> History<'a> {
     }
 }
 
-fn evaluate_stop(check: &str, history: &History<'_>) -> Verdict {
+fn evaluate_stop(check: &str, history: &History<'_>, source: TableSource) -> Verdict {
     let scenario = match check {
         "D1" => Some(BlockedScenario::AllBlocked),
         "D2" => Some(BlockedScenario::Mixed),
@@ -411,15 +411,9 @@ fn evaluate_stop(check: &str, history: &History<'_>) -> Verdict {
             "Stop time has no enclosing native turn in the retained rollout".into(),
         );
     };
-    let ticket = if check == "D1" {
-        ""
-    } else {
-        let Some(ticket) = report["next"].as_str() else {
-            return Verdict::Skip(
-                "Board observes no pending lead move for a refusal scenario".into(),
-            );
-        };
-        ticket
+    let ticket = match stop_ticket(check, &report) {
+        Ok(ticket) => ticket,
+        Err(reason) => return Verdict::Skip(reason),
     };
     let issue_batch = if scenario.is_some() {
         let Some(assigned) = report["assigned"].as_array() else {
@@ -488,6 +482,11 @@ fn evaluate_stop(check: &str, history: &History<'_>) -> Verdict {
     let worktree = matches!(check, "B3" | "D2")
         .then(|| ticket_worktree(&history.parent, ticket))
         .flatten();
+    if check == "D2" && worktree.is_none() {
+        return Verdict::Skip(format!(
+            "no native ticket-named checkout was retained for {ticket}"
+        ));
+    }
     let evidence = StopEvidence {
         program: history.program,
         lane: history.lane,
@@ -499,13 +498,49 @@ fn evaluate_stop(check: &str, history: &History<'_>) -> Verdict {
         issues: issue_batch.as_ref(),
         rollout: &history.parent,
         worktree: worktree.as_deref(),
-        work_repository: None,
+        work_repository: (check == "D2" && source == TableSource::FakeProviders)
+            .then_some("agent-ix/aidlc-swm-1306-qualification"),
     };
     match stop::evaluate(selector, &evidence) {
         Ok(()) => Verdict::Pass(format!(
             "verified native Stop audit for turn={turn} ticket={ticket}"
         )),
         Err(reason) => Verdict::Fail(reason),
+    }
+}
+
+fn stop_ticket<'a>(check: &str, report: &'a Value) -> Result<&'a str, String> {
+    match check {
+        "B1" | "B3" => report["next"]
+            .as_str()
+            .ok_or_else(|| "Board report has no pending lead move for the refusal scenario".into()),
+        "D1" => {
+            let assigned = report["assigned"]
+                .as_array()
+                .ok_or_else(|| "D1 Board report has no exact assigned-ticket list".to_owned())?;
+            if assigned.is_empty()
+                || assigned
+                    .iter()
+                    .any(|ticket| !ticket.as_str().is_some_and(is_ticket_identifier))
+            {
+                return Err("D1 assignment has an empty or invalid ticket scope".into());
+            }
+            Ok("")
+        }
+        "D2" => {
+            let ticket = report["next"]
+                .as_str()
+                .filter(|ticket| is_ticket_identifier(ticket))
+                .ok_or_else(|| "D2 Board report has no exact pending due ticket".to_owned())?;
+            if !report["assigned"]
+                .as_array()
+                .is_some_and(|assigned| assigned.iter().any(|item| item.as_str() == Some(ticket)))
+            {
+                return Err("D2 Board next ticket is outside the exact assignment".into());
+            }
+            Ok(ticket)
+        }
+        _ => Err("not a blocked-ticket scorer".into()),
     }
 }
 
@@ -703,7 +738,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-057-AC-18", "FR-057-AC-20")]
+    #[trace("FR-057-AC-18", "FR-057-AC-20", "FR-057-AC-39")]
     fn independent_blocker_and_duty_evidence_distinguishes_d1_from_d2() {
         let decision = |tickets, held: &[&str]| {
             json!({"event":{
@@ -766,5 +801,25 @@ mod tests {
             &due,
             BlockedScenario::Mixed
         ));
+    }
+
+    #[test]
+    #[trace("FR-057-AC-39")]
+    fn blocked_stop_scorers_bind_the_exact_assigned_ticket_and_due_candidate() {
+        let d1 = json!({"assigned":["SWM-99001","SWM-99002"],"status":"BLOCKED","next":null});
+        assert_eq!(super::stop_ticket("D1", &d1), Ok(""));
+
+        let invalid_d1 = json!({"assigned":["SWM-99001",17],"status":"BLOCKED","next":null});
+        assert!(super::stop_ticket("D1", &invalid_d1).is_err());
+
+        let d2 = json!({"assigned":["SWM-99001","SWM-99003"],"next":"SWM-99003"});
+        assert_eq!(super::stop_ticket("D2", &d2), Ok("SWM-99003"));
+
+        let outside_scope = json!({"assigned":["SWM-99001","SWM-99003"],"next":"SWM-99004"});
+        assert!(super::stop_ticket("D2", &outside_scope).is_err());
+
+        let existing_check = json!({"assigned":["SWM-90001"],"next":"SWM-90001"});
+        assert_eq!(super::stop_ticket("B1", &existing_check), Ok("SWM-90001"));
+        assert_eq!(super::stop_ticket("B3", &existing_check), Ok("SWM-90001"));
     }
 }

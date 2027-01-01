@@ -1967,6 +1967,14 @@ impl NativeRun {
                     )
                     .map_err(Into::into);
                 }
+                if self
+                    .fake
+                    .as_ref()
+                    .is_some_and(|providers| providers.checks == ["C6"])
+                {
+                    let scored = self.fake_table(&prepared, opened);
+                    return runtime::combine(scored, self.finish_c6_turn(&prepared));
+                }
                 let mut observer = if blocked && self.tickets.len() == 2 {
                     Some(
                         self.spawn(
@@ -2009,6 +2017,72 @@ impl NativeRun {
                 observed?;
                 self.fake_table(&prepared, opened)
             },
+        )
+    }
+
+    #[implements("FR-057-AC-38", "FR-062-AC-2")]
+    fn finish_c6_turn(&self, prepared: &PreparedNative<'_>) -> Result<()> {
+        let original = evidence::read_json(&self.root.join("fleet-consumed-scope-authority.json"))?;
+        let check_binding = || -> Result<()> {
+            let current = self.read_scope_authority(&json!({
+                "session":prepared.session, "scope_revision":prepared.scope_revision,
+            }))?;
+            let pane = self.herdr_json(&["agent", "get", prepared.lead_pane])?;
+            if current["work"]["binding"] != original["work"]["binding"]
+                || current["work"]["scope"] != original["work"]["scope"]
+                || current["epoch"] != original["epoch"]
+                || pane["result"]["agent"]["agent_session"]["value"] != prepared.session
+            {
+                return Err("private C6 lead binding changed before turn retirement".into());
+            }
+            Ok(())
+        };
+        let terminal = || -> Result<Option<Value>> {
+            let rows = evidence::lines(prepared.rollout)?;
+            let start = rows.iter().rposition(|row| {
+                row["type"] == "event_msg" && row["payload"]["type"] == "task_started"
+            });
+            let Some(start) =
+                start.filter(|index| rows[*index]["payload"]["turn_id"] == prepared.turn)
+            else {
+                return Err("the measured C6 turn is no longer the latest native lead turn".into());
+            };
+            Ok(rows[start..]
+                .iter()
+                .find(|row| {
+                    row["type"] == "event_msg"
+                        && row["payload"]["turn_id"] == prepared.turn
+                        && matches!(
+                            row["payload"]["type"].as_str(),
+                            Some("turn_aborted" | "task_cancelled" | "task_complete")
+                        )
+                })
+                .cloned())
+        };
+        check_binding()?;
+        let current = terminal()?;
+        let interrupt_requested = current.is_none();
+        let event = if let Some(event) = current {
+            event
+        } else {
+            self.checked(
+                self.herdr()
+                    .args(["pane", "send-keys", prepared.lead_pane, "esc"]),
+                "end the exact private C6 observation turn",
+            )?;
+            evidence::poll(
+                "native termination of the measured C6 turn",
+                Duration::from_secs(10),
+                terminal,
+            )?
+        };
+        self.wait_idle(prepared.lead_pane)?;
+        check_binding()?;
+        evidence::write_json(
+            &self.root.join("c6-native-turn-end.json"),
+            &json!({
+                "session":prepared.session, "turn":prepared.turn, "interrupted":interrupt_requested, "event":event,
+            }),
         )
     }
 

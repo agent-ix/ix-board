@@ -39,6 +39,11 @@ pub(crate) struct QueueRead {
 }
 
 impl QueueRead {
+    /// Parsed stock status used for the independent host and job join.
+    pub(super) fn report(&self) -> &Value {
+        &self.report
+    }
+
     /// Preserve the unprojected stock status and its command bounds.
     pub(super) fn evidence(&self) -> Value {
         json!({"started_ms":self.started_ms,"finished_ms":self.finished_ms,"stdout":self.stdout})
@@ -91,6 +96,35 @@ pub(super) fn read_private_queue(
 }
 
 fn read_queue_command(mut command: Command, limit: Duration) -> Result<QueueRead, String> {
+    read_status_command(&mut command, limit, "jobs")
+}
+
+/// Read the exact private host store using the same pinned executable as the agent.
+#[implements("FR-057-AC-38", "FR-062-AC-2")]
+pub(super) fn read_private_host(
+    binary: &Path,
+    state: &Path,
+    policy: &Path,
+    home: &Path,
+) -> Result<QueueRead, String> {
+    ix_board::fixture_network::verify()?;
+    let mut command = Command::new(binary);
+    command
+        .env_clear()
+        .env("HOME", home)
+        .arg("status")
+        .arg("--state")
+        .arg(state)
+        .arg("--config")
+        .arg(policy);
+    read_status_command(&mut command, QUEUE_READ_LIMIT, "requests")
+}
+
+fn read_status_command(
+    command: &mut Command,
+    limit: Duration,
+    inventory: &str,
+) -> Result<QueueRead, String> {
     // File-backed stdout lets the source make progress without filling a pipe.
     // tempfile owns the capture and removes it when this function returns.
     let mut output =
@@ -157,8 +191,8 @@ fn read_queue_command(mut command: Command, limit: Duration) -> Result<QueueRead
     }
     let report: Value = serde_json::from_slice(&bytes)
         .map_err(|_| "ix-build queue-status did not return valid JSON")?;
-    if !report["jobs"].is_array() {
-        return Err("ix-build queue-status has no central job inventory".into());
+    if !report[inventory].is_array() {
+        return Err(format!("ix-build status has no {inventory} inventory"));
     }
     if started.elapsed() >= limit {
         return Err("ix-build queue-status exceeded the central queue read deadline".into());

@@ -13,14 +13,16 @@ observations. Use `--samples` for more samples or `--interval-ms` to set a
 watcher poll interval from 100 through 10000 milliseconds. Use
 `--watcher-log` when a unique local watcher cannot be discovered.
 
-For fake C6, use the checksum-pinned stock queue server at a private loopback
-address with per-run inert auth and durable state. The observed process is the
-bound fixture coordinator watcher after authentic Fleet assignment, and the
-same raw queue's `queue-status` read strictly brackets its fresh frames. A2's
-standalone selector is exactly `checks:["A2"]`; it owns a dedicated stock
-private app-server fresh thread natively bound to the same Board Stop. A2
-does not invent a Fleet row for its independent proof. Ordinary A1 and live
-paths keep their existing setup.
+Fake C6 uses `checks:["C6"]` for an independent sample of the live assigned
+turn. A checksum-pinned stock worker enrolls with the private loopback queue
+and uses the same private build store and policy as the bound coordinator's
+watcher. Two raw `queue-status` reads bracket the fresh watcher frames and
+verify the enrolled worker's advancing heartbeat. After sampling, the fixture
+ends the exact native turn and verifies retirement.
+Standalone A2 uses `checks:["A2"]` and the shared fixture preflight. It reads
+effective hooks from a fresh thread in the private stock Codex app-server and
+verifies unassigned native registration and an authenticated neutral Board Stop
+for that same thread.
 
 B4 reads the Board judgment from the executable pinned by the lane's generated
 Stop hook and checks the attachment inventory for the whole assignment.
@@ -127,7 +129,8 @@ observation source per checklist item and supply three B2 scenarios, one
 generated from each approved role definition. The suite constructs the
 B2 series from those scenarios' native receipts. It reports each named item
 and refuses missing or failing evidence. Each scenario across the three runs
-needs a fresh root, lane, session, and fake issue identities.
+needs a fresh root, lane, and session. Each assigned scenario also needs fresh
+fake issue identities.
 
 C4 still needs a real build of at least 30 minutes and an independent
 failed build. E2 needs at least 14,400 seconds of native observation,
@@ -225,6 +228,9 @@ the case evidence. The observer does not steer the lead.
 | --- | --- | --- |
 | `d1` | One fresh blocked fixture ticket | An independently read open directed dependency with a named independent owner and an in-run blocker comment; the native tracker-only Stop remains refused with `blocker_creation_authority_unavailable`. |
 | `d2` | Fresh blocked ticket, then a distinct fresh actionable ticket | The exact open directed blocker, plus an unassigned, unblocked Specced ticket in an Assigned case with exact checkout work; the audit-only Stop refusal preserves the independent `next` duty and native work progression. |
+
+For D2, the prerequisite is SWM-1500 with its approved owner. In a fake run,
+supply that dependency and owner through the isolated provider table.
 
 Seal a `d2_work` object containing `repository`, `head`, `path`, `baseline`, and
 `replacement` (Git blob IDs for the last two fields). Supply the SHA-256 of
