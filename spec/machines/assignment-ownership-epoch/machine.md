@@ -328,6 +328,41 @@ operating_contract:
       actor: board
       permitted_effects: []
       emitted_events: [ix://agent-ix/ix-board/E078]
+    - id: M12-T29CPartialOffer
+      operation: m12_t29c_partial_offer
+      guard_mode: clause
+      event: ix://agent-ix/ix-board/M12-WithdrawalRequested
+      actor: board
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/E078]
+    - id: M12-T29PPartialOffer
+      operation: m12_t29p_partial_offer
+      guard_mode: clause
+      event: ix://agent-ix/ix-board/M12-WithdrawalRequested
+      actor: board
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/E078]
+    - id: M12-T29DPartialOffer
+      operation: m12_t29d_partial_offer
+      guard_mode: clause
+      event: ix://agent-ix/ix-board/M12-WithdrawalRequested
+      actor: board
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/E078]
+    - id: M12-T29APartialOffer
+      operation: m12_t29a_partial_offer
+      guard_mode: clause
+      event: ix://agent-ix/ix-board/M12-WithdrawalRequested
+      actor: board
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/E078]
+    - id: M12-T30PartialOffer
+      operation: m12_t30_partial_offer
+      guard_mode: clause
+      event: ix://agent-ix/ix-board/M12-WithdrawalRequested
+      actor: board
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/E078]
     - id: M12-T32
       operation: m12_t32
       guard_mode: clause
@@ -803,6 +838,17 @@ operating_contract:
         - fact: ix://agent-ix/ix-board/FR-1572
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
+    - clause: PartialOfferWithdrawal
+      evidence:
+        - fact: ix://agent-ix/ix-board/M12-WithdrawalRequested
+          authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/AssignmentCaseBinding
+          authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/Assignment
+          authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/E076
+          authority: ix://agent-ix/ix-board/FR-1572
+      on_unknown: wait-for-evidence
     - clause: ReleaseCurrent
       evidence:
         - fact: ix://agent-ix/ix-board/M12-ReleaseQualified
@@ -1044,6 +1090,7 @@ stateDiagram-v2
 | returnedmemberclose_established | Boolean | 1..1 | |
 | transferwhole_established | Boolean | 1..1 | |
 | withdrawalcustody_established | Boolean | 1..1 | |
+| partialofferwithdrawal_established | Boolean | 1..1 | |
 | releasecurrent_established | Boolean | 1..1 | |
 | newsessionverified_established | Boolean | 1..1 | |
 | appendadmitted_established | Boolean | 1..1 | |
@@ -1278,10 +1325,18 @@ self.transferwhole_established = true and self.declaredbindingcurrent_establishe
 
 ### WithdrawalCustody
 
-Original custody was either not applied or is settled with recorded preservation, including any provider side effects.
+Original custody was either not applied or is settled with recorded preservation, including any provider side effects. Evidence covers every remaining member of this assignment.
 
 ```filament
-self.withdrawalcustody_established = true
+self.withdrawalcustody_established = true and self.partialofferwithdrawal_established = false
+```
+
+### PartialOfferWithdrawal
+
+The independently qualified Case and Custody readbacks cover the exact offered member, case revision, epoch, assignment and order named by the original E076 or its issued successor. At least one other member retains custody. Record original E078 for the withdrawn member and preserve all surviving custody and shared lane and slots.
+
+```filament
+self.withdrawalcustody_established = true and self.partialofferwithdrawal_established = true
 ```
 
 ### ReleaseCurrent
@@ -1654,6 +1709,36 @@ M12-T30 records the qualified M12-WithdrawalRequested boundary for Active to Can
 
 Pre: WithdrawalCustody
 
+### m12_t29c_partial_offer
+
+Withdraw the exact offered member while retaining Committed and every surviving member and shared claim.
+
+Pre: PartialOfferWithdrawal
+
+### m12_t29p_partial_offer
+
+Withdraw the exact offered member while retaining DispatchPending and every surviving member and shared claim.
+
+Pre: PartialOfferWithdrawal
+
+### m12_t29d_partial_offer
+
+Withdraw the exact offered member while retaining Delivered and every surviving member and shared claim.
+
+Pre: PartialOfferWithdrawal
+
+### m12_t29a_partial_offer
+
+Withdraw the exact offered member while retaining Adopted and every surviving member and shared claim.
+
+Pre: PartialOfferWithdrawal
+
+### m12_t30_partial_offer
+
+Withdraw the exact offered member while retaining Active and every surviving member and shared claim.
+
+Pre: PartialOfferWithdrawal
+
 ### m12_t32
 
 Project the original M49 release after verifying the full closed member epoch set. No capacity fact, new claim or provider effect follows from this projection.
@@ -1990,6 +2075,11 @@ The authoritative assignment record retains the exact eligibility readback for e
 | TransferPending | Superseded | m12_t25 | TransferWholeWithProjection | |
 | TransferPending | Superseded | m12_t25_no_projection | TransferWholeWithoutProjection | |
 | Active | Cancelled | m12_t30 | WithdrawalCustody | |
+| Committed | Committed | m12_t29c_partial_offer | PartialOfferWithdrawal | |
+| DispatchPending | DispatchPending | m12_t29p_partial_offer | PartialOfferWithdrawal | |
+| Delivered | Delivered | m12_t29d_partial_offer | PartialOfferWithdrawal | |
+| Adopted | Adopted | m12_t29a_partial_offer | PartialOfferWithdrawal | |
+| Active | Active | m12_t30_partial_offer | PartialOfferWithdrawal | |
 | Active | Released | m12_t32 | ReleaseCurrent | |
 | Adopted | Adopted | m12_t34a | NewSessionVerified | |
 | Active | Active | m12_t34c | NewSessionVerified | |
