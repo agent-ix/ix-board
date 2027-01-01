@@ -525,7 +525,10 @@ impl RelayStream {
         let owner = publication.owner.ok_or(StoreError::Changed)?;
         let fence = publication.expected;
         let stream = owner.stream();
-        if program != fence.program
+        // The current owner API seals scoped repair only. It cannot attest a
+        // prospective cut or operator grant.
+        if fence.prospective.is_some()
+            || program != fence.program
             || stream.program.as_str() != program
             || stream.scope_revision != fence.revision
             || stream.program_instance != fence.instance

@@ -2722,6 +2722,78 @@ mod view_tests {
     mod landing_base;
 
     #[test]
+    #[trace("FR-088-AC-32")]
+    fn prospective_repo_replay_preserves_historical_event_and_knowledge_cuts() {
+        use crate::factory::event::{RepoBaseline, RepoDisposition, SourceResumed};
+        let p = Subject::Program(ProgramId::new("p").unwrap());
+        let gap = event(
+            "repo:source_gap:1000",
+            1,
+            p.clone(),
+            Payload::LogSourceGap(SourceGap {
+                repo: None,
+                source: Source::Repo,
+                since: secs(1),
+                code: FactoryErrorCode::SourceUnreadable,
+            }),
+        );
+        let disposition = event(
+            "operator",
+            2,
+            p.clone(),
+            Payload::LogRepoDisposition(RepoDisposition {
+                marker: gap.id.clone(),
+                actor: "operator".into(),
+                grant: "grant".into(),
+                instance: "instance".into(),
+                at: secs(2),
+                reason: "missing scope".into(),
+            }),
+        );
+        let mut publication = event(
+            "repo:source_resumed:5000",
+            5,
+            p,
+            Payload::LogSourceResumed(SourceResumed {
+                source: Source::Repo,
+                receipts: vec![],
+                prospective: Some(RepoBaseline {
+                    instance: "instance".into(),
+                    cut: "fresh".into(),
+                    taken: secs(3),
+                    start: secs(3),
+                    through: secs(4),
+                    seal: "sealed".into(),
+                    dispositions: vec![disposition.id.clone()],
+                }),
+            }),
+        );
+        publication.observed_time = secs(6);
+        let events = [gap, disposition, publication];
+        let world = world();
+        for (at, known, missing) in [
+            (2, 7, true),
+            (4, 7, true),
+            (7, 5, true),
+            (5, 6, false),
+            (7, 7, false),
+        ] {
+            let report = view(
+                &world,
+                &events,
+                Cut {
+                    at: Some(secs(at)),
+                    known_at: Some(secs(known)),
+                },
+                &[],
+            );
+            let health = &data(&report.coverage).sources[&Source::Repo];
+            assert_eq!(health.gaps.len(), usize::from(missing));
+            assert_eq!(health.latest, (!missing).then_some(secs(4)));
+        }
+    }
+
+    #[test]
     #[trace("FR-090-AC-2", "FR-090-AC-5", "FR-090-AC-7")]
     fn a_lane_gap_only_holds_assigned_work_and_a_lane_conflict_names_its_owner() {
         use crate::factory::event::{LaneAssigned, SourceResumed};
@@ -2775,6 +2847,7 @@ mod view_tests {
             12,
             Subject::Program(ProgramId::new("p").unwrap()),
             Payload::LogSourceResumed(SourceResumed {
+                prospective: None,
                 receipts: Vec::new(),
                 source: Source::Lane,
             }),
@@ -3526,6 +3599,7 @@ mod view_tests {
             11,
             Subject::Program(ProgramId::new("p").unwrap()),
             Payload::LogSourceResumed(SourceResumed {
+                prospective: None,
                 receipts: Vec::new(),
                 source: Source::Build,
             }),

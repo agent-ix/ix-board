@@ -5,7 +5,7 @@
 //! These inputs have no wire decoder. Only the owning authority can supply them.
 
 use super::*;
-use crate::factory::event::{RepoGap, SourceResumed};
+use crate::factory::event::{RepoBaseline, RepoGap, SourceResumed};
 use crate::factory::model::{Repository, Source, Subject};
 
 use crate::program_store::{RepoFence, RepoStream as Stream};
@@ -70,6 +70,8 @@ struct Disposition {
 /// construct it from a successful GitHub request, a role name or a log marker.
 pub(super) struct QualifiedRecovery {
     publication: Option<PublicationFence>,
+    // Only a separately enrolled prospective M54/M55 proof may populate this.
+    prospective: Option<RepoBaseline>,
     relay_domain: String,
     instance: String,
     owner_values: Vec<StoredValue>,
@@ -117,6 +119,7 @@ impl QualifiedRecovery {
         }
         let mut proof = Self {
             publication: None,
+            prospective: None,
             program: stream.program.clone(),
             relay_domain: fence.relay_domain().into(),
             instance: stream.program_instance.clone(),
@@ -220,11 +223,37 @@ impl QualifiedRecovery {
         let mut held = parse_log(program.as_str(), &self.prefix).ok()?;
         held.sort_by(|a, b| super::super::fold::sort_key(a).cmp(&super::super::fold::sort_key(b)));
         let mut references = BTreeSet::new();
+        let mut legacy = BTreeMap::new();
+        let mut actions = BTreeMap::new();
         for event in held.iter().rev() {
             match &event.payload {
                 Payload::LogSourceResumed(marker) if marker.source == Source::Repo => break,
+                Payload::LogRepoDisposition(action) => {
+                    if event.subject != Subject::Program(program.clone())
+                        || event.event_time != Some(action.at)
+                        || action.instance != self.instance
+                        || !self
+                            .owner_values
+                            .iter()
+                            .any(|v| v.identity == action.grant && !v.bytes.is_empty())
+                        || action.at > event.observed_time
+                        || [&action.grant, &action.actor, &action.reason]
+                            .iter()
+                            .any(|s| s.trim().is_empty())
+                        || actions.insert(action.marker.clone(), event).is_some()
+                    {
+                        return None;
+                    }
+                }
                 Payload::LogSourceGap(gap) if gap.source == Source::Repo => {
-                    let original = gap.repo.as_ref()?;
+                    let Some(original) = gap.repo.as_ref() else {
+                        if event.subject != Subject::Program(program.clone())
+                            || legacy.insert(event.id.clone(), event).is_some()
+                        {
+                            return None;
+                        }
+                        continue;
+                    };
                     if event.subject != Subject::Program(program.clone())
                         || event.event_time? >= now
                         || original.through != gap.since
@@ -266,12 +295,141 @@ impl QualifiedRecovery {
                 _ => {}
             }
         }
-        (!references.is_empty() && references.len() == self.repairs.len())
-            .then(|| references.into_iter().collect())
+        if let Some(boundary) = &self.prospective {
+            if legacy.is_empty()
+                || actions.len() != legacy.len()
+                || boundary.instance != self.instance
+                || boundary.cut != self.cut
+                || boundary.taken > boundary.start
+                || boundary.start > boundary.through
+                || boundary.through > now
+                || boundary.seal.trim().is_empty()
+                || boundary.dispositions.len() != legacy.len()
+                || !self
+                    .owner_values
+                    .iter()
+                    .any(|v| v.identity == boundary.seal && !v.bytes.is_empty())
+            {
+                return None;
+            }
+            let mut expected = BTreeSet::new();
+            for (id, marker) in legacy {
+                let record = actions.get(&id)?;
+                if marker.event_time? >= record.event_time?
+                    || marker.observed_time >= record.event_time?
+                    || record.observed_time >= boundary.taken
+                    || !expected.insert(record.id.clone())
+                {
+                    return None;
+                }
+            }
+            if expected.iter().ne(boundary.dispositions.iter()) {
+                return None;
+            }
+        } else if !legacy.is_empty() || !actions.is_empty() {
+            return None;
+        }
+        ((!references.is_empty() || self.prospective.is_some())
+            && references.len() == self.repairs.len())
+        .then(|| references.into_iter().collect())
     }
 }
 
 impl FactoryLog<'_> {
+    /// Consume only a previously authorized original operator operation.
+    #[implements("FR-088-AC-32")]
+    pub(crate) fn record_repo_disposition(
+        &mut self,
+        input: &crate::program_store::RepoAction,
+    ) -> Result<EventId, FactoryError> {
+        let refused =
+            || FactoryError::store("protected original Repo disposition is unavailable or changed");
+        let action = &input.action;
+        let program = self.program.as_str();
+        if input.program != program
+            || input.revision == 0
+            || action.grant != input.grant.identity
+            || input.grant.bytes.is_empty()
+            || [
+                &action.actor,
+                &action.reason,
+                &action.instance,
+                &action.grant,
+            ]
+            .iter()
+            .any(|s| s.trim().is_empty())
+            || input.observed < action.at
+        {
+            return Err(refused());
+        }
+        let prefix = self
+            .store
+            .event_lines(program)
+            .map_err(|e| store_failure(&e))?;
+        let events = parse_log(program, &prefix)?;
+        let mut fact = super::super::ingest::log_event(
+            &self.program,
+            action.at,
+            Source::Repo,
+            "repo_disposition",
+            Payload::LogRepoDisposition(action.clone()),
+        )?;
+        fact.id = EventId::new(
+            Source::Log,
+            &format!(
+                "repo:disposition:{}:{}:{}",
+                action.instance.len(),
+                action.instance,
+                action.marker.as_str()
+            ),
+        )?;
+        let record = candidate(&fact, input.observed)?;
+        let mut original = false;
+        for (event, line) in events.iter().zip(&prefix) {
+            if event.id == action.marker {
+                if original
+                    || line != &input.original_line
+                    || event.subject != Subject::Program(self.program.clone())
+                    || !matches!(&event.payload,Payload::LogSourceGap(g) if g.source==Source::Repo && g.repo.is_none() && g.since<action.at)
+                    || event.observed_time >= action.at
+                {
+                    return Err(refused());
+                }
+                original = true;
+            }
+            if event.id == fact.id {
+                return if original && line == &record.line {
+                    Ok(fact.id)
+                } else {
+                    Err(refused())
+                };
+            }
+            if matches!(&event.payload,Payload::LogSourceResumed(r) if r.source==Source::Repo) {
+                original = false;
+            }
+        }
+        if !original {
+            return Err(refused());
+        }
+        match self.store.append_repo_disposition(input, &prefix, &record) {
+            Ok(()) | Err(StoreError::Relay(_)) => {
+                let actual = self
+                    .store
+                    .event_lines(program)
+                    .map_err(|e| store_failure(&e))?;
+                if actual
+                    .strip_prefix(prefix.as_slice())
+                    .and_then(|rest| rest.first())
+                    != Some(&record.line)
+                {
+                    return Err(refused());
+                }
+                Ok(fact.id)
+            }
+            Err(e) => Err(store_failure(&e)),
+        }
+    }
+
     #[implements("FR-088-AC-29", "FR-088-AC-31")]
     pub(in crate::factory) fn prepare_repo(
         &mut self,
@@ -320,7 +478,10 @@ impl FactoryLog<'_> {
         self.repo_recovery.as_ref().is_some_and(|proof| {
             proof.receipts(&self.program, request, now).is_some()
                 && request.repositories.iter().all(|repo| {
-                    proof.repairs.iter().any(|((_, name), receipt)| {
+                    proof.prospective.as_ref().is_some_and(|b| {
+                        request.since.is_some_and(|start| start >= b.start)
+                            && request.through <= b.through
+                    }) || proof.repairs.iter().any(|((_, name), receipt)| {
                         name == repo
                             && receipt.request.since <= request.since
                             && receipt.watermark >= request.through
@@ -365,6 +526,7 @@ impl FactoryLog<'_> {
                 .map(|d| d.checkpoint)
                 .collect(),
             receipts: receipts.clone(),
+            prospective: proof.prospective.clone(),
         };
         let marker = super::super::ingest::log_event(
             &self.program,
@@ -373,6 +535,7 @@ impl FactoryLog<'_> {
             "source_resumed",
             Payload::LogSourceResumed(SourceResumed {
                 source: Source::Repo,
+                prospective: proof.prospective,
                 receipts,
             }),
         )?;
@@ -517,6 +680,7 @@ mod tests {
             .unwrap();
         let mut proof = QualifiedRecovery {
             publication: None,
+            prospective: None,
             instance: "incarnation".into(),
             relay_domain: "relay".into(),
             owner_values: vec![StoredValue {
@@ -591,6 +755,7 @@ mod tests {
             admissions: vec![(10, 0, original[0].clone()), (11, 1, original[1].clone())],
             checkpoints: vec!["owner-0".into(), "owner-1".into()],
             receipts: vec!["receipt-0".into(), "receipt-1".into()],
+            prospective: None,
         });
         (store, Read(request), proof)
     }
@@ -840,5 +1005,209 @@ mod tests {
                     .all(|e| !matches!(e.payload, Payload::LogSourceResumed(_)))
             );
         }
+    }
+
+    fn legacy_action(
+        store: &mut MemoryStore,
+        program: &ProgramId,
+    ) -> crate::program_store::RepoAction {
+        let legacy = source_changes(&[], program, time(1), &[Source::Repo], &[], None).unwrap();
+        let marker = legacy[0].id.clone();
+        FactoryLog::new(store, program)
+            .append(legacy, time(3))
+            .unwrap();
+        crate::program_store::RepoAction {
+            program: program.as_str().into(),
+            revision: 1,
+            observed: time(5),
+            original_line: store.event_lines("p").unwrap().last().unwrap().clone(),
+            action: crate::factory::event::RepoDisposition {
+                marker,
+                instance: "incarnation".into(),
+                actor: "operator".into(),
+                grant: "grant-1".into(),
+                at: time(4),
+                reason: "missing original scope".into(),
+            },
+            grant: StoredValue {
+                identity: "grant-1".into(),
+                bytes: vec![3],
+            },
+        }
+    }
+
+    #[test]
+    #[trace("FR-088-AC-32")]
+    fn disposition_is_protected_exact_and_inert_even_after_lost_reply() {
+        let (mut store, _, proof) = fixture();
+        let p = &proof.program;
+        let input = legacy_action(&mut store, p);
+        let raw = crate::factory::ingest::log_event(
+            p,
+            time(4),
+            Source::Repo,
+            "repo_disposition",
+            Payload::LogRepoDisposition(input.action.clone()),
+        )
+        .unwrap();
+        let mut log = FactoryLog::new(&mut store, p);
+        assert_eq!(
+            log.append_lines(&[&raw.line().unwrap()], time(5))
+                .unwrap()
+                .refused
+                .len(),
+            1
+        );
+        assert!(log.record_repo_disposition(&input).is_err());
+        let mut stale = input.clone();
+        stale.grant.bytes.push(0);
+        store.repo_action = Some(stale);
+        assert!(
+            FactoryLog::new(&mut store, p)
+                .record_repo_disposition(&input)
+                .is_err()
+        );
+        store.repo_action = Some(input.clone());
+        store.lose_next_append_reply();
+        let mut log = FactoryLog::new(&mut store, p);
+        let id = log.record_repo_disposition(&input).unwrap();
+        assert_eq!(id, log.record_repo_disposition(&input).unwrap());
+        let mut conflict = input.clone();
+        conflict.action.reason.push('!');
+        assert!(log.record_repo_disposition(&conflict).is_err());
+        let events = log.read().unwrap();
+        assert_eq!(events.len(), 4);
+        assert_eq!(events[2].line().unwrap(), input.original_line);
+        assert!(crate::factory::ingest::gap_open(&events, Source::Repo));
+    }
+
+    #[test]
+    #[trace("FR-088-AC-32")]
+    fn prospective_cut_postdates_exact_action_and_keeps_scoped_debt() {
+        let (mut store, read, mut proof) = fixture();
+        let p = proof.program.clone();
+        let input = legacy_action(&mut store, &p);
+        store.repo_action = Some(input.clone());
+        let id = FactoryLog::new(&mut store, &p)
+            .record_repo_disposition(&input)
+            .unwrap();
+        proof.prefix = store.event_lines("p").unwrap();
+        assert!(proof.receipts(&p, &read.0, time(9)).is_none());
+        let seal = StoredValue {
+            identity: "seal".into(),
+            bytes: vec![4],
+        };
+        proof.owner_values.push(input.grant.clone());
+        proof.owner_values.push(seal);
+        let boundary = RepoBaseline {
+            instance: proof.instance.clone(),
+            cut: "fresh-cut".into(),
+            taken: time(6),
+            start: time(6),
+            through: time(7),
+            seal: "seal".into(),
+            dispositions: vec![id],
+        };
+        proof.cut = boundary.cut.clone();
+        proof.prospective = Some(boundary.clone());
+        assert!(proof.receipts(&p, &read.0, time(9)).is_some());
+        let held = proof.repairs.pop_first().unwrap();
+        assert!(proof.receipts(&p, &read.0, time(9)).is_none());
+        proof.repairs.insert(held.0, held.1);
+        for change in [0, 1, 2, 3] {
+            let mut invalid = boundary.clone();
+            match change {
+                0 => invalid.taken = time(4),
+                1 => invalid.taken = time(5),
+                2 => invalid.dispositions[0] = input.action.marker.clone(),
+                _ => invalid.instance.push('x'),
+            }
+            proof.prospective = Some(invalid);
+            assert!(proof.receipts(&p, &read.0, time(9)).is_none());
+        }
+        proof.prospective = Some(boundary.clone());
+        let fence = store.repo_fence.as_mut().unwrap();
+        fence.cut = boundary.cut.clone();
+        fence.prospective = Some(boundary.clone());
+        fence.owner_values.clone_from(&proof.owner_values);
+        let mut log = FactoryLog::new(&mut store, &p);
+        log.repo_recovery = Some(proof);
+        assert!(log.settle_repo(&read.0, time(9)).unwrap());
+        let events = log.read().unwrap();
+        assert_eq!(events.len(), 5);
+        assert_eq!(events[2].line().unwrap(), input.original_line);
+        let Payload::LogSourceResumed(marker) = &events[4].payload else {
+            panic!("missing aggregate")
+        };
+        assert_eq!(marker.prospective.as_ref(), Some(&boundary));
+        assert_eq!(marker.receipts.len(), 2);
+        assert_eq!(
+            log.append_lines(&[&events[4].fact.line().unwrap()], time(10))
+                .unwrap()
+                .refused
+                .len(),
+            1
+        );
+        assert!(!crate::factory::ingest::gap_open(&events, Source::Repo));
+        assert!(crate::factory::ingest::gap_open(&events[..4], Source::Repo));
+    }
+
+    #[test]
+    #[trace("FR-088-AC-32")]
+    fn legacy_only_requires_independent_new_cut_never_a_fabricated_e239() {
+        let (template, _, mut proof) = fixture();
+        let p = proof.program.clone();
+        let mut store = MemoryStore::default();
+        store
+            .put("p", None, &serde_json::json!({}), "fixture")
+            .unwrap();
+        let input = legacy_action(&mut store, &p);
+        store.repo_action = Some(input.clone());
+        let id = FactoryLog::new(&mut store, &p)
+            .record_repo_disposition(&input)
+            .unwrap();
+        let boundary = RepoBaseline {
+            instance: proof.instance.clone(),
+            cut: "cut-2".into(),
+            taken: time(6),
+            start: time(6),
+            through: time(7),
+            seal: "seal".into(),
+            dispositions: vec![id],
+        };
+        let request = RepoGap {
+            revision: 1,
+            repositories: proof.current.keys().cloned().collect(),
+            since: Some(time(6)),
+            through: time(7),
+        };
+        proof.prefix = store.event_lines("p").unwrap();
+        proof.repairs.clear();
+        proof.cut = boundary.cut.clone();
+        proof.prospective = Some(boundary.clone());
+        proof.owner_values.push(input.grant.clone());
+        proof.owner_values.push(StoredValue {
+            identity: "seal".into(),
+            bytes: vec![5],
+        });
+        let mut fence = template.repo_fence.unwrap();
+        for (position, record) in &mut proof.dispositions {
+            record.line.clone_from(&proof.prefix[*position]);
+            fence.admissions[*position].2.clone_from(&record.line);
+        }
+        fence.receipts.clear();
+        fence.cut = boundary.cut.clone();
+        fence.prospective = Some(boundary);
+        fence.owner_values.clone_from(&proof.owner_values);
+        store.repo_fence = Some(fence);
+        let mut log = FactoryLog::new(&mut store, &p);
+        log.repo_recovery = Some(proof);
+        assert!(log.covers_snapshot(&request, time(8)));
+        assert!(log.settle_repo(&request, time(8)).unwrap());
+        let events = log.read().unwrap();
+        assert_eq!(events.len(), 3);
+        assert!(
+            matches!(&events[2].payload,Payload::LogSourceResumed(r) if r.receipts.is_empty() && r.prospective.is_some())
+        );
     }
 }

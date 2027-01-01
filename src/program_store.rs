@@ -114,6 +114,17 @@ pub struct RepoEnrollment {
     pub(crate) relay_domain: String,
 }
 
+/// Pre-authorized original operation. No CLI, string or wire decoder can create one.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RepoAction {
+    pub(crate) program: String,
+    pub(crate) revision: u64,
+    pub(crate) action: crate::factory::event::RepoDisposition,
+    pub(crate) grant: crate::factory::journal_readback::StoredValue,
+    pub(crate) original_line: String,
+    pub(crate) observed: crate::factory::model::Timestamp,
+}
+
 /// Opaque publication input. The Relay sink requires the original sealed
 /// owner witness alongside the consumer's projection of the admitted cut.
 pub struct RepoPublication<'a> {
@@ -136,6 +147,7 @@ pub struct RepoFence {
     pub(crate) admissions: Vec<(u64, usize, String)>,
     pub(crate) checkpoints: Vec<String>,
     pub(crate) receipts: Vec<String>,
+    pub(crate) prospective: Option<crate::factory::event::RepoBaseline>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -149,6 +161,19 @@ pub(crate) struct RepoStream {
 
 /// Program-document storage: the relay in production, an in-memory store in tests.
 pub trait ProgramStore {
+    /// Atomically compare current operator grant, incarnation and original log.
+    /// A backend without the protected operation must refuse.
+    /// # Errors
+    /// The authorization or original input is unavailable or changed.
+    fn append_repo_disposition(
+        &mut self,
+        _action: &RepoAction,
+        _prefix: &[String],
+        _record: &Candidate,
+    ) -> Result<(), StoreError> {
+        Err(StoreError::Changed)
+    }
+
     /// Resolve the authenticated owner cut and actual sink domain, when enrolled.
     /// A missing binding permits bounded observations only.
     fn repo_enrollment(&mut self, _program: &str) -> Option<RepoEnrollment> {
@@ -552,6 +577,7 @@ impl ProgramStore for RelayStore {
 #[derive(Clone, Debug, Default)]
 pub struct MemoryStore {
     pub(crate) repo_fence: Option<RepoFence>,
+    pub(crate) repo_action: Option<RepoAction>,
     records: std::collections::BTreeMap<String, ProgramRecord>,
     broken: std::collections::BTreeMap<String, String>,
     flow_rounds: std::collections::BTreeMap<(String, u64), (String, String)>,
@@ -584,6 +610,25 @@ impl MemoryStore {
 
 #[cfg(any(test, feature = "test-support"))]
 impl ProgramStore for MemoryStore {
+    #[implements("FR-088-AC-32")]
+    fn append_repo_disposition(
+        &mut self,
+        action: &RepoAction,
+        prefix: &[String],
+        record: &Candidate,
+    ) -> Result<(), StoreError> {
+        let program = &action.program;
+        if self.repo_action.as_ref() != Some(action)
+            || self.records.get(program).map(|r| r.revision) != Some(action.revision)
+            || self.stream.lines(program) != prefix
+            || self.stream.has(program, &record.id)
+        {
+            return Err(StoreError::Changed);
+        }
+        self.append_events(program, std::slice::from_ref(record), Some(prefix.len()))?;
+        Ok(())
+    }
+
     fn get(&mut self, name: &str) -> Result<Option<ProgramRecord>, StoreError> {
         if let Some(error) = self.broken.get(name) {
             return Err(StoreError::Broken(error.clone()));

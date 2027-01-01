@@ -510,8 +510,20 @@ payloads! {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         repo: Option<RepoGap>
     }
-    /// `log.source_resumed`.
+    /// Protected prospective action for one original unscoped Repo gap.
+    RepoDisposition {
+        marker: EventId,
+        instance: String,
+        actor: String,
+        grant: String,
+        at: Timestamp,
+        reason: String
+    }
+    /// Aggregate recovery projection.
     SourceResumed {
+        /// Only after a new post-disposition cut has been independently sealed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prospective: Option<RepoBaseline>,
         source: Source,
         /// Scoped M54 receipt references on the aggregate Repo transition.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -519,6 +531,26 @@ payloads! {
     }
     /// `log.source_conflict`: the id that arrived twice, the payload kept and the one refused.
     SourceConflict { conflicting: EventId, first: Value, other: Value }
+}
+
+/// Durable projected boundary on the single Repo publication.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepoBaseline {
+    /// Exact original operator record ids.
+    pub dispositions: Vec<EventId>,
+    /// Non-reused program incarnation.
+    pub instance: String,
+    /// New qualified controller cut.
+    pub cut: String,
+    /// Time the controller took the new cut, independent of seal completion.
+    pub taken: Timestamp,
+    /// Lower bound of independently verified new history.
+    pub start: Timestamp,
+    /// End of the qualified observation.
+    pub through: Timestamp,
+    /// Owner's immutable seal reference.
+    pub seal: String,
 }
 
 /// Requested GitHub interval in the program named by the event subject.
@@ -656,6 +688,8 @@ pub enum Payload {
     FactoryRoundRecorded(RoundRecorded),
     /// `log.source_gap`.
     LogSourceGap(SourceGap),
+    /// Protected operator action with no direct freshness effect.
+    LogRepoDisposition(RepoDisposition),
     /// `log.source_resumed`.
     LogSourceResumed(SourceResumed),
     /// `log.source_conflict`.
@@ -744,6 +778,7 @@ impl Payload {
             Self::FactoryInterventionApplied(_) => EventKind::FactoryInterventionApplied,
             Self::FactoryInterventionOutcome(_) => EventKind::FactoryInterventionOutcome,
             Self::FactoryRoundRecorded(_) => EventKind::FactoryRoundRecorded,
+            Self::LogRepoDisposition(_) => EventKind::LogRepoDisposition,
             Self::LogSourceGap(_) => EventKind::LogSourceGap,
             Self::LogSourceResumed(_) => EventKind::LogSourceResumed,
             Self::LogSourceConflict(_) => EventKind::LogSourceConflict,
@@ -816,6 +851,7 @@ impl Payload {
                 Self::FactoryInterventionOutcome(typed(value)?)
             }
             EventKind::FactoryRoundRecorded => Self::FactoryRoundRecorded(typed(value)?),
+            EventKind::LogRepoDisposition => Self::LogRepoDisposition(typed(value)?),
             EventKind::LogSourceGap => Self::LogSourceGap(typed(value)?),
             EventKind::LogSourceResumed => Self::LogSourceResumed(typed(value)?),
             EventKind::LogSourceConflict => Self::LogSourceConflict(typed(value)?),

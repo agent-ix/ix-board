@@ -587,7 +587,7 @@ impl<'a, 'cache> Fold<'a, 'cache> {
                         .iter_mut()
                         .find(|open| open.source == resumed.source && open.until.is_none())
                     {
-                        open.until = Some(at);
+                        open.until = Some(resumed.prospective.as_ref().map_or(at, |b| b.start));
                     }
                 }
                 _ => {}

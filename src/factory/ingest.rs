@@ -534,6 +534,7 @@ pub(super) fn source_changes(
                 source,
                 "source_resumed",
                 Payload::LogSourceResumed(SourceResumed {
+                    prospective: None,
                     source,
                     receipts: Vec::new(),
                 }),

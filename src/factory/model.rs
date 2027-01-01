@@ -461,6 +461,7 @@ kinds! {
     FactoryInterventionApplied => (Factory, "intervention_applied"),
     FactoryInterventionOutcome => (Factory, "intervention_outcome"),
     FactoryRoundRecorded => (Factory, "round_recorded"),
+    LogRepoDisposition => (Log, "repo_disposition"),
     LogSourceGap => (Log, "source_gap"),
     LogSourceResumed => (Log, "source_resumed"),
     LogSourceConflict => (Log, "source_conflict"),

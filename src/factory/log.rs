@@ -294,6 +294,16 @@ impl<'a> FactoryLog<'a> {
         };
         let mut sent: Vec<(&NewEvent, Candidate)> = Vec::new();
         for (number, fact) in &pending.facts {
+            if matches!(fact.payload, Payload::LogRepoDisposition(_))
+                || matches!(&fact.payload,Payload::LogSourceResumed(r) if r.source==super::model::Source::Repo || r.prospective.is_some())
+            {
+                report.refused.push(Refused {
+                    line: *number,
+                    error: FactoryErrorCode::Payload,
+                    message: "Repo authority records require a protected publication".into(),
+                });
+                continue;
+            }
             match candidate(fact, observed) {
                 Ok(candidate) => sent.push((fact, candidate)),
                 Err(error) => report.refused.push(Refused {

@@ -800,6 +800,7 @@ mod tests {
         };
         events.push(fact("gap", 130, program(), Payload::LogSourceGap(gap)));
         let back = SourceResumed {
+            prospective: None,
             receipts: Vec::new(),
             source: Source::Build,
         };
@@ -815,6 +816,7 @@ mod tests {
             let source = Source::Build;
             let payload = if back {
                 Payload::LogSourceResumed(SourceResumed {
+                    prospective: None,
                     source,
                     receipts: Vec::new(),
                 })

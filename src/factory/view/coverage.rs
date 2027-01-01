@@ -69,7 +69,13 @@ pub(super) fn coverage(events: &[&Event], late: &[LateRecord], at: Timestamp) ->
         for e in events {
             match &e.payload {
                 Payload::LogSourceGap(g) if g.source == source => row.gaps.push(g.clone()),
-                Payload::LogSourceResumed(r) if r.source == source => row.gaps.clear(),
+                Payload::LogSourceResumed(r) if r.source == source => {
+                    row.gaps.clear();
+                    if let Some(boundary) = &r.prospective {
+                        row.latest = row.latest.max(Some(boundary.through));
+                        row.observed = row.observed.max(Some(e.observed_time));
+                    }
+                }
                 _ => {}
             }
             if e.source() == source {
