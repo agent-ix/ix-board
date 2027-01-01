@@ -87,7 +87,8 @@ mod custody {
                 .originals
                 .as_ref()
                 .ok_or(Hold::Unverified("M04 publication"))?;
-            if index.finished()
+            if Record::conflicts(rows, self)
+                || index.finished()
                 || index.governing_id() != self.grant.plan.id
                 || self.grant.program != p.name()
                 || self.grant.approval.issuer != "M05"

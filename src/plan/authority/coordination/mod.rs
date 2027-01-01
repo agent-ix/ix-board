@@ -28,6 +28,22 @@ pub(crate) fn install_readers(name: &str, operation: &str) -> Result<(), Hold> {
 }
 
 #[implements("FR-055-AC-28")]
+pub(crate) fn installed(raw: &str, roster: &str) -> Option<String> {
+    let deployment: Deployment = serde_json::from_str(raw).ok()?;
+    let installed: BTreeMap<String, String> = serde_json::from_str(roster).ok()?;
+    if !deployment.revoked && (installed.is_empty() || installed != deployment.installed) {
+        return None;
+    }
+    Some(deployment.operator.id)
+}
+pub(crate) fn first_index() -> String {
+    serde_json::to_string(&Index {
+        revision: 1,
+        heads: BTreeMap::new(),
+        claims: BTreeMap::new(),
+    })
+    .expect("empty index")
+}
 fn verify_enrollment(
     name: &str,
     active: &str,
@@ -99,28 +115,40 @@ struct Index {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Record {
     activation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    command: Option<(Original, String)>,
     movement: Movement,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 enum Movement {
+    Program(Box<ProgramControl>),
     Pass(Box<pass::Move>),
     Protection(protection::Protection),
     Control(control::Move),
     Campaign(capacity::Campaign),
     Intervention(Box<intervention::Ledger>),
     Assignment(Box<assignment::Move>),
+    Transfer {
+        source: Box<assignment::Move>,
+        successor: Box<assignment::Move>,
+        offer: Option<Original>,
+        settlement: Original,
+    },
     Change(Box<super::change::assignment::Outcome>),
 }
 
 pub(super) fn activation(p: &ProgramDefinition) -> Result<String, Hold> {
+    if let Some(lifecycle) = &p.scope().lifecycle {
+        return digest(&(p.name(), lifecycle));
+    }
+    let mut draft = p.scope().clone();
+    draft.owner_tip = None;
     digest(&(
         p.name(),
-        p.scope()
-            .lifecycle
-            .as_ref()
-            .ok_or(Hold::Unverified("M03 activation"))?,
+        "Draft",
+        draft.to_body().map_err(|_| Hold::Conflict)?,
     ))
 }
 
@@ -139,6 +167,7 @@ pub(super) fn change_fact(
 ) -> Result<Fact, Hold> {
     Ok(Fact::Coordination(Box::new(Record {
         activation: activation(p)?,
+        command: None,
         movement: Movement::Change(Box::new(outcome)),
     })))
 }
@@ -172,7 +201,129 @@ pub(super) fn verify_head(
     assignment::verify_claims(&index, rows)
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ProgramControl {
+    revision: u64,
+    owner: String,
+    reason: String,
+    source: String,
+    action: String,
+    dispositions: BTreeMap<String, Original>,
+    custody: Option<Original>,
+}
+
+impl ProgramControl {
+    fn target(&self, phase: &str) -> Result<&'static str, Hold> {
+        if self.source != phase
+            || self.revision == 0
+            || self.owner.trim().is_empty()
+            || self.reason.trim().is_empty()
+        {
+            return Err(Hold::Stale);
+        }
+        match (phase, self.action.as_str()) {
+            ("Active", "pause") => Ok("Paused"),
+            ("Paused" | "Completing", "resume") => Ok("Active"),
+            ("Active", "complete") => Ok("Completing"),
+            ("Draft" | "Validating" | "Active" | "Paused" | "Completing", "retire") => {
+                Ok("Retired")
+            }
+            _ => Err(Hold::Refused("M03 control transition")),
+        }
+    }
+    fn event(&self) -> Result<Original, Hold> {
+        journal::key(
+            if self.action == "retire" {
+                "E025"
+            } else {
+                "E024"
+            },
+            self,
+        )
+    }
+}
+pub(super) fn program_phase(
+    rows: &[journal::Record],
+    mut phase: &'static str,
+) -> Result<&'static str, Hold> {
+    for (id, r) in records(rows) {
+        if let Movement::Program(control) = &r.movement {
+            if *id != control.event()? {
+                return Err(Hold::Conflict);
+            }
+            phase = control.target(phase)?;
+        }
+    }
+    Ok(phase)
+}
+pub(crate) fn project_program(
+    store: &mut dyn crate::program_store::ProgramStore,
+    p: &ProgramDefinition,
+    base: &'static str,
+) -> Result<&'static str, Hold> {
+    Ok(Journal::from_base(store, p, base)?.phase)
+}
+
+#[implements("FR-055-AC-19", "FR-054-AC-28", "FR-041-AC-28")]
+fn control_program(
+    j: &mut Journal<'_>,
+    op: &Original,
+    request: ProgramControl,
+) -> Result<(), Hold> {
+    if request.event()? != *op || request.revision != j.program.revision() {
+        return Err(Hold::Stale);
+    }
+    let target = request.target(j.phase)?;
+    ingress::require(j, "Operator", &(op, &request))?;
+    if target == "Retired" {
+        let open = j
+            .program
+            .scope()
+            .plan
+            .changes
+            .iter()
+            .filter(|change| !change.status.ended)
+            .map(|change| change.ticket.clone())
+            .collect::<BTreeSet<_>>();
+        if !request.dispositions.keys().eq(open.iter())
+            || request
+                .dispositions
+                .values()
+                .any(|o| !o.valid() || !matches!(o.issuer.as_str(), "E048" | "E076"))
+        {
+            return Err(Hold::Refused("missing M06 disposition"));
+        }
+        if !open.is_empty() {
+            ingress::require(j, "Case", &(op, &request))?;
+        }
+        if matches!(j.phase, "Active" | "Paused" | "Completing") {
+            if !request
+                .custody
+                .as_ref()
+                .is_some_and(|o| o.valid() && o.issuer == "M49")
+            {
+                return Err(Hold::Unverified("M49 release"));
+            }
+            ingress::require(j, "Custody", &(op, &request))?;
+            assignment::settled(&j.rows)?;
+        }
+    } else if request.custody.is_some() || !request.dispositions.is_empty() {
+        return Err(Hold::Conflict);
+    }
+    commit(j, op, Movement::Program(Box::new(request)))?;
+    j.phase = target;
+    Ok(())
+}
 impl Record {
+    pub(super) fn verify_revision(&self, revision: u64) -> Result<(), Hold> {
+        if let Movement::Program(c) = &self.movement
+            && c.revision.checked_add(1) != Some(revision)
+        {
+            return Err(Hold::Conflict);
+        }
+        Ok(())
+    }
     #[implements("FR-055-AC-28")]
     pub(super) fn admit(
         &self,
@@ -213,6 +364,13 @@ impl Record {
         if let Movement::Assignment(move_record) = &self.movement {
             move_record.fence(&mut index, rows)?;
         }
+        if let Movement::Transfer {
+            source, successor, ..
+        } = &self.movement
+        {
+            source.fence(&mut index, rows)?;
+            successor.fence(&mut index, rows)?;
+        }
         if let Movement::Protection(claim) = &self.movement {
             claim.fence(&mut index, rows)?;
         }
@@ -229,6 +387,7 @@ impl Record {
 fn commit(j: &mut Journal<'_>, operation: &Original, movement: Movement) -> Result<(), Hold> {
     let record = Record {
         activation: activation(&j.program)?,
+        command: j.command.clone(),
         movement,
     };
     j.append(

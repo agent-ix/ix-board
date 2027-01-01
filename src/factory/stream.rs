@@ -357,6 +357,9 @@ impl RelayStream {
         let mut keys = vec![
             format!("{}board:readers:{program}", self.prefix),
             format!("{}board:custody:v1", self.prefix),
+            format!("{}board:deployment:{program}", self.prefix),
+            format!("{}board:installed:{program}", self.prefix),
+            format!("{}board:initialized:v1", self.prefix),
         ];
         keys.extend(
             crate::program_store::COORDINATION_OWNERS
@@ -377,19 +380,56 @@ impl RelayStream {
         let readers = format!("{}board:readers:{name}", self.prefix);
         let doc = format!("{}program:{name}", self.prefix);
         let mut conn = self.connection().map_err(|e| e.to_string())?;
-        let result = redis::transaction(&mut conn, &[&proposed, &readers, &doc], |conn, pipe| {
-            let candidate: Option<String> = conn.get(&proposed)?;
-            let prior: Option<String> = conn.get(&readers)?;
-            let current: Option<u64> = conn.hget(&doc, "revision")?;
-            let Some(raw) = candidate else {
-                return Ok(Some(false));
-            };
-            if current != Some(revision) || !verify(prior.as_deref(), &raw) {
-                return Ok(Some(false));
-            }
-            pipe.set(&readers, raw).ignore();
-            Ok(pipe.query::<Option<()>>(conn)?.map(|()| true))
-        })
+        let keys = self.coordination_keys(name);
+        let grant = format!("{}board:bootstrap:v1", self.prefix);
+        let result = redis::transaction(
+            &mut conn,
+            &[
+                &proposed, &readers, &doc, &keys[1], &keys[3], &keys[4], &grant,
+            ],
+            |conn, pipe| {
+                let candidate: Option<String> = conn.get(&proposed)?;
+                let prior: Option<String> = conn.get(&readers)?;
+                let current: Option<u64> = conn.hget(&doc, "revision")?;
+                let Some(raw) = candidate else {
+                    return Ok(Some(false));
+                };
+                if current != Some(revision) || !verify(prior.as_deref(), &raw) {
+                    return Ok(Some(false));
+                }
+                let Some(roster) = conn.get::<_, Option<String>>(&keys[3])? else {
+                    return Ok(Some(false));
+                };
+                let Some(operator) = crate::plan::authority::coordination::installed(&raw, &roster)
+                else {
+                    return Ok(Some(false));
+                };
+                match (
+                    conn.exists::<_, bool>(&keys[1])?,
+                    conn.exists::<_, bool>(&keys[4])?,
+                ) {
+                    (false, false)
+                        if prior.is_none()
+                            && conn.get::<_, Option<String>>(&grant)?.as_ref()
+                                == Some(&operator) =>
+                    {
+                        pipe.del(&grant)
+                            .ignore()
+                            .set(&keys[4], &operator)
+                            .ignore()
+                            .set(
+                                &keys[1],
+                                crate::plan::authority::coordination::first_index(),
+                            )
+                            .ignore();
+                    }
+                    (true, true) => {}
+                    _ => return Ok(Some(false)),
+                }
+                pipe.set(&readers, raw).ignore();
+                Ok(pipe.query::<Option<()>>(conn)?.map(|()| true))
+            },
+        )
         .map_err(|error| error.to_string())?;
         if !result {
             return Err("operator enrollment conflicted".to_owned());
@@ -412,6 +452,11 @@ impl RelayStream {
         let mut values = values.into_iter();
         let enrollment = values.next()??;
         let index = values.next()??;
+        if values.next()?? != enrollment {
+            return None;
+        }
+        crate::plan::authority::coordination::installed(&enrollment, &values.next()??)?;
+        values.next()??;
         if values.len() != crate::program_store::COORDINATION_OWNERS.len() {
             return None;
         }
@@ -724,7 +769,27 @@ impl RelayStream {
             watched.extend(protected.iter().cloned());
         }
         let mut conn = self.connection().map_err(|error| error.to_string())?;
+        // Redis aborts a watched transaction if this key expires before EXEC.
+        let lease = fence
+            .and_then(|write| write.valid_until)
+            .map(|until| (format!("{}board:until:{until}", self.prefix), until));
+        if let Some((key, until)) = &lease {
+            let _: Option<String> = redis::cmd("SET")
+                .arg(key)
+                .arg(*until)
+                .arg("PXAT")
+                .arg(*until)
+                .arg("NX")
+                .query(&mut conn)
+                .map_err(|error| error.to_string())?;
+            watched.push(key.clone());
+        }
         let result = redis::transaction(&mut conn, &watched, |conn, pipe| {
+            if let Some((key, until)) = &lease
+                && (relay_time(conn)? >= *until || conn.get::<_, Option<i64>>(key)? != Some(*until))
+            {
+                return Ok(Some(Put::StreamChanged));
+            }
             if let Some(write) = fence {
                 let snapshot = Self::owner_snapshot(conn.mget(&protected[..])?);
                 if snapshot.as_ref() != Some(write.snapshot)

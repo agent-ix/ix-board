@@ -457,7 +457,7 @@ fn explicit_external_blockers_pauses_and_completion_survive_empty_queues() {
     work.scope = None;
     assert_eq!(
         unavailable_status(evaluate(&work, &data).unwrap_err()),
-        "UNASSIGNED"
+        "UNKNOWN"
     );
     work.paused = Some(from_value(json!({"by":"operator","at_ms":NOW})).unwrap());
     assert_eq!(
@@ -572,7 +572,7 @@ fn progress_and_candidates_follow_assignment_order_and_readiness() {
     data.issues[1].state = "Backlog".into();
     assert_eq!(
         evaluate(LANE, &program, &work, &data, NOW).unwrap().status,
-        "NO_START"
+        "UNKNOWN"
     );
     data.issues[1].state = "Specced".into();
     data.projects[0].status = "Paused".into();

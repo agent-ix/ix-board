@@ -731,10 +731,11 @@ fn require_completion_with_halt_evidence(
             let program = crate::program_registry::fetch(&mut owner, &entry.scope.program)
                 .map_err(|e| GuardError::Source(e.to_string()))?;
             if program.scope().report_revision() != caller.revision
-                || !crate::plan::authority::coordination::pass::settled(
+                || !crate::plan::authority::coordination::pass::stop_permitted(
                     &mut owner,
                     &program,
                     caller.session_id,
+                    &report,
                 )
                 .map_err(|_| GuardError::Source("M07 settlement readback unavailable".into()))?
                 || started.elapsed() >= timeout

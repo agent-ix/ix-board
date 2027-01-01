@@ -132,7 +132,35 @@ pub fn project(
     store: &mut dyn ProgramStore,
     program: &ProgramDefinition,
 ) -> Result<&'static str, String> {
+    let base = base_phase(store, program)?;
+    if program.scope().owner_tip.is_none() {
+        return Ok(base);
+    }
+    crate::plan::authority::coordination::project_program(store, program, base)
+        .map_err(|e| format!("invalid M03 control history: {e:?}"))
+}
+
+/// Whether the program has an authoritative lifecycle or a retained owner control.
+pub fn recorded(program: &ProgramDefinition) -> bool {
+    program.scope().lifecycle.is_some() || program.scope().owner_tip.is_some()
+}
+
+pub(crate) fn base_phase(
+    store: &mut dyn ProgramStore,
+    program: &ProgramDefinition,
+) -> Result<&'static str, String> {
     let scope = program.scope();
+    if scope.lifecycle.is_none() {
+        if scope.originals.is_some()
+            || !crate::plan::authority::program::same(
+                program,
+                &fetch(store, program.name()).map_err(message)?,
+            )
+        {
+            return Err("unverified draft".into());
+        }
+        return Ok("Draft");
+    }
     let control = scope.lifecycle.as_ref().ok_or("missing lifecycle")?;
     let lines = store.event_lines(program.name()).map_err(message)?;
     let validation = &control.validation;
@@ -197,7 +225,12 @@ pub fn project(
         ("Validating", validation)
     };
     let mut candidate = scope.clone();
-    if phase == "Active" && program.revision() > last.written_revision {
+    if phase == "Validating"
+        && program.revision() > last.written_revision
+        && scope.owner_tip.is_some()
+    {
+        candidate.owner_tip = None;
+    } else if phase == "Active" && program.revision() > last.written_revision {
         // M04 draft publication does not replace the governing roster and scope.
         candidate.plan = Default::default();
         candidate.originals = None;
@@ -294,7 +327,7 @@ fn apply_as(
         if action != Action::Activate || phase != "Validating" {
             return Err("M03 successor publication requires current custody evidence".into());
         }
-    } else if action != Action::Validate {
+    } else if scope.owner_tip.is_some() || action != Action::Validate {
         return Err("missing E022".into());
     }
     if !readers_confirmed {

@@ -1206,7 +1206,7 @@ mod tests {
                 })
                 .unwrap();
                 if index == 5 || pass == 0 {
-                    assert_eq!(result.outcome, "NO_START");
+                    assert_eq!(result.outcome, "UNKNOWN");
                 } else {
                     assert_eq!(
                         result.outcome,

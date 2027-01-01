@@ -193,6 +193,7 @@ pub struct CoordinationWrite<'a> {
     pub(crate) batch: &'a EventBatch,
     pub(crate) prefix: &'a [String],
     pub(crate) snapshot: &'a CoordinationSnapshot,
+    pub(crate) valid_until: Option<i64>,
     pub(crate) next_index: &'a str,
 }
 
@@ -761,7 +762,10 @@ impl ProgramStore for MemoryStore {
         &mut self,
         write: &CoordinationWrite<'_>,
     ) -> Result<ProgramRecord, StoreError> {
-        if &self.coordination_snapshot(write.name)? != write.snapshot
+        if write
+            .valid_until
+            .is_some_and(|until| until <= crate::work_scope::now_ms())
+            || &self.coordination_snapshot(write.name)? != write.snapshot
             || self.stream.lines(write.name) != write.prefix
         {
             return Err(StoreError::Changed);

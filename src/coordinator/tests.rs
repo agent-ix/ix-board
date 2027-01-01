@@ -2292,6 +2292,8 @@ fn observation_publication_failure_preserves_caller_result_and_old_pointer() {
         panic!()
     };
     store.collecting(&id, &program, PROGRAM).unwrap();
+    let prior = now - 1;
+    let now = super::now_ms();
     let cut = scoped_cut(&program, now);
     store.seal(&id, &program, PROGRAM, &cut).unwrap();
     let db = Connection::open(&path).unwrap();
@@ -2310,7 +2312,7 @@ fn observation_publication_failure_preserves_caller_result_and_old_pointer() {
             .unwrap()
             .unwrap()
             .observed_ms,
-        now - 1
+        prior
     );
     assert_eq!(
         db.query_row(

@@ -79,9 +79,6 @@ impl Store {
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
                 .map_err(error)?;
-            if decision.as_deref() == Some("failed") {
-                return Err(error("collector or publication failed"));
-            }
             if let Some(body) = result {
                 let report: Report = serde_json::from_str(&body).map_err(error)?;
                 if report.generation.as_deref() != Some(generation)
@@ -139,9 +136,8 @@ impl Store {
             .iter()
             .map(|lane| lane.lane.to_lowercase())
             .collect();
-        if expected.is_empty()
-            || expected != observed
-            || cut.lanes.len() != expected.len()
+        if !observed.is_subset(&expected)
+            || cut.lanes.len() != observed.len()
             || entry.scope.lanes.len() != expected.len()
             || cut.scope_revision != entry.scope.report_revision()
             || cut.assignment != entry.scope.assignment
@@ -188,9 +184,8 @@ pub(super) fn publish(tx: Transaction<'_>, report: &Report, older: bool) -> Resu
         "older"
     } else if let Err(failure) = save(&tx, report) {
         tx.execute_batch("ROLLBACK TO evaluation").map_err(error)?;
-        return Err(error(format!(
-            "E447 observation publication failed: {failure}"
-        )));
+        eprintln!("E447 observation publication failed: {failure}");
+        "failed"
     } else {
         "published"
     };

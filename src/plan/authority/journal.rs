@@ -67,6 +67,9 @@ pub(super) struct Journal<'a> {
     pub(super) rows: Vec<Record>,
     pub(super) length: usize,
     prefix: Vec<String>,
+    pub(super) phase: &'static str,
+    pub(super) command: Option<(Original, String)>,
+    pub(super) valid_until: Option<i64>,
     pinned: Option<crate::program_store::CoordinationSnapshot>,
 }
 
@@ -103,20 +106,38 @@ impl<'a> Journal<'a> {
         store: &'a mut dyn ProgramStore,
         p: &ProgramDefinition,
     ) -> Result<Self, Hold> {
-        if lifecycle::project(store, p).map_err(|_| Hold::Unverified("M03 original activation"))?
-            != "Active"
-        {
+        let journal = Self::recover(store, p)?;
+        if journal.phase != "Active" {
             return Err(Hold::Refused("active program required"));
         }
+        Ok(journal)
+    }
+    pub(super) fn recover(
+        store: &'a mut dyn ProgramStore,
+        p: &ProgramDefinition,
+    ) -> Result<Self, Hold> {
+        let base = lifecycle::base_phase(store, p)
+            .map_err(|_| Hold::Unverified("M03 original activation"))?;
+        Self::from_base(store, p, base)
+    }
+    pub(super) fn from_base(
+        store: &'a mut dyn ProgramStore,
+        p: &ProgramDefinition,
+        base: &'static str,
+    ) -> Result<Self, Hold> {
         let mut journal = Self {
+            phase: base,
             store,
             program: p.clone(),
             rows: Vec::new(),
             length: 0,
             prefix: Vec::new(),
             pinned: None,
+            command: None,
+            valid_until: None,
         };
         journal.read()?;
+        journal.phase = coordination::program_phase(&journal.rows, base)?;
         Ok(journal)
     }
     #[implements("FR-055-AC-29")]
@@ -148,6 +169,9 @@ impl<'a> Journal<'a> {
                 || !ids.insert(event.id.as_str().to_owned())
             {
                 return Err(Hold::Conflict);
+            }
+            if let Fact::Coordination(r) = &record.fact {
+                r.verify_revision(owner.revision)?;
             }
             tip = Some(record.tip(name, owner.revision)?);
             last = owner.revision;
@@ -257,6 +281,7 @@ impl<'a> Journal<'a> {
                     prefix: &self.prefix,
                     snapshot,
                     next_index: index,
+                    valid_until: self.valid_until,
                 })
         } else {
             self.store

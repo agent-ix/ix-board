@@ -392,7 +392,7 @@ impl Store {
                 let selected = lane
                     .signals
                     .as_ref()
-                    .and_then(|signals| signals.next_duty());
+                    .and_then(|signals| signals.report_duty(entry.scope.protected()));
                 let first_ticket = assignments
                     .and_then(|tickets| {
                         tickets.iter().find(|ticket| {
@@ -655,28 +655,76 @@ impl Store {
                         .as_ref()
                         .is_some_and(Vec::is_empty)
                 });
-        let cut = crate::plan::authority::coordination::observation::Cut {
-            roster: !observation.lanes.is_empty()
-                && observation.lanes.len() == entry.scope.lanes.len(),
-            plan: inventory_fresh && members_known,
-            readable: observation
+        // Local diagnostic reports can describe a caller's slice. A protected
+        // observation always requires the exact published roster and plan.
+        let protected = entry.scope.protected();
+        let expected = entry
+            .scope
+            .lanes
+            .iter()
+            .map(|l| l.address.to_lowercase())
+            .collect::<std::collections::BTreeSet<_>>();
+        let actual = observation
+            .lanes
+            .iter()
+            .map(|l| l.lane.to_lowercase())
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut active = observation
+            .lanes
+            .iter()
+            .filter(|lane| lane.pause.is_none())
+            .peekable();
+        let waiting = active.peek().is_some()
+            && active.all(|lane| matches!(lane.class, ClassKind::Working | ClassKind::Waiting));
+        let contained = waiting
+            && observation.inventory.membership_read
+            && !observation.faults.is_empty()
+            && observation.faults.keys().all(|source| {
+                source.starts_with("github.")
+                    || (source.starts_with("annotation:")
+                        && fault_lane(source, &observation.lanes).is_some())
+            })
+            && observation
                 .lanes
                 .iter()
-                .any(|lane| lane.pause.is_some() || lane.class != ClassKind::Unknown),
+                .all(|lane| lane.pause.is_some() || lane.unavailable.is_none());
+        let cut = crate::plan::authority::coordination::observation::Cut {
+            roster: !observation.lanes.is_empty()
+                && if protected {
+                    actual == expected
+                        && actual.len() == observation.lanes.len()
+                        && expected.len() == entry.scope.lanes.len()
+                } else {
+                    observation.binding.is_some()
+                },
+            plan: if protected {
+                inventory_fresh && members_known
+            } else {
+                actionable || complete || contained
+            },
+            readable: !protected
+                || observation
+                    .lanes
+                    .iter()
+                    .any(|lane| lane.pause.is_some() || lane.class != ClassKind::Unknown),
             due: actionable,
-            pending: !complete
-                || !findings.is_empty()
-                || observation.lanes.iter().any(|lane| {
-                    lane.pause.is_some()
-                        || matches!(
-                            lane.class,
-                            ClassKind::Working | ClassKind::Waiting | ClassKind::Unknown
-                        )
-                }),
+            pending: if !protected {
+                waiting
+            } else {
+                !complete
+                    || !findings.is_empty()
+                    || observation.lanes.iter().any(|lane| {
+                        lane.pause.is_some()
+                            || matches!(
+                                lane.class,
+                                ClassKind::Working | ClassKind::Waiting | ClassKind::Unknown
+                            )
+                    })
+            },
             exhausted,
         };
         let (result, global_gap) = cut.evaluate();
-        if let Some(gap) = global_gap {
+        if protected && let Some(gap) = global_gap {
             observation
                 .inventory
                 .unavailable
@@ -690,7 +738,7 @@ impl Store {
             coordinator: entry.coordinator.clone(),
             scope_revision: observation.scope_revision,
             observed_ms: observation.observed_ms,
-            evidence_complete: complete && global_gap.is_none(),
+            evidence_complete: complete && (!protected || global_gap.is_none()),
             assignment: observation.assignment,
             result,
             binding: observation.binding,

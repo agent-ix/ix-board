@@ -676,7 +676,7 @@ fn recent_hook_contradiction_is_deterministic_and_names_the_hook() {
 }
 
 #[test]
-#[trace("FR-1570-AC-1", "FR-1570-AC-2", "FR-1570-AC-3")]
+#[trace("FR-1570-AC-4", "FR-1570-AC-1", "FR-1570-AC-2", "FR-1570-AC-3")]
 fn independent_work_keeps_its_source_and_future_hooks_cannot_create_activity() {
     let mut lane = evidence();
     lane.turn = turn(None, None, None);

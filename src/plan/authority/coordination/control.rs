@@ -287,6 +287,9 @@ pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Re
     ingress::require(j, source, &(op, &request))?;
     if matches!(request.action, Action::Retire { .. }) {
         ingress::require(j, "Custody", &(op, &request))?;
+        if !assignment::lane_free(&j.rows, &request.lane) {
+            return Err(Hold::Unverified("M12 live assignment"));
+        }
     }
     let prior = current(j, &request.lane)?.ok_or(Hold::Unverified("M09 published roster"))?;
     if prior.revision != request.revision

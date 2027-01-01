@@ -335,6 +335,25 @@ fn recover(j: &Journal<'_>) -> Result<Option<Pass>, Hold> {
         if record.activation != id {
             return Err(Hold::Conflict);
         }
+        if let Movement::Program(control) = &record.movement
+            && let Some(p) = &mut current
+        {
+            let p: &mut Pass = p;
+            if p.phase != Phase::Settled {
+                match control.action.as_str() {
+                    "retire" => {
+                        p.retired = Some(control.event()?);
+                        if p.phase == Phase::Opened {
+                            p.phase = Phase::Working
+                        }
+                    }
+                    "pause" | "complete" => p.paused = Some(control.event()?),
+                    "resume" => p.paused = None,
+                    _ => return Err(Hold::Conflict),
+                }
+                p.revision = p.revision.checked_add(1).ok_or(Hold::Stale)?;
+            }
+        }
         let Movement::Pass(movement) = &record.movement else {
             continue;
         };
@@ -353,6 +372,15 @@ fn recover(j: &Journal<'_>) -> Result<Option<Pass>, Hold> {
 pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: &Request) -> Result<(), Hold> {
     if j.get(op, "coordination.v1").is_some() {
         return apply(j, op, request).map(drop);
+    }
+    if matches!(request.action, Action::Pause(_) | Action::Retire(_))
+        || (j.phase != "Active"
+            && !matches!(
+                request.action,
+                Action::Settle { .. } | Action::End { .. } | Action::Progress { .. }
+            ))
+    {
+        return Err(Hold::Refused("M03 intake closed"));
     }
     let subject = (op, request);
     ingress::require(j, "Seat", &subject)?;
@@ -488,6 +516,38 @@ pub(super) fn working(j: &Journal<'_>, actor: &str) -> Result<(Original, u64, Or
 }
 
 #[implements("FR-054-AC-28")]
+pub(crate) fn stop_permitted(
+    store: &mut dyn ProgramStore,
+    p: &ProgramDefinition,
+    session: &str,
+    report: &crate::coordinator::Report,
+) -> Result<bool, Hold> {
+    let mut j = Journal::recover(store, p)?;
+    let pass = recover(&j)?.ok_or(Hold::Stale)?;
+    if pass.phase != Phase::Settled
+        || pass.holder.session != session
+        || pass.holder.coordinator != report.coordinator
+        || report
+            .binding
+            .as_ref()
+            .is_none_or(|b| b.session_id != session)
+        || report.generation.is_none()
+        || !report.evidence_complete
+        || !report.inventory.evidence_complete
+        || !report.findings.is_empty()
+        || !matches!(
+            report.result,
+            crate::coordinator::ResultKind::Clear | crate::coordinator::ResultKind::NoReadyWork
+        )
+    {
+        return Ok(false);
+    }
+    assignment::settled(&j.rows)?;
+    ingress::require(&mut j, "Seat", &pass.holder)?;
+    Ok(true)
+}
+
+#[cfg(test)]
 pub(crate) fn settled(
     store: &mut dyn ProgramStore,
     p: &ProgramDefinition,
@@ -773,12 +833,7 @@ mod tests {
         let enrollment = seed.enrollments.remove(name).unwrap();
         let proposed = format!("{PREFIX}board:deployment:{name}");
         let _: () = connection.set(&proposed, &enrollment).unwrap();
-        let _: () = connection
-            .set(
-                format!("{PREFIX}board:custody:v1"),
-                seed.custody_index.as_ref().unwrap(),
-            )
-            .unwrap();
+
         let body = p.scope().to_body().unwrap();
         for revision in 0..p.revision() {
             primary
@@ -787,6 +842,26 @@ mod tests {
         }
         let active = activation(&p).unwrap();
         let proposal: Deployment = serde_json::from_str(&enrollment).unwrap();
+        let _: () = connection
+            .set(
+                format!("{PREFIX}board:installed:{name}"),
+                serde_json::to_string(&proposal.installed).unwrap(),
+            )
+            .unwrap();
+        assert!(
+            primary
+                .install_readers(name, p.revision(), |prior, raw| verify_enrollment(
+                    name,
+                    &active,
+                    &proposal.operator.id,
+                    prior,
+                    raw
+                ))
+                .is_err()
+        );
+        let _: () = connection
+            .set(format!("{PREFIX}board:bootstrap:v1"), &proposal.operator.id)
+            .unwrap();
         primary
             .install_readers(name, p.revision(), |prior, raw| {
                 verify_enrollment(name, &active, &proposal.operator.id, prior, raw)
@@ -838,6 +913,9 @@ mod tests {
         changed.revoked = false;
         changed.revision = 3;
         let _: () = connection
+            .set(&proposed, serde_json::to_string(&changed).unwrap())
+            .unwrap();
+        let _: () = connection
             .set(&readers, serde_json::to_string(&changed).unwrap())
             .unwrap();
         primary.lose_coordination_reply = true;
@@ -848,5 +926,17 @@ mod tests {
         let mut j = Journal::open(&mut restarted, &p).unwrap();
         assert_eq!(apply(&mut j, &key("begin"), &begin(&request)), Ok(pass));
         assert_eq!(records(&j.rows).count(), 2);
+        let _: () = connection.del(format!("{PREFIX}board:custody:v1")).unwrap();
+        assert!(
+            restarted
+                .install_readers(name, p.revision(), |prior, raw| verify_enrollment(
+                    name,
+                    &active,
+                    &proposal.operator.id,
+                    prior,
+                    raw
+                ))
+                .is_err()
+        );
     }
 }

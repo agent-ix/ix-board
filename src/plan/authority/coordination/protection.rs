@@ -80,7 +80,7 @@ impl<'a> Owner<'a> {
     ) -> Result<Self, Hold> {
         let program = crate::program_registry::fetch(store, &scope.program.subject.issued_id)
             .map_err(|_| Hold::Unverified("M03 program"))?;
-        Ok(Self(Journal::open(store, &program)?))
+        Ok(Self(Journal::recover(store, &program)?))
     }
     #[implements("FR-1572-AC-2", "FR-1592-AC-8")]
     pub(crate) fn current(
@@ -121,6 +121,9 @@ fn current(
     scope: &CaseAuthorityCut,
     action: &impl Serialize,
 ) -> Result<(), Hold> {
+    if !matches!(j.phase, "Active" | "Paused" | "Completing") {
+        return Err(Hold::Stale);
+    }
     assignment::qualify(&j.rows, scope, true)?;
     let subject = (scope, action);
     for owner in ["Seat", "Dispatch", "Declaration", "Case", "Custody"] {

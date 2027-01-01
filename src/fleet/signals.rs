@@ -111,8 +111,15 @@ impl Signals {
     /// Return only a duty selected by the shared engine, preserving its assignment.
     #[implements("FR-1571-AC-3", "FR-1571-AC-4", "FR-059-AC-5")]
     pub(crate) fn next_duty(&self) -> Option<(&str, &str)> {
+        self.report_duty(true)
+    }
+    #[implements("FR-1571-AC-4", "FR-059-AC-5")]
+    pub(crate) fn report_duty(&self, protected: bool) -> Option<(&str, &str)> {
         let result = self.continuation.as_ref()?;
-        if !self.ready_for_prompt() || !result.native_complete || result.status != "CONTINUE" {
+        if !self.ready_for_prompt()
+            || protected && !result.native_complete
+            || result.status != "CONTINUE"
+        {
             return None;
         }
         Some((result.ticket.as_deref()?, result.action.as_deref()?))

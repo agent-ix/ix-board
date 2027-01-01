@@ -17,6 +17,26 @@ enum Action {
     Spent(Spend),
 }
 
+impl Record {
+    pub(in crate::plan::authority) fn conflicts(rows: &[journal::Record], claim: &Claim) -> bool {
+        rows.iter().any(|r| match &r.fact {
+            Fact::Grant(Record(Action::Spent(s))) => {
+                s.claim.reservation == claim.reservation
+                    || s.claim.grant.approval == claim.grant.approval
+                        && s.claim.ticket == claim.ticket
+            }
+            Fact::Grant(Record(Action::Claimed(c))) => {
+                c.reservation == claim.reservation
+                    || (!rows.iter().any(
+                        |v| matches!(&v.fact,Fact::Grant(Record(Action::Spent(s))) if &s.claim==c),
+                    ) && (c.ticket == claim.ticket
+                        || c.lane == claim.lane
+                        || c.grant.approval == claim.grant.approval))
+            }
+            _ => false,
+        })
+    }
+}
 #[cfg(test)]
 #[derive(Eq, PartialEq)]
 struct Reservation {

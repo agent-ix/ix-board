@@ -572,17 +572,7 @@ fn lane_observations(
                 // An operator pause parks the lane whatever its evidence says, even unregistered.
                 _ if pause.is_some() => None,
                 None => Some("configured worker lane absent from fleet evidence".into()),
-                Some(row)
-                    if matches!(
-                        row.class,
-                        ClassKind::Unknown
-                            | ClassKind::Unreachable
-                            | ClassKind::Dead
-                            | ClassKind::Blocked
-                            | ClassKind::Loop
-                            | ClassKind::Stuck
-                    ) =>
-                {
+                Some(row) if matches!(row.class, ClassKind::Unknown | ClassKind::Unreachable) => {
                     Some(
                         row.reason
                             .clone()

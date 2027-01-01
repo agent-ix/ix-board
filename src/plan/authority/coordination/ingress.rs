@@ -22,6 +22,7 @@ struct Reservation {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 enum Command {
+    Program(ProgramControl),
     Case(Box<crate::fleet::ledger::declared_cases::original::boundary::Operation>),
     Pass(Box<pass::Request>),
     Control(control::Request),
@@ -61,6 +62,10 @@ pub(super) fn require(
     {
         return Err(Hold::Unverified(owner));
     }
+    j.valid_until = Some(
+        j.valid_until
+            .map_or(record.valid_until, |d| d.min(record.valid_until)),
+    );
     Ok(record.operation)
 }
 
@@ -68,7 +73,7 @@ pub(super) fn require(
 pub(crate) fn advance(name: &str, id: &str) -> Result<(), Hold> {
     let mut db = program_registry::connect().map_err(|_| Hold::Unverified("program store"))?;
     let p = program_registry::fetch(&mut db, name).map_err(|_| Hold::Unverified("M03 program"))?;
-    apply(&mut Journal::open(&mut db, &p)?, id)
+    apply(&mut Journal::recover(&mut db, &p)?, id)
 }
 
 #[implements("FR-055-AC-29", "FR-1572-AC-5")]
@@ -84,7 +89,28 @@ fn apply(j: &mut Journal<'_>, id: &str) -> Result<(), Hold> {
     if !op.valid() || op.id != id {
         return Err(Hold::Conflict);
     }
+    let fingerprint = digest(&envelope)?;
+    if let Some((_, previous)) = records(&j.rows)
+        .filter_map(|(_, r)| r.command.as_ref())
+        .find(|(id, _)| id == op)
+    {
+        return if previous == &fingerprint {
+            Ok(())
+        } else {
+            Err(Hold::Conflict)
+        };
+    }
+    j.command = Some((op.clone(), fingerprint));
+    if j.phase != "Active"
+        && !matches!(
+            &envelope.command,
+            Command::Program(_) | Command::Pass(_) | Command::Case(_)
+        )
+    {
+        return Err(Hold::Refused("M03 intake closed"));
+    }
     match envelope.command {
+        Command::Program(request) => control_program(j, op, request),
         Command::Case(request) => request
             .execute(j.program.name())
             .map_err(|_| Hold::Unverified("M29/M31 protected original")),
@@ -114,5 +140,65 @@ pub(crate) fn witness(
         };
         db.owner_sources
             .insert(owner.to_string(), serde_json::to_string(&seal).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ix_trace_rs::trace;
+    #[test]
+    #[trace("FR-055-AC-19", "FR-054-AC-28", "FR-041-AC-28", "FR-055-AC-29")]
+    fn operating_program_commands_compare_authority_and_replay_terminal_originals() {
+        let (mut db, mut p) = enrolled();
+        let name = p.name().to_owned();
+        for (source, action, target) in [
+            ("Active", "pause", "Paused"),
+            ("Paused", "resume", "Active"),
+            ("Active", "complete", "Completing"),
+            ("Completing", "resume", "Active"),
+            ("Active", "pause", "Paused"),
+            ("Paused", "retire", "Retired"),
+        ] {
+            let request = ProgramControl {
+                revision: p.revision(),
+                owner: "operator".into(),
+                reason: "controlled".into(),
+                source: source.into(),
+                action: action.into(),
+                dispositions: BTreeMap::new(),
+                custody: (action == "retire").then(|| journal::key("M49", &name).unwrap()),
+            };
+            let original = request.event().unwrap();
+            let envelope = Envelope {
+                original: original.clone(),
+                command: Command::Program(request.clone()),
+            };
+            db.owner_sources.insert(
+                "Controller".into(),
+                serde_json::to_string(&envelope).unwrap(),
+            );
+            assert!(apply(&mut Journal::recover(&mut db, &p).unwrap(), &original.id).is_err());
+            witness(
+                &mut db,
+                &name,
+                &["Operator", "Custody"],
+                &(&original, &request),
+            );
+            apply(&mut Journal::recover(&mut db, &p).unwrap(), &original.id).unwrap();
+            let next = program_registry::fetch(&mut db, &name).unwrap();
+            assert_eq!(next.revision(), p.revision() + 1);
+            assert_eq!(
+                program_registry::lifecycle::project(&mut db, &next).unwrap(),
+                target
+            );
+            assert_eq!(Journal::open(&mut db, &next).is_ok(), target == "Active");
+            apply(&mut Journal::recover(&mut db, &next).unwrap(), &original.id).unwrap();
+            assert_eq!(
+                program_registry::fetch(&mut db, &name).unwrap().revision(),
+                next.revision()
+            );
+            p = next;
+        }
     }
 }
