@@ -7,11 +7,17 @@ use ix_factory_contracts::operations::cadence::{Action as JobAction, Record as J
 use ix_factory_contracts::operations::{Action, Record};
 use ix_trace_rs::implements;
 
+#[implements("FR-1693-AC-1")]
 fn declaration(d: &Declaration) -> bool {
     d.job.validate().is_ok()
         && d.owner.validate().is_ok()
         && !d.hosts.is_empty()
         && d.hosts.iter().all(|h| h.validate().is_ok())
+        && d.hosts
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            == d.hosts.len()
         && d.interval > 0
         && d.deadline_bound > 0
         && d.claim_bound > 0
@@ -30,6 +36,7 @@ fn result(
 ) -> Result<Decision, Refusal> {
     output(c, q, row, r.map(Record::Cadence), refusal, events, vec![])
 }
+#[implements("FR-1693-AC-3")]
 fn due(r: &JobRecord) -> Result<&Due, Refusal> {
     let id = r.current_due.as_ref().ok_or(Refusal::UnknownEvidence)?;
     r.dues
@@ -37,9 +44,11 @@ fn due(r: &JobRecord) -> Result<&Due, Refusal> {
         .find(|d| &d.id == id)
         .ok_or(Refusal::UnknownEvidence)
 }
+#[implements("FR-1693-AC-1", "FR-1693-AC-3")]
 fn live(r: &JobRecord) -> bool {
     matches!(r.state, State::Claimed | State::Running)
 }
+#[implements("FR-1693-AC-1")]
 fn matching(
     r: &JobRecord,
     run: &ix_factory_contracts::identity::QualifiedRef,
@@ -49,6 +58,7 @@ fn matching(
         .as_ref()
         .is_some_and(|v| &v.id == run && &v.claim == claim)
 }
+#[implements("FR-1693-AC-1")]
 fn qualified_run(c: &Command, q: &Qualified, r: &JobRecord) -> Result<(), Refusal> {
     q.native(c, Capability::Work)?;
     let run = r.run.as_ref().ok_or(Refusal::UnknownEvidence)?;
@@ -57,11 +67,13 @@ fn qualified_run(c: &Command, q: &Qualified, r: &JobRecord) -> Result<(), Refusa
     }
     Ok(())
 }
+#[implements("FR-1693-AC-3")]
 fn retry(r: &JobRecord) -> bool {
     r.run
         .as_ref()
         .is_some_and(|v| v.attempt <= v.declaration.retries)
 }
+#[implements("FR-1693-AC-3")]
 fn completed_projection(r: &JobRecord, failed: bool) -> State {
     if !r.enabled {
         State::Disabled
@@ -169,6 +181,7 @@ pub(super) fn select(
             if d.schedule != r.declaration.job
                 || d.control_revision != r.control_revision
                 || d.due_at > *observed
+                || d.clock.observed != *observed
                 || !clock_valid(&d.clock)
                 || d.clock.deadline
                     != d.due_at
@@ -289,6 +302,9 @@ pub(super) fn select(
             if sourced != run {
                 return result(c, q, 7, Some(r), Some(Refusal::AlreadyClaimed), &[]);
             }
+            run.id.validate().map_err(|_| Refusal::WrongScope)?;
+            run.claim.validate().map_err(|_| Refusal::WrongScope)?;
+            run.worker.validate().map_err(|_| Refusal::WrongScope)?;
             let attempt = r
                 .run
                 .as_ref()
@@ -426,7 +442,11 @@ pub(super) fn select(
                 .ok_or(Refusal::UnknownEvidence)?
                 .declaration
                 .receipt_kind;
-            let valid = completion.receipt.is_some() && &completion.receipt_kind == kind;
+            let valid = completion
+                .receipt
+                .as_ref()
+                .is_some_and(|receipt| receipt.validate().is_ok())
+                && &completion.receipt_kind == kind;
             let row = match completion.outcome {
                 RunOutcome::Succeeded if valid => 15,
                 RunOutcome::Succeeded => 16,

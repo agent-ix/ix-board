@@ -1078,6 +1078,7 @@ fn operating_m74_all_typed_edges_keep_exact_candidate_and_effect_custody() {
                 } else {
                     authorization()
                 }));
+                facts.push(Fact::Assessment(r.assessment.clone().unwrap()));
                 r::Action::Authorize
             }
             "m74_request_owner_order" | "m74_request_held_owner_order" => {
@@ -1100,6 +1101,7 @@ fn operating_m74_all_typed_edges_keep_exact_candidate_and_effect_custody() {
                 r.dispatch = None;
                 facts.push(Fact::ReleaseAuthority(authorization()));
                 facts.push(Fact::ReleaseClaim(dispatch()));
+                facts.push(Fact::Assessment(assessment()));
                 r::Action::ObserveClaim
             }
             "m74_refuse_dispatch" => {
@@ -1134,6 +1136,7 @@ fn operating_m74_all_typed_edges_keep_exact_candidate_and_effect_custody() {
             }
             "m74_record_uncertainty" | "m74_retain_held_uncertainty" => {
                 facts.push(Fact::ReleaseClaim(dispatch()));
+                facts.push(Fact::Clock(dispatch().clock));
                 r::Action::Uncertain
             }
             "m74_read_applied" | "m74_read_held_applied" => {
@@ -1146,7 +1149,10 @@ fn operating_m74_all_typed_edges_keep_exact_candidate_and_effect_custody() {
                 facts.push(Fact::ReleaseProvider(p));
                 r::Action::Reconcile
             }
-            "m74_hold_provider_refusal" => r::Action::Refused,
+            "m74_hold_provider_refusal" => {
+                facts.push(Fact::ReleaseClaim(dispatch()));
+                r::Action::Refused
+            }
             "m74_record_confirmation" | "m74_confirm_release" | "m74_record_wrong_publication" => {
                 if operation == "m74_record_confirmation" {
                     add_entry(&mut r)
@@ -2004,7 +2010,10 @@ fn operating_release_public_route_requires_assessment_original_claim_provider_an
         &mut s,
         &mut p,
         &authorize,
-        vec![Fact::ReleaseAuthority(authorization())],
+        vec![
+            Fact::ReleaseAuthority(authorization()),
+            Fact::Assessment(assessment()),
+        ],
     );
     assert!(matches!(
         d.effects.as_slice(),
@@ -2022,6 +2031,7 @@ fn operating_release_public_route_requires_assessment_original_claim_provider_an
         vec![
             Fact::ReleaseClaim(dispatch()),
             Fact::ReleaseAuthority(authorization()),
+            Fact::Assessment(assessment()),
         ],
     );
     let Some(Record::Release(r)) = &d.next else {
@@ -2037,7 +2047,10 @@ fn operating_release_public_route_requires_assessment_original_claim_provider_an
         &mut s,
         &mut p,
         &unknown,
-        vec![Fact::ReleaseClaim(dispatch())],
+        vec![
+            Fact::ReleaseClaim(dispatch()),
+            Fact::Clock(dispatch().clock),
+        ],
     );
     assert_eq!(
         d.effects,
@@ -2058,6 +2071,7 @@ fn operating_release_public_route_requires_assessment_original_claim_provider_an
         vec![
             Fact::ReleaseClaim(second_claim),
             Fact::ReleaseAuthority(authorization()),
+            Fact::Assessment(assessment()),
         ],
     );
     assert!(s.execute(&again, &mut p).is_err());
@@ -2132,5 +2146,109 @@ fn operating_release_public_route_requires_assessment_original_claim_provider_an
     assert!(
         s.outbox().unwrap().is_empty(),
         "original foreign/canonical inputs retain their issuer rather than becoming replacement facts"
+    );
+}
+
+#[test]
+#[trace("FR-1628-AC-2", "FR-1628-AC-3", "FR-1628-AC-4", "FR-1628-AC-7")]
+fn operating_release_guards_hold_on_missing_current_assessment_wrong_timer_or_unproved_absence() {
+    let mut r = release(r::State::Authorized);
+    r.dispatch = None;
+    let c = command(Action::Release(r::Action::ObserveClaim), "release");
+    let q = qualified(
+        &c,
+        vec![
+            Fact::ReleaseAuthority(authorization()),
+            Fact::ReleaseClaim(dispatch()),
+        ],
+    );
+    assert_eq!(
+        crate::release::select(&c, Some(&r), &q),
+        Err(Refusal::UnknownEvidence),
+        "stored earlier acceptance cannot substitute for current owner readback"
+    );
+    let q = qualified(
+        &c,
+        vec![
+            Fact::ReleaseAuthority(authorization()),
+            Fact::ReleaseClaim(dispatch()),
+            Fact::Assessment(assessment()),
+        ],
+    );
+    let d = crate::release::select(&c, Some(&r), &q).unwrap();
+    let Some(Record::Release(publishing)) = d.next else {
+        panic!("wrong machine")
+    };
+    let c = command(Action::Release(r::Action::Uncertain), "release");
+    let mut wrong = dispatch().clock;
+    wrong.deadline += 1;
+    let q = qualified(&c, vec![Fact::ReleaseClaim(dispatch()), Fact::Clock(wrong)]);
+    assert_eq!(
+        crate::release::select(&c, Some(&publishing), &q),
+        Err(Refusal::WrongScope),
+        "a new deadline cannot settle or rearm the original K31-3"
+    );
+    let mut held = release(r::State::Held);
+    held.dispatch = None;
+    let c = command(Action::Release(r::Action::Authorize), "release");
+    let q = qualified(
+        &c,
+        vec![
+            Fact::ReleaseAuthority(authorization()),
+            Fact::Assessment(assessment()),
+        ],
+    );
+    assert_eq!(
+        crate::release::select(&c, Some(&held), &q),
+        Err(Refusal::UnknownEvidence),
+        "current authority alone cannot clear an unverified hold cause"
+    );
+    let c = command(Action::Release(r::Action::Withdraw), "release");
+    let q = qualified(&c, vec![Fact::Candidate(candidate())]);
+    assert_eq!(
+        crate::release::select(&c, Some(&held), &q),
+        Err(Refusal::UnknownEvidence),
+        "no local attempt is not authoritative provider absence"
+    );
+    held.publications.push(provider());
+    let mut replacement = candidate();
+    replacement.revision.revision = "2".into();
+    replacement.entries[0].commit = "b".repeat(40);
+    let c = command(
+        Action::Release(r::Action::Freeze {
+            candidate: replacement.clone(),
+        }),
+        "release",
+    );
+    let q = qualified(&c, vec![Fact::Candidate(replacement)]);
+    assert_eq!(
+        crate::release::select(&c, Some(&held), &q),
+        Err(Refusal::Conflict),
+        "replacement cannot alter the immutable published prefix"
+    );
+}
+
+#[test]
+#[trace("FR-1693-AC-2", "FR-1695-AC-4", "FR-1628-AC-6")]
+fn operating_owner_refuses_foreign_schema_without_installing_or_rewriting_tables() {
+    let connection = Connection::open_in_memory().unwrap();
+    connection.execute_batch("CREATE TABLE operating_meta(version INTEGER PRIMARY KEY); INSERT INTO operating_meta VALUES(2);").unwrap();
+    assert_eq!(
+        store::Store::from_connection(connection)
+            .err()
+            .unwrap()
+            .code,
+        ErrorCode::UnsupportedVersion
+    );
+    let connection = Connection::open_in_memory().unwrap();
+    connection
+        .execute_batch("CREATE TABLE unrelated_records(id INTEGER PRIMARY KEY);")
+        .unwrap();
+    assert_eq!(
+        store::Store::from_connection(connection)
+            .err()
+            .unwrap()
+            .code,
+        ErrorCode::UnsupportedVersion
     );
 }

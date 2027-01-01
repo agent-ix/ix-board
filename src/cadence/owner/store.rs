@@ -65,6 +65,21 @@ impl Store {
                 "database is not an operating owner store",
             ));
         }
+        if tables.iter().any(|name| name == "operating_meta") {
+            let (count, minimum, maximum): (i64, Option<i64>, Option<i64>) = connection
+                .query_row(
+                    "SELECT count(*),min(version),max(version) FROM operating_meta",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .map_err(db)?;
+            if count != 1 || minimum != Some(1) || maximum != Some(1) {
+                return Err(failure(
+                    ErrorCode::UnsupportedVersion,
+                    "operating owner schema differs",
+                ));
+            }
+        }
         connection.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;
         CREATE TABLE IF NOT EXISTS operating_meta(version INTEGER PRIMARY KEY CHECK(version=1));
         INSERT OR IGNORE INTO operating_meta VALUES(1);
@@ -130,6 +145,7 @@ impl Store {
         }
         Ok(effects)
     }
+    #[implements("FR-1693-AC-2", "FR-1695-AC-4", "FR-1628-AC-6")]
     fn replay(&self, c: &Command) -> Result<Option<Decision>, ContractError> {
         let row = self
             .connection
@@ -164,6 +180,7 @@ impl Store {
             })
             .transpose()
     }
+    #[implements("FR-1693-AC-4", "FR-1695-AC-4", "FR-1628-AC-3")]
     fn fence(
         &mut self,
         subject: &QualifiedRef,
@@ -270,6 +287,7 @@ impl Store {
         self.release_fence(&request.key.source.subject, &request.operation)?;
         Ok(original)
     }
+    #[implements("FR-1693-AC-4", "FR-1695-AC-4", "FR-1628-AC-3")]
     fn pend(&mut self, c: &Command, owners: &mut impl Owners) -> Result<(), ContractError> {
         let source = SubjectRevision {
             subject: c.subject.clone(),
@@ -404,7 +422,7 @@ impl Store {
                 return Err(refused(e));
             }
         };
-        if old.is_some() && d.next.as_ref() != old.as_ref().map(|(_, r)| r) {
+        if old.is_some() && d.revision != c.revision {
             self.pend(c, owners)?
         }
         owners.revalidate(c, &q.cut)?;
@@ -424,7 +442,8 @@ impl Store {
             return Err(refused(Refusal::StaleRevision));
         }
         if let Some(Record::Release(r)) = &d.next {
-            if old.is_none() {
+            {
+                let subject = bytes(&c.subject)?;
                 for entry in &r.candidate.entries {
                     let existing: Option<Vec<u8>> = tx
                         .query_row(
@@ -434,9 +453,7 @@ impl Store {
                         )
                         .optional()
                         .map_err(db)?;
-                    if existing
-                        .is_some_and(|subject| subject != bytes(&c.subject).unwrap_or_default())
-                    {
+                    if existing.is_some_and(|existing| existing != subject) {
                         return Err(refused(Refusal::Conflict));
                     }
                     tx.execute(
@@ -454,14 +471,26 @@ impl Store {
                         )
                         .optional()
                         .map_err(db)?;
-                    if prior.is_some() {
+                    if prior.is_some_and(|existing| existing != subject) {
                         return Err(refused(Refusal::Conflict));
                     }
                     tx.execute(
-                        "INSERT INTO operating_finished_project VALUES(?1,?2)",
+                        "INSERT OR IGNORE INTO operating_finished_project VALUES(?1,?2)",
                         params![bytes(&r.candidate.project)?, bytes(&c.subject)?],
                     )
                     .map_err(db)?;
+                }
+                if let Some((_, Record::Release(previous))) = &old {
+                    for entry in &previous.candidate.entries {
+                        if !r
+                            .candidate
+                            .entries
+                            .iter()
+                            .any(|current| current.repository == entry.repository)
+                        {
+                            tx.execute("DELETE FROM operating_release_index WHERE repository=?1 AND subject=?2",params![bytes(&entry.repository)?,&subject]).map_err(db)?;
+                        }
+                    }
                 }
             }
             if matches!(

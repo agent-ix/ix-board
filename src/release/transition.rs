@@ -32,6 +32,7 @@ fn result(
         effects,
     )
 }
+#[implements("FR-1628-AC-1")]
 fn valid(v: &Candidate) -> bool {
     v.revision.validate().is_ok()
         && v.project.validate().is_ok()
@@ -39,6 +40,9 @@ fn valid(v: &Candidate) -> bool {
         && !v.entries.is_empty()
         && v.entries.len() <= 256
         && !v.reason_evidence.is_empty()
+        && v.reason_evidence
+            .iter()
+            .all(|proof| proof.validate().is_ok())
         && (v.reason == Reason::ProjectFinished || v.ticket.is_some())
         && v.entries.iter().enumerate().all(|(i, e)| {
             e.repository.validate().is_ok()
@@ -55,6 +59,7 @@ fn valid(v: &Candidate) -> bool {
             .len()
             == v.entries.len()
 }
+#[implements("FR-1628-AC-2")]
 fn assessment(r: &Record, a: &Assessment) -> Result<(), Refusal> {
     if a.candidate != r.candidate {
         return Err(Refusal::WrongCandidate);
@@ -72,8 +77,12 @@ fn assessment(r: &Record, a: &Assessment) -> Result<(), Refusal> {
     if a.delivered.len() < r.candidate.entries.len() {
         return Err(Refusal::IncompleteCoverage);
     }
+    if a.delivered.iter().any(|proof| proof.validate().is_err()) {
+        return Err(Refusal::UnknownEvidence);
+    }
     Ok(())
 }
+#[implements("FR-1628-AC-2")]
 fn authority(r: &Record, a: &Authorization) -> Result<(), Refusal> {
     let candidate = match a {
         Authorization::Standing {
@@ -115,12 +124,28 @@ fn authority(r: &Record, a: &Authorization) -> Result<(), Refusal> {
     }
     assessment(r, r.assessment.as_ref().ok_or(Refusal::UnknownEvidence)?)
 }
+#[implements("FR-1628-AC-2")]
+fn current_assessment(r: &Record, q: &Qualified) -> Result<(), Refusal> {
+    let current = q.fact(|f| {
+        if let Fact::Assessment(v) = f {
+            Some(v)
+        } else {
+            None
+        }
+    })?;
+    if r.assessment.as_ref() != Some(current) {
+        return Err(Refusal::WrongCandidate);
+    }
+    assessment(r, current)
+}
+#[implements("FR-1628-AC-3", "FR-1628-AC-4")]
 fn pins(p: &ProviderReceipt) -> bool {
     p.entry
         .pins
         .iter()
         .all(|pin| p.pins.iter().any(|receipt| &receipt.source == pin))
 }
+#[implements("FR-1628-AC-5")]
 fn channels(p: &ProviderReceipt) -> bool {
     p.entry.channels.iter().all(|channel| {
         p.channels
@@ -128,6 +153,7 @@ fn channels(p: &ProviderReceipt) -> bool {
             .any(|receipt| &receipt.source.subject == channel)
     })
 }
+#[implements("FR-1628-AC-3", "FR-1628-AC-5")]
 fn complete(r: &Record) -> bool {
     r.candidate.entries.iter().enumerate().all(|(i, e)| {
         r.publications.iter().any(|p| {
@@ -139,6 +165,7 @@ fn complete(r: &Record) -> bool {
         })
     })
 }
+#[implements("FR-1628-AC-3", "FR-1628-AC-7")]
 fn dispatch(r: &Record, d: &Dispatch) -> Result<(), Refusal> {
     if d.candidate != r.candidate.revision
         || d.executor != r.candidate.executor
@@ -195,6 +222,7 @@ fn dispatch(r: &Record, d: &Dispatch) -> Result<(), Refusal> {
         .map_err(|_| Refusal::UnknownEvidence)?;
     Ok(())
 }
+#[implements("FR-1628-AC-3", "FR-1628-AC-5")]
 fn provider(r: &Record, p: &ProviderReceipt) -> Result<(), Refusal> {
     if p.dispatch.candidate != r.candidate.revision
         || r.dispatch.as_ref() != Some(&p.dispatch)
@@ -207,6 +235,7 @@ fn provider(r: &Record, p: &ProviderReceipt) -> Result<(), Refusal> {
         .map_err(|_| Refusal::UnknownEvidence)?;
     Ok(())
 }
+#[implements("FR-1628-AC-3", "FR-1628-AC-4")]
 fn next_effect(r: &Record) -> Vec<Effect> {
     if r.dispatch.is_some() {
         return vec![];
@@ -420,6 +449,7 @@ pub(crate) fn select(
                 }
             })?;
             authority(&r, a)?;
+            current_assessment(&r, q)?;
             let row = if r.state == State::Held { 20 } else { 10 };
             if r.state == State::Held {
                 let resume = q.fact(|f| {
@@ -517,6 +547,7 @@ pub(crate) fn select(
                 }
             })?;
             authority(&r, a)?;
+            current_assessment(&r, q)?;
             let d = q.fact(|f| {
                 if let Fact::ReleaseClaim(v) = f {
                     Some(v)
@@ -634,6 +665,16 @@ pub(crate) fn select(
             if r.dispatch.as_ref() != Some(d) {
                 return Err(Refusal::WrongScope);
             }
+            let timer = q.fact(|f| {
+                if let Fact::Clock(v) = f {
+                    Some(v)
+                } else {
+                    None
+                }
+            })?;
+            if !owner::same_clock(&d.clock, timer) {
+                return Err(Refusal::WrongScope);
+            }
             if r.state != State::Held {
                 r.state = State::Publishing
             }
@@ -696,6 +737,19 @@ pub(crate) fn select(
             q.native(c, Capability::NativeHandle)?;
             if !matches!(r.state, State::Authorized | State::Publishing) {
                 return Err(Refusal::WrongPhase);
+            }
+            let original = q.fact(|f| {
+                if let Fact::ReleaseClaim(v) = f {
+                    Some(v)
+                } else {
+                    None
+                }
+            })?;
+            if original.candidate != r.candidate.revision
+                || original.executor != r.candidate.executor
+                || r.dispatch.as_ref().is_some_and(|d| d != original)
+            {
+                return Err(Refusal::WrongScope);
             }
             let row = if r.state == State::Authorized { 33 } else { 19 };
             r.hold = Some(c.original.clone());

@@ -95,6 +95,7 @@ impl Qualified {
             .collect()
     }
 }
+#[implements("FR-1693-AC-3", "FR-1695-AC-3", "FR-1628-AC-7")]
 pub(crate) fn same_clock(original: &Clock, read: &Clock) -> bool {
     original.owner == read.owner
         && original.domain == read.domain
@@ -103,6 +104,7 @@ pub(crate) fn same_clock(original: &Clock, read: &Clock) -> bool {
         && original.arming == read.arming
         && original.deadline == read.deadline
 }
+#[implements("FR-1693-AC-1", "FR-1628-AC-7")]
 pub(crate) fn clock_valid(c: &Clock) -> bool {
     c.owner.validate().is_ok()
         && c.instance.validate().is_ok()
@@ -111,6 +113,7 @@ pub(crate) fn clock_valid(c: &Clock) -> bool {
         && !c.domain.trim().is_empty()
         && c.deadline > 0
 }
+#[implements("FR-1693-AC-2", "FR-1695-AC-4", "FR-1628-AC-6")]
 pub(crate) fn output(
     c: &Command,
     q: &Qualified,

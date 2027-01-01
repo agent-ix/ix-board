@@ -1286,6 +1286,7 @@ fn validate_command(command: &Command) -> Result<(), Error> {
 }
 
 #[implements("FR-058-AC-3")]
+#[implements("FR-1693-AC-5", "FR-1695-AC-5", "FR-1628-AC-2")]
 fn run(command: Command) -> Result<Output, Error> {
     match command {
         Command::Cache {

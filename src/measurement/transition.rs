@@ -31,6 +31,7 @@ fn result(
         effects,
     )
 }
+#[implements("FR-1695-AC-1")]
 fn valid(d: &Declaration) -> bool {
     d.series.validate().is_ok()
         && d.owner.validate().is_ok()
@@ -42,6 +43,7 @@ fn valid(d: &Declaration) -> bool {
         && d.required.iter().collect::<BTreeSet<_>>().len() == d.required.len()
         && d.producers.iter().all(|v| v.validate().is_ok())
 }
+#[implements("FR-1695-AC-1")]
 fn claim(c: &Command, q: &Qualified, r: &Record) -> Result<Claim, Refusal> {
     q.native(c, Capability::Collect)?;
     let v = q.fact(|f| {
@@ -62,6 +64,7 @@ fn claim(c: &Command, q: &Qualified, r: &Record) -> Result<Claim, Refusal> {
     }
     Ok(v.clone())
 }
+#[implements("FR-1695-AC-2")]
 fn seal(r: &mut Record, revision: u64) {
     r.gaps = r
         .declaration
