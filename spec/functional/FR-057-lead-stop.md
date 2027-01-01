@@ -52,8 +52,8 @@ An empty start queue carries no claim that the lead has completed its duties.
 | FR-057-AC-29 | The registered native delivery lane can submit a build for an exact Assigned case through the managed build adapter. The adapter verifies the declared coder operation, exact native worktree, and applicable protected handoff, durably reserves the case revision and native assignment, then reads the sole acceptance receipt from the pinned ix-build subprocess. Persist the attempt and exact provider/request binding before verifying the accepted request through provider status. Advance the same case to Building only for a queued, admitted or running request with matching scope, epoch, native binding and provider identity. Publish the qualifying provider observation with the protected transition fence so an interrupted local projection can recover the original result after the request ends. A changed or ambiguous source holds the case. An uncertain submission preserves its attempt without another send. Exact replay reads the original transition, including both revisions and raw request ID. Register a v2 wait for this transition only from fresh evidence of that same nonterminal request. | Native build adapter, protected commit, request wait and policy conformance tests |
 | FR-057-AC-32 | An authorized exact read by program, lane and attempt ID returns the immutable decision phases after restart and recent audit-stream rotation. Each decision retains the actual rule and revision when selected, the typed result and the resolution. For an identifiable attempt with unavailable decision evidence, retain `cannot_decide` and the missing fact. Recent monitoring carries the same attempt ID and identifies candidate and delivered results. | Scoped readback and journal tests |
 | FR-057-AC-33 | Assign a separate ID to each verified Stop invocation, even when its turn and payload match a previous invocation. The supervisor and worker use the same ID for that invocation. For native child dispatch, match PreToolUse and PostToolUse by the verified parent, assignment and native call. Exact callback replay returns the original phase. A refused admission cannot gain a successful outcome. Unverified ingress and an unmatched callback cannot create or attach to an attempt. | Native correlation and ingress tests |
-| FR-057-AC-34 | When a blocked Stop relies on tracker evidence, admit only an otherwise eligible path of fresh unresolved relations with exact cached IDs, direction and endpoints and matching recorded creators. Refuse a path that relies on a relation created by the stopping lane. Independently permitted non-tracker blocker evidence uses its existing checks. | Cached blocker guard tests |
-| FR-057-AC-35 | Missing, stale, conflicting or unbound tracker relation or creator evidence cannot authorize a blocked Stop. A recreated relation cannot inherit attribution from an old relation with the same endpoints. Manual or external relations with no exact recorded creator remain unknown. Stop and readback make no tracker requests. | Cached relation and refusal tests |
+| FR-057-AC-34 | A verified acting lane can record an immutable first-person claim that it added one tracker blocker. Bind the claim to the verified program and lane, the claimed relation UUID and the exact directed issue UUIDs. Label it as a caller claim for audit. Return the original on exact replay and refuse a conflicting rewrite. An authorized lookup by exact program, lane and relation returns the stored claim. Recording and reading a claim have no provider effect. | Claim scope, immutability and readback tests |
+| FR-057-AC-35 | A code-lead blocked Stop that relies on tracker evidence holds without definite creation evidence for the exact current unresolved relation, or when such evidence identifies the stopping lane as creator. An audit claim cannot qualify creation evidence or authorize a Stop or case transition. The guard continues to use the existing rules for operator pauses, protected assignment-file blockers and non-code-lead roles. Claim recording, lookup and Stop make no tracker requests. | Tracker refusal and independent blocker tests |
 | FR-057-AC-36 | Append each decision phase once. Write the accepted child admission or outcome phase with its existing watched ledger transition. Exact readback and replay return the original record without repeating its ledger transition. Stop retains its existing native response and wait-index behavior when storage is unavailable. | Watched transaction and replay tests |
 
 For the declared Codex build-only wait, verify the exact protected case, current
@@ -153,18 +153,31 @@ and resolution. When required decision evidence is missing, record the fact
 with `cannot_decide`. Retain recent monitoring alongside the exact attempt
 log. A candidate establishes neither delivery nor a new authority to act.
 
-## Tracker blocker attribution
+## Tracker blocker claims
 
-Use fresh cached relation evidence under FR-057-AC-16. For each tracker edge
-relied on, match its source, exact relation UUID, kind, directed endpoints and
-recorded creator. Reject a path with self-created, unresolved creator or stale
-relation evidence. Retain other independently eligible paths. A relation
-removed and then added with the same endpoints has a new identity.
+Board records the acting lane's statement that it added a tracker blocker.
+Verify the caller against the named program and lane and take the claimant
+identity from that verification. Record the supplied relation UUID and the
+directed blocker and blocked issue UUIDs as claims about the tracker. The
+first record for that program, lane and relation is immutable. An exact
+replay returns that record. Conflicting endpoints for the same claim key
+leave the original intact.
 
-Use only an exact recorded creator. An actor name, history timestamp, shared
-provider account or endpoint match alone leaves the creator unknown. This
-guard applies to tracker relations. The protected assignment-file path in
-FR-057-AC-19 and FR-057-AC-20 continues to use its own checks.
+An exact lookup is available to the claiming lane and its verified program
+coordinator. Return the original record labeled as a first-person audit
+claim, or report that the claim or its store is unavailable. Recording and
+lookup are local audit operations. They neither create nor change a tracker
+relation and do not affect Stop or case decisions.
+
+An audit claim establishes who made the statement. A tracker-backed
+code-lead blocked Stop holds without definite creation evidence bound to
+the exact current unresolved relation under FR-057-AC-16. A recreated
+relation has its own UUID, even if the endpoints match. A claim, an actor
+name, a history timestamp or a shared provider account cannot establish
+definite creation. This claim mechanism supplies no creation evidence.
+Existing operator pauses, the protected assignment-file path in
+FR-057-AC-19 and FR-057-AC-20, and non-code-lead roles continue to use their
+existing guards.
 
 ## Dependencies
 
