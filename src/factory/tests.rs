@@ -1588,14 +1588,39 @@ fn a_review_marker_without_run_leaves_one_gap_and_keeps_other_reviews() {
         "the repaired disposition and one resume"
     );
     let malformed = read(Some(" round=1"));
-    for now in [130, 140] {
-        let mixed = ingest(&mut log, &program, &[&malformed], Some(secs(2)), secs(now)).unwrap();
+    let mut mixed_store = crate::program_store::MemoryStore::default();
+    let mut mixed_log = FactoryLog::new(&mut mixed_store, &program);
+    let ingest_mixed = |log: &mut FactoryLog<'_>, now| {
+        let mixed = ingest(log, &program, &[&malformed], Some(secs(2)), secs(now)).unwrap();
         assert!(mixed.unread.is_empty());
         assert_eq!(mixed.refused.len(), 1);
         assert_eq!(mixed.refused[0].error, FactoryErrorCode::Payload);
         assert!(mixed.refused[0].message.contains("SWM-1180-1"));
-        assert_eq!((mixed.appended, mixed.duplicates), (0, 3));
-    }
+        (mixed.appended, mixed.duplicates)
+    };
+    assert_eq!(ingest_mixed(&mut mixed_log, 130), (3, 0));
+    let accepted = mixed_log.read().unwrap();
+    let first = &accepted[0];
+    assert_eq!(first.id.as_str(), "review:SWM-1180-0");
+    assert!(matches!(first.payload, Payload::ReviewRecorded(_)));
+    assert_eq!(
+        first.event_time,
+        Some(Timestamp::parse("2026-01-01T00:01:00Z").unwrap())
+    );
+    assert_eq!(first.time_quality, super::model::TimeQuality::Exact);
+    assert!(
+        accepted
+            .iter()
+            .all(|event| !event.id.as_str().ends_with("-2"))
+    );
+    let lines = |events: &[Event]| {
+        events
+            .iter()
+            .map(|event| event.line().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ingest_mixed(&mut mixed_log, 140), (0, 3));
+    assert_eq!(lines(&mixed_log.read().unwrap()), lines(&accepted));
     let events = log.read().unwrap();
     assert!(
         events
