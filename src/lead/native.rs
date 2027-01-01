@@ -275,18 +275,19 @@ pub(crate) fn direct_live_child<'a>(
 impl Evidence {
     pub(crate) fn case_journal_fence(
         &self,
-    ) -> Result<Option<&super::declared_child::JournalFence>, super::declared_child::ObservationError>
-    {
+    ) -> Result<Option<&super::declared_child::JournalFence>, &'static str> {
         self.declared_children
             .as_ref()
             .map(|view| {
-                let view = view.as_ref().map_err(|reason| *reason)?;
+                let view = view
+                    .as_ref()
+                    .map_err(|_| "protected child inventory is unavailable")?;
                 if view.provisional {
-                    return Err("protected child ticket binding remains provisional".into());
+                    return Err("protected child ticket binding remains provisional");
                 }
                 view.fence
                     .as_ref()
-                    .ok_or_else(|| "protected child journal fence is missing".into())
+                    .ok_or("protected child journal fence is missing")
             })
             .transpose()
     }
