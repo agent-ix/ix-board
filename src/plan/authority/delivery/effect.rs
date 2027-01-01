@@ -385,7 +385,11 @@ pub(in crate::plan::authority) fn pending_with(
         }
         Domain::NotEnrolled(original) => {
             valid(&original)?;
-            if original.source.subject.kind != "source_not_enrolled" {
+            let scope: SubjectRevision =
+                codec::decode(&original.bytes).map_err(|_| Refusal::Scope)?;
+            if original.source.subject.kind != "source_not_enrolled"
+                || scope != prior.input.scope.subject
+            {
                 return Err(Refusal::Scope);
             }
             Ok(Pending::NotEnrolled(original))
@@ -917,10 +921,16 @@ mod permission_tests {
         pends: usize,
         lose_reply: bool,
         populated: bool,
+        enrolled: bool,
     }
 
     impl PermissionOwner for Participant {
         fn domain(&mut self, prior: &Record) -> Result<Domain, ContractError> {
+            if !self.enrolled {
+                let mut proof = original("source_not_enrolled", "verified original cut");
+                proof.bytes = codec::encode(&prior.input.scope.subject)?;
+                return Ok(Domain::NotEnrolled(proof));
+            }
             Ok(Domain::Enrolled(Box::new(SourcePermissionDomain {
                 native_authority: reference("authority", "runtime"),
                 tenant: reference("tenant", "test"),
@@ -1005,6 +1015,7 @@ mod permission_tests {
             pends: 0,
             lose_reply: true,
             populated: false,
+            enrolled: true,
         };
         let expected = Pending::Compare(Box::new(PendSourcePermissionDomain {
             operation: reference("invalidation", "original"),
@@ -1089,6 +1100,7 @@ mod permission_tests {
                 pends: 0,
                 lose_reply: true,
                 populated,
+                enrolled: true,
             };
             let submit = |db: &mut crate::program_store::MemoryStore,
                           input: &Input,
@@ -1171,6 +1183,8 @@ mod permission_tests {
             disposition: None,
             pends: 0,
             lose_reply: false,
+            populated: false,
+            enrolled: false,
         };
         assert!(matches!(
             pending_with(&mut participant, &prior, &prior, &operation),

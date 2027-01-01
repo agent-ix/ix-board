@@ -24,7 +24,7 @@ pub(in crate::plan::authority) mod merge;
 mod model;
 pub(in crate::plan::authority) mod release;
 #[cfg(test)]
-pub(in crate::plan::authority) mod tests;
+pub(crate) mod tests;
 
 pub(super) const CODEC: &str = "board.coordination.delivery.v1";
 
@@ -295,6 +295,20 @@ pub(super) enum RequestKind {
 }
 
 impl RequestKind {
+    pub(super) fn settlement(&self) -> bool {
+        !matches!(
+            self,
+            Self::ApproveMemberDesign
+                | Self::ObtainReview
+                | Self::CorrectBatch
+                | Self::EvaluateNewVerification
+                | Self::OpenSuccessorCase
+                | Self::QualifyNextOrderedMerge
+                | Self::QualifyNewCombinedTest
+                | Self::RepinGroupTest
+        )
+    }
+
     pub(super) fn owner(&self) -> &'static str {
         match self {
             Self::ApproveMemberDesign => "Declaration",
@@ -533,7 +547,24 @@ fn select_pinned(
         }
     }
     let (row, step) = selected.ok_or_else(|| unknown.unwrap_or(Refusal::NoTransition))?;
-    if row.guard.is_empty() {
+    let invocation_count = step
+        .effects
+        .iter()
+        .filter(|effect| matches!(effect, Effect::Invoke { .. }))
+        .count();
+    let declared_invocation = match row.binding.permitted_effects.as_slice() {
+        [] => 0,
+        [effect]
+            if (input.scope.machine == Machine::Merge
+                && effect == "ix://agent-ix/ix-board/M47-ConditionalMergeEffect")
+                || (input.scope.machine == Machine::Closure
+                    && effect == "ix://agent-ix/ix-board/M48-LinearClose") =>
+        {
+            1
+        }
+        _ => return Err(Refusal::Model),
+    };
+    if row.guard.is_empty() || invocation_count != declared_invocation {
         return Err(Refusal::Model);
     }
     Ok((row.binding.id.clone(), row.to.clone(), step))

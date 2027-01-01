@@ -1716,29 +1716,18 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
         Some(name) => program_registry::fetch(&mut store, name)?,
         None => program_registry::select_configured(None)?,
     };
-    if let Some((original, machines)) = owner_delivery_route(&command.action) {
-        let revision = super::authority::delivery::advance(
-            &mut store,
-            &program,
-            command.target.revision,
-            original,
-            machines,
-            None,
-        )
-        .map_err(|reason| PlanError::refused(format!("delivery owner held: {reason:?}")))?;
+    if let Some((original, revision)) = apply_delivery_command(
+        &mut store,
+        &program,
+        &command.action,
+        command.target.revision,
+    )? {
         print(
             &serde_json::json!({"original": original, "revision": revision}),
             original,
             json,
         );
         return Ok(());
-    }
-    if program.scope().lifecycle.is_some()
-        && legacy_delivery_write(&command.action, &program.scope().plan)
-    {
-        return Err(PlanError::refused(
-            "delivery transition requires an authenticated original",
-        ));
     }
     if let Action::Handoff { action } = &command.action {
         let rules = Rules::load(&command.packs, Box::new(Fsl(command.packs.fsl.clone())))?;
@@ -2024,6 +2013,27 @@ mod reconcile_many_tests {
 }
 
 #[implements("FR-1688-AC-4", "FR-1689-AC-4", "FR-1690-AC-2", "FR-1692-AC-2")]
+fn apply_delivery_command<'a>(
+    store: &mut dyn ProgramStore,
+    program: &ProgramDefinition,
+    action: &'a Action,
+    expected: Option<u64>,
+) -> Result<Option<(&'a str, u64)>, PlanError> {
+    if let Some((original, machines)) = owner_delivery_route(action) {
+        let revision =
+            super::authority::delivery::advance(store, program, expected, original, machines, None)
+                .map_err(|reason| PlanError::refused(format!("delivery owner held: {reason:?}")))?;
+        return Ok(Some((original, revision)));
+    }
+    if program.scope().lifecycle.is_some() && legacy_delivery_write(action, &program.scope().plan) {
+        return Err(PlanError::refused(
+            "delivery transition requires an authenticated original",
+        ));
+    }
+    Ok(None)
+}
+
+#[implements("FR-1688-AC-4", "FR-1689-AC-4", "FR-1690-AC-2", "FR-1692-AC-2")]
 fn owner_delivery_route(
     action: &Action,
 ) -> Option<(&str, &'static [super::authority::delivery::Machine])> {
@@ -2052,6 +2062,36 @@ fn owner_delivery_route(
             ],
         )),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod delivery_command_tests {
+    use super::*;
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-1688-AC-4", "FR-1689-AC-4")]
+    fn governed_controller_dispatches_the_authoritative_input_and_refuses_legacy_writes() {
+        let (mut store, program, id) = super::super::authority::delivery::tests::command_fixture();
+        let raw = Action::Eject {
+            item: "T-2".into(),
+            reason: "operator request".into(),
+        };
+        assert!(apply_delivery_command(&mut store, &program, &raw, None).is_err());
+        let controller = Action::Controller {
+            delivery_original: Some(id.clone()),
+            merged_within: 1,
+        };
+        let actual =
+            apply_delivery_command(&mut store, &program, &controller, Some(program.revision()))
+                .unwrap();
+        assert_eq!(actual, Some((id.as_str(), program.revision() + 1)));
+        let current = program_registry::fetch(&mut store, program.name()).unwrap();
+        let wrong = Action::Landing {
+            action: LandingAction::Apply { original: id },
+        };
+        assert!(apply_delivery_command(&mut store, &current, &wrong, None).is_err());
     }
 }
 

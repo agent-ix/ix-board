@@ -928,6 +928,7 @@ pub(in crate::plan::authority) fn invalidates(previous: &Record, record: &Record
         && (prior.authorization.is_some() || prior.cut.is_some())
         && (prior.authorization != next.authorization
             || prior.attempt.is_some() && next.attempt.is_none()
+            || prior.merged.is_none() && next.merged.is_some()
             || previous.phase != record.phase
                 && matches!(
                     record.phase.as_str(),

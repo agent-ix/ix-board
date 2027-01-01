@@ -66,6 +66,41 @@ pub(crate) fn batch() -> Input {
     }
 }
 
+pub(crate) fn command_fixture() -> (
+    crate::program_store::MemoryStore,
+    crate::program_registry::ProgramDefinition,
+    String,
+) {
+    let (mut db, program) = crate::plan::authority::governing::Record::ready_fixture();
+    enroll(&mut db, &program);
+    let mut input = batch();
+    let Data::Batch(data) = &mut input.data else {
+        panic!("batch fixture");
+    };
+    batch::governed_fixture(
+        data,
+        program.scope().originals.as_ref().unwrap().governing_id(),
+        "T-2",
+    );
+    let operation = journal::key("Controller", &input).unwrap();
+    ingress::stage_delivery(&mut db, &operation, input.clone());
+    ingress::witness(
+        &mut db,
+        program.name(),
+        &["Planner", "Declaration"],
+        &(&operation, &input),
+    );
+    let declaration = membership_read(
+        &journal::Journal::recover(&mut db, &program).unwrap(),
+        &input,
+    )
+    .unwrap()
+    .unwrap();
+    ingress::attest_fixture(&mut db, "Planner", &declaration);
+    ingress::attest_fixture(&mut db, "Declaration", &declaration);
+    (db, program, operation.id)
+}
+
 fn batch_definition(member: &Member, membership: &SubjectRevision) -> batch::Definition {
     // The key pairs remain typed and retain the complete issuer-qualified identity.
     let plan = revision("plan", "p");
@@ -295,6 +330,20 @@ fn authenticated_batch_route_commits_owner_and_event_and_replays() {
         Err(Hold::Unverified("complete ordered delivery membership"))
     );
     ingress::attest_fixture(&mut db, "Declaration", &read);
+    db.owner_sources
+        .insert("principal:Planner".into(), "replacement planner".into());
+    assert_eq!(
+        advance(
+            &mut db,
+            &program,
+            None,
+            &operation.id,
+            &[Machine::Batch],
+            None
+        ),
+        Err(Hold::Unverified("Planner"))
+    );
+    ingress::attest_fixture(&mut db, "Planner", &read);
     let revision = advance(
         &mut db,
         &program,

@@ -794,6 +794,19 @@ pub(super) fn joint_commit_fixture() {
     use crate::program_registry::{ProgramDefinition, fetch};
     use crate::program_store::{MemoryStore, ProgramStore};
 
+    fn surviving_duties(member: &CaseAuthorityCut) -> QualifiedMap<Duty> {
+        let owner = super::tests::reference("custodian", "retained effect owner");
+        [(
+            super::tests::reference("duty", "retained effect"),
+            Duty {
+                owner,
+                session: Some(member.native_session.clone()),
+                original: original("duty", "retained effect"),
+            },
+        )]
+        .into()
+    }
+
     fn drive(
         db: &mut MemoryStore,
         program: &ProgramDefinition,
@@ -817,7 +830,13 @@ pub(super) fn joint_commit_fixture() {
             ingress::attest_fixture(db, "Runtime", &(Inventory::default(), Inventory::default()));
             ingress::attest_fixture(db, "Resource", &Inventory::default());
             ingress::attest_fixture(db, "Wake", &Inventory::default());
-            ingress::attest_fixture(db, "Custody", &QualifiedMap::<Duty>::default());
+            ingress::attest_fixture(db, "Custody", &surviving_duties(member));
+        }
+        if let Data::Release(data) = &input.data
+            && let Input::Measure(capacity) = data.as_ref()
+        {
+            ingress::attest_fixture(db, "Capacity", capacity);
+            ingress::attest_fixture(db, "Obligation", &surviving_duties(&capacity.scope));
         }
         advance(
             db,
@@ -930,12 +949,25 @@ pub(super) fn joint_commit_fixture() {
             resources: Inventory::default(),
             effects: Inventory::default(),
             wakes: Inventory::default(),
-            duties: QualifiedMap::default(),
+            duties: surviving_duties(&member),
             arm: None,
         })),
     };
     let program = fetch(&mut db, base.name()).unwrap();
     let before = db.event_lines(base.name()).unwrap();
+    let mut foreign = commit.clone();
+    let Data::Release(data) = &mut foreign.data else {
+        panic!("release fixture");
+    };
+    let Input::Commit { settlement, .. } = data.as_mut() else {
+        panic!("release commit fixture");
+    };
+    *settlement = original("settlement", "foreign but well-formed");
+    assert_eq!(
+        drive(&mut db, &program, &foreign),
+        Err(Hold::Unverified("M49 current case settlement and custody"))
+    );
+    assert_eq!(db.event_lines(base.name()).unwrap(), before);
     db.conflicts = 1;
     assert!(drive(&mut db, &program, &commit).is_err());
     assert_eq!(db.event_lines(base.name()).unwrap(), before);
@@ -948,11 +980,57 @@ pub(super) fn joint_commit_fixture() {
     assert_eq!(revision, program.revision() + 1);
     assert_eq!(
         assignment::release_inventory(&mut db, &member),
-        (members, [member.case.issued_id.clone()].into())
+        (members.clone(), [member.case.issued_id.clone()].into())
     );
     let after = db.event_lines(base.name()).unwrap();
     assert_eq!(after.len(), before.len() + 3);
     let current = fetch(&mut db, base.name()).unwrap();
     assert_eq!(drive(&mut db, &current, &commit), Ok(revision));
     assert_eq!(db.event_lines(base.name()).unwrap(), after);
+    let mut capacity = Capacity {
+        release: commit.occurrence.clone(),
+        scope: member.clone(),
+        measurement: original("E208-measurement", "original M13 lane measurement"),
+        released: 1,
+        remaining: 1,
+        sibling_epochs: QualifiedMap::default(),
+        lane_enabled: true,
+        duties: surviving_duties(&member),
+    };
+    let measurement = |capacity| super::Input {
+        scope: Scope {
+            revision: 7,
+            ..commit.scope.clone()
+        },
+        event: format!("ix://agent-ix/ix-board/{evaluation}"),
+        actor: "board".into(),
+        occurrence: original(evaluation, "measure current release"),
+        data: Data::Release(Box::new(Input::Measure(capacity))),
+    };
+    let p = fetch(&mut db, base.name()).unwrap();
+    assert_eq!(
+        drive(&mut db, &p, &measurement(capacity.clone())),
+        Err(Hold::Unverified(
+            "current M12 lane member epochs or control"
+        ))
+    );
+    for (case, epoch) in members.into_iter().filter(|(case, _)| *case != member.case) {
+        capacity.sibling_epochs.insert(case, epoch.to_string());
+    }
+    let measured = measurement(capacity);
+    let measured_revision = drive(&mut db, &p, &measured).unwrap();
+    let p = fetch(&mut db, base.name()).unwrap();
+    assert_eq!(drive(&mut db, &p, &measured), Ok(measured_revision));
+    let capacity_events = db
+        .event_lines(base.name())
+        .unwrap()
+        .into_iter()
+        .map(|line| serde_json::from_str::<serde_json::Value>(&line).unwrap())
+        .filter(|value| value["payload"]["event"] == "E208")
+        .collect::<Vec<_>>();
+    assert_eq!(capacity_events.len(), 1);
+    assert_eq!(
+        capacity_events[0]["payload"]["capacity"]["held"],
+        "session_duty"
+    );
 }

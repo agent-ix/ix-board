@@ -370,6 +370,11 @@ impl RelayStream {
                 .iter()
                 .map(|owner| format!("{prefix}board:original:{owner}:{program}")),
         );
+        keys.extend(
+            crate::program_store::COORDINATION_OWNERS
+                .iter()
+                .map(|owner| format!("{prefix}board:principal:{owner}:{program}")),
+        );
         keys
     }
 
@@ -508,14 +513,18 @@ impl RelayStream {
         }
         crate::plan::authority::coordination::installed(&enrollment, &values.next()??)?;
         values.next()??;
-        if values.len() != crate::program_store::COORDINATION_OWNERS.len() {
+        let owners = crate::program_store::COORDINATION_OWNERS;
+        if values.len() != 2 * owners.len() {
             return None;
         }
-        let sources = crate::program_store::COORDINATION_OWNERS
+        let mut sources: std::collections::BTreeMap<_, _> = owners
             .iter()
-            .zip(values)
+            .zip(values.by_ref())
             .filter_map(|(owner, value)| value.map(|raw| (owner.to_string(), raw)))
             .collect();
+        sources.extend(owners.iter().zip(values).filter_map(|(owner, value)| {
+            value.map(|principal| (format!("principal:{owner}"), principal))
+        }));
         Some(CoordinationSnapshot {
             enrollment,
             index,

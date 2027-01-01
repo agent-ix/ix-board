@@ -436,7 +436,10 @@ pub(super) fn apply(
                     .deadline
                     .before(authorization.deadline.armed_at)
                 || (operation == "m48_t21"
-                    && (state.final_no_effect.is_none() || state.attempt(&authorization.attempt)))
+                    && (state.final_no_effect.is_none()
+                        || state.authorization.as_ref().is_some_and(|prior| {
+                            prior.attempt.attempt == authorization.attempt.attempt
+                        })))
                 || (operation == "m48_t12" && state.authorization.is_some())
             {
                 return Err(Refusal::Scope);
@@ -444,11 +447,9 @@ pub(super) fn apply(
             if operation == "m48_t21" {
                 let prior = state.authorization.as_ref().ok_or(Refusal::Scope)?;
                 let no_effect = state.final_no_effect.as_ref().ok_or(Refusal::Scope)?;
-                if state
-                    .previous_attempts
-                    .iter()
-                    .any(|previous| previous.authorization.attempt == authorization.attempt)
-                {
+                if state.previous_attempts.iter().any(|previous| {
+                    previous.authorization.attempt.attempt == authorization.attempt.attempt
+                }) {
                     return Err(Refusal::Scope);
                 }
                 next.previous_attempts.push(SettledAttempt {

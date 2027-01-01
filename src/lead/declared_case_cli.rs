@@ -151,6 +151,7 @@ pub(crate) fn run_close(args: CloseArgs) -> ExitCode {
 }
 
 #[cfg(target_os = "linux")]
+#[implements("FR-1691-AC-2")]
 fn close(args: CloseArgs) -> Result<Value, String> {
     let policy = declared_policy::embedded().map_err(|error| error.to_string())?;
     let ticket = args.ticket.to_ascii_uppercase();

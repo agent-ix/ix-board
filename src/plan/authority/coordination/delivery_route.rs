@@ -151,6 +151,9 @@ pub(super) fn owner_request(
     if already_replied {
         return Ok(());
     }
+    if journal.phase != "Active" && !request.kind.settlement() {
+        return Err(Hold::Refused("M03 delivery request intake closed"));
+    }
     let owner = request.kind.owner();
     ingress::require(journal, owner, &request)?;
     let receipt = match port
@@ -289,7 +292,11 @@ pub(super) fn unsettled(
         let Movement::DeliveryHandoff(handoff) = &record.movement else {
             return false;
         };
-        if effect::scope(&handoff.request) != cut {
+        let scope = effect::scope(&handoff.request);
+        if scope.case != cut.case
+            || scope.assignment.subject != cut.assignment.subject
+            || scope.assignment_epoch != cut.assignment_epoch
+        {
             return false;
         }
         !records(rows).any(|(_, movement)| {
