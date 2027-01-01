@@ -1,0 +1,275 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! M14 keeps the original ordinal separate from message and recovery facts.
+//! A terminal handoff changes who may settle the attempt, never its identity.
+use super::*;
+use crate::{fleet::tick::{Action,ActionKind},program_registry};
+
+#[derive(Clone,Copy,Debug,Eq,PartialEq,Serialize,Deserialize)]
+enum Duty {
+    AssignEligibleWork,ResumeAssignedWork,AdvanceQueuedAssignment,AnswerAuthorizedDialog,
+    RouteExternalBlock,RouteStuckExecution,RouteExecutionLoop,RestoreDeadLane,
+    InvestigateUnreadLane,InvestigateSource,RepairWake,ReconcileOwnership,ReconcileProviderEffect,
+    RequestReadyWork,RequestCurrentLayerSplit,CorrectPlanOrder,AdvanceStalledArtifact,ObtainReview,
+    ResolveFindings,CompleteAuthorizedMerge,CompleteClosure,CompleteCleanup,AddEligibleCapacity,
+    CompleteDrain,IssueReminder,RequestOperatorDecision,ReconcilePrematureClosure,RestoreRoleAuthority,
+}
+impl Duty {
+    fn uptake(self,source:&str)->bool {
+        use Duty::*;
+        match self {
+            AssignEligibleWork=>source=="E073",
+            ResumeAssignedWork=>matches!(source,"M06"|"M45"|"M47"),
+            AdvanceQueuedAssignment=>matches!(source,"E333"|"E075"|"E040"),
+            AnswerAuthorizedDialog=>source=="E069",
+            RouteExternalBlock=>source=="BlockerDisposition",
+            RouteStuckExecution|RouteExecutionLoop=>source=="M10",
+            RestoreDeadLane=>source=="E113",
+            InvestigateUnreadLane=>source=="M08",
+            InvestigateSource=>source=="E239",
+            RepairWake=>matches!(source,"E122"|"E377"),
+            ReconcileOwnership=>source=="M32",
+            ReconcileProviderEffect=>source=="E009",
+            RequestReadyWork=>matches!(source,"E038"|"E031"),
+            RequestCurrentLayerSplit|CorrectPlanOrder=>source=="E031",
+            AdvanceStalledArtifact=>matches!(source,"E187"|"E185"|"E191"),
+            ObtainReview=>matches!(source,"E190"|"E191"),
+            ResolveFindings=>matches!(source,"E193"|"E195"),
+            CompleteAuthorizedMerge=>matches!(source,"E199"|"E201"),
+            CompleteClosure=>source=="E205",
+            CompleteCleanup=>source=="E207",
+            AddEligibleCapacity=>source=="E081",
+            CompleteDrain=>source=="E063",
+            IssueReminder=>false,
+            RequestOperatorDecision=>source=="E110",
+            ReconcilePrematureClosure=>source=="E202",
+            RestoreRoleAuthority=>source=="E075",
+        }
+    }
+    fn permits(self,kind:ActionKind)->bool{
+        use Duty::*;
+        match kind {
+            ActionKind::PushNextTicket=>matches!(self,ResumeAssignedWork|AdvanceQueuedAssignment),
+            ActionKind::AnswerDialog=>self==AnswerAuthorizedDialog,
+            ActionKind::EscalateBlock=>self==RouteExternalBlock,
+            ActionKind::EscalateStuck=>matches!(self,RouteStuckExecution|RouteExecutionLoop),
+            ActionKind::AddLane=>self==AddEligibleCapacity,
+            ActionKind::EscalateStalePr=>matches!(self,AdvanceStalledArtifact|ObtainReview|ResolveFindings|CompleteClosure),
+            ActionKind::InvestigateLane=>self==InvestigateUnreadLane,
+            ActionKind::LadderRung=>false,
+            ActionKind::EscalateDrain=>self==CompleteDrain,
+            ActionKind::FixSource=>self==InvestigateSource,
+            ActionKind::RouteDeadLane=>self==RestoreDeadLane,
+            ActionKind::RouteIdleLane=>matches!(self,AssignEligibleWork|RequestReadyWork),
+            ActionKind::NeedReadyTickets=>matches!(self,RequestReadyWork|RequestCurrentLayerSplit),
+        }
+    }
+}
+#[derive(Clone,Copy,Debug,Eq,PartialEq,Serialize,Deserialize)]
+enum Phase {Observed,Due,Claimed,Sent,AwaitingUptake,Recovering,Cooldown,Escalated,Resolved,Withdrawn,Superseded}
+impl Phase {
+    fn terminal(self)->bool{matches!(self,Self::Resolved|Self::Withdrawn|Self::Superseded)}
+}
+
+#[derive(Clone,Debug,Eq,PartialEq,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Claim {
+    obligation:Original,
+    attempt:Original,
+    lookup:Original,
+    executor:String,
+    epoch:u64,
+    ordinal:u64,
+    budget:u64,
+    expires:i64,
+}
+#[derive(Clone,Debug,Eq,PartialEq,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Custodian {
+    claim:Claim,
+    owner:Original,
+    acceptance:Original,
+}
+#[derive(Clone,Debug,Eq,PartialEq,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Ledger {
+    obligation:Original, revision:u64, duty:Duty, subject:String, executor:String, epoch:u64,
+    generation:Original, action_digest:String, condition:Original, valid_until:i64,
+    phase:Phase, budget:u64, maximum:u64, next_at:i64, ordinal:u64,
+    debited:BTreeSet<(u64,u64)>, claim:Option<Claim>, handoff:Option<Custodian>,
+    evidence:Vec<Original>, held:bool,
+}
+
+#[derive(Clone,Debug,Eq,PartialEq,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+enum Input {
+    Due,
+    Claim{executor:String,epoch:u64,generation:Original,attempt:Original},
+    Uncertain(Claim),
+    Returned(Claim),
+    Sent(Claim),
+    Refused(Claim),
+    Received(Claim),
+    Uptake(Claim,Original),
+    Cooldown,
+    Retry,
+    Terminal(Phase,Option<Custodian>),
+    Reconciled(Custodian,bool),
+    Gap,
+}
+
+fn current<'a>(j:&'a Journal<'_>,id:&Original)->Option<&'a Ledger>{
+    records(&j.rows).rev().find_map(|(_,r)|match &r.movement{
+        Movement::Intervention(m) if m.obligation==*id=>Some(m.as_ref()),_=>None
+    })
+}
+impl Ledger {
+    fn count(&self)->usize{self.debited.iter().filter(|(b,_)|*b==self.budget).count()}
+    fn settled(&self)->bool{self.claim.as_ref().is_none_or(|c|self.debited.contains(&(c.budget,c.ordinal)))}
+    fn apply(&self,j:&mut Journal<'_>,op:&Original,input:Input,now:i64)->Result<Self,Hold>{
+        if !op.valid() || now<=0 || current(j,&self.obligation)!=Some(self) {return Err(Hold::Stale);}
+        let mut next=self.clone();
+        next.reduce(op,&input,now)?;
+        next.revision=next.revision.checked_add(1).ok_or(Hold::Stale)?;
+        next.evidence.push(op.clone());
+        commit(j,op,Movement::Intervention(Box::new(next.clone())))?;
+        Ok(next)
+    }
+
+    fn reduce(&mut self,op:&Original,input:&Input,now:i64)->Result<(),Hold>{
+        use Phase::*;
+        if let Input::Reconciled(c,spent)=input {
+            if self.handoff.as_ref()!=Some(c) || op.issuer!="E009" || !self.phase.terminal(){return Err(Hold::Conflict);}
+            if *spent {self.debited.insert((c.claim.budget,c.claim.ordinal));}
+            else if self.debited.contains(&(c.claim.budget,c.claim.ordinal)){return Err(Hold::Conflict);}
+            self.claim=None;
+            return Ok(());
+        }
+        if self.phase.terminal(){return Err(Hold::Stale);}
+        let current=!self.held && now<self.valid_until;
+        match input {
+            Input::Due if self.phase==Observed && current && now>=self.next_at && op.issuer=="E085"=>self.phase=Due,
+            Input::Claim{executor,epoch,generation,attempt} if self.phase==Due && current && now>=self.next_at &&
+                self.executor==*executor && self.epoch==*epoch && self.generation==*generation && attempt.valid() &&
+                self.claim.is_none() && op.issuer=="E086" && u64::try_from(self.count()).is_ok_and(|n|n<self.maximum)=>{
+                self.ordinal=self.ordinal.checked_add(1).ok_or(Hold::Stale)?;
+                self.claim=Some(Claim{obligation:self.obligation.clone(),attempt:attempt.clone(),
+                    lookup:journal::key("M14",&(&self.obligation,self.budget,self.ordinal,attempt))?,
+                    executor:executor.clone(),epoch:*epoch,ordinal:self.ordinal,budget:self.budget,
+                    expires:now.checked_add(45_000).ok_or(Hold::Stale)?});
+                self.phase=Claimed;
+            }
+            Input::Uncertain(c) if self.phase==Claimed && self.claim.as_ref()==Some(c) && op.issuer=="E008"=>self.held=true,
+            Input::Returned(c) if self.phase==Claimed && self.claim.as_ref()==Some(c) && op.issuer=="E344"=>{
+                self.claim=None;self.phase=Due;self.held=false;
+            }
+            Input::Sent(c)|Input::Refused(c) if self.phase==Claimed && self.claim.as_ref()==Some(c) =>{
+                self.phase=match (input,op.issuer.as_str()){
+                    (Input::Sent(_),"E087")=>Sent,(Input::Refused(_),"E007"|"E095")=>Cooldown,
+                    _=>return Err(Hold::Conflict),
+                };
+                self.debited.insert((c.budget,c.ordinal));
+                self.next_at=now.checked_add(900_000).ok_or(Hold::Stale)?;
+                self.held=false;
+            }
+            Input::Received(c) if self.claim.as_ref()==Some(c)=>match (self.phase,op.issuer.as_str()){
+                (Sent,"E094")|(AwaitingUptake,"E101"|"E105")=>{}
+                (Sent,"E098"|"E009")=>self.phase=AwaitingUptake,
+                (Sent,"E342")=>self.phase=Cooldown,
+                _=>return Err(Hold::Stale),
+            },
+            Input::Uptake(c,proof) if self.phase==AwaitingUptake && self.claim.as_ref()==Some(c) &&
+                op.issuer=="E088" && proof.valid() && self.duty.uptake(&proof.issuer) && current =>{
+                self.phase=Recovering;self.evidence.push(proof.clone());
+            }
+            Input::Cooldown if matches!(self.phase,AwaitingUptake|Cooldown) && now>=self.next_at && current && op.issuer=="E089" && self.settled()=>{
+                self.phase=if u64::try_from(self.count()).is_ok_and(|n|n<self.maximum){Due}else{Escalated};
+                self.claim=None;
+            }
+            Input::Retry if self.phase==Escalated && current && matches!(op.issuer.as_str(),"E091"|"E110")=>{
+                self.phase=Due;self.budget=self.budget.checked_add(1).ok_or(Hold::Stale)?;
+            }
+            Input::Terminal(phase,handoff) if phase.terminal() && op.issuer=="E092"=>{
+                if !self.settled(){
+                    let h=handoff.as_ref().ok_or(Hold::Unverified("M31 original accounting"))?;
+                    if self.claim.as_ref()!=Some(&h.claim) || !h.owner.valid() || !h.acceptance.valid() || h.acceptance.issuer!="M31" {
+                        return Err(Hold::Conflict);
+                    }
+                    self.handoff=Some(h.clone());
+                }
+                self.phase=*phase;
+            }
+            Input::Gap if matches!(op.issuer.as_str(),"E002"|"E003")=>self.held=true,
+            _=>return Err(Hold::Unverified("M14 current claim, condition, action or owner")),
+        }
+        Ok(())
+    }
+}
+
+fn claim(name:&str,subject:&str,payload:&str,executor:&str,kind:Option<ActionKind>,now:i64)->Result<Claim,Hold>{
+    let mut db=program_registry::connect().map_err(|_|Hold::Unverified("Board owner"))?;
+    let p=program_registry::fetch(&mut db,name).map_err(|_|Hold::Stale)?;
+    let mut j=Journal::open(&mut db,&p)?;
+    let mut candidates=records(&j.rows).filter_map(|(_,r)|match &r.movement {
+        Movement::Intervention(m) if m.phase==Phase::Due && m.subject==subject && m.action_digest==payload &&
+            m.executor==executor && kind.is_none_or(|k|m.duty.permits(k)) && current(&j,&m.obligation)==Some(m.as_ref())=>Some(m.as_ref()),
+        _=>None
+    });
+    let item=candidates.next().ok_or(Hold::Unverified("M14 current due obligation"))?.clone();
+    if candidates.next().is_some(){return Err(Hold::Conflict);}
+    drop(candidates);
+    let attempt=journal::key("M14",&(&item.obligation,item.revision,executor))?;
+    let op=journal::key("E086",&attempt)?;
+    let input=Input::Claim{executor:executor.into(),epoch:item.epoch,generation:item.generation.clone(),attempt};
+    let next=item.apply(&mut j,&op,input,now)?;
+    next.claim.ok_or(Hold::Conflict)
+}
+
+pub(crate) fn tick(name:&str,action:&Action,executor:&str,now:i64)->Result<(),Hold>{
+    let payload=digest(&(action.kind,&action.subject,&action.target,&action.detail,&action.evidence))?;
+    claim(name,&action.subject,&payload,executor,Some(action.kind),now).map(|_|())
+}
+
+pub(crate) fn reminder(name:&str,subject:&str,payload:&str,executor:&str,now:i64)->Result<(),Hold>{
+    claim(name,subject,payload,executor,None,now).map(|_|())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ix_trace_rs::trace;
+    fn key(issuer:&str)->Original {journal::key(issuer,&issuer).unwrap()}
+    fn observed()->Ledger {
+        Ledger{obligation:key("M14"),revision:1,duty:Duty::CompleteDrain,subject:"lane".into(),executor:"coord".into(),
+            epoch:1,generation:key("M26"),action_digest:"original".into(),condition:key("E084"),valid_until:5_000_000,
+            phase:Phase::Observed,budget:1,maximum:3,next_at:100,ordinal:0,debited:BTreeSet::new(),
+            claim:None,handoff:None,evidence:vec![key("E084")],held:false}
+    }
+    fn attempt()->Input{
+        Input::Claim{executor:"coord".into(),epoch:1,generation:key("M26"),attempt:key("attempt")}
+    }
+    #[test]
+    #[trace("FR-1574-AC-1","FR-1574-AC-2","FR-1574-AC-3")]
+    fn uncertain_original_has_one_owner_and_late_settlement_never_reopens(){
+        let (mut db,p)=enrolled();
+        let mut j=Journal::open(&mut db,&p).unwrap();
+        let original=observed();
+        commit(&mut j,&key("E084"),Movement::Intervention(Box::new(original.clone()))).unwrap();
+        assert!(original.apply(&mut j,&key("E085"),Input::Due,99).is_err());
+        let due=original.apply(&mut j,&key("E085"),Input::Due,100).unwrap();
+        let claimed=due.apply(&mut j,&key("E086"),attempt(),101).unwrap();
+        assert_eq!(due.apply(&mut j,&key("race"),attempt(),102),Err(Hold::Stale));
+        let c=claimed.claim.clone().unwrap();
+        let uncertain=claimed.apply(&mut j,&key("E008"),Input::Uncertain(c.clone()),103).unwrap();
+        assert!(uncertain.apply(&mut j,&key("E086"),attempt(),46_000).is_err());
+        assert!(uncertain.apply(&mut j,&key("E092"),Input::Terminal(Phase::Resolved,None),46_000).is_err());
+        let handoff=Custodian{claim:c,owner:key("custodian"),acceptance:key("M31")};
+        let closed=uncertain.apply(&mut j,&key("E092"),Input::Terminal(Phase::Resolved,Some(handoff.clone())),46_000).unwrap();
+        let settled=closed.apply(&mut j,&key("E009"),Input::Reconciled(handoff.clone(),true),46_001).unwrap();
+        assert_eq!(settled.count(),1);
+        assert_eq!(settled.phase,Phase::Resolved);
+        assert_eq!(settled.ordinal,1);
+        assert!(settled.apply(&mut j,&key("retry"),attempt(),46_002).is_err());
+    }
+}

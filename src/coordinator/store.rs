@@ -722,6 +722,17 @@ impl Store {
         if !valid {
             return Ok(None);
         }
+        if entry.scope.protected() {
+            for finding in &report.findings {
+                if finding.eligible && !finding.escalated && finding.suppressed.is_none() &&
+                    crate::plan::authority::coordination::intervention::reminder(
+                        program,&finding.lane,&finding.id,&binding.session_id,now
+                    ).is_ok() {
+                    return Ok(Some(format!("{} [{}] {}",finding.lane,finding.id,finding.action)));
+                }
+            }
+            return Ok(None);
+        }
         let last: Option<i64> = transaction
             .query_row(
                 "SELECT last_prompt_ms FROM guard_prompt_budget WHERE coordinator=?1",

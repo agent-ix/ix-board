@@ -290,6 +290,8 @@ pub(crate) struct Report {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) worker_reconciliation: Vec<workers::Reconciliation>,
     pub(crate) program_revision: u64,
+    #[serde(skip)]
+    pub(crate) governed: bool,
     pub(crate) observed_at_ms: i64,
     #[serde(skip)]
     pub(crate) binding: relay_work_wire::Binding,
@@ -644,6 +646,7 @@ fn decide_with_source(
         binding: work.binding.clone(),
         observed_at_ms: work.observed_at_ms,
         program_revision: 0,
+        governed: program.protected(),
         role: entry
             .binding
             .as_ref()

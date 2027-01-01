@@ -16,6 +16,7 @@ use crate::{program_registry::ProgramDefinition, program_store::CoordinationSnap
 pub(crate) mod assignment;
 pub(crate) mod capacity;
 pub(crate) mod control;
+pub(crate) mod intervention;
 pub(crate) mod observation;
 pub(crate) mod obligation;
 pub(crate) mod pass;
@@ -60,6 +61,7 @@ enum Movement {
     Pass(pass::Move),
     Control(control::Move),
     Campaign(capacity::Campaign),
+    Intervention(Box<intervention::Ledger>),
     Assignment(Box<assignment::Move>),
     Change(Box<super::change::assignment::Outcome>),
 }
