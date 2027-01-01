@@ -25,7 +25,10 @@ pub(crate) fn install_readers(name: &str, operation: &str) -> Result<(), Hold> {
     let divergence = records(&rows).any(|(_, r)| {
         matches!(
             r.movement,
-            Movement::Divergence(_) | Movement::Investigation(_) | Movement::DivergentChange { .. }
+            Movement::Divergence(_)
+                | Movement::Investigation(_)
+                | Movement::DivergentChange { .. }
+                | Movement::DivergenceDelivery { .. }
         )
     });
     store
@@ -178,6 +181,10 @@ enum Movement {
     AdoptionRefused(Box<handoff::AdoptionRefusal>),
     Divergence(Box<divergence::Transition>),
     Investigation(Box<intervention::Investigation>),
+    DivergenceDelivery {
+        route: Original,
+        receipt: ix_factory_contracts::scope::OriginalEvidence,
+    },
     DivergentChange {
         change: Box<super::change::assignment::Revision>,
         divergence: Box<divergence::Transition>,
@@ -199,7 +206,7 @@ impl Movement {
                 source, successor, ..
             } => source.uses_handoff_codec() || successor.uses_handoff_codec(),
             Self::Change(outcome) => outcome.uses_handoff_codec(),
-            Self::ChangeRevision(_) => true,
+            Self::ChangeRevision(_) | Self::DivergentChange { .. } => true,
             _ => false,
         }
     }
@@ -235,14 +242,6 @@ pub(super) fn change_revisions(
         Movement::DivergentChange { change, .. } => Some(change.as_ref()),
         _ => None,
     })
-}
-
-pub(super) fn change_revision(
-    j: &mut Journal<'_>,
-    event: &Original,
-    revision: super::change::assignment::Revision,
-) -> Result<(), Hold> {
-    commit(j, event, Movement::ChangeRevision(Box::new(revision)))
 }
 
 #[implements("FR-1593-AC-1", "FR-1593-AC-3")]
@@ -444,13 +443,17 @@ impl Record {
         let handoff_codec = self.movement.handoff_codec() || requires_handoff_codec(rows);
         let divergence_codec = matches!(
             self.movement,
-            Movement::Divergence(_) | Movement::Investigation(_) | Movement::DivergentChange { .. }
+            Movement::Divergence(_)
+                | Movement::Investigation(_)
+                | Movement::DivergentChange { .. }
+                | Movement::DivergenceDelivery { .. }
         ) || records(rows).any(|(_, r)| {
             matches!(
                 r.movement,
                 Movement::Divergence(_)
                     | Movement::Investigation(_)
                     | Movement::DivergentChange { .. }
+                    | Movement::DivergenceDelivery { .. }
             )
         });
         if deployment.program != p.name()

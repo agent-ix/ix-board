@@ -170,6 +170,14 @@ pub(super) fn verify_investigation_due(
 
 #[implements("FR-1593-AC-2")]
 pub(super) fn verify_divergence_read(j: &Journal<'_>, read: &divergence::Read) -> Result<(), Hold> {
+    verify_divergence_read_at(j, read, crate::work_scope::now_ms())
+}
+
+fn verify_divergence_read_at(
+    j: &Journal<'_>,
+    read: &divergence::Read,
+    now: i64,
+) -> Result<(), Hold> {
     let ledger = current(j, &read.obligation)
         .ok_or(Hold::Unverified("M14 original independent read obligation"))?;
     let claim = ledger
@@ -177,6 +185,9 @@ pub(super) fn verify_divergence_read(j: &Journal<'_>, read: &divergence::Read) -
         .as_ref()
         .ok_or(Hold::Unverified("M14 original independent read claim"))?;
     if ledger.phase != Phase::Claimed
+        || ledger.held
+        || ledger.valid_until <= now
+        || claim.expires <= now
         || claim.attempt != read.attempt
         || claim.executor != read.principal.subject.issued_id
         || claim.ordinal != read.ordinal
@@ -1170,6 +1181,66 @@ pub(crate) mod tests {
             generation: key("M26"),
             attempt: key("attempt"),
         }
+    }
+
+    #[test]
+    #[trace("FR-1593-AC-2")]
+    fn divergence_read_joins_the_real_m14_claim_and_preserves_its_budget() {
+        use ix_factory_contracts::{identity::QualifiedRef, scope::OriginalEvidence};
+        let (mut db, p) = enrolled();
+        let mut j = Journal::open(&mut db, &p).unwrap();
+        let ledger = observed();
+        commit(
+            &mut j,
+            &ledger.condition,
+            Movement::Intervention(Box::new(ledger.clone())),
+        )
+        .unwrap();
+        let due = ledger.apply(&mut j, &key("E085"), Input::Due, 100).unwrap();
+        let claimed = due.apply(&mut j, &key("E086"), attempt(), 101).unwrap();
+        let claim = claimed.claim.as_ref().unwrap();
+        let reference = |kind: &str, issuer: &str, id: &str| SubjectRevision {
+            subject: QualifiedRef {
+                kind: kind.into(),
+                issuer: issuer.into(),
+                issued_id: id.into(),
+            },
+            revision: "1".into(),
+        };
+        let read = divergence::Read {
+            claim: OriginalEvidence {
+                source: reference("E086", "Board", &claim.attempt.id),
+                bytes: serde_json::to_vec(claim).unwrap(),
+            },
+            principal: reference("principal", "Board", &claim.executor),
+            source: reference("provider", "GitHub", "exact"),
+            obligation: ledger.obligation.clone(),
+            attempt: claim.attempt.clone(),
+            ordinal: claim.ordinal,
+            maximum: ledger.maximum,
+            containment: Vec::new(),
+        };
+        verify_divergence_read_at(&j, &read, 102).unwrap();
+        assert_eq!(
+            verify_divergence_read_at(&j, &read, claim.expires),
+            Err(Hold::Conflict)
+        );
+        let mut foreign = read.clone();
+        foreign.attempt.id.push_str("-foreign");
+        assert_eq!(
+            verify_divergence_read_at(&j, &foreign, 102),
+            Err(Hold::Conflict)
+        );
+        let mut foreign = read.clone();
+        foreign.claim.bytes.clear();
+        assert_eq!(
+            verify_divergence_read_at(&j, &foreign, 102),
+            Err(Hold::Conflict)
+        );
+        assert_eq!(
+            current(&j, &ledger.obligation).unwrap().debited,
+            claimed.debited
+        );
     }
     #[test]
     #[trace("FR-1574-AC-1", "FR-1574-AC-2", "FR-1574-AC-3")]

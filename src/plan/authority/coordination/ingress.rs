@@ -34,6 +34,7 @@ pub(super) enum Command {
     ChangeRevision(Box<super::super::change::assignment::PrematureClosure>),
     Divergence(Box<divergence::Request>),
     Investigation(Box<intervention::InvestigationDisposition>),
+    PublishDivergence(Original),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -206,6 +207,7 @@ fn apply_selected(
         Command::Investigation(request) => {
             intervention::apply_investigation_disposition(j, op, *request)
         }
+        Command::PublishDivergence(route) => divergence::publish(j, op, &route),
         Command::ChangeRevision(request) => {
             super::super::change::assignment::retain_closure(j, op, *request)
         }

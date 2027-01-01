@@ -88,7 +88,8 @@ pub(in crate::plan::authority) struct PrematureClosure {
     pub(in crate::plan::authority) current: Case,
     pub(in crate::plan::authority) prior: Original,
     pub(in crate::plan::authority) tracker_receipt: Original,
-    pub(in crate::plan::authority) investigation: Box<coordination::divergence::Request>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::plan::authority) investigation: Option<Box<coordination::divergence::Request>>,
 }
 
 /// An Assigned-to-Assigned owner revision preserves the assignment epoch.
@@ -107,7 +108,7 @@ pub(in crate::plan::authority) struct Revision {
 /// Commit the exact M06 premature-closure disposition before it can supply
 /// current case evidence. The independently qualified delivery comparison
 /// authorizes reconciliation, while case state and epoch stay Assigned.
-#[implements("FR-1584-AC-5")]
+#[implements("FR-1584-AC-5", "FR-1593-AC-1", "FR-1593-AC-3", "FR-1593-AC-4")]
 pub(in crate::plan::authority) fn retain_closure(
     j: &mut Journal<'_>,
     op: &Original,

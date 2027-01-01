@@ -3436,7 +3436,7 @@ pub(crate) mod tests {
             let p = f.fetch();
             let j = Journal::open(&mut f.db, &p).unwrap();
             let (current, prior) = change::assignment::historical(&j, req).unwrap();
-            let successor = change::Case {
+            let successor = Case {
                 revision: current.revision + 1,
                 ..current.clone()
             };
@@ -3446,7 +3446,7 @@ pub(crate) mod tests {
                 current,
                 prior,
                 tracker_receipt,
-                investigation: Box::new(investigation),
+                investigation: Some(Box::new(investigation)),
             };
             let e205 = key("E205");
             ingress::witness(&mut f.db, &f.name, &["Case", "Seat"], &(&e205, &request));
@@ -3506,7 +3506,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[trace("FR-1584-AC-3", "FR-1584-AC-4")]
+    #[trace("FR-1584-AC-3", "FR-1584-AC-4", "FR-1593-AC-1", "FR-1593-AC-3")]
     fn m21_exact_case_mismatch_is_one_owner_refusal_for_ticket_and_standalone() {
         handoff_case_mismatch(false, Route::Relay);
         handoff_case_mismatch(true, Route::Native);

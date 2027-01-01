@@ -1532,20 +1532,8 @@ fn append_connected(
             .map_err(|_| "protected M32 investigation membership is active or unavailable")?
         {
             None => false,
-            Some(revision) => {
-                let key = format!("{prefix}program:{}", context.program);
-                redis::cmd("WATCH")
-                    .arg(&key)
-                    .exec(connection)
-                    .map_err(|_| "M32 Stop program fence unavailable")?;
-                let current: Option<u64> = redis::cmd("HGET")
-                    .arg(&key)
-                    .arg("revision")
-                    .query(connection)
-                    .map_err(|_| "M32 Stop program fence unavailable")?;
-                if current != Some(revision) {
-                    return Err("M32 Stop membership changed before append");
-                }
+            Some(fence) => {
+                fence.watch(connection, prefix)?;
                 true
             }
         }
