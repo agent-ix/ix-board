@@ -152,6 +152,93 @@ pub(super) fn fixture() -> (ProgramScope, Snapshot, WorkspaceSnapshot) {
 }
 
 #[test]
+#[trace("FR-057-AC-1", "FR-057-AC-2", "FR-057-AC-40")]
+fn role_observation_exposes_lane_facts_without_duty_or_wake() {
+    let (program, mut work, tracker) = fixture();
+    let inspect = |work: &Snapshot, tracker, mode| {
+        let native = native::fixture(work, Vec::new());
+        decide_with_source(
+            LANE,
+            &program,
+            work,
+            tracker,
+            NOW,
+            (&evidence::Pulls::new(), &reviews::Records::default()),
+            Some(&native),
+            mode,
+        )
+    };
+    let ordinary = inspect(&work, Some(&tracker), EvaluationMode::Fresh).unwrap();
+    assert_eq!(ordinary.next.as_deref(), Some("QSL-3"));
+    assert!(
+        serde_json::to_value(ordinary)
+            .unwrap()
+            .get("native_role_policy")
+            .is_none()
+    );
+
+    let report = inspect(&work, None, EvaluationMode::RoleObservation).unwrap();
+    assert!(!report.codex_delivery_known);
+    assert!(report.wake_tickets.is_empty() && report.recipient_wake.is_none());
+    assert!(report.pending.is_empty() && report.candidates.is_empty());
+    let observation = serde_json::to_value(NativeRoleObservation::from_report(
+        &report,
+        report.native_role_policy.unwrap(),
+    ))
+    .unwrap();
+    assert_eq!(observation["status"], "UNKNOWN");
+    assert_eq!(observation["native_role_policy"], "unsupported");
+    assert_eq!(observation["role"], "code-lead");
+    assert_eq!(observation["assigned"], json!(["QSL-1", "QSL-3", "QSL-2"]));
+    assert_eq!(observation["native_complete"], true);
+    assert_eq!(observation["occupied"], 0);
+    for field in [
+        "completed",
+        "canceled",
+        "remaining",
+        "next",
+        "action",
+        "subject",
+    ] {
+        assert_eq!(observation.get(field), Some(&Value::Null), "{field}");
+    }
+
+    work.paused = Some(relay_work_wire::Pause {
+        at_ms: NOW - 1000,
+        by: LANE.into(),
+        reason: None,
+        until_ms: None,
+    });
+    let paused = inspect(&work, None, EvaluationMode::RoleObservation).unwrap();
+    assert_eq!(paused.status, "PAUSED");
+    assert!(paused.next.is_none());
+
+    work.observed_at_ms -= 10_001;
+    assert!(matches!(
+        inspect(&work, None, EvaluationMode::RoleObservation),
+        Err("stale or future snapshot")
+    ));
+}
+
+#[cfg(all(target_os = "macos", not(feature = "declared-lead-policy")))]
+#[test]
+#[trace("FR-057-AC-24", "FR-057-AC-40")]
+fn macos_role_observation_is_limited_to_explicit_local_codex_checks() {
+    let (_, mut work, _) = fixture();
+    work.binding.machine = relay_core::machine_name().unwrap().as_str().to_owned();
+    assert!(can_observe_without_role_policy(&work.binding, true));
+    assert!(!can_observe_without_role_policy(&work.binding, false));
+    assert!(crate::agents::lead_eval::child_dispatch_enabled("QSL", &work.binding).is_err());
+    assert!(crate::agents::lead_eval::child_dispatch_granted("QSL", &work.binding).is_err());
+
+    work.binding.machine.push_str("-remote");
+    assert!(!can_observe_without_role_policy(&work.binding, true));
+    work.binding.machine = relay_core::machine_name().unwrap().as_str().to_owned();
+    work.binding.kind = "claude".into();
+    assert!(!can_observe_without_role_policy(&work.binding, true));
+}
+
+#[test]
 #[trace("FR-058-AC-2", "FR-062-AC-3")]
 fn cached_observer_rejects_stale_tracker_evidence_without_refreshing() {
     let (program, work, mut snapshot) = fixture();
