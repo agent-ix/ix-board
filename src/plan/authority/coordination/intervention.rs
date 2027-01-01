@@ -130,6 +130,11 @@ pub(super) fn prepare_investigation(
     if divergence::investigations(&j.rows).any(|i| i.id == investigation.id) {
         return Err(Hold::Conflict);
     }
+    if current(j, &investigation.id).is_some() {
+        return Err(Hold::Unverified(
+            "M14 original investigation duration and policy join",
+        ));
+    }
     for owner in ["Case", "Seat", "Reconciliation"] {
         ingress::require(j, owner, &(op, request))?;
     }
@@ -169,12 +174,18 @@ pub(super) fn verify_investigation_due(
 }
 
 #[implements("FR-1593-AC-2")]
-pub(super) fn verify_divergence_read(j: &Journal<'_>, read: &divergence::Read) -> Result<(), Hold> {
-    verify_divergence_read_at(j, read, crate::work_scope::now_ms())
+pub(super) fn verify_divergence_read(
+    j: &Journal<'_>,
+    occurrence: &Original,
+    read: &divergence::Read,
+) -> Result<(), Hold> {
+    verify_divergence_read_at(j, occurrence, read, crate::work_scope::now_ms())
 }
 
+#[implements("FR-1593-AC-2")]
 fn verify_divergence_read_at(
     j: &Journal<'_>,
+    occurrence: &Original,
     read: &divergence::Read,
     now: i64,
 ) -> Result<(), Hold> {
@@ -184,7 +195,10 @@ fn verify_divergence_read_at(
         .claim
         .as_ref()
         .ok_or(Hold::Unverified("M14 original independent read claim"))?;
-    if ledger.phase != Phase::Claimed
+    if ledger.duty != Duty::ReconcileOwnership
+        || ledger.subject != occurrence.id
+        || occurrence.issuer != "M32"
+        || ledger.phase != Phase::Claimed
         || ledger.held
         || ledger.valid_until <= now
         || claim.expires <= now
@@ -1189,7 +1203,12 @@ pub(crate) mod tests {
         use ix_factory_contracts::{identity::QualifiedRef, scope::OriginalEvidence};
         let (mut db, p) = enrolled();
         let mut j = Journal::open(&mut db, &p).unwrap();
-        let ledger = observed();
+        let mut ledger = observed();
+        ledger.duty = Duty::ReconcileOwnership;
+        let occurrence = Original {
+            issuer: "M32".into(),
+            id: ledger.subject.clone(),
+        };
         commit(
             &mut j,
             &ledger.condition,
@@ -1220,21 +1239,21 @@ pub(crate) mod tests {
             maximum: ledger.maximum,
             containment: Vec::new(),
         };
-        verify_divergence_read_at(&j, &read, 102).unwrap();
+        verify_divergence_read_at(&j, &occurrence, &read, 102).unwrap();
         assert_eq!(
-            verify_divergence_read_at(&j, &read, claim.expires),
+            verify_divergence_read_at(&j, &occurrence, &read, claim.expires),
             Err(Hold::Conflict)
         );
         let mut foreign = read.clone();
         foreign.attempt.id.push_str("-foreign");
         assert_eq!(
-            verify_divergence_read_at(&j, &foreign, 102),
+            verify_divergence_read_at(&j, &occurrence, &foreign, 102),
             Err(Hold::Conflict)
         );
         let mut foreign = read.clone();
         foreign.claim.bytes.clear();
         assert_eq!(
-            verify_divergence_read_at(&j, &foreign, 102),
+            verify_divergence_read_at(&j, &occurrence, &foreign, 102),
             Err(Hold::Conflict)
         );
         assert_eq!(

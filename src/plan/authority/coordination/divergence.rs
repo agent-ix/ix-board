@@ -216,6 +216,7 @@ impl Transition {
 
 /// Only an installed Board codec or control owner can construct its receipts.
 trait Owners {
+    fn contain(&mut self, controls: &[Control], observe_only: &BTreeSet<Kind>) -> Result<(), Hold>;
     fn read(&mut self, read: &Read) -> Result<(), Hold>;
     fn outcome(&mut self, outcome: &Outcome) -> Result<(), Hold>;
     fn route(&mut self, key: &Original, route: &Route) -> Result<Vec<u8>, Hold>;
@@ -230,6 +231,9 @@ trait Owners {
 
 struct Unqualified;
 impl Owners for Unqualified {
+    fn contain(&mut self, _: &[Control], _: &BTreeSet<Kind>) -> Result<(), Hold> {
+        Err(Hold::Unverified("M76 qualified control owner adapter"))
+    }
     fn read(&mut self, _: &Read) -> Result<(), Hold> {
         Err(Hold::Unverified("M32 exact provider read adapter"))
     }
@@ -329,6 +333,7 @@ fn phase(value: &str) -> Result<Phase, Hold> {
 }
 
 /// Read the compiled, pinned owner artifact; commands cannot alter its rows.
+#[implements("FR-1593-AC-1", "FR-1593-AC-2", "FR-1593-AC-3", "FR-1593-AC-4")]
 fn bindings() -> Result<&'static BTreeMap<String, Binding>, Hold> {
     static ROWS: OnceLock<Result<BTreeMap<String, Binding>, Hold>> = OnceLock::new();
     ROWS.get_or_init(|| {
@@ -403,6 +408,7 @@ fn valid(proof: &OriginalEvidence) -> Result<(), Hold> {
         .map_err(|_| Hold::Unverified("M32 original evidence"))
 }
 
+#[implements("FR-1593-AC-2")]
 fn same_read(
     state: &Occurrence,
     source: &SubjectRevision,
@@ -534,6 +540,7 @@ fn reduce(
                 }
             }
             next.observe_only.extend(observe_only);
+            owners.contain(controls, observe_only)?;
         }
         (8 | 11, Evidence::Read(read)) => {
             valid(&read.claim)?;
@@ -722,6 +729,7 @@ fn reduce(
     })
 }
 
+#[implements("FR-1593-AC-2", "FR-1593-AC-3")]
 fn check_outcome(state: &Occurrence, outcome: &Outcome) -> Result<(), Hold> {
     same_read(state, &outcome.source, &outcome.claim)?;
     valid(&outcome.effect)?;
@@ -759,7 +767,7 @@ fn prepare(
         };
     }
     if let Evidence::Read(read) = &request.evidence {
-        intervention::verify_divergence_read(j, read)?;
+        intervention::verify_divergence_read(j, &request.occurrence, read)?;
     }
     if let Evidence::Admit {
         observation,
@@ -797,6 +805,7 @@ fn prepare(
     reduce(prior.as_ref(), request, owners)
 }
 
+#[implements("FR-1593-AC-1", "FR-1593-AC-2", "FR-1593-AC-3", "FR-1593-AC-4")]
 fn accept_on(
     j: &mut Journal<'_>,
     op: &Original,
@@ -858,6 +867,7 @@ pub(crate) struct MembershipFence {
 }
 
 impl MembershipFence {
+    #[implements("FR-1593-AC-3")]
     fn verify(&self, revision: Option<u64>, body: Option<&str>) -> Result<(), &'static str> {
         let body: serde_json::Value =
             serde_json::from_str(body.ok_or("M32 Stop program body unavailable")?)

@@ -252,6 +252,9 @@ struct TestOwners {
     released: Vec<Original>,
 }
 impl Owners for TestOwners {
+    fn contain(&mut self, _: &[Control], _: &BTreeSet<Kind>) -> Result<(), Hold> {
+        Ok(())
+    }
     fn read(&mut self, _: &Read) -> Result<(), Hold> {
         Ok(())
     }
@@ -352,7 +355,7 @@ fn production_missing_event_codecs_and_scoped_release_never_admit_route_or_close
     for (name, binding) in bindings()
         .unwrap()
         .iter()
-        .filter(|(_, b)| matches!(b.row, 4 | 8 | 11 | 12 | 13 | 14 | 15 | 16 | 18 | 24))
+        .filter(|(_, b)| matches!(b.row, 4 | 6 | 8 | 11 | 12 | 13 | 14 | 15 | 16 | 18 | 24))
     {
         let (state, request) = request_for(name, binding);
         let before = state.clone();
@@ -670,6 +673,9 @@ fn delayed_scoped_release_never_removes_a_new_occurrences_shared_hold() {
         codec: TestOwners,
     }
     impl Owners for ControlOwner {
+        fn contain(&mut self, c: &[Control], o: &BTreeSet<Kind>) -> Result<(), Hold> {
+            self.codec.contain(c, o)
+        }
         fn read(&mut self, r: &Read) -> Result<(), Hold> {
             self.codec.read(r)
         }
