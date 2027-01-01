@@ -203,7 +203,9 @@ fn apply_selected(
         Command::Intervention(request) => intervention::accept(j, op, *request),
         Command::Handoff(request) => handoff::accept(j, op, *request),
         Command::Divergence(request) => divergence::accept(j, op, *request),
-        Command::Investigation(request) => intervention::apply_investigation_disposition(j, op, *request),
+        Command::Investigation(request) => {
+            intervention::apply_investigation_disposition(j, op, *request)
+        }
         Command::ChangeRevision(request) => {
             super::super::change::assignment::retain_closure(j, op, *request)
         }

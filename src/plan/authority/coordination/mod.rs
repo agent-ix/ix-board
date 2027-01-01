@@ -22,7 +22,12 @@ pub(crate) fn install_readers(name: &str, operation: &str) -> Result<(), Hold> {
     let active = activation(&p)?;
     let (rows, _) = journal::retained_prefix(&mut store, &p)?;
     let handoff = requires_handoff_codec(&rows);
-    let divergence = records(&rows).any(|(_, r)| matches!(r.movement, Movement::Divergence(_) | Movement::Investigation(_) | Movement::DivergentChange { .. }));
+    let divergence = records(&rows).any(|(_, r)| {
+        matches!(
+            r.movement,
+            Movement::Divergence(_) | Movement::Investigation(_) | Movement::DivergentChange { .. }
+        )
+    });
     store
         .install_readers(name, p.revision(), |prior, raw| {
             verify_enrollment(name, &active, operation, prior, raw)
@@ -30,7 +35,9 @@ pub(crate) fn install_readers(name: &str, operation: &str) -> Result<(), Hold> {
                     || serde_json::from_str::<Deployment>(raw).is_ok_and(|deployment| {
                         deployment.revoked || deployment.supports(&[HANDOFF_CODEC])
                     }))
-                && (!divergence || serde_json::from_str::<Deployment>(raw).is_ok_and(|d| d.revoked || d.supports(&[divergence::CODEC])))
+                && (!divergence
+                    || serde_json::from_str::<Deployment>(raw)
+                        .is_ok_and(|d| d.revoked || d.supports(&[divergence::CODEC])))
         })
         .map_err(|_| Hold::Unverified("operator enrollment"))
 }
@@ -240,10 +247,19 @@ pub(super) fn change_revision(
 
 #[implements("FR-1593-AC-1", "FR-1593-AC-3")]
 pub(super) fn change_with_divergence(
-    j: &mut Journal<'_>, event: &Original, change: super::change::assignment::Revision,
+    j: &mut Journal<'_>,
+    event: &Original,
+    change: super::change::assignment::Revision,
     divergence: divergence::Transition,
 ) -> Result<(), Hold> {
-    commit(j, event, Movement::DivergentChange { change: Box::new(change), divergence: Box::new(divergence) })
+    commit(
+        j,
+        event,
+        Movement::DivergentChange {
+            change: Box::new(change),
+            divergence: Box::new(divergence),
+        },
+    )
 }
 
 pub(super) fn change_fact(
@@ -426,8 +442,17 @@ impl Record {
             "board.coordination.v1",
         ];
         let handoff_codec = self.movement.handoff_codec() || requires_handoff_codec(rows);
-        let divergence_codec = matches!(self.movement, Movement::Divergence(_) | Movement::Investigation(_) | Movement::DivergentChange { .. })
-            || records(rows).any(|(_, r)| matches!(r.movement, Movement::Divergence(_) | Movement::Investigation(_) | Movement::DivergentChange { .. }));
+        let divergence_codec = matches!(
+            self.movement,
+            Movement::Divergence(_) | Movement::Investigation(_) | Movement::DivergentChange { .. }
+        ) || records(rows).any(|(_, r)| {
+            matches!(
+                r.movement,
+                Movement::Divergence(_)
+                    | Movement::Investigation(_)
+                    | Movement::DivergentChange { .. }
+            )
+        });
         if deployment.program != p.name()
             || deployment.activation != activation(p)?
             || deployment.activation != self.activation

@@ -136,14 +136,14 @@ pub(in crate::plan::authority) fn retain_closure(
     let divergence = coordination::divergence::prepare_change(j, op, &request, &successor)?;
     let (occurrence, investigation) = divergence.identities();
     let revision = Revision {
-            event: op.clone(),
-            before: request,
-            successor,
-            tracker,
-            incomplete_delivery,
-            divergence: occurrence,
-            reconciliation: investigation,
-        };
+        event: op.clone(),
+        before: request,
+        successor,
+        tracker,
+        incomplete_delivery,
+        divergence: occurrence,
+        reconciliation: investigation,
+    };
     coordination::change_with_divergence(j, op, revision, divergence)
 }
 
