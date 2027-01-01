@@ -1,0 +1,301 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2027 Agent-IX
+//! Unverified M57/M64/M74 owner records. Owning adapters authenticate every original.
+
+pub mod cadence;
+pub mod measurement;
+pub mod release;
+
+use crate::{
+    identity::{QualifiedRef, SubjectRevision},
+    scope::OriginalEvidence,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+/// Machine whose protected owner record is addressed.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Machine {
+    Cadence,
+    Measurement,
+    Release,
+}
+
+/// Capability resolved by the owning authority, independently of display labels.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Ord, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Capability {
+    DeclareJob,
+    ControlJob,
+    Schedule,
+    Work,
+    Supervise,
+    NativeHandle,
+    DeclareSeries,
+    Collect,
+    PublishMeasurement,
+    MeasurementClock,
+    OpenRelease,
+    FreezeRelease,
+    AssessRelease,
+    AuthorizeRelease,
+    PublishRelease,
+    ObserveRelease,
+    WithdrawRelease,
+}
+
+/// Actual governing authority pins; absence of assignment is positively evidenced.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AuthorityBasis {
+    /// Exact workflow definition, case and native generation.
+    Workflow {
+        role: SubjectRevision,
+        task: SubjectRevision,
+        case: SubjectRevision,
+        assignment: SubjectRevision,
+        epoch: String,
+        generation: QualifiedRef,
+        grant: OriginalEvidence,
+    },
+    /// Autonomous native producer declaration and exact positive no-assignment proof.
+    Native {
+        declaration: SubjectRevision,
+        no_assignment: OriginalEvidence,
+    },
+}
+
+/// Current source-owned capability, authenticated rather than accepted from a command.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Authority {
+    /// Actual authenticated principal.
+    pub principal: QualifiedRef,
+    /// Exact governed subject.
+    pub subject: QualifiedRef,
+    /// Owning record revision at the read cut.
+    pub revision: u64,
+    /// Independently resolved capabilities.
+    pub capabilities: BTreeSet<Capability>,
+    /// Immutable authority basis.
+    pub basis: AuthorityBasis,
+}
+
+/// Original policy-pinned clock reading; values never cross domains implicitly.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Clock {
+    /// Owning native clock instance.
+    pub owner: QualifiedRef,
+    /// Original time domain.
+    pub domain: String,
+    /// Stable timer identity and generation.
+    pub instance: SubjectRevision,
+    /// Original duration/absolute-deadline policy.
+    pub policy: SubjectRevision,
+    /// Original arming cause.
+    pub arming: QualifiedRef,
+    /// Absolute original deadline in this domain.
+    pub deadline: u64,
+    /// Actual owner observation in the same domain.
+    pub observed: u64,
+}
+
+/// Typed command payload. A decoded payload has no source or effect authority.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(
+    tag = "machine",
+    content = "operation",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum Action {
+    Cadence(cadence::Action),
+    Measurement(measurement::Action),
+    Release(release::Action),
+}
+
+/// One immutable original command against an expected owner revision.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Command {
+    /// Issuer-qualified original occurrence key.
+    pub id: QualifiedRef,
+    /// Exact machine subject.
+    pub subject: QualifiedRef,
+    /// Expected current owner revision, zero before creation.
+    pub revision: u64,
+    /// Authenticated original event producer.
+    pub actor: QualifiedRef,
+    /// Compiled accepted artifact digest.
+    pub model: String,
+    /// Actual original source bytes and revision.
+    pub original: OriginalEvidence,
+    /// Operation and its unverified input data.
+    pub action: Action,
+}
+
+/// One owner-authenticated observation. Every variant has a distinct source contract.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(
+    tag = "kind",
+    content = "value",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum Fact {
+    Authority(Authority),
+    Clock(Clock),
+    Job(cadence::Declaration),
+    Due(cadence::DueEvaluation),
+    Run(cadence::Run),
+    Completion(cadence::Completion),
+    Supervisor(cadence::Loss),
+    Deferral(cadence::Deferral),
+    Series(measurement::Declaration),
+    Sample(measurement::Sample),
+    MeasurementClaim(measurement::Claim),
+    MeasurementTarget(measurement::TargetReceipt),
+    Journal(measurement::JournalReceipt),
+    Candidate(release::Candidate),
+    Assessment(release::Assessment),
+    ReleaseAuthority(release::Authorization),
+    ReleaseClaim(release::Dispatch),
+    ReleaseProvider(release::ProviderReceipt),
+    DecisionRoute(release::DecisionRoute),
+    Duty(release::Duty),
+}
+
+/// Original bytes independently authenticated against their typed decoded fact.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Observation {
+    /// Actual original source identity and bytes.
+    pub original: OriginalEvidence,
+    /// Source-decoded value; decoder/issuer qualification belongs to the port.
+    pub fact: Fact,
+}
+
+/// Exact immutable owner cut for this command; missing facts remain unknown.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Readback {
+    /// Exact command whose source lookup was performed.
+    pub command: QualifiedRef,
+    /// Exact governed subject.
+    pub subject: QualifiedRef,
+    /// Expected owner revision compared by the read.
+    pub revision: u64,
+    /// Independently attributable originals.
+    pub observations: Vec<Observation>,
+}
+
+/// Closed original owner state stored by every writer and reader.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(
+    tag = "machine",
+    content = "record",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum Record {
+    Cadence(cadence::Record),
+    Measurement(measurement::Record),
+    Release(release::Record),
+}
+
+/// Attributable original publication committed with its owner disposition.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Publication {
+    /// Issuer-qualified original publication identity.
+    pub id: QualifiedRef,
+    /// Canonical event kind or unnumbered protected owner request.
+    pub kind: String,
+    /// Exact original causation.
+    pub cause: QualifiedRef,
+    /// Exact governed subject.
+    pub subject: QualifiedRef,
+    /// Complete committed typed owner record.
+    pub record: Record,
+}
+
+/// Permitted downstream request; only its owning protected adapter may dispatch it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Effect {
+    Execute {
+        run: cadence::Run,
+    },
+    PublishMeasurement {
+        attempt: measurement::Attempt,
+    },
+    JournalMeasurement {
+        attempt: measurement::Attempt,
+    },
+    ReleaseOperation {
+        candidate: release::Candidate,
+        index: usize,
+    },
+    Reconcile {
+        attempt: QualifiedRef,
+    },
+    OwnerDecision {
+        route: release::DecisionRoute,
+    },
+    ReleaseDuty {
+        request: release::DutyRequest,
+    },
+    SettleDuty {
+        request: release::DutyRequest,
+        terminal: QualifiedRef,
+    },
+    Divergence {
+        original: OriginalEvidence,
+    },
+}
+
+/// Stable refusal catalog; diagnostic prose is never a discriminant.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Refusal {
+    UnknownEvidence,
+    Unauthorized,
+    WrongScope,
+    InvalidDeclaration,
+    DuplicateJob,
+    AlreadyClaimed,
+    StaleRun,
+    StaleRevision,
+    Conflict,
+    WrongPhase,
+    MissingReceipt,
+    UnsettledCustody,
+    IncompleteCoverage,
+    WrongCandidate,
+    NotIndependent,
+    Terminal,
+}
+
+/// Exact owner disposition retained for replay, including effect/outbox identities.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Decision {
+    /// Original accepted decision row (before normalized alternatives).
+    pub row: String,
+    /// Current accepted artifact digest.
+    pub model: String,
+    /// Revision after this decision.
+    pub revision: u64,
+    /// Resulting complete owner state.
+    pub next: Option<Record>,
+    /// Declared refusal, if any.
+    pub refusal: Option<Refusal>,
+    /// Exact original fact publications.
+    pub publications: Vec<Publication>,
+    /// Exact permitted downstream requests, never invocation permission.
+    pub effects: Vec<Effect>,
+    /// Authenticated source originals used by this decision.
+    pub evidence: Vec<OriginalEvidence>,
+}

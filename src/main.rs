@@ -194,6 +194,15 @@ enum Command {
         #[command(subcommand)]
         command: CadenceCommand,
     },
+    /// Apply an original M57, M64 or M74 input through its protected owner.
+    Operate {
+        /// Bounded strict original command file; decoded fields grant no authority.
+        #[arg(long)]
+        input: PathBuf,
+        /// Explicit protected owner database.
+        #[arg(long)]
+        store: PathBuf,
+    },
     /// Inspect or clean build-host worktree output.
     Hygiene {
         #[command(subcommand)]
@@ -853,6 +862,7 @@ enum Output {
     FleetTick(ix_board::fleet::tick::TickOutput),
     CadenceDue(ix_board::cadence::DueReport),
     CadenceRun(ix_board::cadence::JobRunReport),
+    Operating(Box<ix_factory_contracts::operations::Decision>),
     FleetSaturation(ix_board::fleet::saturation::SaturationReport),
     Retro(Box<retro::SnapshotOutput>),
     FleetCapacity(ix_board::fleet::ledger::CapacityStatus),
@@ -1350,6 +1360,9 @@ fn run(command: Command) -> Result<Output, Error> {
         .map(Output::FleetTick)
         .map_err(Error::Fleet),
         Command::Cadence { command } => run_cadence(command),
+        Command::Operate { input, store } => ix_board::operations_cli::installed(&input, &store)
+            .map(|decision| Output::Operating(Box::new(decision)))
+            .map_err(|error| Error::Cadence(error.to_string())),
         Command::Fleet {
             command: FleetCommand::Saturation { command, program },
         } => run_fleet_saturation(
@@ -4089,6 +4102,9 @@ fn run_linear(command: Command) -> Result<Output, Error> {
         }
         Command::Fleet { .. } => unreachable!("fleet is handled before Linear dispatch"),
         Command::Cadence { .. } => unreachable!("cadence is handled before Linear dispatch"),
+        Command::Operate { .. } => {
+            unreachable!("operating owners are handled before Linear dispatch")
+        }
         Command::Retro { .. } => unreachable!("retro is handled before Linear dispatch"),
         Command::Scope {
             command:
@@ -5097,6 +5113,7 @@ fn render_human(output: &Output) -> String {
         ),
         Output::FleetTick(tick) => tick.render_text(),
         Output::CadenceDue(report) => report.render_text(),
+        Output::Operating(decision) => format!("{} revision={} refusal={:?}", decision.row, decision.revision, decision.refusal),
         Output::CadenceRun(report) => format!(
             "{} {} at {} (exit status {})",
             report.id,
