@@ -320,7 +320,7 @@ impl State {
         let authorization = self
             .authorization
             .as_ref()
-            .ok_or_else(|| Refusal::Unknown("M47 E198".into()))?;
+            .ok_or_else(|| Refusal::Unknown("M47 E198"))?;
         if !self.same_attempt(attempt)
             || !authorization.clock.before(now)
             || &authorization.cut != cut
@@ -460,7 +460,7 @@ pub(super) fn apply(
                 || authorization.cut.status(&state.candidate)? != GuardDisposition::Qualified
                 || state.cut.as_ref() != Some(&authorization.cut)
             {
-                return Err(Refusal::Unknown("current merge guard cut".into()));
+                return Err(Refusal::Unknown("current merge guard cut"));
             }
             next.authorization = Some(authorization.clone());
             effects.push(publish("E198", subject));
@@ -743,9 +743,20 @@ fn elapsed(state: &State, clock: &Clock, now: u64) -> bool {
 }
 
 pub(in crate::plan::authority) fn invalidates(record: &Record) -> bool {
-    let Data::Merge(data) = &record.input.data else { return false; };
-    matches!(record.phase.as_str(), "Held" | "Superseded" | "CommitUnknown")
-        && matches!(data.as_ref(), Input::Hold { .. } | Input::RefMoved { .. } | Input::Withdraw { .. } | Input::Fence { .. } | Input::Lapse { .. })
+    let Data::Merge(data) = &record.input.data else {
+        return false;
+    };
+    matches!(
+        record.phase.as_str(),
+        "Held" | "Superseded" | "CommitUnknown"
+    ) && matches!(
+        data.as_ref(),
+        Input::Hold { .. }
+            | Input::RefMoved { .. }
+            | Input::Withdraw { .. }
+            | Input::Fence { .. }
+            | Input::Lapse { .. }
+    )
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -902,5 +913,38 @@ pub(super) fn provider_arguments(state: &State) -> Option<serde_json::Value> {
 
 pub(super) fn group_custody(state: &State) -> Option<(&SubjectRevision, &Member, &Attempt)> {
     let group = state.candidate.group.as_ref()?;
-    Some((&group.membership, &state.candidate.member, state.attempt.as_ref()?))
+    Some((
+        &group.membership,
+        &state.candidate.member,
+        state.attempt.as_ref()?,
+    ))
+}
+
+impl ClockProjection {
+    pub(super) fn slot(&self) -> (ClockKind, bool) {
+        (self.kind, self.arm)
+    }
+}
+
+#[cfg(test)]
+pub(super) fn opening_fixture() -> super::Input {
+    use super::tests::{member, original, revision};
+    let freeze = original("E041", "freeze");
+    super::Input {
+        scope: Scope {
+            machine: Machine::Merge,
+            subject: revision("candidate", "pull"),
+            revision: 0,
+        },
+        event: "ix://agent-ix/ix-board/E041".into(),
+        actor: "case_authority".into(),
+        occurrence: freeze.clone(),
+        data: Data::Merge(Box::new(Input::Freeze(Candidate {
+            member: member(),
+            target: "refs/heads/main".into(),
+            design: revision("design", "d"),
+            freeze,
+            group: None,
+        }))),
+    }
 }

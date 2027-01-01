@@ -241,7 +241,7 @@ fn inventory_matches(
     actual: &Inventory,
 ) -> Result<bool, Refusal> {
     if !actual.keys().eq(expected.iter()) {
-        return Err(Refusal::Unknown("complete owner inventory".into()));
+        return Err(Refusal::Unknown("complete owner inventory"));
     }
     actual.iter().try_for_each(|(id, disposition)| {
         valid(id)?;
@@ -303,6 +303,10 @@ impl Record {
     pub(super) fn same_subject(&self, input: &Input) -> bool {
         self.input.scope.machine == input.scope.machine
             && self.input.scope.subject.subject == input.scope.subject.subject
+            && match (&self.input.data, &input.data) {
+                (Data::MergeClock(old), Data::MergeClock(new)) => old.slot() == new.slot(),
+                _ => true,
+            }
     }
 
     pub(super) fn same_occurrence(&self, input: &Input) -> bool {
@@ -324,9 +328,9 @@ enum Refusal {
     Scope,
     Stale,
     Conflict,
-    Unknown(String),
+    Unknown(&'static str),
     NoTransition,
-    Reconcile(String),
+    Reconcile(&'static str),
     MissingRuntime,
 }
 
@@ -337,8 +341,8 @@ impl Refusal {
             Refusal::Stale => Hold::Stale,
             Refusal::Conflict => Hold::Conflict,
             Refusal::Scope => Hold::Refused("delivery input scope"),
-            Refusal::Unknown(_) => Hold::Unverified("delivery owner evidence"),
-            Refusal::Reconcile(_) => Hold::Unverified("original delivery reconciliation"),
+            Refusal::Unknown(owner) => Hold::Unverified(owner),
+            Refusal::Reconcile(owner) => Hold::Unverified(owner),
             Refusal::MissingRuntime => Hold::Unverified("native protected effect boundary"),
             Refusal::NoTransition => Hold::Refused("delivery transition does not apply"),
         }
@@ -380,9 +384,7 @@ fn transition(
 ) -> Result<Record, Refusal> {
     valid(&input.scope.subject)?;
     valid(&input.occurrence)?;
-    if input.scope.machine != input.data.machine()
-        || input.event.rsplit('/').next() != Some(input.occurrence.source.subject.kind.as_str())
-    {
+    if input.scope.machine != input.data.machine() || !input.matches_event() {
         return Err(Refusal::Scope);
     }
     let model = model::get(input.scope.machine)?;
@@ -392,36 +394,21 @@ fn transition(
                 return Err(Refusal::Stale);
             }
             let step = founding(input)?;
-            ("admit".to_owned(), model.initial.clone(), step)
+            let (row, phase) = match &input.data {
+                Data::Closure(data) => closure::founding_row(data).ok_or(Refusal::Model)?,
+                _ => ("admit", model.initial.as_str()),
+            };
+            (row.to_owned(), phase.to_owned(), step)
         }
         Some(record) => {
             if !record.same_subject(input) || record.revision()? != input.scope.revision {
                 return Err(Refusal::Stale);
             }
-            let mut selected = None;
-            let mut unknown = None;
-            for row in model.rows.iter().filter(|row| {
-                row.from == record.phase
-                    && row.binding.event == input.event
-                    && row.binding.actor == input.actor
-            }) {
-                match apply(record, input, &row.binding.operation) {
-                    Ok(Some(step)) if selected.is_none() => selected = Some((row, step)),
-                    Ok(Some(_)) => return Err(Refusal::Conflict),
-                    Ok(None) => {}
-                    Err(Refusal::Unknown(owner)) => {
-                        unknown = Some(match row.unknown {
-                            MachineUnknownDisposition::Reconcile => Refusal::Reconcile(owner),
-                            MachineUnknownDisposition::Refuse => Refusal::Scope,
-                            MachineUnknownDisposition::WaitForEvidence => Refusal::Unknown(owner),
-                        });
-                    }
-                    Err(error) => return Err(error),
-                }
+            if let Some((row, step)) = supplemental(record, input)? {
+                (row.to_owned(), record.phase.clone(), step)
+            } else {
+                select_pinned(model, record, input)?
             }
-            let (row, step) = selected.ok_or_else(|| unknown.unwrap_or(Refusal::NoTransition))?;
-            if row.guard.is_empty() { return Err(Refusal::Model); }
-            (row.binding.id.clone(), row.to.clone(), step)
         }
     };
     Ok(Record {
@@ -433,6 +420,49 @@ fn transition(
         effects: step.effects,
         pend: None,
     })
+}
+
+fn select_pinned(
+    model: &model::Model,
+    record: &Record,
+    input: &Input,
+) -> Result<(String, String, Step), Refusal> {
+    let mut selected = None;
+    let mut unknown = None;
+    for row in model.rows.iter().filter(|row| {
+        row.from == record.phase
+            && row.binding.event == input.event
+            && row.binding.actor == input.actor
+    }) {
+        match apply(record, input, &row.binding.operation) {
+            Ok(Some(step)) if selected.is_none() => selected = Some((row, step)),
+            Ok(Some(_)) => return Err(Refusal::Conflict),
+            Ok(None) => {}
+            Err(Refusal::Unknown(owner)) => {
+                unknown = Some(match row.unknown {
+                    MachineUnknownDisposition::Reconcile => Refusal::Reconcile(owner),
+                    MachineUnknownDisposition::Refuse => Refusal::Scope,
+                    MachineUnknownDisposition::WaitForEvidence => Refusal::Unknown(owner),
+                });
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    let (row, step) = selected.ok_or_else(|| unknown.unwrap_or(Refusal::NoTransition))?;
+    if row.guard.is_empty() {
+        return Err(Refusal::Model);
+    }
+    Ok((row.binding.id.clone(), row.to.clone(), step))
+}
+
+fn supplemental(record: &Record, input: &Input) -> Result<Option<(&'static str, Step)>, Refusal> {
+    match &input.data {
+        Data::Batch(data) => batch::pending_release(record, input, data)
+            .map(|step| step.map(|step| ("M43-T42", step))),
+        Data::Release(data) => release::reopen_after_release(record, input, data)
+            .map(|step| step.map(|step| ("M49-T21", step))),
+        _ => Ok(None),
+    }
 }
 
 fn founding(input: &Input) -> Result<Step, Refusal> {
@@ -523,6 +553,7 @@ pub(super) fn prepare(
         .iter()
         .rev()
         .find(|record| record.same_subject(&input));
+    check_governing_membership(journal, &input)?;
     batch::exclusive(records, &input, prior)?;
     landing::exclusive(records, &input, prior)?;
     merge::exclusive(records, &input, prior)?;
@@ -703,10 +734,12 @@ impl Record {
             && let Some((group, member, attempt)) = merge::group_custody(state)
         {
             let current = latest.iter().rev().find_map(|record| {
-                (record.input.scope.subject.subject == group.subject && record.input.scope.machine == Machine::Landing)
+                (record.input.scope.subject.subject == group.subject
+                    && record.input.scope.machine == Machine::Landing)
                     .then_some(&record.next)
             });
-            if !matches!(current, Some(State::Landing(state)) if landing::holds_member(state, group, member, attempt)) {
+            if !matches!(current, Some(State::Landing(state)) if landing::holds_member(state, group, member, attempt))
+            {
                 return Err(Hold::Unverified("M44 original landing slot"));
             }
         }
@@ -732,14 +765,32 @@ pub(super) fn verify_current_closure(
     input: &Input,
     originals: &[(&Original, &Record)],
 ) -> Result<(), Hold> {
-    let Data::Release(data) = &input.data else { return Ok(()); };
-    let Some(State::Release(prior)) = originals.iter().rev().find(|(_, record)| record.same_subject(input))
-        .map(|(_, record)| &record.next) else { return Ok(()); };
-    let Some((member, ticket, tracker, closed)) = release::tracker_basis(prior, data) else { return Ok(()); };
+    let Data::Release(data) = &input.data else {
+        return Ok(());
+    };
+    let Some(State::Release(prior)) = originals
+        .iter()
+        .rev()
+        .find(|(_, record)| record.same_subject(input))
+        .map(|(_, record)| &record.next)
+    else {
+        return Ok(());
+    };
+    let Some((member, ticket, tracker, closed)) = release::tracker_basis(prior, data) else {
+        return Ok(());
+    };
     let candidate = originals.iter().rev().find(|(_, record)| {
-        record.input.scope.machine == Machine::Closure && record.input.scope.subject.subject == member.case
+        record.input.scope.machine == Machine::Closure
+            && record.input.scope.subject.subject == member.case
     });
-    let Some((operation, record @ Record { next: State::Closure(closure), .. })) = candidate else {
+    let Some((
+        operation,
+        record @ Record {
+            next: State::Closure(closure),
+            ..
+        },
+    )) = candidate
+    else {
         return Err(Hold::Unverified("M48 current tracker disposition"));
     };
     if record.phase != "Closed" || !closure::matches_closed(closure, member, ticket, tracker) {
@@ -751,6 +802,65 @@ pub(super) fn verify_current_closure(
     });
     if !exact {
         return Err(Hold::Unverified("M48 original closure publication"));
+    }
+    Ok(())
+}
+
+impl Input {
+    fn matches_event(&self) -> bool {
+        match &self.data {
+            Data::Release(data) if matches!(data.as_ref(), release::Input::Adopt(_)) => {
+                self.event == "ix://agent-ix/ix-board/E075"
+                    && release::adoption_issued(&self.occurrence)
+            }
+            _ => {
+                self.event.rsplit('/').next() == Some(self.occurrence.source.subject.kind.as_str())
+            }
+        }
+    }
+}
+
+#[implements("FR-1688-AC-1", "FR-1689-AC-1")]
+fn check_governing_membership(journal: &journal::Journal<'_>, input: &Input) -> Result<(), Hold> {
+    let formation = match &input.data {
+        Data::Batch(data) => batch::formation(data),
+        Data::Landing(data) => landing::formation(data),
+        _ => None,
+    };
+    let Some((pin, members)) = formation else {
+        return Ok(());
+    };
+    let id = journal
+        .program
+        .scope()
+        .originals
+        .as_ref()
+        .ok_or(Hold::Unverified("current M04 E029"))?;
+    if pin.subject.issuer != "M04" || pin.subject.issued_id != id.governing_id() {
+        return Err(Hold::Stale);
+    }
+    let commit = Original {
+        issuer: "M04".into(),
+        id: id.governing_id().into(),
+    };
+    for member in members {
+        let ticket = &member.case.subject.issued_id;
+        let revision = member
+            .case
+            .revision
+            .parse::<u64>()
+            .map_err(|_| Hold::Stale)?;
+        let qualified = journal.rows.iter().any(|row| match &row.fact {
+            journal::Fact::Plan(record) if row.stage == "E029" => {
+                record.member(&commit, ticket).is_some_and(|(case, _)| {
+                    case.program == journal.program.name() && case.revision == revision
+                })
+            }
+            _ => false,
+        });
+        if !qualified {
+            return Err(Hold::Unverified("current M04 case membership"));
+        }
     }
     Ok(())
 }

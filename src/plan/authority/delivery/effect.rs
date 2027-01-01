@@ -110,8 +110,9 @@ pub(in crate::plan::authority) fn dispatch(
             _ => None,
         })
         .ok_or(Hold::Refused("no original delivery provider admission"))?;
-    let argument_bytes = serde_json::from_slice::<serde_json::Value>(&request.identity.arguments.bytes)
-        .map_err(|_| Hold::Refused("typed delivery provider arguments"))?;
+    let argument_bytes =
+        serde_json::from_slice::<serde_json::Value>(&request.identity.arguments.bytes)
+            .map_err(|_| Hold::Refused("typed delivery provider arguments"))?;
     if decision.provider_arguments().as_ref() != Some(&argument_bytes) {
         return Err(Hold::Refused("original delivery provider arguments"));
     }
@@ -127,7 +128,7 @@ pub(in crate::plan::authority) fn dispatch(
                 &request.identity,
                 &projection,
             )
-            .map_err(|_| Refusal::Reconcile("M31 original spend projection".into()))?;
+            .map_err(|_| Refusal::Reconcile("M31 original spend projection"))?;
         if record.claim.as_ref() != Some(claim) {
             return Err(Refusal::Conflict);
         }
@@ -136,7 +137,8 @@ pub(in crate::plan::authority) fn dispatch(
     super::super::coordination::ingress::require(journal, "Custody", request)?;
     execute(&Unavailable, request, attempt, action, || {
         Err::<(), _>(Refusal::MissingRuntime)
-    }).map_err(Refusal::hold)?;
+    })
+    .map_err(Refusal::hold)?;
     Ok(())
 }
 
@@ -250,12 +252,12 @@ pub(super) fn pend_with(
         Err(error) if error.code == ErrorCode::NoRecord => {
             native
                 .pend(request)
-                .map_err(|_| Refusal::Reconcile("original native source pend".into()))?;
+                .map_err(|_| Refusal::Reconcile("original native source pend"))?;
             native
                 .original(&query)
-                .map_err(|_| Refusal::Reconcile("original native source pend".into()))?
+                .map_err(|_| Refusal::Reconcile("original native source pend"))?
         }
-        Err(_) => return Err(Refusal::Reconcile("original native source pend".into())),
+        Err(_) => return Err(Refusal::Reconcile("original native source pend")),
     };
     valid(&receipt)?;
     let bytes = codec::encode(request).map_err(|_| Refusal::Scope)?;
@@ -431,7 +433,7 @@ mod tests {
                 *durable = Some(self.claim.clone());
             }
             if self.lose_local_winner {
-                return Err(Refusal::Reconcile("native handoff lost".into()));
+                return Err(Refusal::Reconcile("native handoff lost"));
             }
             only_fresh(&self.claim).map(Outcome::Invoked)
         }
@@ -503,7 +505,7 @@ mod tests {
                     &native,
                     &request,
                     &attempt,
-                    |_| Err(Refusal::Reconcile("projection not confirmed".into())),
+                    |_| Err(Refusal::Reconcile("projection not confirmed")),
                     || panic!("provider send had no custody proof"),
                 );
                 assert!(matches!(first, Err(Refusal::Reconcile(_))));
@@ -537,8 +539,8 @@ mod tests {
 
 #[cfg(test)]
 mod permission_tests {
-    use super::*;
     use super::super::tests::{original, reference, revision};
+    use super::*;
     use ix_trace_rs::trace;
 
     struct Participant {
@@ -549,7 +551,10 @@ mod permission_tests {
 
     impl PermissionOwner for Participant {
         fn domain(&mut self, _: &Record) -> Result<Domain, ContractError> {
-            Ok(Domain::NotEnrolled(original("source_not_enrolled", "verified")))
+            Ok(Domain::NotEnrolled(original(
+                "source_not_enrolled",
+                "verified",
+            )))
         }
 
         fn pend(&mut self, request: &PendSourcePermissionDomain) -> Result<(), ContractError> {
@@ -564,20 +569,32 @@ mod permission_tests {
                 audit: original("native_audit", "first pend"),
             });
             if self.lose_reply {
-                return Err(ContractError::new(ErrorCode::Unavailable, "fixture dropped reply"));
+                return Err(ContractError::new(
+                    ErrorCode::Unavailable,
+                    "fixture dropped reply",
+                ));
             }
             Ok(())
         }
 
-        fn original(&mut self, _: &ReadOriginalGroupPermissionDisposition) -> Result<OriginalGroupPermissionDisposition, ContractError> {
-            self.disposition.clone().ok_or_else(|| ContractError::new(ErrorCode::NoRecord, "verified empty original slot"))
+        fn original(
+            &mut self,
+            _: &ReadOriginalGroupPermissionDisposition,
+        ) -> Result<OriginalGroupPermissionDisposition, ContractError> {
+            self.disposition.clone().ok_or_else(|| {
+                ContractError::new(ErrorCode::NoRecord, "verified empty original slot")
+            })
         }
     }
 
     #[test]
     #[trace("FR-1690-AC-4", "FR-1592-AC-6")]
     fn empty_native_domain_is_fenced_and_lost_reply_reads_same_original() {
-        let mut participant = Participant { disposition: None, pends: 0, lose_reply: true };
+        let mut participant = Participant {
+            disposition: None,
+            pends: 0,
+            lose_reply: true,
+        };
         let expected = Pending::Compare(PendSourcePermissionDomain {
             operation: reference("invalidation", "original"),
             domain: SourcePermissionDomain {
@@ -596,14 +613,21 @@ mod permission_tests {
             previous_owner_revision: "4".into(),
             reason: "review withdrawn".into(),
         });
-        assert!(matches!(pend_with(&mut participant, &expected), Err(Refusal::Reconcile(_))));
-        let PendingReceipt::Pended(receipt) = pend_with(&mut participant, &expected).unwrap() else {
+        assert!(matches!(
+            pend_with(&mut participant, &expected),
+            Err(Refusal::Reconcile(_))
+        ));
+        let PendingReceipt::Pended(receipt) = pend_with(&mut participant, &expected).unwrap()
+        else {
             panic!("expected original native fence");
         };
         assert!(receipt.members.is_empty());
         assert_eq!(receipt.fence, original("native_fence", "empty domain"));
         assert_eq!(participant.pends, 1);
-        assert!(matches!(pend_with(&mut Unavailable, &expected), Err(Refusal::Reconcile(_))));
+        assert!(matches!(
+            pend_with(&mut Unavailable, &expected),
+            Err(Refusal::Reconcile(_))
+        ));
     }
 
     #[test]
@@ -612,9 +636,19 @@ mod permission_tests {
         let input = super::super::tests::batch();
         let prior = transition(None, &input, vec![]).unwrap();
         let operation = journal::key("Board", &"test").unwrap();
-        assert_eq!(pending_with(&mut Unavailable, &prior, &prior, &operation), Err(Refusal::MissingRuntime));
-        let mut participant = Participant { disposition: None, pends: 0, lose_reply: false };
-        assert!(matches!(pending_with(&mut participant, &prior, &prior, &operation), Ok(Pending::NotEnrolled(_))));
+        assert_eq!(
+            pending_with(&mut Unavailable, &prior, &prior, &operation),
+            Err(Refusal::MissingRuntime)
+        );
+        let mut participant = Participant {
+            disposition: None,
+            pends: 0,
+            lose_reply: false,
+        };
+        assert!(matches!(
+            pending_with(&mut participant, &prior, &prior, &operation),
+            Ok(Pending::NotEnrolled(_))
+        ));
         assert_eq!(participant.pends, 0);
     }
 }

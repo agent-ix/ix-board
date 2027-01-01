@@ -4,7 +4,10 @@
 use ix_trace_rs::trace;
 
 use super::*;
-use crate::{plan::authority::coordination::{enrolled, ingress}, program_store::ProgramStore};
+use crate::{
+    plan::authority::coordination::{enroll, ingress},
+    program_store::ProgramStore,
+};
 
 pub(crate) fn reference(kind: &str, name: &str) -> QualifiedRef {
     QualifiedRef {
@@ -56,9 +59,9 @@ pub(crate) fn batch() -> Input {
             subject: membership,
             revision: 0,
         },
-        event: "ix://agent-ix/ix-board/E216".into(),
+        event: "ix://agent-ix/ix-board/M43-FormBatch".into(),
         actor: "planner".into(),
-        occurrence: original("E216", "batch-one"),
+        occurrence: original("M43-FormBatch", "batch-one"),
         data: Data::Batch(Box::new(batch::Input::Form(definition))),
     }
 }
@@ -191,8 +194,17 @@ fn release_requires_complete_inventory_and_same_session_duty_holds_capacity() {
 #[test]
 #[trace("FR-1688-AC-1", "FR-1688-AC-4")]
 fn authenticated_batch_route_commits_owner_and_event_and_replays() {
-    let (mut db, program) = enrolled();
-    let input = batch();
+    let (mut db, program) = crate::plan::authority::governing::Record::ready_fixture();
+    enroll(&mut db, &program);
+    let mut input = batch();
+    let Data::Batch(data) = &mut input.data else {
+        panic!("batch fixture");
+    };
+    batch::governed_fixture(
+        data,
+        program.scope().originals.as_ref().unwrap().governing_id(),
+        "T-2",
+    );
     let operation = journal::key("Controller", &"original-batch").unwrap();
     ingress::stage_delivery(&mut db, &operation, input.clone());
     assert!(
@@ -253,4 +265,69 @@ fn authenticated_batch_route_commits_owner_and_event_and_replays() {
         )
         .is_err()
     );
+}
+
+fn drive(
+    mut db: crate::program_store::MemoryStore,
+    program: crate::program_registry::ProgramDefinition,
+    input: Input,
+) {
+    let machine = input.scope.machine;
+    let operation = journal::key("Controller", &input).unwrap();
+    ingress::stage_delivery(&mut db, &operation, input.clone());
+    assert!(advance(&mut db, &program, None, &operation.id, &[machine], None).is_err());
+    ingress::witness(
+        &mut db,
+        program.name(),
+        &input.owners(),
+        &(&operation, &input),
+    );
+    let issue = (machine == Machine::Closure).then_some(("SWM-1", "SWM-1"));
+    let result = advance(
+        &mut db,
+        &program,
+        Some(program.revision()),
+        &operation.id,
+        &[machine],
+        issue,
+    );
+    assert_eq!(result, Ok(program.revision() + 1));
+    let latest = crate::program_registry::fetch(&mut db, program.name()).unwrap();
+    assert_eq!(
+        advance(&mut db, &latest, None, &operation.id, &[machine], issue),
+        result
+    );
+}
+
+#[test]
+#[trace("FR-1689-AC-1", "FR-1689-AC-4")]
+fn landing_owner_route_authenticates_the_current_m04_pin() {
+    let (mut db, program) = crate::plan::authority::governing::Record::ready_fixture();
+    enroll(&mut db, &program);
+    let id = program.scope().originals.as_ref().unwrap().governing_id();
+    let input = landing::opening_fixture(id);
+    drive(db, program, input);
+}
+
+#[test]
+#[trace("FR-1690-AC-1", "FR-1691-AC-1")]
+fn merge_and_outside_merge_closure_use_their_scoped_owner_routes() {
+    let (db, program) = crate::plan::authority::coordination::enrolled();
+    drive(db, program, merge::opening_fixture());
+    let input = closure::opening_fixture();
+    let started = transition(None, &input, vec![]).unwrap();
+    assert_eq!(started.phase, "CheckingDelivery");
+    assert!(started.effects.is_empty());
+    let (db, program) = crate::plan::authority::coordination::enrolled();
+    drive(db, program, input);
+}
+
+#[test]
+#[trace("FR-1692-AC-1")]
+fn release_owner_route_reads_the_original_active_m12_epoch() {
+    let (mut db, member) =
+        crate::plan::authority::coordination::assignment::tests::issued_fixture();
+    let program =
+        crate::program_registry::fetch(&mut db, &member.program.subject.issued_id).unwrap();
+    drive(db, program, release::opening_fixture(member));
 }

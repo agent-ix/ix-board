@@ -536,14 +536,18 @@ fn commit(j: &mut Journal<'_>, operation: &Original, movement: Movement) -> Resu
 }
 
 #[cfg(test)]
-pub(in crate::plan::authority) fn enrolled() -> (crate::program_store::MemoryStore, ProgramDefinition) {
+pub(in crate::plan::authority) fn enrolled()
+-> (crate::program_store::MemoryStore, ProgramDefinition) {
     let (mut db, p) = journal::active();
     enroll(&mut db, &p);
     (db, p)
 }
 
 #[cfg(test)]
-fn enroll(db: &mut crate::program_store::MemoryStore, p: &ProgramDefinition) {
+pub(in crate::plan::authority) fn enroll(
+    db: &mut crate::program_store::MemoryStore,
+    p: &ProgramDefinition,
+) {
     let reader = Reader {
         release: "r1".into(),
         codecs: [

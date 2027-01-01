@@ -105,6 +105,7 @@ pub(super) enum Input {
         ticket: Ticket,
         parts: QualifiedMap<Part>,
         announcement: OriginalEvidence,
+        original_merge: Option<(QualifiedRef, PartProof)>,
     },
     ObservePart {
         part: QualifiedRef,
@@ -246,6 +247,7 @@ pub(super) fn found(command: &super::Input, input: &Input) -> Result<Step, Refus
         ticket,
         parts,
         announcement,
+        original_merge,
     } = input
     else {
         return Err(Refusal::NoTransition);
@@ -273,21 +275,43 @@ pub(super) fn found(command: &super::Input, input: &Input) -> Result<Step, Refus
             return Err(Refusal::Scope);
         }
     }
+    let mut state = State {
+        ticket: ticket.clone(),
+        parts: parts.clone(),
+        proofs: QualifiedMap::default(),
+        delivered: None,
+        authorization: None,
+        dispatched: None,
+        final_no_effect: None,
+        premature: None,
+        closed: None,
+        clock: None,
+    };
+    match (announcement.source.subject.kind.as_str(), original_merge) {
+        ("E198", None) => {}
+        ("E201", Some((part, proof @ PartProof::Merge { receipt, .. })))
+            if &receipt.original == announcement =>
+        {
+            state.proof(part, proof)?;
+            state.proofs.insert(part.clone(), proof.clone());
+        }
+        _ => return Err(Refusal::Scope),
+    }
     Ok(Step {
-        next: super::State::Closure(State {
-            ticket: ticket.clone(),
-            parts: parts.clone(),
-            proofs: QualifiedMap::default(),
-            delivered: None,
-            authorization: None,
-            dispatched: None,
-            final_no_effect: None,
-            premature: None,
-            closed: None,
-            clock: None,
-        }),
+        next: super::State::Closure(state),
         effects: vec![],
     })
+}
+
+pub(super) fn founding_row(input: &Input) -> Option<(&'static str, &'static str)> {
+    match input {
+        Input::Open {
+            original_merge: Some(_),
+            ..
+        } => Some(("M48-T02/T03", "CheckingDelivery")),
+        Input::Open { .. } => Some(("M48-T01", "AwaitingDelivery")),
+        _ => None,
+    }
 }
 
 pub(super) fn owners(input: &Input) -> Vec<&'static str> {
@@ -570,7 +594,7 @@ fn no_effect(original: &OriginalEvidence) -> Result<(), Refusal> {
         original.source.subject.kind.as_str(),
         "E009" | "tracker_close_not_dispatched"
     ) {
-        return Err(Refusal::Reconcile("original Linear attempt".into()));
+        return Err(Refusal::Reconcile("original Linear attempt"));
     }
     Ok(())
 }
@@ -624,6 +648,7 @@ pub(super) fn premature_fixture() {
             ticket: ticket.clone(),
             parts,
             announcement,
+            original_merge: None,
         })),
     };
     let super::State::Closure(state) = transition(None, &command, vec![]).unwrap().next else {
@@ -750,4 +775,57 @@ pub(super) fn provider_arguments(state: &State) -> Option<serde_json::Value> {
         "authorization": authorization.authority,
         "deadline": authorization.deadline,
     }))
+}
+
+#[cfg(test)]
+pub(super) fn opening_fixture() -> super::Input {
+    use super::tests::{member, original, reference};
+    let candidate = member();
+    let ticket = Ticket {
+        workspace: reference("workspace", "linear"),
+        issue: reference("issue", "01000000-0000-0000-0000-000000000001"),
+        identifier: "SWM-1".into(),
+        case: candidate.case.clone(),
+    };
+    let source = original("E201", "observed");
+    let receipt = MergeReceipt {
+        original: source.clone(),
+        candidate: candidate.clone(),
+        target: "refs/heads/main".into(),
+        base: "1".repeat(40),
+        commit: "2".repeat(40),
+        attempt: None,
+    };
+    let parts = [(
+        candidate.pull.clone(),
+        Part {
+            member: candidate.clone(),
+            target: "refs/heads/main".into(),
+            frozen_binding: original("E041", "freeze"),
+            tickets: [ticket.issue.clone()].into(),
+        },
+    )]
+    .into();
+    super::Input {
+        scope: Scope {
+            machine: Machine::Closure,
+            subject: ticket.case.clone(),
+            revision: 0,
+        },
+        event: "ix://agent-ix/ix-board/E201".into(),
+        actor: "board".into(),
+        occurrence: source.clone(),
+        data: Data::Closure(Box::new(Input::Open {
+            ticket,
+            parts,
+            announcement: source,
+            original_merge: Some((
+                candidate.pull,
+                PartProof::Merge {
+                    receipt,
+                    ancestry: original("ancestry", "main"),
+                },
+            )),
+        })),
+    }
 }

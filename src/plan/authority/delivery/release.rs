@@ -123,7 +123,7 @@ pub(super) fn found(command: &super::Input, data: &Input) -> Result<Step, Refusa
     };
     valid(&scope.member)?;
     if command.occurrence != scope.member.adoption
-        || command.occurrence.source.subject.kind != "E075"
+        || !adoption_issued(&command.occurrence)
         || command.scope.subject.subject != scope.member.case
         || command.scope.subject.revision != scope.member.assignment_epoch
         || command.actor != "assignment"
@@ -233,7 +233,7 @@ pub(super) fn apply(
             valid(original)?;
             if state.scope.tracker.is_some() {
                 let Some(closed) = tracker_closed else {
-                    return Err(Refusal::Unknown("M48 protected Closed".into()));
+                    return Err(Refusal::Unknown("M48 protected Closed"));
                 };
                 valid(closed)?;
                 if closed.source.subject.kind != "M48-ClosureFinalized"
@@ -534,11 +534,78 @@ pub(super) fn capacity_fixture() {
 pub(super) fn tracker_basis<'a>(
     state: &'a State,
     input: &'a Input,
-) -> Option<(&'a CaseAuthorityCut, &'a QualifiedRef, &'a OriginalEvidence, &'a OriginalEvidence)> {
+) -> Option<(
+    &'a CaseAuthorityCut,
+    &'a QualifiedRef,
+    &'a OriginalEvidence,
+    &'a OriginalEvidence,
+)> {
     match input {
-        Input::CaseOutcome { member, original, tracker_closed: Some(closed) } => {
-            Some((member, state.scope.tracker.as_ref()?, original, closed))
-        }
+        Input::CaseOutcome {
+            member,
+            original,
+            tracker_closed: Some(closed),
+        } => Some((member, state.scope.tracker.as_ref()?, original, closed)),
         _ => None,
+    }
+}
+
+pub(super) fn adoption_issued(original: &OriginalEvidence) -> bool {
+    if original.source.subject.kind != "adoption" || original.source.subject.issuer != "Board" {
+        return false;
+    }
+    let Ok((receipt, _, _)) =
+        serde_json::from_slice::<(Original, serde_json::Value, serde_json::Value)>(&original.bytes)
+    else {
+        return false;
+    };
+    receipt.issuer == "E075" && receipt.id == original.source.subject.issued_id
+}
+
+pub(super) fn reopen_after_release(
+    prior: &Record,
+    command: &super::Input,
+    data: &Input,
+) -> Result<Option<Step>, Refusal> {
+    let (super::State::Release(state), Input::Reopen(ticket)) = (&prior.next, data) else {
+        return Ok(None);
+    };
+    if state.release.is_none() {
+        return Ok(None);
+    }
+    if state.scope.tracker.as_ref() != Some(ticket)
+        || command.event != "ix://agent-ix/ix-board/E426"
+        || !matches!(command.actor.as_str(), "linear" | "board")
+    {
+        return Err(Refusal::Scope);
+    }
+    Ok(Some(Step {
+        next: super::State::Release(state.clone()),
+        effects: vec![request("open_successor_case", ticket)],
+    }))
+}
+
+#[cfg(test)]
+pub(super) fn opening_fixture(member: CaseAuthorityCut) -> super::Input {
+    super::Input {
+        scope: Scope {
+            machine: Machine::Release,
+            subject: SubjectRevision {
+                subject: member.case.clone(),
+                revision: member.assignment_epoch.clone(),
+            },
+            revision: 0,
+        },
+        event: "ix://agent-ix/ix-board/E075".into(),
+        actor: "assignment".into(),
+        occurrence: member.adoption.clone(),
+        data: Data::Release(Box::new(Input::Adopt(Settlement {
+            member,
+            tracker: None,
+            children: BTreeSet::new(),
+            resources: BTreeSet::new(),
+            effects: BTreeSet::new(),
+            waits: BTreeSet::new(),
+        }))),
     }
 }

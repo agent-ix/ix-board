@@ -160,6 +160,10 @@ pub(super) enum Input {
         condition: QualifiedRef,
         pending_merge: Option<Attempt>,
     },
+    PendingRelease {
+        hold: OriginalEvidence,
+        condition: QualifiedRef,
+    },
     Resume {
         hold: OriginalEvidence,
         condition: QualifiedRef,
@@ -185,7 +189,7 @@ pub(super) fn found(command: &super::Input, data: &Input) -> Result<Step, Refusa
         return Err(Refusal::NoTransition);
     };
     definition.validate()?;
-    if command.event != "ix://agent-ix/ix-board/E216"
+    if command.event != "ix://agent-ix/ix-board/M43-FormBatch"
         || command.actor != "planner"
         || command.scope.subject != definition.membership
     {
@@ -207,7 +211,9 @@ pub(super) fn found(command: &super::Input, data: &Input) -> Result<Step, Refusa
 
 pub(super) fn owners(input: &Input) -> Vec<&'static str> {
     match input {
-        Input::Form(_) | Input::DesignMissing(_) | Input::Amend(_) => vec!["Planner", "Declaration"],
+        Input::Form(_) | Input::DesignMissing(_) | Input::Amend(_) => {
+            vec!["Planner", "Declaration"]
+        }
         Input::Dispatch { .. } => vec!["Planner", "Dispatch", "Case", "Declaration"],
         Input::Test(_) | Input::MemberTest(_) => vec!["Build"],
         Input::Review(_) | Input::MissingPass => vec!["Review", "Case", "Build"],
@@ -216,7 +222,9 @@ pub(super) fn owners(input: &Input) -> Vec<&'static str> {
         Input::Merge { .. } => vec!["Repository", "Custody", "Delivery"],
         Input::Refusal { .. } | Input::ResolveHold { .. } => vec!["Custody", "Planner"],
         Input::GroupReturned { .. } => vec!["Landing"],
-        Input::Hold { .. } | Input::Resume { .. } => vec!["Planner", "Custody"],
+        Input::Hold { .. } | Input::PendingRelease { .. } | Input::Resume { .. } => {
+            vec!["Planner", "Custody"]
+        }
         Input::Terminal { .. } | Input::Cancel { .. } => vec!["Planner", "Custody", "Delivery"],
     }
 }
@@ -323,7 +331,12 @@ pub(super) fn apply(
         }
         (10, Input::Test(test)) if test.verdict == Verdict::Live => {
             test.validate(&state.definition.membership, &state.definition.scope()?)?;
-            if test.commands != state.definition.verification || state.test.is_some() {
+            if test.commands != state.definition.verification
+                || state.test.as_ref().is_some_and(|prior| {
+                    matches!(prior.verdict, Verdict::Live | Verdict::Passed)
+                        || prior.request == test.request
+                })
+            {
                 return Err(Refusal::Scope);
             }
             next.test = Some(test.clone());
@@ -331,7 +344,7 @@ pub(super) fn apply(
         (11, Input::MemberTest(case)) if state.definition.designs.contains_key(case) => {}
         (12..=14 | 78 | 79, Input::Test(result)) => {
             let Some(test) = &state.test else {
-                return Err(Refusal::Unknown("M36 original batch request".into()));
+                return Err(Refusal::Unknown("M36 original batch request"));
             };
             if !test.same_request(result) {
                 return Err(Refusal::Scope);
@@ -396,7 +409,7 @@ pub(super) fn apply(
                     .as_ref()
                     .is_some_and(|test| test.verdict == Verdict::Passed)
             {
-                return Err(Refusal::Unknown("exact batch pass".into()));
+                return Err(Refusal::Unknown("exact batch pass"));
             }
             if row == 18 && review.findings.is_empty() {
                 return Ok(None);
@@ -449,7 +462,7 @@ pub(super) fn apply(
             }
             if all {
                 if !final_delivery.keys().eq(next.merged.keys()) {
-                    return Err(Refusal::Unknown("M48 member deliveries".into()));
+                    return Err(Refusal::Unknown("M48 member deliveries"));
                 }
                 for delivered in final_delivery.values() {
                     valid(delivered)?;
@@ -506,6 +519,19 @@ pub(super) fn apply(
             if saved.original != *hold || saved.condition != *condition {
                 return Err(Refusal::Scope);
             }
+            if matches!(row, 67..=74 | 77) && saved.release.is_none() {
+                return Err(Refusal::Unknown("original pending batch hold release"));
+            }
+            if !heads
+                .iter()
+                .zip(&state.definition.members)
+                .all(|(now, old)| {
+                    now.case == old.case && now.repository == old.repository && now.pull == old.pull
+                })
+                || heads.len() != state.definition.members.len()
+            {
+                return Err(Refusal::Scope);
+            }
             let changed = heads != &state.definition.members;
             if matches!(row, 75..=77) {
                 if saved.phase != "Testing" || !changed {
@@ -521,10 +547,10 @@ pub(super) fn apply(
                 let test = state
                     .test
                     .as_ref()
-                    .ok_or_else(|| Refusal::Unknown("M36 retained test".into()))?;
+                    .ok_or_else(|| Refusal::Unknown("M36 retained test"))?;
                 let read = readback
                     .as_ref()
-                    .ok_or_else(|| Refusal::Unknown("M36 original test readback".into()))?;
+                    .ok_or_else(|| Refusal::Unknown("M36 original test readback"))?;
                 if !test.same_request(read) {
                     return Err(Refusal::Scope);
                 }
@@ -585,7 +611,7 @@ pub(super) fn apply(
                 || !inventory.keys().eq(expected)
                 || state.terminal.is_some()
             {
-                return Err(Refusal::Reconcile("M47 batch merge inventory".into()));
+                return Err(Refusal::Reconcile("M47 batch merge inventory"));
             }
             for (member, absence) in inventory {
                 valid(absence)?;
@@ -603,6 +629,41 @@ pub(super) fn apply(
     Ok(Some(Step {
         next: super::State::Batch(next),
         effects,
+    }))
+}
+
+/// A verified release can wait on independent evidence without reissuing the original.
+pub(super) fn pending_release(
+    prior: &Record,
+    command: &super::Input,
+    data: &Input,
+) -> Result<Option<Step>, Refusal> {
+    let (super::State::Batch(state), Input::PendingRelease { hold, condition }) =
+        (&prior.next, data)
+    else {
+        return Ok(None);
+    };
+    if prior.phase != "Held"
+        || !matches!(
+            command.occurrence.source.subject.kind.as_str(),
+            "E030" | "E045"
+        )
+        || !matches!(command.actor.as_str(), "plan_reader" | "receipt_reader")
+    {
+        return Err(Refusal::Scope);
+    }
+    let mut next = state.clone();
+    let saved = next.held.as_mut().ok_or(Refusal::Scope)?;
+    if &saved.original != hold || &saved.condition != condition || saved.release.is_some() {
+        return Err(Refusal::Conflict);
+    }
+    saved.release = Some(command.occurrence.clone());
+    Ok(Some(Step {
+        next: super::State::Batch(next),
+        effects: vec![request(
+            "reconcile_batch_hold_release",
+            &command.scope.subject.subject,
+        )],
     }))
 }
 
@@ -677,4 +738,28 @@ pub(super) fn hold_fixture() {
     assert_eq!(resumed.phase, "Testing");
     assert_eq!(state.test, Some(test));
     assert!(resumed.effects.is_empty());
+}
+
+pub(super) fn formation(input: &Input) -> Option<(&SubjectRevision, &[Member])> {
+    match input {
+        Input::Form(definition) | Input::Amend(definition) => {
+            Some((&definition.plan, &definition.members))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+pub(super) fn governed_fixture(input: &mut Input, plan: &str, case: &str) {
+    if let Input::Form(definition) = input {
+        definition.plan.subject.issuer = "M04".into();
+        definition.plan.subject.issued_id = plan.into();
+        let first = &mut definition.members[0];
+        let design = definition.designs.remove(&first.case.subject).unwrap();
+        first.case.subject.issued_id = case.into();
+        first.case.revision = "5".into();
+        definition
+            .designs
+            .insert(first.case.subject.clone(), design);
+    }
 }

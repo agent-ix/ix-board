@@ -19,17 +19,17 @@ pub(super) fn apply_delivery(
     operation: &Original,
     input: delivery::Input,
 ) -> Result<(), Hold> {
-    if let Some(cut) = delivery::release::adopt_member(&input) {
-        assignment::qualify(&journal.rows, cut, true)?;
-    }
-    let retained: Vec<_> = originals(journal).collect();
-    delivery::verify_current_closure(&input, &retained)?;
     let prior: Vec<_> = originals(journal)
         .map(|(_, record)| record.clone())
         .collect();
     let Some(mut next) = delivery::prepare(journal, operation, &prior, input)? else {
         return Ok(());
     };
+    if let Some(cut) = delivery::release::adopt_member(next.input()) {
+        assignment::qualify(&journal.rows, cut, true)?;
+    }
+    let retained: Vec<_> = originals(journal).collect();
+    delivery::verify_current_closure(next.input(), &retained)?;
     let assignment = delivery::release::release_member(&next)
         .map(|member| assignment::prepare_release(journal, member))
         .transpose()?;
@@ -103,7 +103,13 @@ pub(super) fn dispatch_delivery(
         .map(|(_, record)| record.clone())
         .ok_or(Hold::Unverified("original Board delivery admission"))?;
     let latest: Vec<_> = originals(journal).map(|(_, record)| record).collect();
-    if latest.iter().rev().find(|record| record.same_record_subject(&decision)).copied() != Some(&decision) {
+    if latest
+        .iter()
+        .rev()
+        .find(|record| record.same_record_subject(&decision))
+        .copied()
+        != Some(&decision)
+    {
         return Err(Hold::Unverified("reconcile original delivery attempt"));
     }
     decision.verify_effect_owner(&latest)?;

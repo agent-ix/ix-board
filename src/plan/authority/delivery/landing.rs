@@ -33,7 +33,7 @@ impl Definition {
             }
         }
         if commands.is_empty() {
-            return Err(Refusal::Unknown("declared combined verification".into()));
+            return Err(Refusal::Unknown("declared combined verification"));
         }
         Ok(commands)
     }
@@ -161,7 +161,7 @@ pub(super) fn found(command: &super::Input, data: &Input) -> Result<Step, Refusa
         return Err(Refusal::NoTransition);
     };
     definition.validate()?;
-    if command.event != "ix://agent-ix/ix-board/E220"
+    if command.event != "ix://agent-ix/ix-board/M44-FormLandingGroup"
         || command.actor != "planner"
         || command.scope.subject != definition.membership
     {
@@ -235,7 +235,7 @@ fn dissolve(
     subject: &QualifiedRef,
 ) -> Result<(), Refusal> {
     if state.inflight.is_some() {
-        return Err(Refusal::Reconcile("original group merge".into()));
+        return Err(Refusal::Reconcile("original group merge"));
     }
     if state.partition.is_some() {
         return Err(Refusal::Conflict);
@@ -274,14 +274,17 @@ pub(super) fn apply(
                 &state.definition.membership,
                 &state.definition.test_scope()?,
             )?;
-            if state.test.is_some() || test.commands != state.definition.union()? {
+            if state.test.as_ref().is_some_and(|prior| {
+                prior.verdict != Verdict::NoVerdict || prior.request == test.request
+            }) || test.commands != state.definition.union()?
+            {
                 return Err(Refusal::Conflict);
             }
             next.test = Some(test.clone());
         }
         (2..=4, Input::Test(result)) => {
             let Some(test) = &state.test else {
-                return Err(Refusal::Unknown("original combined test".into()));
+                return Err(Refusal::Unknown("original combined test"));
             };
             if !test.same_request(result) {
                 return Err(Refusal::Scope);
@@ -459,7 +462,7 @@ pub(super) fn apply(
             };
             let expected: BTreeSet<_> = partition.returning.iter().collect();
             if !returned.keys().eq(expected) {
-                return Err(Refusal::Unknown("M43 returned members".into()));
+                return Err(Refusal::Unknown("M43 returned members"));
             }
             returned.values().try_for_each(valid)?;
             next.terminal = Some(command.occurrence.clone());
@@ -479,7 +482,7 @@ fn require_unused(proof: &OriginalEvidence) -> Result<(), Refusal> {
         proof.source.subject.kind.as_str(),
         "E009" | "merge_not_dispatched"
     ) {
-        return Err(Refusal::Reconcile("original merge nonapplication".into()));
+        return Err(Refusal::Reconcile("original merge nonapplication"));
     }
     Ok(())
 }
@@ -510,9 +513,9 @@ pub(super) fn partial_fixture() {
             subject: definition.membership.clone(),
             revision: 0,
         },
-        event: "ix://agent-ix/ix-board/E220".into(),
+        event: "ix://agent-ix/ix-board/M44-FormLandingGroup".into(),
         actor: "planner".into(),
-        occurrence: original("E220", "g"),
+        occurrence: original("M44-FormLandingGroup", "g"),
         data: Data::Landing(Box::new(Input::Form(definition.clone()))),
     };
     let opened = transition(None, &command, vec![]).unwrap();
@@ -596,5 +599,46 @@ pub(super) fn holds_member(
     &state.definition.membership == group
         && state.inflight.as_ref() == Some(attempt)
         && state.next_member() == Some(candidate)
-        && state.test.as_ref().is_some_and(|test| test.verdict == Verdict::Passed)
+        && state
+            .test
+            .as_ref()
+            .is_some_and(|test| test.verdict == Verdict::Passed)
+}
+
+pub(super) fn formation(input: &Input) -> Option<(&SubjectRevision, &[Member])> {
+    match input {
+        Input::Form(definition) => Some((&definition.plan, &definition.ordered)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+pub(super) fn opening_fixture(plan_id: &str) -> super::Input {
+    use super::tests::{member, original, reference, revision};
+    let mut candidate = member();
+    candidate.case.subject.issued_id = "T-2".into();
+    candidate.case.revision = "5".into();
+    let mut plan = revision("E029", plan_id);
+    plan.subject.issuer = "M04".into();
+    let membership = revision("group", "example");
+    let verification = [(reference("operation", "test"), "r1".into())].into();
+    super::Input {
+        scope: Scope {
+            machine: Machine::Landing,
+            subject: membership.clone(),
+            revision: 0,
+        },
+        event: "ix://agent-ix/ix-board/M44-FormLandingGroup".into(),
+        actor: "planner".into(),
+        occurrence: original("M44-FormLandingGroup", "formation"),
+        data: Data::Landing(Box::new(Input::Form(Definition {
+            membership,
+            plan,
+            contributors: [(candidate.case.subject.clone(), verification)].into(),
+            ordered: vec![candidate],
+            target: "refs/heads/main".into(),
+            base: "1".repeat(40),
+            tree: "2".repeat(40),
+        }))),
+    }
 }
