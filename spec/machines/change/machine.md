@@ -5,6 +5,14 @@ type: state_machine
 object: state_machine
 relationships:
   - type: consumes
+    target: ix://agent-ix/ix-board/E158
+  - type: raises
+    target: ix://agent-ix/ix-board/E040
+  - type: raises
+    target: ix://agent-ix/ix-board/E161
+  - type: references
+    target: ix://agent-ix/ix-board/M06-ManagedSubmit
+  - type: consumes
     target: ix://agent-ix/dev-team/E001
   - type: consumes
     target: ix://agent-ix/ix-board/E012
@@ -82,6 +90,8 @@ operating_contract:
   initial_state: Planned
   terminal_states: [Closed, Cancelled]
   actors:
+    - id: managed_build_submitter
+      authority: ix://agent-ix/ix-board/FR-057
     - id: board_planning_controller
       authority: ix://agent-ix/ix-board/M06-board-planning-controller
     - id: planner
@@ -131,6 +141,20 @@ operating_contract:
     - id: planner_or_owner
       authority: ix://agent-ix/ix-board/M06-planner-or-owner
   transitions:
+    - id: M06-SubmitManagedBuilding
+      operation: m06_submit_managed_building
+      guard_mode: clause
+      event: ix://agent-ix/ix-board/E158
+      actor: managed_build_submitter
+      permitted_effects: [ix://agent-ix/ix-board/M06-ManagedSubmit]
+      emitted_events: [ix://agent-ix/ix-board/E040, ix://agent-ix/ix-board/E161]
+    - id: M06-SubmitManagedFixing
+      operation: m06_submit_managed_fixing
+      guard_mode: clause
+      event: ix://agent-ix/ix-board/E158
+      actor: managed_build_submitter
+      permitted_effects: [ix://agent-ix/ix-board/M06-ManagedSubmit]
+      emitted_events: [ix://agent-ix/ix-board/E040, ix://agent-ix/ix-board/E161]
     - id: M06-T02
       operation: m06_t02
       guard_mode: clause
@@ -860,6 +884,28 @@ operating_contract:
       permitted_effects: []
       emitted_events: []
   guards:
+    - clause: M06ManagedSubmitBuilding
+      evidence:
+        - fact: ix://agent-ix/ix-board/AssignmentCaseBinding
+          authority: ix://agent-ix/ix-board/M12
+        - fact: ix://agent-ix/ix-runtime/M27
+          authority: ix://agent-ix/ix-runtime/M27
+        - fact: ix://agent-ix/ix-board/FR-057
+          authority: ix://agent-ix/ix-board/FR-057
+        - fact: ix://agent-ix/ix-board/FR-098
+          authority: ix://agent-ix/ix-board/board-case-controller
+      on_unknown: wait-for-evidence
+    - clause: M06ManagedSubmitFixing
+      evidence:
+        - fact: ix://agent-ix/ix-board/AssignmentCaseBinding
+          authority: ix://agent-ix/ix-board/M12
+        - fact: ix://agent-ix/ix-runtime/M27
+          authority: ix://agent-ix/ix-runtime/M27
+        - fact: ix://agent-ix/ix-board/FR-057
+          authority: ix://agent-ix/ix-board/FR-057
+        - fact: ix://agent-ix/ix-board/FR-098
+          authority: ix://agent-ix/ix-board/board-case-controller
+      on_unknown: wait-for-evidence
     - clause: M06Guard02
       evidence:
         - fact: ix://agent-ix/ix-board/E038
@@ -1598,6 +1644,9 @@ stateDiagram-v2
 | Field | Type | Multiplicity | Constraints |
 | --- | --- | --- | --- |
 | subject_revision | Integer | 1..1 | min: 0 |
+| managed_submit_current_cut_verified | Boolean | 0..1 | |
+| managed_submit_building_target_verified | Boolean | 0..1 | |
+| managed_submit_fixing_target_verified | Boolean | 0..1 | |
 | readiness_original_m04_receipt_verified | Boolean | 0..1 |  |
 | readiness_current_m06_subject_verified | Boolean | 0..1 |  |
 | m06_t02_verified | Boolean | 0..1 |  |
@@ -1711,6 +1760,22 @@ stateDiagram-v2
 An optional projected guard field is present only after the named owner has normalized the entire branch condition against one exact immutable evidence snapshot. Verified false and absence remain distinct. A field is never a caller-supplied permission. If required evidence is missing, stale or contradictory, the FR-020 selector evaluates the guard as unknown before checking its Boolean projection.
 
 ## Invariants
+
+### M06ManagedSubmitBuilding
+
+The qualified Board adapter verifies FR-057-AC-29's declared managed-submit capability on the exact current supported role/task-kind/model and adopted M06 Assigned case. Before selection, Board records the original E158 for that exact current revision and the authenticated native managed-submit input/arguments in its immutable evidence cut. A case read without that actual input cannot propose a submission. On this same cut, join active original E075, current same-case assignment/epoch/holder, current native generation/Active grant, exact source/worktree/command/provider arguments, scoped approval and FR-098 governing plan/dependency fence. The current owning case and declaration establish Building as the intended target and prove this is not a qualified Fixing resume. Missing or contradictory target/owner evidence is unknown. Selection/proposal makes no case write or provider call; actual invocation and sole completion follow [M06-ManagedSubmit](managed-submit-operation.md). Future E160, admission/claim success, E163, E040 and provider-issued receipt IDs are not selection facts.
+
+```filament
+self.managed_submit_current_cut_verified = true and self.managed_submit_building_target_verified = true and self.managed_submit_fixing_target_verified = false
+```
+
+### M06ManagedSubmitFixing
+
+The same actually recorded preselection E158/native input and complete current authority cut as M06ManagedSubmitBuilding are required. The current protected case's retained resume point and applicable declaration independently establish the qualified Fixing resume and prove the Building alternative inapplicable. This is not inferred from a role label or a future receipt. Unknown/contradictory resume evidence is unknown and permits no submission. The selected target remains Fixing throughout the original attempt and the later M06-CommitStart compare; it cannot be changed to Building on readback.
+
+```filament
+self.managed_submit_current_cut_verified = true and self.managed_submit_fixing_target_verified = true and self.managed_submit_building_target_verified = false
+```
 
 ### M06Guard02
 
@@ -2548,6 +2613,18 @@ self.m06_t52_verified = true
 
 ## Operations
 
+### m06_submit_managed_building
+
+M06-SubmitManagedBuilding proposes the declared protected managed submission from the original recorded E158/native input and current pre-provider cut. The selected intended final target is Building. Selection and E160/M31 proposal do not write the case. Only the existing M06-CommitStart can complete this selected row after actual qualified provider acceptance and current recheck, using one case CAS and original E040 plus the applicable original E161 projection. Completion must equal Building. The row is not remapped from legacy `start_build` or a receipt-consuming row. [M06-ManagedSubmit](managed-submit-operation.md) owns the exact stages and joins.
+
+Pre: M06ManagedSubmitBuilding
+
+### m06_submit_managed_fixing
+
+M06-SubmitManagedFixing requires the independently qualified current Fixing resume and selects Fixing as its intended final target. Selection and E160/M31 proposal make no case write. The sole existing M06-CommitStart must complete that exact target after real acceptance/current recheck, retaining original E040 and applicable E161. Another target or unavailable proof cannot commit or cause another submission.
+
+Pre: M06ManagedSubmitFixing
+
 ### m06_t02
 
 M06-T02 reads the original M04 Board planning-controller E038 and its exact readiness disposition for this case and revision. Recheck G06-start before recording Ready.
@@ -3192,6 +3269,8 @@ Pre: M06Guard52
 
 | From | To | Trigger | Guard | Emits |
 | --- | --- | --- | --- | --- |
+| Assigned | Building | m06_submit_managed_building | M06ManagedSubmitBuilding |  |
+| Assigned | Fixing | m06_submit_managed_fixing | M06ManagedSubmitFixing |  |
 | Planned | Ready | m06_t02 | M06Guard02 |  |
 | Planned | Planned | m06_t03_01 | M06Guard03Branch1 |  |
 | Planned | Planned | m06_t03_02 | M06Guard03Branch2 |  |
@@ -3303,6 +3382,8 @@ For E205, T03 observes only a named predecessor's tracker closure and still requ
 
 | Row | From | Recorded event | Actor role | Guard and qualified evidence | To | Permitted effect or recorded observation | Event disposition |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| M06-SubmitManagedBuilding | Assigned | Original recorded E158 with the authenticated native managed-submit input in its immutable cut | Current capability-qualified managed submitter through Board | M06ManagedSubmitBuilding; no future E160/provider fact in the selection guard | Building | Propose M06-ManagedSubmit through M31; the existing M06-CommitStart alone completes the exact selected target after real receipt/current checks | Original E040 and applicable sole M29 E161 at the same successful owning commit; none at selection/proposal |
+| M06-SubmitManagedFixing | Assigned | Original recorded E158 with the authenticated native managed-submit input in its immutable cut | Current capability-qualified managed submitter through Board | M06ManagedSubmitFixing; independently qualified exclusive current Fixing resume | Fixing | Same protected proposal; the existing M06-CommitStart alone completes the exact selected Fixing target | Original E040 and applicable sole M29 E161 at that same successful owning commit; none before completion |
 | M06-T02 | Planned | E038 `change.ready` | Board planning controller | `M06Guard02`. Exact original M04 receipt, current M06 case identity and revision, and independently verified G06-start | Ready | none | None. |
 | M06-T03-01 | Planned | E012 `work.accepted` | Planner | `M06Guard03Branch1`. The source event is attributed, concerns this planned case or named predecessor, and may change an exact current start prerequisite | Planned | re-evaluate G06-start | Route the original cause and affected case to the M04 planning controller's owning readiness decision. M06 does not emit E038. |
 | M06-T03-02 | Planned | E018 `design.approved` | Authorized design owner | `M06Guard03Branch2`. The source event is attributed, concerns this planned case or named predecessor, and may change an exact current start prerequisite | Planned | re-evaluate G06-start | Route the original cause and affected case to the M04 planning controller's owning readiness decision. M06 does not emit E038. |
@@ -3525,6 +3606,8 @@ These are logical fields and requiredness from the current catalogue draft. Deco
 
 ## Case invariants and implementation boundary
 
+**Declared managed submission.** The target-specific M06-SubmitManagedBuilding/Fixing rows and [M06-ManagedSubmit](managed-submit-operation.md) bind the original recorded preselection E158/native input, exact open role/task-kind/model, original later E160 and M31 submission to the sole existing M06-CommitStart result. From/To describe the intended final business move. Selection/proposal does not apply the row or increment the case. The existing owning commit alone completes the exact selected target after real receipt/current checks and records original E040 plus the applicable original M29 E161 outbox in that same owner transaction. No self-state-target override, second case write or new business commit is introduced. Missing installed declarations, authenticated original sources or native/source qualification leaves the route unsupported.
+
 **M06-CommitStart.** The Board case controller owns this protected process operation under FR-057-AC-29. Under the original Assigned case revision and assignment epoch reservation it checks current approval and grant authority, re-evaluates the exact case's FR-098 typed dependency edges against the current governing plan and evidence fence, and checks the exact adopted actor and worktree or managed-provider binding, and the verified original nonterminal acceptance for a managed request. An E184 worktree binding can satisfy the declared worktree path. An E164 scheduler admission or an unverified E163 cannot establish the managed start binding. An open or unresolved edge prevents a new start. The protected write compares the evaluated plan and evidence fence before commit. The successful compare-and-set installs Building or the qualified Fixing resume, clears the resume marker and retains the original receipt and its event identity. Board records E040 with that same committed decision. Recovery reads the original process move and original event identity. Neither a provider fact alone nor an E040 projection can invoke M06-CommitStart.
 
 T07 and T08 are read-only projections of that existing move. The source and target in the transition table describe the committed revisions, not a new command. Replays project the same recorded result without a new write, dispatch or publication. Later changes to approval or grant status do not authorize a repeat or erase historical evidence.
@@ -3570,6 +3653,7 @@ Breadth-first enumeration of the normalized transition graph reaches 11 of 11 de
 
 | Source row | Declared disposition | Reason |
 | --- | --- | --- |
+| FR-057-AC-29 managed submission | M06-SubmitManagedBuilding, M06-SubmitManagedFixing | Explicit pre-provider selected targets bind the existing permitted submission to sole M06-CommitStart completion; future provider receipts are not selection facts. |
 | M06-T01 | Creation boundary | Only a Board-issued E330 binding the exact current Linear ticket readback and a verified origin may establish Planned. Intake origin cites E012. Plan origin cites E026 and carries the matching plan item under that immutable revision. Compare-and-set one case identity per ticket. If E330 records intake origin before plan membership, the case cannot reach Ready until G06-start verifies committed membership. |
 | M06-T02 | M06-T02 | Retained as a typed, guarded operation. |
 | M06-T03 | M06-T03-01, M06-T03-02, M06-T03-03, M06-T03-04, M06-T03-05, M06-T03-06 | Split into explicit source, catalogue kind and/or outcome choices; bindings remain scoped. |
