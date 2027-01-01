@@ -183,9 +183,8 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
                 {
                     return Err(Refusal::UnknownEvidence);
                 }
-                if p.kind != ProposalKind::Fix && head != &f.original.member.head {
-                    return Err(Refusal::WrongScope);
-                }
+                // The authenticated current member above owns applicability. The opening
+                // head remains immutable history after a correction was independently StillOpen.
                 let target = &mut next.findings[index];
                 target.verification = Some((p.revision, head.clone()));
                 target.state = FindingState::AwaitingVerification;

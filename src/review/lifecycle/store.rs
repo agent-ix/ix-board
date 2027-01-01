@@ -16,9 +16,32 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Serialize, de::DeserializeOwned};
 use std::path::Path;
 
-/// Protected local M45/M46 owner database. Connection ownership serializes each service writer.
+/// Protected owner database with durable source fences across connections and native calls.
 pub struct Store {
     pub(super) connection: Connection,
+}
+struct SourceFence {
+    source: Vec<u8>,
+    operation: Vec<u8>,
+    request: Vec<u8>,
+}
+impl SourceFence {
+    #[implements("FR-1685-AC-5", "FR-1686-AC-4")]
+    fn release(&self, connection: &Connection) -> Result<(), ContractError> {
+        let removed = connection
+            .execute(
+                "DELETE FROM review_source_fence WHERE source=?1 AND operation=?2 AND request=?3",
+                params![&self.source, &self.operation, &self.request],
+            )
+            .map_err(db)?;
+        if removed != 1 {
+            return Err(failure(
+                ErrorCode::Unavailable,
+                "original source fence is unavailable",
+            ));
+        }
+        Ok(())
+    }
 }
 fn failure(code: ErrorCode, message: &'static str) -> ContractError {
     ContractError::new(code, message)
@@ -99,12 +122,66 @@ impl Store {
         CREATE TABLE IF NOT EXISTS review_outbox (id BLOB PRIMARY KEY, payload BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS review_pending (id BLOB PRIMARY KEY, request BLOB NOT NULL, receipt BLOB);
         CREATE TABLE IF NOT EXISTS review_enrollment (id BLOB PRIMARY KEY, request BLOB NOT NULL, receipt BLOB NOT NULL);
+        CREATE TABLE IF NOT EXISTS review_source_fence (source BLOB PRIMARY KEY, operation BLOB NOT NULL, request BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS review_intake (id BLOB PRIMARY KEY, review_id BLOB NOT NULL, payload BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS review_intake_original (id BLOB PRIMARY KEY, request BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS review_history (command BLOB PRIMARY KEY, payload BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS review_clock (id BLOB PRIMARY KEY, request BLOB NOT NULL, receipt BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS review_rejections (id BLOB PRIMARY KEY, request BLOB NOT NULL, result BLOB NOT NULL);").map_err(db)?;
         Ok(Self { connection })
+    }
+    #[implements("FR-1685-AC-5", "FR-1686-AC-4")]
+    fn fence(
+        &mut self,
+        current: &Record,
+        operation: &QualifiedRef,
+        request: Vec<u8>,
+    ) -> Result<SourceFence, ContractError> {
+        let fence = SourceFence {
+            source: bytes(&current.source())?,
+            operation: bytes(operation)?,
+            request,
+        };
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db)?;
+        let actual = tx
+            .query_row(
+                "SELECT revision FROM review_current WHERE id=?1",
+                [bytes(&(&current.scope.review, current.scope.round))?],
+                |r| r.get::<_, u64>(0),
+            )
+            .optional()
+            .map_err(db)?;
+        if actual != Some(current.revision) {
+            return Err(refusal(Refusal::StaleRevision));
+        }
+        tx.execute(
+            "INSERT OR IGNORE INTO review_source_fence VALUES (?1,?2,?3)",
+            params![&fence.source, &fence.operation, &fence.request],
+        )
+        .map_err(db)?;
+        let original = tx
+            .query_row(
+                "SELECT operation,request FROM review_source_fence WHERE source=?1",
+                [&fence.source],
+                |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?)),
+            )
+            .map_err(db)?;
+        if original.0 == fence.operation && original.1 != fence.request {
+            return Err(refusal(Refusal::Conflict));
+        }
+        if original.0 != fence.operation {
+            return Err(failure(
+                ErrorCode::Unavailable,
+                "source has an unsettled original operation",
+            ));
+        }
+        // Commit before calling native: cancellation or a lost reply cannot let another
+        // connection enroll or invalidate this source until the original operation recovers.
+        tx.commit().map_err(db)?;
+        Ok(fence)
     }
     #[implements("FR-1685-AC-4", "FR-1686-AC-4")]
     fn claim_input(&self, c: &Command) -> Result<(), ContractError> {
@@ -223,11 +300,19 @@ impl Store {
         {
             return Err(refusal(Refusal::WrongScope));
         }
-        p.register(r)?;
-        let original = p.registration(&ReadOriginalPermissionDisposition {
+        let fence = self.fence(&current, &r.operation, request.clone())?;
+        let query = ReadOriginalPermissionDisposition {
             operation: r.operation.clone(),
             key: r.key.clone(),
-        })?;
+        };
+        let original = match p.registration(&query) {
+            Ok(original) => original,
+            Err(e) if e.code == ErrorCode::NoRecord => {
+                p.register(r)?;
+                p.registration(&query)?
+            }
+            Err(e) => return Err(e),
+        };
         original.validate()?;
         if original.request_bytes != request
             || original.key != r.key
@@ -236,13 +321,27 @@ impl Store {
         {
             return Err(refusal(Refusal::WrongScope));
         }
-        self.connection
-            .execute(
-                "INSERT INTO review_enrollment VALUES (?1,?2,?3)",
-                params![id, request, codec::encode(&original)?],
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db)?;
+        let actual = tx
+            .query_row(
+                "SELECT revision FROM review_current WHERE id=?1",
+                [bytes(&(&current.scope.review, current.scope.round))?],
+                |row| row.get::<_, u64>(0),
             )
             .map_err(db)?;
-        Ok(())
+        if actual != current.revision {
+            return Err(refusal(Refusal::StaleRevision));
+        }
+        tx.execute(
+            "INSERT INTO review_enrollment VALUES (?1,?2,?3)",
+            params![id, request, codec::encode(&original)?],
+        )
+        .map_err(db)?;
+        fence.release(&tx)?;
+        tx.commit().map_err(db)
     }
     /// Canonical E192 intake may precede E191. Only a matching complete inventory exposes Open.
     #[implements("FR-1686-AC-1")]
@@ -287,6 +386,7 @@ impl Store {
         }
         let current = self.read(c)?;
         let mut admission = None;
+        let mut fence = None;
         if let Some(r) = &current {
             if r.revision != c.revision {
                 return Err(refusal(Refusal::StaleRevision));
@@ -307,6 +407,7 @@ impl Store {
                         .revision
                         .checked_add(1)
                         .ok_or_else(|| refusal(Refusal::Conflict))?;
+                    fence = Some(self.fence(r, &c.id, bytes(c)?)?);
                     self.pend(c, r, p)?;
                     admission = Some(Decision {
                         row: "M46-Admission".into(),
@@ -405,6 +506,9 @@ impl Store {
                 params![bytes(&c.id)?, bytes(&d.next)?],
             )
             .map_err(db)?;
+        }
+        if let Some(fence) = fence {
+            fence.release(&tx)?;
         }
         tx.commit().map_err(db)
     }
@@ -554,12 +658,15 @@ impl Store {
             Some(r) => transition::transition(r, c, &q),
         }
         .map_err(refusal)?;
+        let mut fence = None;
         if let Some(r) = &current
             && decision.next != *r
             && decision.refusal.is_none()
-            && !matches!(c.action, Action::ReadReceipt {})
         {
-            self.pend(c, r, p)?;
+            fence = Some(self.fence(r, &c.id, bytes(c)?)?);
+            if !matches!(c.action, Action::ReadReceipt {}) {
+                self.pend(c, r, p)?;
+            }
         }
         let id = key(c)?;
         let command_id = bytes(&c.id)?;
@@ -687,6 +794,9 @@ impl Store {
                 params![&command_id, bytes(&event)?],
             )
             .map_err(db)?;
+        }
+        if let Some(fence) = fence {
+            fence.release(&tx)?;
         }
         tx.commit().map_err(db)?;
         Ok(decision)

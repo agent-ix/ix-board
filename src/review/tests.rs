@@ -1548,7 +1548,7 @@ fn option_shaped_commit_values_never_reach_git() {
 }
 
 #[test]
-#[trace("FR-1685-AC-7")]
+#[trace("FR-067-AC-3", "FR-1685-AC-7")]
 fn a_lead_final_fix_never_closes_a_finding() {
     let fake = Fake::default();
     posted(

@@ -10,7 +10,7 @@ use ix_factory_contracts::{
     scope::OriginalEvidence,
 };
 use ix_trace_rs::trace;
-use std::collections::BTreeSet;
+use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 
 fn id(name: &str) -> QualifiedRef {
     QualifiedRef {
@@ -531,6 +531,12 @@ struct Synthetic {
     lose_reply: bool,
     calls: Vec<&'static str>,
     registered: Option<OriginalPermissionDisposition>,
+    native_status: Option<PermissionStatus>,
+    registrations: usize,
+    lose_registration_reply: bool,
+    lose_domain_reply: bool,
+    on_domain: Option<Box<dyn FnOnce()>>,
+    on_register: Option<Box<dyn FnOnce()>>,
 }
 impl Synthetic {
     fn new(q: Qualified) -> Self {
@@ -541,6 +547,12 @@ impl Synthetic {
             lose_reply: false,
             calls: vec![],
             registered: None,
+            native_status: None,
+            registrations: 0,
+            lose_registration_reply: false,
+            lose_domain_reply: false,
+            on_domain: None,
+            on_register: None,
         }
     }
 }
@@ -590,9 +602,25 @@ impl ports::Owners for Synthetic {
         Ok(())
     }
     fn domain(&mut self, _: &Record) -> Result<Option<SourcePermissionDomain>, ContractError> {
-        Ok(self.domain.clone())
+        let domain = self.domain.clone();
+        if let Some(interleave) = self.on_domain.take() {
+            interleave();
+        }
+        if self.lose_domain_reply {
+            self.lose_domain_reply = false;
+            return Err(ContractError::new(
+                ErrorCode::Unavailable,
+                "synthetic lost domain reply",
+            ));
+        }
+        Ok(domain)
     }
     fn register(&mut self, r: &SourcePermissionRegistration) -> Result<(), ContractError> {
+        if let Some(interleave) = self.on_register.take() {
+            interleave();
+        }
+        self.registrations += 1;
+        self.native_status = Some(PermissionStatus::Valid);
         self.registered = Some(OriginalPermissionDisposition {
             operation: r.operation.clone(),
             request_bytes: codec::encode(r)?,
@@ -607,6 +635,13 @@ impl ports::Owners for Synthetic {
         &mut self,
         q: &ReadOriginalPermissionDisposition,
     ) -> Result<OriginalPermissionDisposition, ContractError> {
+        if self.registered.is_some() && self.lose_registration_reply {
+            self.lose_registration_reply = false;
+            return Err(ContractError::new(
+                ErrorCode::Unavailable,
+                "synthetic lost registration reply",
+            ));
+        }
         self.registered
             .clone()
             .filter(|r| r.operation == q.operation && r.key == q.key)
@@ -614,6 +649,7 @@ impl ports::Owners for Synthetic {
     }
     fn pend(&mut self, r: &PendSourcePermissionDomain) -> Result<(), ContractError> {
         self.calls.push("pend");
+        self.native_status = Some(PermissionStatus::PendingInvalidation);
         self.pending = Some(OriginalGroupPermissionDisposition {
             operation: r.operation.clone(),
             request_bytes: codec::encode(r)?,
@@ -733,17 +769,8 @@ fn durable_route_recovers_original_receipt_without_dispatch_notification_and_pro
         assert!(accepted.next.findings[0].exposed);
     }
 }
-#[test]
-#[trace("FR-1685-AC-5", "FR-1686-AC-4")]
-fn actual_writer_pends_before_effective_change_and_recovers_lost_native_ack_under_the_same_key() {
-    let (_, mut c, q) = fixture();
-    c.revision = 0;
-    c.action = Action::Admit { delta: false };
-    let mut p = Synthetic::new(q);
-    let mut s =
-        store::Store::from_connection(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
-    let admitted = s.execute(&c, &mut p).unwrap();
-    p.domain = Some(SourcePermissionDomain {
+fn source_registration(r: &Record) -> (SourcePermissionDomain, SourcePermissionRegistration) {
+    let domain = SourcePermissionDomain {
         native_authority: id("native"),
         tenant: id("tenant"),
         source_authority: rev("M45"),
@@ -751,10 +778,9 @@ fn actual_writer_pends_before_effective_change_and_recovers_lost_native_ack_unde
         participant_epoch: "1".into(),
         domain: rev("review-domain"),
         membership_rule: rev("native-membership"),
-        source: admitted.next.source(),
+        source: r.source(),
         scope: evidence("scope"),
-    });
-    let domain = p.domain.clone().unwrap();
+    };
     let registration = SourcePermissionRegistration {
         operation: id("register-original"),
         key: SourcePermissionKey {
@@ -765,9 +791,9 @@ fn actual_writer_pends_before_effective_change_and_recovers_lost_native_ack_unde
             scope: PermissionScope {
                 native_authority: domain.native_authority.clone(),
                 tenant: domain.tenant.clone(),
-                case: admitted.next.scope.case.clone(),
-                assignment: admitted.next.scope.assignment.clone(),
-                assignment_epoch: admitted.next.scope.epoch.clone(),
+                case: r.scope.case.clone(),
+                assignment: r.scope.assignment.clone(),
+                assignment_epoch: r.scope.epoch.clone(),
                 native_generation: id("generation"),
                 first_e160: id("first-E160"),
                 intent: id("M31-intent"),
@@ -781,6 +807,20 @@ fn actual_writer_pends_before_effective_change_and_recovers_lost_native_ack_unde
         decoder: rev("shared-codec"),
         adoption: evidence("ordering-contract"),
     };
+    (domain, registration)
+}
+#[test]
+#[trace("FR-1685-AC-5", "FR-1686-AC-4")]
+fn actual_writer_pends_before_effective_change_and_recovers_lost_native_ack_under_the_same_key() {
+    let (_, mut c, q) = fixture();
+    c.revision = 0;
+    c.action = Action::Admit { delta: false };
+    let mut p = Synthetic::new(q);
+    let mut s =
+        store::Store::from_connection(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+    let admitted = s.execute(&c, &mut p).unwrap();
+    let (domain, registration) = source_registration(&admitted.next);
+    p.domain = Some(domain);
     s.enroll(&registration, &mut p).unwrap();
     s.enroll(&registration, &mut ports::Closed).unwrap();
     p.lose_reply = true;
@@ -831,8 +871,7 @@ fn batch_anchor_independence_proposal_and_closed_state_adversaries_cannot_author
     }
 }
 
-fn seeded(r: &Record) -> store::Store {
-    let s = store::Store::from_connection(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+fn seed(s: &store::Store, r: &Record) {
     s.connection
         .execute(
             "INSERT INTO review_current VALUES (?1,?2,?3,?4)",
@@ -844,7 +883,227 @@ fn seeded(r: &Record) -> store::Store {
             ],
         )
         .unwrap();
+}
+fn seeded(r: &Record) -> store::Store {
+    let s = store::Store::from_connection(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+    seed(&s, r);
     s
+}
+#[test]
+#[trace("FR-1685-AC-5", "FR-1686-AC-4")]
+fn invalidation_fence_excludes_late_enrollment_across_connections_and_reopen() {
+    let (r, c, q) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("owner.sqlite3");
+    let mut writer = store::Store::open(&path).unwrap();
+    seed(&writer, &r);
+    let (_, registration) = source_registration(&r);
+    let mut enroller = store::Store::open(&path).unwrap();
+    let native = Rc::new(RefCell::new(Synthetic::new(fixture().2)));
+    let attempted = Rc::new(RefCell::new(None));
+    let mut p = Synthetic::new(q);
+    p.on_domain = Some(Box::new({
+        let registration = registration.clone();
+        let native = Rc::clone(&native);
+        let attempted = Rc::clone(&attempted);
+        move || {
+            *attempted.borrow_mut() = Some(
+                enroller
+                    .enroll(&registration, &mut *native.borrow_mut())
+                    .unwrap_err()
+                    .code,
+            );
+        }
+    }));
+    p.lose_domain_reply = true;
+    assert_eq!(
+        writer.execute(&c, &mut p).unwrap_err().code,
+        ErrorCode::Unavailable
+    );
+    assert_eq!(*attempted.borrow(), Some(ErrorCode::Unavailable));
+    assert_eq!(writer.read(&c).unwrap(), Some(r.clone()));
+    assert_eq!(native.borrow().registrations, 0);
+    drop(writer);
+    let mut enroller = store::Store::open(&path).unwrap();
+    assert_eq!(
+        enroller
+            .enroll(&registration, &mut *native.borrow_mut())
+            .unwrap_err()
+            .code,
+        ErrorCode::Unavailable,
+        "the uncertain original writer fence survives reopen"
+    );
+    let mut writer = store::Store::open(&path).unwrap();
+    let committed = writer.execute(&c, &mut p).unwrap();
+    assert_eq!(committed.next.review_state, ReviewState::Assigned);
+    drop(writer);
+    let mut enroller = store::Store::open(&path).unwrap();
+    let stale = enroller
+        .enroll(&registration, &mut *native.borrow_mut())
+        .unwrap_err();
+    assert_eq!(
+        stale.context.get("reason").map(String::as_str),
+        Some("wrong_scope")
+    );
+    assert_eq!(native.borrow().registrations, 0);
+    assert_eq!(
+        native.borrow().native_status,
+        None,
+        "stale source was never enrolled Valid"
+    );
+}
+#[test]
+#[trace("FR-1685-AC-5", "FR-1686-AC-4")]
+fn enrollment_fence_holds_invalidation_until_original_native_registration_recovers() {
+    let (r, c, q) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("owner.sqlite3");
+    let mut enroller = store::Store::open(&path).unwrap();
+    seed(&enroller, &r);
+    let (domain, registration) = source_registration(&r);
+    let mut writer = store::Store::open(&path).unwrap();
+    let attempted = Rc::new(RefCell::new(None));
+    let mut p = Synthetic::new(q);
+    p.domain = Some(domain);
+    p.on_register = Some(Box::new({
+        let c = c.clone();
+        let attempted = Rc::clone(&attempted);
+        move || {
+            *attempted.borrow_mut() = Some(
+                writer
+                    .execute(&c, &mut Synthetic::new(fixture().2))
+                    .unwrap_err()
+                    .code,
+            );
+        }
+    }));
+    p.lose_registration_reply = true;
+    assert_eq!(
+        enroller.enroll(&registration, &mut p).unwrap_err().code,
+        ErrorCode::Unavailable
+    );
+    assert_eq!(*attempted.borrow(), Some(ErrorCode::Unavailable));
+    assert_eq!(p.native_status, Some(PermissionStatus::Valid));
+    assert_eq!(enroller.read(&c).unwrap(), Some(r.clone()));
+    drop(enroller);
+    let mut writer = store::Store::open(&path).unwrap();
+    assert_eq!(
+        writer.execute(&c, &mut p).unwrap_err().code,
+        ErrorCode::Unavailable
+    );
+    let mut enroller = store::Store::open(&path).unwrap();
+    enroller.enroll(&registration, &mut p).unwrap();
+    assert_eq!(
+        p.registrations, 1,
+        "recovery reads the original registration rather than reissuing it"
+    );
+    let committed = writer.execute(&c, &mut p).unwrap();
+    assert_eq!(committed.next.review_state, ReviewState::Assigned);
+    assert_eq!(p.native_status, Some(PermissionStatus::PendingInvalidation));
+    assert_eq!(
+        p.pending.as_ref().unwrap().members,
+        vec![registration.key.clone()]
+    );
+    drop(writer);
+    drop(enroller);
+    let mut reopened = store::Store::open(&path).unwrap();
+    assert_eq!(reopened.read(&c).unwrap(), Some(committed.next));
+    let mut late = registration;
+    late.operation = id("late-registration");
+    assert!(reopened.enroll(&late, &mut p).is_err());
+    assert_eq!(p.registrations, 1);
+    assert_eq!(
+        p.native_status,
+        Some(PermissionStatus::PendingInvalidation),
+        "reopen cannot revalidate the stale source"
+    );
+}
+#[test]
+#[trace("FR-1686-AC-2", "FR-1686-AC-3", "FR-1686-AC-4")]
+fn correction_still_open_then_nonfix_verifies_current_head_without_another_push() {
+    for (kind, disposition) in [
+        (ProposalKind::Reject, Disposition::Rejected),
+        (ProposalKind::Defer, Disposition::Deferred),
+        (ProposalKind::NoChange, Disposition::AcceptedNoChange),
+    ] {
+        let (mut r, _, mut q) = finding_case(1, "Open");
+        r.recorded = true;
+        r.applicable = true;
+        r.findings[0].proposal = None;
+        r.findings[0].verification = None;
+        let original = r.findings[0].original.clone();
+        let mut s = seeded(&r);
+        let current = moved(&r.scope.subject);
+        q.facts.subject = Some(current.clone());
+        q.facts.head = Some(current.anchor.clone());
+        q.facts.test_head = q.facts.head.clone();
+        let mut p = Synthetic::new(q);
+        let c = command(&r, "correction-B", Action::MoveHead {});
+        r = s.execute(&c, &mut p).unwrap().next;
+        let fix = proposal(ProposalKind::Fix, 1);
+        p.facts.actor.as_mut().unwrap().principal = fix.proposer.clone();
+        p.facts.proposal = Some(fix.clone());
+        let mut c = command(&r, "fix-proposal", Action::Propose { proposal: fix });
+        c.finding = Some(original.id.clone());
+        r = s.execute(&c, &mut p).unwrap().next;
+        let mut c = command(&r, "verify-fix-B", Action::RequestVerification {});
+        c.finding = Some(original.id.clone());
+        r = s.execute(&c, &mut p).unwrap().next;
+        p.facts.actor = r.reviewer.clone();
+        let mut c = command(
+            &r,
+            "still-open-B",
+            Action::Dispose {
+                outcome: Disposition::StillOpen,
+            },
+        );
+        c.finding = Some(original.id.clone());
+        r = s.execute(&c, &mut p).unwrap().next;
+        assert_eq!(r.findings[0].state, FindingState::StillOpen);
+        let nonfix = proposal(kind, 2);
+        p.facts.actor.as_mut().unwrap().principal = nonfix.proposer.clone();
+        p.facts.proposal = Some(nonfix.clone());
+        p.facts.linked_work = Some(nonfix.linked_work.clone());
+        let mut c = command(&r, "nonfix-at-B", Action::Propose { proposal: nonfix });
+        c.finding = Some(original.id.clone());
+        r = s.execute(&c, &mut p).unwrap().next;
+        p.facts.tests = Some(vec![]);
+        let mut c = command(&r, "nonfix-stale-A", Action::RequestVerification {});
+        c.finding = Some(original.id.clone());
+        p.facts.head = Some(original.member.head.clone());
+        p.facts.test_head = p.facts.head.clone();
+        assert!(
+            s.execute(&c, &mut p).is_err(),
+            "opening head A is no longer applicable"
+        );
+        p.facts.head = Some(current.anchor.clone());
+        p.facts.test_head = p.facts.head.clone();
+        c.id = id("nonfix-current-B");
+        r = s.execute(&c, &mut p).unwrap().next;
+        let mut c = command(
+            &r,
+            "proposer-cannot-dispose",
+            Action::Dispose {
+                outcome: disposition,
+            },
+        );
+        c.finding = Some(original.id.clone());
+        assert!(s.execute(&c, &mut p).is_err());
+        p.facts.actor = r.reviewer.clone();
+        c.id = id("independent-nonfix-B");
+        r = s.execute(&c, &mut p).unwrap().next;
+        assert_eq!(r.findings[0].disposition, Some(disposition));
+        assert_eq!(
+            r.findings[0].original, original,
+            "opening A remains immutable history"
+        );
+        assert_eq!(
+            r.findings[0].verification,
+            Some((2, current.anchor.clone()))
+        );
+        assert_eq!(r.verification_subject, Some(current));
+        assert_eq!(r.findings[0].history[0].kind, ProposalKind::Fix);
+    }
 }
 struct Clock(Option<clocks::ClockRead>);
 impl clocks::ClockOwner for Clock {
