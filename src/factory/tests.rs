@@ -3136,6 +3136,259 @@ mod view_tests {
         assert!(holds.contains(&missing(Source::Lane)));
     }
 
+    fn dispatch_queue(world: &World, log: &[Event]) -> crate::plan::queue::Queue {
+        use crate::plan::document::Kind;
+        use crate::plan::rules::Rules;
+
+        let rules = Rules::from_kinds(
+            [
+                (Kind::Change, FoldKind::Change),
+                (Kind::Batch, FoldKind::Batch),
+                (Kind::LandingGroup, FoldKind::LandingGroup),
+            ]
+            .into_iter()
+            .map(|(kind, fold)| (kind, world.rules.of(fold).unwrap().clone()))
+            .collect(),
+            Box::new(Guards),
+        );
+        let evidence = crate::factory::view::dispatch_evidence(&world.plan, log, 10);
+        crate::plan::queue::next_with_evidence(&world.plan, &rules, "worker", &evidence).unwrap()
+    }
+
+    #[test]
+    #[trace("FR-090-AC-5", "FR-090-AC-7", "FR-090-AC-18")]
+    fn repo_gap_holds_only_an_unread_pull_prerequisite_and_stays_in_coverage() {
+        use crate::factory::event::{LaneAssigned, RepoGap};
+        use crate::factory::model::LaneName;
+        use crate::factory::view::coverage::Freshness;
+        use crate::plan::queue::Withhold;
+
+        let mut world = world();
+        world.plan.landing_groups.clear();
+        let mut assigned = world.plan.batches[0].clone();
+        assigned.name = "B-2".into();
+        assigned.members = vec!["T-3".into()];
+        assigned.status.state = "Testing".into();
+        assigned.status.lane = Some("worker".into());
+        world.plan.batches.push(assigned);
+        let assignment = event(
+            "assigned",
+            2,
+            Subject::Lane(LaneName::new("worker").unwrap()),
+            Payload::LaneAssigned(LaneAssigned {
+                item: ItemId::new("B-2").unwrap(),
+            }),
+        );
+        let open = opened("open", 1, 3, "T-1", "h");
+        let gap = |repository: Option<&str>| {
+            event(
+                "repo-gap",
+                3,
+                Subject::Program(ProgramId::new("p").unwrap()),
+                Payload::LogSourceGap(SourceGap {
+                    repo: repository.map(|repository| RepoGap {
+                        revision: 10,
+                        repositories: vec![Repository::new(repository).unwrap()],
+                        since: None,
+                        through: secs(3),
+                    }),
+                    source: Source::Repo,
+                    since: secs(3),
+                    code: FactoryErrorCode::SourceUnreadable,
+                }),
+            )
+        };
+        let hold = Hold::SourceMissing {
+            source: Source::Repo,
+        };
+        for (repository, holds_b1) in [(Some("O/R"), true), (None, true), (Some("o/other"), false)]
+        {
+            let facts = [open.clone(), assignment.clone(), gap(repository)];
+            let queue = dispatch_queue(&world, &facts);
+            let report = view(&world, &facts, Cut::default(), &[]);
+            let health = &data(&report.coverage).sources[&Source::Repo];
+            assert_eq!(health.freshness, Freshness::Unavailable);
+            assert_eq!(health.gaps.len(), 1);
+            assert_eq!(
+                data(&report.why_not_moving)
+                    .get("B-1")
+                    .is_some_and(|holds| holds.contains(&hold)),
+                holds_b1,
+            );
+            assert_eq!(
+                queue
+                    .withheld
+                    .iter()
+                    .any(|row| row.item == "B-1"
+                        && row.why == Withhold::Evidence { hold: hold.clone() }),
+                holds_b1,
+            );
+            assert!(
+                queue
+                    .queue
+                    .iter()
+                    .any(|row| row.item == "B-2" && row.assigned)
+            );
+            assert!(!data(&report.why_not_moving).contains_key("B-2"));
+        }
+
+        // A frozen head is an exact prerequisite even without an observed ticket-to-pull link.
+        world.plan.batches[1]
+            .heads
+            .insert("o/r#4".into(), "other-head".into());
+        let facts = [open, assignment, gap(Some("o/other"))];
+        let queue = dispatch_queue(&world, &facts);
+        assert!(
+            queue.withheld.iter().any(
+                |row| row.item == "B-2" && row.why == Withhold::Evidence { hold: hold.clone() }
+            )
+        );
+        let report = view(&world, &facts, Cut::default(), &[]);
+        assert_eq!(data(&report.why_not_moving)["B-2"], [hold]);
+    }
+
+    #[test]
+    #[trace("FR-081-AC-4", "FR-090-AC-5", "FR-090-AC-19")]
+    fn overlap_uses_open_members_and_exact_landings_without_hiding_new_work() {
+        use crate::factory::event::{Assigned, LaneAssigned};
+        use crate::factory::model::LaneName;
+        use crate::plan::queue::Withhold;
+
+        let mut world = world();
+        world.plan.landing_groups.clear();
+        for (change, path) in world.plan.changes.iter_mut().zip(["a.rs", "b.rs", "a.rs"]) {
+            change.radius = Some(Radius {
+                files: vec![path.into()],
+                ..Radius::default()
+            });
+        }
+        world.plan.changes[0].status.state = "Merged".into();
+        world.plan.changes[1].status.state = "Building".into();
+        for change in &mut world.plan.changes[..2] {
+            change.status.lane = Some("another".into());
+        }
+        world.plan.batches[0].status.state = "Testing".into();
+        world.plan.batches[0].status.lane = Some("another".into());
+
+        let offered = |world: &World, events: &[Event]| {
+            let queue = dispatch_queue(world, events);
+            assert!(queue.queue.iter().any(|row| row.item == "T-3"));
+            let report = view(world, events, Cut::default(), &[]);
+            assert!(!data(&report.why_not_moving).contains_key("T-3"));
+        };
+        let held = |world: &World, events: &[Event], blocker: &str, file: &str| {
+            let queue = dispatch_queue(world, events);
+            assert!(!queue.queue.iter().any(|row| row.item == "T-3"));
+            let files = vec![file.to_owned()];
+            assert!(queue.withheld.iter().any(|row| row.item == "T-3"
+                && row.why
+                    == Withhold::SharedFiles {
+                        with: blocker.into(),
+                        files: files.clone()
+                    }));
+            let report = view(world, events, Cut::default(), &[]);
+            assert!(
+                data(&report.why_not_moving)["T-3"].contains(&Hold::FileConflict {
+                    with: blocker.into(),
+                    files,
+                })
+            );
+        };
+        // A merged change still awaits tracker closure while the open member reserves only b.rs.
+        offered(&world, &[]);
+        let lane_reassigned = event(
+            "lane-reassigned",
+            11,
+            Subject::Lane(LaneName::new("another").unwrap()),
+            Payload::LaneAssigned(LaneAssigned {
+                item: ItemId::new("T-1").unwrap(),
+            }),
+        );
+        held(&world, &[lane_reassigned], "B-1", "a.rs");
+        world.plan.changes[2].radius.as_mut().unwrap().files = vec!["b.rs".into()];
+        held(&world, &[], "B-1", "b.rs");
+
+        // An older final batch may have neither today's ended bit nor a member lane.
+        world.plan.batches[0].status.state = "Landed".into();
+        world.plan.batches[0].status.since_ms = secs(10).millis();
+        world.plan.batches[0].facts.insert("landed".into(), true);
+        world.plan.changes[1].status.lane = None;
+        assert!(!world.plan.batches[0].status.ended);
+        offered(&world, &[]);
+        assert_eq!(world.plan.changes[1].status.state, "Building");
+        world.plan.changes[1].status.lane = Some("another".into());
+
+        let reassigned = event(
+            "reassigned",
+            11,
+            Subject::Change(ticket("T-2")),
+            Payload::PlanAssigned(Assigned {
+                revision: 10,
+                item: ItemId::new("T-2").unwrap(),
+                lane: Some(LaneName::new("another").unwrap()),
+            }),
+        );
+        held(&world, &[reassigned], "T-2", "b.rs");
+
+        let mut newer = world.plan.batches[0].clone();
+        newer.name = "B-2".into();
+        newer.members = vec!["T-2".into()];
+        newer.status.state = "Testing".into();
+        newer.status.ended = false;
+        newer.facts.clear();
+        world.plan.batches.push(newer);
+        held(&world, &[], "B-2", "b.rs");
+    }
+
+    #[test]
+    #[trace("FR-090-AC-5", "FR-090-AC-19")]
+    fn an_ordinary_ingress_into_a_merge_destination_keeps_its_file_reservation() {
+        use crate::plan::queue::Withhold;
+
+        let mut world = world();
+        world.rules = world.rules.with(
+            FoldKind::Change,
+            pack(
+                &world._dir.path().join("ambiguous"),
+                "T-CHANGE",
+                &["Planned", "Merged", "Closed"],
+                &[
+                    ("Planned", "Merged", "merge", None),
+                    ("Planned", "Merged", "check", None),
+                    ("Merged", "Closed", "close", None),
+                ],
+                &json!({"merge": {"sets": {"merged": true}}}),
+                &json!([]),
+            ),
+        );
+        world.plan.batches.clear();
+        world.plan.landing_groups.clear();
+        world.plan.changes[0].status.state = "Merged".into();
+        world.plan.changes[0].status.lane = Some("another".into());
+        let files = vec!["a.rs".to_owned()];
+        for n in [0, 2] {
+            world.plan.changes[n].radius = Some(Radius {
+                files: files.clone(),
+                ..Radius::default()
+            });
+        }
+        let queue = dispatch_queue(&world, &[]);
+        assert!(queue.withheld.iter().any(|row| row.item == "T-3"
+            && row.why
+                == Withhold::SharedFiles {
+                    with: "T-1".into(),
+                    files: files.clone()
+                }));
+        let report = view(&world, &[], Cut::default(), &[]);
+        assert_eq!(
+            data(&report.why_not_moving)["T-3"],
+            [Hold::FileConflict {
+                with: "T-1".into(),
+                files,
+            }]
+        );
+    }
+
     #[test]
     #[trace("FR-090-AC-5", "FR-090-AC-7")]
     fn review_without_repo_cannot_establish_current_head_and_failed_request_needs_no_poll() {

@@ -1229,6 +1229,47 @@ fn handoff_refusal_cannot_be_downgraded_to_optional_assignment_warning() {
 }
 
 #[test]
+#[trace("FR-055-AC-27", "FR-090-AC-19")]
+fn governed_assignment_checks_open_and_final_batch_reservations() {
+    let rules = rules();
+    let mut plan = plan();
+    plan.changes[1].status.state = "Cleared".into();
+    for change in &mut plan.changes[..2] {
+        change.radius = Some(Radius {
+            files: vec!["src/both.rs".into()],
+            ..Radius::default()
+        });
+    }
+    plan.batches = serde_json::from_value(json!([{
+        "name": "older", "repository": "example/repo", "members": ["EX-1"],
+        "status": {"lifecycle": "EXAMPLE-CRATE", "state": "Packing", "since_ms": 0,
+            "lane": "host:demo:elsewhere"},
+    }]))
+    .unwrap();
+    let mut ordinary = Editor::new(plan.clone(), &rules, "fleet assign", OWNER, 4);
+    ordinary.assign_on("EX-2", LANE).unwrap();
+    assert_eq!(ordinary.plan.changes[1].status.lane.as_deref(), Some(LANE));
+
+    let edits = declarations(&plan, &rules, input(), 1).unwrap();
+    apply(&mut plan, edits);
+    accept(&mut plan, "contract", 2);
+    let mut governed = Editor::new(plan.clone(), &rules, "fleet assign", OWNER, 4);
+    let error = governed.assign_on("EX-2", LANE).unwrap_err();
+    assert_eq!(error.code, PlanCode::Handoff);
+    assert!(error.message.contains("FileConflict"), "{error}");
+    assert!(governed.plan.changes[1].status.lane.is_none());
+
+    plan.batches[0].status.state = "Shipped".into();
+    plan.batches[0].status.since_ms = 3;
+    plan.batches[0].facts.insert("landed".into(), true);
+    assert!(!plan.batches[0].status.ended);
+    let mut governed = Editor::new(plan, &rules, "fleet assign", OWNER, 4);
+    governed.assign_on("EX-2", LANE).unwrap();
+    assert_eq!(governed.plan.changes[1].status.lane.as_deref(), Some(LANE));
+    assert_eq!(governed.plan.changes[0].status.state, "Making");
+}
+
+#[test]
 #[trace("FR-081-AC-9")]
 fn handoff_requires_the_selected_path_or_declared_recovery() {
     let rules = rules();

@@ -538,7 +538,11 @@ impl<'a> Base<'a> {
         let change = input.rules.of(FoldKind::Change);
         let evidence = super::view::dispatch_evidence(remaining, events, input.plan_revision)
             .at(as_of.millis())
-            .with_change_rules(change);
+            .with_plan_rules(
+                change,
+                input.rules.of(FoldKind::Batch),
+                input.rules.of(FoldKind::LandingGroup),
+            );
         let jobs = schedule::jobs(remaining, &history, &mut resources, order, &evidence)?;
         let projection = Graph::new(
             remaining,

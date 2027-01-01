@@ -3,15 +3,20 @@
 
 //! The common dispatch decision and its supporting observations (FR-090).
 use super::builds::{Builds, Capacity, Phase};
-use super::coverage::{CoverageReport, Freshness};
+use super::coverage::{CoverageReport, Freshness, SourceHealth};
 use crate::factory::event::{Event, Payload, ReviewVerdict};
-use crate::factory::model::{BuildRef, CommitId, PullRequestRef, Source, Subject};
+use crate::factory::model::{BuildRef, CommitId, PullRequestRef, Repository, Source, Subject};
 use crate::plan::delivery::{Held, State};
-use crate::plan::document::{Kind, Plan, Wait};
+use crate::plan::document::{Change, Kind, Plan, Status, Wait};
+use crate::plan::lifecycle::Lifecycle;
 use crate::plan::queue::Footprint;
+use crate::plan::rules::KindRules;
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 /// A dispatch hold, in decision order.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -77,7 +82,10 @@ pub type Holds = BTreeMap<String, Vec<Hold>>;
 /// Input shared by dispatch and the read model.
 #[derive(Clone, Default)]
 pub(crate) struct Evidence {
-    change_rules: Option<std::sync::Arc<crate::plan::rules::KindRules>>,
+    change_rules: Option<Arc<KindRules>>,
+    batch_lifecycle: Option<Arc<Lifecycle>>,
+    landing_lifecycle: Option<Arc<Lifecycle>>,
+    assigned_at: BTreeMap<String, i64>,
     pub(super) holds: Holds,
     pub(super) pulls: BTreeMap<String, BTreeSet<PullRequestRef>>,
     /// The moment the read is for, when it is known.
@@ -85,12 +93,16 @@ pub(crate) struct Evidence {
 }
 
 impl Evidence {
-    #[implements("FR-097-AC-8")]
-    pub(crate) fn with_change_rules(
+    #[implements("FR-090-AC-19", "FR-097-AC-8")]
+    pub(crate) fn with_plan_rules(
         mut self,
-        rules: Option<&crate::plan::rules::KindRules>,
+        change: Option<&KindRules>,
+        batch: Option<&KindRules>,
+        landing: Option<&KindRules>,
     ) -> Self {
-        self.change_rules = rules.cloned().map(std::sync::Arc::new);
+        self.change_rules = change.cloned().map(Arc::new);
+        self.batch_lifecycle = batch.map(|rules| Arc::new(rules.lifecycle.clone()));
+        self.landing_lifecycle = landing.map(|rules| Arc::new(rules.lifecycle.clone()));
         self
     }
 
@@ -111,6 +123,96 @@ impl Evidence {
     pub(crate) fn at(mut self, at: i64) -> Self {
         self.at = Some(at);
         self
+    }
+
+    fn lifecycle(&self, kind: Kind, status: &Status) -> Option<&Lifecycle> {
+        match kind {
+            Kind::Batch => self.batch_lifecycle.as_deref(),
+            Kind::Change => self.change_rules.as_ref().map(|rules| &rules.lifecycle),
+            Kind::LandingGroup => self.landing_lifecycle.as_deref(),
+        }
+        .filter(|lifecycle| {
+            lifecycle.id == status.lifecycle && lifecycle.states.contains(&status.state)
+        })
+    }
+
+    fn is_final(&self, kind: Kind, status: &Status) -> bool {
+        self.lifecycle(kind, status)
+            .map_or(status.ended, |lifecycle| lifecycle.is_final(&status.state))
+    }
+
+    fn record_assignment(&mut self, item: &str, at: i64) {
+        self.assigned_at
+            .entry(item.to_owned())
+            .and_modify(|last| *last = (*last).max(at))
+            .or_insert(at);
+    }
+
+    /// Whether this exact change still occupies its files in the dispatch projection.
+    #[implements("FR-090-AC-19")]
+    pub(crate) fn reserves_files(&self, plan: &Plan, change: &Change) -> bool {
+        let status = &change.status;
+        if self.is_final(Kind::Change, status) {
+            return false;
+        }
+        let last_assignment = plan
+            .history
+            .iter()
+            .filter(|entry| {
+                entry.item == change.ticket && entry.operation.as_deref() == Some("assign")
+            })
+            .map(|entry| entry.at_ms)
+            .chain(self.assigned_at.get(&change.ticket).copied())
+            .max();
+        if last_assignment.is_none_or(|at| at < status.since_ms)
+            && self.is_exclusively_merged(status)
+        {
+            return false;
+        }
+        let last_work = status
+            .since_ms
+            .max(last_assignment.unwrap_or(status.since_ms));
+        let mut landed = false;
+        for batch in plan
+            .batches
+            .iter()
+            .filter(|batch| batch.members.contains(&change.ticket))
+        {
+            if !self.is_final(Kind::Batch, &batch.status) {
+                return true;
+            }
+            landed |= batch.facts.get("landed") == Some(&true) && batch.status.since_ms > last_work;
+        }
+        !landed
+    }
+
+    fn is_exclusively_merged(&self, status: &Status) -> bool {
+        let Some(rules) = &self.change_rules else {
+            return false;
+        };
+        if status.lifecycle != rules.lifecycle.id {
+            return false;
+        }
+        let state = &status.state;
+        let normal = rules
+            .lifecycle
+            .moves_into(state)
+            .filter(|step| step.from != *state)
+            .map(|step| {
+                rules
+                    .pack
+                    .operations
+                    .get(&step.operation)
+                    .is_some_and(|entry| entry.sets.get("merged") == Some(&true))
+            });
+        let late = rules
+            .pack
+            .late_discovery
+            .iter()
+            .filter(|entry| entry.to == *state && entry.from.iter().any(|from| from != state))
+            .map(|entry| entry.sets.get("merged") == Some(&true));
+        let mut ingress = normal.chain(late);
+        ingress.next() == Some(true) && ingress.all(|merged| merged)
     }
 
     pub(crate) fn partial_batch(&self, plan: &Plan, id: &str) -> bool {
@@ -186,7 +288,14 @@ fn within<T: AsRef<str>>(held: &Held, members: impl IntoIterator<Item = T> + Clo
 }
 
 /// Return every reason this item cannot move, in the same order in both consumers.
-#[implements("FR-090-AC-5", "FR-090-AC-6", "FR-090-AC-7", "FR-098-AC-2")]
+#[implements(
+    "FR-090-AC-5",
+    "FR-090-AC-6",
+    "FR-090-AC-7",
+    "FR-090-AC-18",
+    "FR-090-AC-19",
+    "FR-098-AC-2"
+)]
 pub(crate) fn eligibility(
     plan: &Plan,
     id: &str,
@@ -239,7 +348,21 @@ pub(crate) fn eligibility(
             }
         }
         if let Some(extra) = evidence.holds.get(ticket) {
-            holds.extend(extra.iter().cloned());
+            holds.extend(
+                extra
+                    .iter()
+                    .filter(|hold| {
+                        !matches!(
+                            hold,
+                            Hold::SourceMissing {
+                                source: Source::Repo
+                            }
+                        ) || plan
+                            .change(ticket)
+                            .is_none_or(|change| evidence.reserves_files(plan, change))
+                    })
+                    .cloned(),
+            );
         }
     }
     if let Some(batch) = plan.batch(id) {
@@ -254,8 +377,9 @@ pub(crate) fn eligibility(
         }
     }
     if status.lane.is_none() {
+        let unfinished = Footprint::unfinished(plan, id, evidence);
         for (with, other) in busy {
-            let files = footprint.shared(other);
+            let files = unfinished.shared(other);
             if !files.is_empty() {
                 holds.push(Hold::FileConflict {
                     with: with.clone(),
@@ -286,11 +410,10 @@ pub(crate) fn eligibility(
     {
         holds.extend(extra.iter().cloned());
     }
-    if let Some(group) = plan
-        .landing_groups
-        .iter()
-        .find(|g| !g.status.ended && g.members.iter().any(|m| m.batch == id))
-    {
+    if let Some(group) = plan.landing_groups.iter().find(|group| {
+        !evidence.is_final(Kind::LandingGroup, &group.status)
+            && group.members.iter().any(|member| member.batch == id)
+    }) {
         holds.push(Hold::MergePosition {
             group: group.name.clone(),
             ahead: group
@@ -376,7 +499,7 @@ fn needs_source(plan: &Plan, evidence: &Evidence, id: &str, source: Source) -> b
                 .iter()
                 .any(|build| build.request.is_some() && build.failed.is_none())
         }),
-        Source::Repo | Source::Review => evidence.pulls.contains_key(id),
+        Source::Review => evidence.pulls.contains_key(id),
         Source::Tracker => plan
             .change(id)
             .and_then(|change| change.radius.as_ref())
@@ -390,6 +513,53 @@ fn needs_source(plan: &Plan, evidence: &Evidence, id: &str, source: Source) -> b
     }
 }
 
+fn frozen_pull(value: &str) -> Option<PullRequestRef> {
+    let (repository, number) = value.rsplit_once('#')?;
+    let (owner, name) = repository.split_once('/')?;
+    if owner.is_empty() || name.is_empty() || name.contains('/') {
+        return None;
+    }
+    let number = number.parse::<u64>().ok().filter(|number| *number > 0)?;
+    Some(PullRequestRef {
+        repository: Repository::new(repository).ok()?,
+        number,
+    })
+}
+
+#[implements("FR-090-AC-18")]
+fn repo_unread(
+    plan: &Plan,
+    evidence: &Evidence,
+    id: &str,
+    health: &SourceHealth,
+    heads: &BTreeMap<PullRequestRef, CommitId>,
+) -> bool {
+    let unread = |pull: &PullRequestRef| {
+        !heads.contains_key(pull)
+            || health.gaps.is_empty()
+            || health.gaps.iter().any(|gap| {
+                gap.repo.as_ref().is_none_or(|scope| {
+                    scope.repositories.is_empty()
+                        || scope.repositories.iter().any(|repository| {
+                            repository
+                                .as_str()
+                                .eq_ignore_ascii_case(pull.repository.as_str())
+                        })
+                })
+            })
+    };
+    evidence
+        .pulls
+        .get(id)
+        .is_some_and(|pulls| pulls.iter().any(unread))
+        || plan.batch(id).is_some_and(|batch| {
+            batch
+                .heads
+                .keys()
+                .any(|key| frozen_pull(key).as_ref().is_none_or(unread))
+        })
+}
+
 fn batch_start_holds(plan: &Plan, holds: &mut Vec<Hold>, batch: &crate::plan::document::Batch) {
     for other in &batch.waits_on {
         if plan.batch(other).is_none_or(|b| !b.status.ended) {
@@ -400,7 +570,7 @@ fn batch_start_holds(plan: &Plan, holds: &mut Vec<Hold>, batch: &crate::plan::do
     }
 }
 
-#[implements("FR-090-AC-5", "FR-090-AC-7")]
+#[implements("FR-090-AC-5", "FR-090-AC-7", "FR-090-AC-18", "FR-090-AC-19")]
 pub(super) fn evidence(
     plan: &Plan,
     events: &[&Event],
@@ -424,6 +594,12 @@ pub(super) fn evidence(
             }
         }
         match (&event.subject, &event.payload) {
+            (_, Payload::PlanAssigned(assignment)) if assignment.lane.is_some() => {
+                result.record_assignment(assignment.item.as_str(), super::time(event).millis());
+            }
+            (Subject::Lane(_), Payload::LaneAssigned(assignment)) => {
+                result.record_assignment(assignment.item.as_str(), super::time(event).millis());
+            }
             (Subject::Change(t), Payload::TrackerBlockerAdded(b)) => {
                 blockers.insert((t.to_string(), b.blocker.to_string()));
             }
@@ -530,13 +706,12 @@ pub(super) fn evidence(
                 let unreadable = !health.gaps.is_empty()
                     && matches!(
                         source,
-                        Source::Tracker
-                            | Source::Build
-                            | Source::Repo
-                            | Source::Review
-                            | Source::Plan
+                        Source::Tracker | Source::Build | Source::Review | Source::Plan
                     );
-                if unreadable || needs_source(plan, &result, id, *source) {
+                if unreadable
+                    || needs_source(plan, &result, id, *source)
+                    || (*source == Source::Repo && repo_unread(plan, &result, id, health, &heads))
+                {
                     result
                         .holds
                         .entry(id.to_owned())
@@ -556,52 +731,45 @@ pub(crate) fn explain(
     rules: &crate::factory::fold::FoldRules,
 ) -> Holds {
     use crate::factory::fold::FoldKind;
-    let evidence = &evidence
-        .clone()
-        .with_change_rules(rules.of(FoldKind::Change));
-    let lifecycle = |id: &str| {
-        let kind = match plan.kind(id)? {
-            Kind::Batch => FoldKind::Batch,
-            Kind::Change => FoldKind::Change,
-            Kind::LandingGroup => FoldKind::LandingGroup,
-        };
-        rules.of(kind).map(|r| &r.lifecycle)
-    };
+    let evidence = &evidence.clone().with_plan_rules(
+        rules.of(FoldKind::Change),
+        rules.of(FoldKind::Batch),
+        rules.of(FoldKind::LandingGroup),
+    );
     let ids = plan
         .ids(Kind::Batch)
         .into_iter()
         .chain(plan.ids(Kind::Change))
-        .filter(|id| plan.status(id).is_some_and(|s| !s.ended))
         .collect::<Vec<_>>();
-    let mut busy = recorded_busy(plan);
+    let mut busy = recorded_busy(plan, evidence);
     let mut result = Holds::new();
     let mut candidates = ids;
     candidates.sort_by_key(|id| {
         let status = plan.status(id);
-        let stage = lifecycle(id).and_then(|l| {
-            l.states
-                .iter()
-                .position(|s| status.is_some_and(|st| st.state == *s))
+        let kind = plan.kind(id).unwrap_or(Kind::Change);
+        let stage = status.and_then(|status| {
+            evidence.lifecycle(kind, status).and_then(|lifecycle| {
+                lifecycle
+                    .states
+                    .iter()
+                    .position(|state| *state == status.state)
+            })
         });
-        crate::plan::queue::dispatch_rank(
-            status.is_some_and(|s| s.lane.is_some()),
-            plan.kind(id).unwrap_or(Kind::Change),
-            stage,
-        )
+        crate::plan::queue::dispatch_rank(status.is_some_and(|s| s.lane.is_some()), kind, stage)
     });
     for id in candidates {
-        let Some(status) = plan.status(id) else {
+        let Some((kind, status)) = plan.kind(id).zip(plan.status(id)) else {
             continue;
         };
-        if lifecycle(id).is_some_and(|l| l.is_final(&status.state)) {
+        if evidence.is_final(kind, status) {
             continue;
         }
         let contained = plan.batches.iter().any(|b| {
-            !b.status.ended
+            !evidence.is_final(Kind::Batch, &b.status)
                 && b.members.iter().any(|m| m == id)
                 && !evidence.partial_batch(plan, &b.name)
         });
-        let assignable = lifecycle(id).is_none_or(|l| {
+        let assignable = evidence.lifecycle(kind, status).is_none_or(|l| {
             l.return_operation(&status.state).is_none()
                 && crate::plan::queue::can_assign(l, &status.state)
         });
@@ -612,27 +780,27 @@ pub(crate) fn explain(
         if !holds.is_empty() {
             result.insert(id.to_owned(), holds);
         } else if !contained && assignable && status.lane.is_none() {
-            busy.push((id.to_owned(), Footprint::of(plan, id)));
+            busy.push((id.to_owned(), Footprint::unfinished(plan, id, evidence)));
         }
     }
     result
 }
 
 /// Items that already occupy lanes or hold files while they wait to land.
-pub(crate) fn recorded_busy(plan: &Plan) -> Vec<(String, Footprint)> {
+pub(crate) fn recorded_busy(plan: &Plan, evidence: &Evidence) -> Vec<(String, Footprint)> {
     plan.ids(Kind::Batch)
         .into_iter()
         .chain(plan.ids(Kind::Change))
         .filter(|id| {
-            plan.status(id).is_some_and(|s| {
-                !s.ended
+            plan.kind(id).zip(plan.status(id)).is_some_and(|(kind, s)| {
+                !evidence.is_final(kind, s)
                     && (s.lane.is_some()
                         || plan.landing_groups.iter().any(|group| {
-                            !group.status.ended
+                            !evidence.is_final(Kind::LandingGroup, &group.status)
                                 && group.members.iter().any(|member| member.batch == *id)
                         }))
             })
         })
-        .map(|id| (id.to_owned(), Footprint::of(plan, id)))
+        .map(|id| (id.to_owned(), Footprint::unfinished(plan, id, evidence)))
         .collect()
 }

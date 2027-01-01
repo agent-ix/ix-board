@@ -10,7 +10,7 @@ use serde::Serialize;
 
 use super::{
     PlanCode, PlanError,
-    document::{Kind, Plan, Status, Wait},
+    document::{Change, Kind, Plan, Status, Wait},
     edit::ASSIGN,
     rules::Rules,
 };
@@ -226,6 +226,16 @@ pub(crate) struct Footprint {
 impl Footprint {
     /// What the changes of `id` reach: the change itself, or the members of a batch.
     pub(crate) fn of(plan: &Plan, id: &str) -> Self {
+        Self::matching(plan, id, |_| true)
+    }
+
+    /// Files still reserved by unfinished changes of the item.
+    #[implements("FR-090-AC-19")]
+    pub(crate) fn unfinished(plan: &Plan, id: &str, evidence: &Evidence) -> Self {
+        Self::matching(plan, id, |change| evidence.reserves_files(plan, change))
+    }
+
+    fn matching(plan: &Plan, id: &str, reserves: impl Fn(&Change) -> bool) -> Self {
         let tickets = if plan.change(id).is_some() {
             vec![id.to_owned()]
         } else {
@@ -234,6 +244,9 @@ impl Footprint {
         let mut footprint = Self::default();
         for change in tickets.iter().filter_map(|ticket| plan.change(ticket)) {
             footprint.tickets.insert(change.ticket.clone());
+            if !reserves(change) {
+                continue;
+            }
             footprint
                 .repositories
                 .extend(change.repositories().into_iter().map(str::to_owned));
@@ -258,9 +271,11 @@ impl Footprint {
 
 /// The changes and batches in progress, with what they reach: not in a final state, and held
 /// by a lane or by a landing group that is not.
+#[implements("FR-090-AC-19")]
 pub(super) fn in_progress(
     plan: &Plan,
     rules: &Rules,
+    evidence: &Evidence,
 ) -> Result<Vec<(String, Footprint)>, PlanError> {
     let mut busy = Vec::new();
     for kind in [Kind::Batch, Kind::Change] {
@@ -271,7 +286,7 @@ pub(super) fn in_progress(
             }
             let landing = kind == Kind::Batch && container(plan, rules, id)?.is_some();
             if status.lane.is_some() || landing {
-                busy.push((id.to_owned(), Footprint::of(plan, id)));
+                busy.push((id.to_owned(), Footprint::unfinished(plan, id, evidence)));
             }
         }
     }
@@ -289,7 +304,7 @@ fn withhold(
     rules: &Rules,
     found: Vec<Takeable>,
 ) -> Result<(Vec<Takeable>, Vec<Withheld>), PlanError> {
-    let mut busy = in_progress(plan, rules)?;
+    let mut busy = in_progress(plan, rules, evidence)?;
     let mut offered = Vec::new();
     let mut withheld = Vec::new();
     for takeable in found {
@@ -297,7 +312,6 @@ fn withhold(
             offered.push(takeable);
             continue;
         }
-        let footprint = Footprint::of(plan, &takeable.item);
         let holds = crate::factory::view::why_not_moving::eligibility_for_lane(
             plan,
             &takeable.item,
@@ -306,7 +320,10 @@ fn withhold(
             evidence,
         );
         if holds.is_empty() {
-            busy.push((takeable.item.clone(), footprint));
+            busy.push((
+                takeable.item.clone(),
+                Footprint::unfinished(plan, &takeable.item, evidence),
+            ));
             offered.push(takeable);
         } else {
             for hold in holds {
@@ -379,7 +396,11 @@ pub(crate) fn next_with_factory_events(
     let mut evidence = evidence
         .clone()
         .at(crate::work_scope::now_ms())
-        .with_change_rules(rules.of(Kind::Change).ok());
+        .with_plan_rules(
+            rules.of(Kind::Change).ok(),
+            rules.of(Kind::Batch).ok(),
+            rules.of(Kind::LandingGroup).ok(),
+        );
     evidence.include_handoffs(&handoffs);
     let mut found = Vec::new();
     let mut waiting = Vec::new();
