@@ -159,6 +159,59 @@ pub(crate) struct Projection {
     /// Protected occupancy includes live children whose ticket bindings remain provisional.
     pub(super) occupied_slots: Option<usize>,
     pub(super) provisional: bool,
+    pub(super) fence: Option<JournalFence>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct JournalFence {
+    cut: store::Cut,
+    parent: Parent,
+}
+
+pub(super) fn verify_empty_journal(
+    conn: &mut redis::Connection,
+    prefix: &str,
+    program: &str,
+    binding: &Binding,
+) -> Result<(), &'static str> {
+    let role = coverage::role(program, binding)
+        .map_err(|_| "verified native child role is unavailable")?;
+    let cut = store::load(conn, prefix, program, binding, &role.digest)
+        .map_err(|_| "protected native child journal is unavailable")?;
+    if !cut
+        .journal
+        .occupancy()
+        .map_err(|_| "protected child journal is pending or conflicting")?
+        .is_empty()
+    {
+        return Err("protected child journal has a live child");
+    }
+    Ok(())
+}
+
+impl JournalFence {
+    #[implements("FR-057-AC-31")]
+    pub(crate) fn watch(
+        &self,
+        connection: &mut redis::Connection,
+        prefix: &str,
+        program_revision: u64,
+    ) -> Result<(), &'static str> {
+        let key = format!("{prefix}program:{}", self.parent.program);
+        redis::cmd("WATCH")
+            .arg(&key)
+            .exec(connection)
+            .map_err(|_| "protected child Stop program authority is unavailable")?;
+        let revision: Option<u64> = redis::cmd("HGET")
+            .arg(key)
+            .arg("revision")
+            .query(connection)
+            .map_err(|_| "protected child Stop program authority is unavailable")?;
+        if revision != Some(program_revision) {
+            return Err("protected child Stop program authority changed");
+        }
+        self.cut.watch(connection, prefix, &self.parent)
+    }
 }
 
 impl Projection {
@@ -327,6 +380,10 @@ pub(crate) fn project(
         .map_err(|_| "protected native child journal is pending or conflicting")?;
     let mut projection = Projection {
         occupied_slots: Some(live.len()),
+        fence: Some(JournalFence {
+            cut: cut.clone(),
+            parent: parent.clone(),
+        }),
         ..Projection::default()
     };
     if live.is_empty() {

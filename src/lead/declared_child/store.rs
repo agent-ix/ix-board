@@ -13,6 +13,7 @@ const READ_LIMIT: usize = 2 * 1024 * 1024;
 const UNAVAILABLE: &str = "protected child journal unavailable";
 const CONFLICT: &str = "protected child journal or assignment changed before commit";
 
+#[derive(Clone, Debug)]
 pub(super) struct Cut {
     pub(super) journal: Journal,
     raw: String,

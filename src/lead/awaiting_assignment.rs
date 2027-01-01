@@ -47,6 +47,7 @@ struct NativeProof {
     origin: Origin,
     first_model_turn: String,
     rollout: RolloutRevision,
+    spawn_granted: bool,
 }
 
 #[derive(Eq, PartialEq)]
@@ -338,7 +339,14 @@ fn commit(
         if epoch != (None, None) {
             return Err("protected Relay lane assignment changed before Stop commit");
         }
-        if child_exists {
+        if proof.spawn_granted {
+            declared_child::verify_empty_journal(
+                conn,
+                prefix,
+                &target.program,
+                &proof.origin.binding,
+            )?;
+        } else if child_exists {
             return Err("protected structured child journal requires its governed reader");
         }
         if wake_exists {
@@ -489,6 +497,7 @@ fn authenticated_native_stop(
         },
         first_model_turn,
         rollout,
+        spawn_granted,
     })
 }
 
@@ -1149,6 +1158,7 @@ mod tests {
 
     fn native_proof(lane: &str, turn: &str) -> NativeProof {
         NativeProof {
+            spawn_granted: false,
             origin: Origin {
                 binding: Binding {
                     machine: "test".into(),

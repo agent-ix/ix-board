@@ -1256,6 +1256,36 @@ fn append(context: &Context<'_>, events: Vec<Value>) -> Result<(), &'static str>
     append_to("board:halt:events:v1", context, events)
 }
 
+#[implements("FR-057-AC-31")]
+pub(crate) fn append_declared_stop(
+    context: &Context<'_>,
+    events: Vec<Value>,
+    declared: bool,
+    fence: Option<(&crate::lead::declared_child::JournalFence, u64)>,
+) -> Result<(), &'static str> {
+    if !declared
+        || !events
+            .iter()
+            .any(|event| event["decision_point"] == "stop_legitimacy" && event["action"] == "allow")
+    {
+        return append(context, events);
+    }
+    let (fence, revision) = fence.ok_or("protected child Stop journal proof is missing")?;
+    let (prefix, mut connection) = connect()?;
+    fence.watch(&mut connection, &prefix, revision)?;
+    match append_connected(
+        "board:halt:events:v1",
+        context,
+        events,
+        &prefix,
+        &mut connection,
+        true,
+    )? {
+        RefusalAppend::Stored => Ok(()),
+        RefusalAppend::ScopeChanged => Err("protected child Stop journal or assignment changed"),
+    }
+}
+
 #[implements("FR-073-AC-5")]
 pub(crate) fn append_snapshot(
     context: &Context<'_>,

@@ -249,6 +249,8 @@ pub(crate) struct Report {
     pub(crate) declared_fallback_metrics: Option<declared_execution::FallbackMetrics>,
     #[serde(skip)]
     halt: Option<crate::halt::Facts>,
+    #[serde(skip)]
+    child_journal_fence: Option<declared_child::JournalFence>,
     pub(crate) native_complete: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) builds: Option<Vec<sources::Build>>,
@@ -571,6 +573,11 @@ fn decide_with_source(
         declared_build_pending_move: false,
         declared_fallback_metrics: None,
         halt: None,
+        child_journal_fence: native
+            .and_then(|sample| sample.declared_children.as_ref())
+            .and_then(|view| view.as_ref().ok())
+            .filter(|view| !view.provisional)
+            .and_then(|view| view.fence.clone()),
         builds: None,
         native_complete: native.is_some_and(|n| n.unavailable().is_none() && n.matches(work, now))
             && work.paused.is_none(),
@@ -2376,7 +2383,20 @@ impl ScopedStop<'_> {
             .filter(|_| assignment.is_ok())
             .and_then(|report| independent_wait_obligation(report, input));
         input
-            .check_assignment(&context, assignment, refusal.or(pending.as_deref()))
+            .check_with_journal(
+                &context,
+                assignment,
+                refusal.or(pending.as_deref()),
+                |events| {
+                    let fence = report.and_then(|report| {
+                        report
+                            .child_journal_fence
+                            .as_ref()
+                            .map(|fence| (fence, report.program_revision))
+                    });
+                    crate::halt::append_declared_stop(&context, events, declared, fence)
+                },
+            )
             .map_or_else(
                 || json!({}),
                 |reason| json!({"decision":"block","reason":reason}),

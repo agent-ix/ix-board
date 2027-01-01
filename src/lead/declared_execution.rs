@@ -35,9 +35,7 @@ pub(crate) fn record_case_assignment(
     };
     let work = super::read_work_with_timeout(&target, None, std::time::Duration::from_secs(15))
         .map_err(str::to_owned)?;
-    let sample = native::observe(&work, false, false, None)
-        .ok_or_else(|| "native binding verification unavailable".to_owned())?
-        .with_epochs(&work);
+    let sample = native::case_sample(program.name(), &work, None)?;
     let now_ms = crate::work_scope::now_ms();
     if !sample.matches(&work, now_ms) || sample.unavailable().is_some() {
         return Err("post-commit native binding or assignment epoch is unavailable".into());
@@ -55,6 +53,7 @@ pub(crate) fn record_case_assignment(
             &sample,
             &assignment,
             now_ms,
+            program.revision(),
         )
         .map_err(str::to_owned)?;
     Ok(())

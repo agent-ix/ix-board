@@ -272,6 +272,22 @@ pub(crate) fn direct_live_child<'a>(
 }
 
 impl Evidence {
+    pub(crate) fn case_journal_fence(
+        &self,
+    ) -> Result<Option<&super::declared_child::JournalFence>, &'static str> {
+        self.declared_children
+            .as_ref()
+            .map(|view| {
+                let view = view.as_ref().map_err(|reason| *reason)?;
+                if view.provisional {
+                    return Err("protected child ticket binding remains provisional");
+                }
+                view.fence
+                    .as_ref()
+                    .ok_or("protected child journal fence is missing")
+            })
+            .transpose()
+    }
     /// Attach declared child evidence from the native sample used for decisions.
     #[implements("FR-057-AC-22")]
     pub(crate) fn with_declared_children(
@@ -338,6 +354,23 @@ impl Evidence {
             && super::fresh_ms(now_ms, self.started_ms, SAMPLE_AGE_MS)
             && super::fresh_ms(now_ms, self.finished_ms, SAMPLE_AGE_MS)
     }
+}
+
+pub(super) fn case_sample(
+    program: &str,
+    work: &Snapshot,
+    deadline: Option<Instant>,
+) -> Result<Evidence, &'static str> {
+    let declared = crate::agents::lead_eval::child_dispatch_enabled(program, &work.binding)
+        .map_err(|_| "native child role is unavailable")?;
+    let sample = if declared {
+        observe_governed(work, deadline)
+    } else {
+        observe(work, false, false, deadline).ok_or("target native session unavailable")?
+    };
+    Ok(sample
+        .with_epochs(work)
+        .with_declared_children(program, work, declared, None))
 }
 
 #[cfg(test)]
