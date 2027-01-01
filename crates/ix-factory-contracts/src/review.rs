@@ -360,6 +360,8 @@ pub struct Facts {
     pub test_head: Option<String>,
     /// Reviewer attests governing rule unchanged.
     pub rule_unchanged: Option<bool>,
+    /// Independent reviewer who owns that exact unchanged-rule statement.
+    pub rule_reviewer: Option<QualifiedRef>,
     /// Exact prior review is durably Resolved.
     pub prior: Option<PriorReview>,
     /// Exact original E194 covers correction's affected findings.
@@ -386,6 +388,7 @@ pub enum Source {
     Duty,
     PriorReview,
     Methods,
+    RuleAttestation,
 }
 /// One attributed original fact, not a grant from its decoder.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -508,105 +511,145 @@ impl Validate for Proposal {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct GitCommit {
+    /// Full lowercase object identity, validated at the owner boundary.
     pub hash: String,
 }
 /// Normalized catalogue ReviewMethod value.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewMethod {
+    /// Exact declared method name.
     pub name: String,
 }
 /// Closed E196 disposition; source evidence stays on the owner decision.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Supersession {
+    /// Same source replaced by an independently verified current head.
     Replaced { head: GitCommit },
+    /// Governing source withdrew under its own authority.
     Withdrawn { reason: String },
 }
 /// Canonical E191 v1 body, shared by the writer and strict reader.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewRecorded {
+    /// Original producer occurrence, preserved on replay.
     pub occurred_at: String,
+    /// Stable original review.
     pub review: QualifiedRef,
+    /// Exact single head or explicit batch anchor.
     pub exact_head: GitCommit,
+    /// Independently checked declared method.
     pub method: ReviewMethod,
+    /// Independent reviewer, distinct from the work author.
     pub author: QualifiedRef,
+    /// Original independently fetched Linear receipt.
     pub record_id: OriginalEvidence,
 }
 /// Canonical E196 v1 body, shared by the writer and strict reader.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewSuperseded {
+    /// Original Board commit occurrence.
     pub occurred_at: String,
+    /// Exact original review.
     pub review: QualifiedRef,
+    /// Verified replacement or withdrawal of the governing source.
     pub disposition: Supersession,
 }
 /// Canonical E192 v1 body.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FindingOpened {
+    /// Original canonical intake occurrence.
     pub occurred_at: String,
+    /// Original complete recorded review.
     pub review: QualifiedRef,
+    /// Stable attributed assertion.
     pub finding: Finding,
+    /// Original supporting evidence.
     pub evidence: Vec<OriginalEvidence>,
+    /// Attributable severity, without special verification permission.
     pub severity: FindingSeverity,
 }
 /// Attributable original severity value; no severity grants verification permission.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FindingSeverity {
+    /// Exact original severity label.
     pub level: String,
 }
 /// Canonical E193 v1 body.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DispositionProposed {
+    /// Original authenticated proposer occurrence.
     pub occurred_at: String,
+    /// Exact original finding.
     pub finding: Finding,
+    /// Proposed outcome and immutable proposal identity/evidence.
     pub proposed_result: Proposal,
+    /// Original referenced evidence, retaining its order.
     pub supporting_evidence: Vec<OriginalEvidence>,
 }
 /// Canonical E194 v1 body.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct VerificationRequested {
+    /// Original authenticated request occurrence.
     pub occurred_at: String,
+    /// Exact original finding and current proposal scope.
     pub finding: Finding,
+    /// Pushed correction, or unchanged applicable head for a non-fix proposal.
     pub correction_head: GitCommit,
+    /// Exact scoped tests, explicitly empty when policy requires none.
     pub targeted_tests: Vec<OriginalEvidence>,
 }
 /// Normalized catalogue disposition value.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FindingDisposition {
+    /// One independently verified canonical result.
     pub result: Disposition,
 }
 /// Canonical E195 v1 body.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FindingDisposed {
+    /// Original authenticated reviewer occurrence.
     pub occurred_at: String,
+    /// Exact original finding.
     pub finding: Finding,
+    /// Verified terminal result or StillOpen.
     pub outcome: FindingDisposition,
+    /// Original independently read source evidence.
     pub evidence: Vec<OriginalEvidence>,
+    /// Exact candidate that was verified.
     pub applicable_head: GitCommit,
 }
 /// Exact original carry evidence for one stable finding.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FindingCarry {
+    /// Stable original finding identity.
     pub finding: QualifiedRef,
+    /// Durable successor backlink or independently authorized discharge.
     pub original: OriginalEvidence,
 }
 /// Canonical E420 v1 body.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewWithdrawn {
+    /// Original protected withdrawal occurrence.
     pub occurred_at: String,
+    /// Exact original review.
     pub review: QualifiedRef,
+    /// Authenticated original withdrawal or cancellation cause.
     pub cause: OriginalEvidence,
+    /// Complete original nonterminal finding inventory.
     pub open_findings: Vec<Finding>,
+    /// One durable successor or discharge per outstanding finding.
     pub carry_forward: Vec<FindingCarry>,
 }
 

@@ -161,6 +161,7 @@ fn fixture() -> (Record, Command, Qualified) {
             tests: Some(vec![evidence("M36")]),
             test_head: Some(f.member.head.clone()),
             rule_unchanged: Some(true),
+            rule_reviewer: Some(id("reviewer")),
             prior: Some(PriorReview {
                 review: rev("prior-review"),
                 state: ReviewState::Resolved,
@@ -565,6 +566,7 @@ impl ports::Owners for Synthetic {
             Source::LinkedWork,
             Source::PriorReview,
             Source::Methods,
+            Source::RuleAttestation,
         ] {
             r.sources.push(SourceFact {
                 owner,
@@ -1021,4 +1023,55 @@ fn unset_or_foreign_clock_readback_cannot_create_or_reset_an_instance() {
         s.project_clock(&c, K::Verification, A::Settle, &mut Clock(Some(read)))
             .is_err()
     );
+}
+
+#[test]
+#[trace("FR-1685-AC-1", "FR-1685-AC-3", "FR-1686-AC-2")]
+fn exact_guard_adversaries_refuse_membership_reservations_inventory_methods_and_test_heads() {
+    let (mut r, mut c, mut q) = fixture();
+    let mut second = r.scope.subject.members[0].clone();
+    second.candidate = rev("second-member");
+    second.head = "b".repeat(40);
+    r.scope.subject.members.push(second);
+    c.scope = r.scope.clone();
+    let mut changed = r.scope.subject.clone();
+    changed.members[1].head = "c".repeat(40);
+    assert_eq!(changed.anchor, r.scope.subject.anchor);
+    q.facts.subject = Some(changed);
+    assert_eq!(transition::transition(&r, &c, &q), Err(Refusal::WrongScope));
+    let (r, c, mut q) = review_case(75, "Examining");
+    let p = q.facts.posting.as_mut().unwrap();
+    p.record = None;
+    p.dispatch = None;
+    p.custody = Custody::Unresolved;
+    assert_eq!(
+        transition::transition(&r, &c, &q),
+        Err(Refusal::UnknownEvidence),
+        "a reservation cannot recover dispatch"
+    );
+    let (r, c, mut q) = review_case(37, "Recording");
+    q.facts.posting.as_mut().unwrap().complete = false;
+    assert_eq!(
+        transition::transition(&r, &c, &q),
+        Err(Refusal::IncompleteInventory)
+    );
+    q.facts.posting.as_mut().unwrap().complete = true;
+    q.facts.posting.as_mut().unwrap().method = "foreign-method".into();
+    assert_eq!(transition::transition(&r, &c, &q), Err(Refusal::WrongScope));
+    let (r, c, mut q) = review_case(37, "Recording");
+    q.facts.actor = None;
+    assert_eq!(
+        transition::transition(&r, &c, &q),
+        Err(Refusal::UnknownEvidence)
+    );
+    let (r, c, mut q) = finding_case(32, "AwaitingVerification");
+    q.facts.test_head = Some("b".repeat(40));
+    assert_eq!(transition::transition(&r, &c, &q), Err(Refusal::WrongScope));
+    let (_, mut c, mut q) = fixture();
+    c.action = Action::Admit { delta: true };
+    q.facts.prior.as_mut().unwrap().state = ReviewState::FindingsOpen;
+    assert_eq!(transition::admit(&c, &q), Err(Refusal::InvalidDelta));
+    q.facts.prior.as_mut().unwrap().state = ReviewState::Resolved;
+    q.facts.design.as_mut().unwrap().revision = "new-rule".into();
+    assert_eq!(transition::admit(&c, &q), Err(Refusal::InvalidDelta));
 }

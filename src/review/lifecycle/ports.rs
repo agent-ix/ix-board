@@ -87,8 +87,11 @@ fn required(f: &Facts) -> BTreeSet<Source> {
     if f.subject.is_some() {
         s.insert(Source::Subject);
     }
-    if f.design.is_some() || f.rule_unchanged.is_some() {
+    if f.design.is_some() {
         s.insert(Source::Design);
+    }
+    if f.rule_unchanged.is_some() || f.rule_reviewer.is_some() {
+        s.insert(Source::RuleAttestation);
     }
     if f.native.is_some() {
         s.insert(Source::Native);
@@ -127,6 +130,12 @@ pub(super) fn qualify(c: &Command, p: &mut impl Owners) -> Result<Qualified, Con
         ContractError::new(ErrorCode::InvalidInput, "invalid original occurrence time")
     })?;
     let r = p.read(c)?;
+    if r.sources.len() > 32 {
+        return Err(ContractError::new(
+            ErrorCode::InvalidInput,
+            "too many review evidence owners",
+        ));
+    }
     if r.scope != c.scope || r.revision != c.revision {
         return Err(ContractError::new(
             ErrorCode::MismatchedPins,
@@ -157,6 +166,61 @@ pub(super) fn qualify(c: &Command, p: &mut impl Owners) -> Result<Qualified, Con
         a.principal.validate()?;
         a.assignment.validate()?;
         a.generation.validate()?;
+    }
+    if let Some(posting) = &r.facts.posting {
+        posting.scope.validate()?;
+        posting.intent.validate()?;
+        posting.operation.validate()?;
+        posting.attempt.validate()?;
+        posting.key.validate()?;
+        posting.generation.validate()?;
+        posting.reviewer.validate()?;
+        if posting.findings.len() > 256 {
+            return Err(ContractError::new(
+                ErrorCode::InvalidInput,
+                "finding inventory exceeds its bound",
+            ));
+        }
+        for finding in &posting.findings {
+            finding.validate()?;
+        }
+        for original in posting.record.iter().chain(&posting.dispatch) {
+            original.validate()?;
+        }
+    }
+    if let Some(inventory) = &r.facts.inventory {
+        if inventory.findings.len() > 256 || inventory.carried.len() > 256 {
+            return Err(ContractError::new(
+                ErrorCode::InvalidInput,
+                "finding projection exceeds its bound",
+            ));
+        }
+        for (id, _) in &inventory.findings {
+            id.validate()?;
+        }
+        for carry in &inventory.carried {
+            carry.finding.validate()?;
+            carry.original.validate()?;
+        }
+    }
+    if let Some(proposal) = &r.facts.proposal {
+        proposal.validate()?;
+    }
+    for original in r.facts.retirement.iter().chain(&r.facts.correction) {
+        original.validate()?;
+    }
+    if let Some(tests) = &r.facts.tests {
+        for test in tests {
+            test.validate()?;
+        }
+    }
+    for head in r.facts.head.iter().chain(&r.facts.test_head) {
+        if !ix_factory_contracts::review::head(head) {
+            return Err(ContractError::new(
+                ErrorCode::InvalidInput,
+                "invalid exact evidence head",
+            ));
+        }
     }
     Ok(Qualified {
         facts: r.facts,

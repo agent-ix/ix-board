@@ -190,31 +190,33 @@ impl Store {
                 Err(refusal(Refusal::Conflict))
             };
         }
-        let mut records = self
+        let (round, _) = r
+            .key
+            .source
+            .revision
+            .split_once('/')
+            .ok_or_else(|| refusal(Refusal::WrongScope))?;
+        let round = round
+            .parse::<u64>()
+            .map_err(|_| refusal(Refusal::WrongScope))?;
+        let payload = self
             .connection
-            .prepare("SELECT payload FROM review_current")
-            .map_err(db)?;
-        let rows = records
-            .query_map([], |row| row.get::<_, Vec<u8>>(0))
+            .query_row(
+                "SELECT payload FROM review_current WHERE id=?1",
+                [bytes(&(&r.key.source.subject, round))?],
+                |row| row.get::<_, Vec<u8>>(0),
+            )
+            .optional()
             .map_err(db)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(db)?;
-        let mut matched = false;
-        for payload in rows {
-            let current: Record = decode(&payload)?;
-            if current.source() == r.key.source
-                && current.scope.case == r.key.scope.case
-                && current.scope.assignment == r.key.scope.assignment
-                && current.scope.epoch == r.key.scope.assignment_epoch
-            {
-                matched = true;
-                break;
-            }
-        }
-        if !matched {
+            .ok_or_else(|| refusal(Refusal::WrongScope))?;
+        let current: Record = decode(&payload)?;
+        if current.source() != r.key.source
+            || current.scope.case != r.key.scope.case
+            || current.scope.assignment != r.key.scope.assignment
+            || current.scope.epoch != r.key.scope.assignment_epoch
+        {
             return Err(refusal(Refusal::WrongScope));
         }
-        drop(records);
         p.register(r)?;
         let original = p.registration(&ReadOriginalPermissionDisposition {
             operation: r.operation.clone(),
@@ -247,6 +249,22 @@ impl Store {
         c.validate()?;
         if !matches!(&c.action,Action::OpenFinding{assertion} if assertion==f) {
             return Err(refusal(Refusal::WrongScope));
+        }
+        let original = self
+            .connection
+            .query_row(
+                "SELECT request FROM review_intake_original WHERE id=?1",
+                [bytes(&f.id)?],
+                |row| row.get::<_, Vec<u8>>(0),
+            )
+            .optional()
+            .map_err(db)?;
+        if let Some(original) = original {
+            return if original == bytes(c)? {
+                Ok(())
+            } else {
+                Err(refusal(Refusal::Conflict))
+            };
         }
         if self.replay(c)?.is_some() {
             return Ok(());
@@ -528,13 +546,12 @@ impl Store {
             Some(r) => transition::transition(r, c, &q),
         }
         .map_err(refusal)?;
-        if let Some(r) = &current {
-            if decision.next != *r
-                && decision.refusal.is_none()
-                && !matches!(c.action, Action::ReadReceipt)
-            {
-                self.pend(c, r, p)?;
-            }
+        if let Some(r) = &current
+            && decision.next != *r
+            && decision.refusal.is_none()
+            && !matches!(c.action, Action::ReadReceipt)
+        {
+            self.pend(c, r, p)?;
         }
         let id = key(c)?;
         let command_id = bytes(&c.id)?;
@@ -583,10 +600,10 @@ impl Store {
                     )
                     .optional()
                     .map_err(db)?;
-                if let Some((review, payload)) = prior {
-                    if review != id || payload != bytes(&f.original)? {
-                        return Err(refusal(Refusal::Conflict));
-                    }
+                if let Some((review, payload)) = prior
+                    && (review != id || payload != bytes(&f.original)?)
+                {
+                    return Err(refusal(Refusal::Conflict));
                 }
             }
             for f in &mut decision.next.findings {

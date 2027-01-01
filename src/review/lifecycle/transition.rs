@@ -16,7 +16,11 @@ pub(super) fn actor<'a>(
         return Err(Refusal::StaleRevision);
     }
     if !a.capabilities.contains(capability) {
-        return Err(Refusal::ReviewerNotQualified);
+        return Err(if capability == "review" {
+            Refusal::ReviewerNotQualified
+        } else {
+            Refusal::Unauthorized
+        });
     }
     Ok(a)
 }
@@ -26,6 +30,27 @@ pub(super) fn independent(scope: &ReviewScope, a: &Actor) -> Result<(), Refusal>
         return Err(Refusal::ReviewerNotIndependent);
     }
     Ok(())
+}
+#[implements("FR-1685-AC-1", "FR-1685-AC-2")]
+fn current_reviewer(r: &Record, q: &Qualified) -> Result<(), Refusal> {
+    let a = actor(&r.scope, q, "review")?;
+    independent(&r.scope, a)?;
+    if r.reviewer.as_ref() != Some(a) {
+        return Err(Refusal::WrongScope);
+    }
+    Ok(())
+}
+#[implements("FR-1685-AC-1")]
+fn rule_statement(scope: &ReviewScope, q: &Qualified) -> Result<bool, Refusal> {
+    let principal = q
+        .facts
+        .rule_reviewer
+        .as_ref()
+        .ok_or(Refusal::UnknownEvidence)?;
+    if principal == &scope.author || principal == &scope.lead {
+        return Err(Refusal::ReviewerNotIndependent);
+    }
+    q.facts.rule_unchanged.ok_or(Refusal::UnknownEvidence)
 }
 #[implements("FR-1685-AC-1")]
 pub(super) fn subject(q: &Qualified) -> Result<&Subject, Refusal> {
@@ -52,6 +77,10 @@ pub(super) fn inventory<'a>(r: &Record, q: &'a Qualified) -> Result<&'a Inventor
     let ids: BTreeSet<_> = i.findings.iter().map(|(id, _)| id).collect();
     let expected: BTreeSet<_> = r.findings.iter().map(|f| &f.original.id).collect();
     if !i.complete || ids.len() != i.findings.len() || ids != expected {
+        return Err(Refusal::IncompleteInventory);
+    }
+    let carried: BTreeSet<_> = i.carried.iter().map(|c| &c.finding).collect();
+    if carried.len() != i.carried.len() || !carried.is_subset(&ids) {
         return Err(Refusal::IncompleteInventory);
     }
     if r.findings.iter().any(|f| {
@@ -116,7 +145,7 @@ pub(super) fn admit(c: &Command, q: &Qualified) -> Result<Decision, Refusal> {
         if c.scope.prior.as_ref() != Some(&prior.review)
             || prior.state != ReviewState::Resolved
             || prior.design != c.scope.design
-            || q.facts.rule_unchanged != Some(true)
+            || !rule_statement(&c.scope, q)?
         {
             return Err(Refusal::InvalidDelta);
         }
@@ -187,7 +216,7 @@ fn exit_base(s: ReviewState) -> Result<u16, Refusal> {
         ReviewState::Recording => Ok(53),
         ReviewState::Interrupted => Ok(57),
         ReviewState::FindingsOpen => Ok(61),
-        _ => Err(Refusal::Closed),
+        _ => Err(Refusal::ReviewClosed),
     }
 }
 #[implements("FR-1685-AC-2", "FR-1685-AC-3", "FR-1685-AC-4")]
@@ -295,6 +324,9 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
             if matches!(row, 4 | 5) && p.dispatch.is_none() {
                 return Err(Refusal::UnknownEvidence);
             }
+            if matches!(row, 4 | 37 | 75) {
+                current_reviewer(r, q)?;
+            }
             if matches!(row, 8 | 10 | 37 | 90) && p.custody != Custody::Settled {
                 return Err(Refusal::UnsettledCustody);
             }
@@ -365,6 +397,7 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
             row
         }
         Action::AcceptReview if r.review_state == ReviewState::Recording => {
+            current_reviewer(r, q)?;
             if q.facts.methods.as_ref().ok_or(Refusal::UnknownEvidence)? != &r.scope.methods {
                 return Err(Refusal::WrongScope);
             }
@@ -412,7 +445,7 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
             if subject(q)? == &r.scope.subject || q.facts.correction.is_none() {
                 return Err(Refusal::WrongScope);
             }
-            if !q.facts.rule_unchanged.ok_or(Refusal::UnknownEvidence)?
+            if !rule_statement(&r.scope, q)?
                 || q.facts.design.as_ref().ok_or(Refusal::UnknownEvidence)? != &r.scope.design
             {
                 return Err(Refusal::InvalidDelta);
@@ -566,7 +599,7 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
         }
         _ => {
             return Err(if r.review_state.terminal() {
-                Refusal::Closed
+                Refusal::ReviewClosed
             } else {
                 Refusal::WrongPhase
             });

@@ -210,18 +210,14 @@ fn review_publication_and_independent_nonfix_disposition_complete_without_a_push
         severity: "low".into(),
         evidence: vec![original("supporting-original")],
     };
-    s.stage_finding(
-        &next(
-            &d.next,
-            "finding-opened",
-            Action::OpenFinding {
-                assertion: f.clone(),
-            },
-        ),
-        &f,
-        &mut p,
-    )
-    .unwrap();
+    let opened = next(
+        &d.next,
+        "finding-opened",
+        Action::OpenFinding {
+            assertion: f.clone(),
+        },
+    );
+    s.stage_finding(&opened, &f, &mut p).unwrap();
     p.facts.posting = Some(Posting {
         scope: d.next.scope.clone(),
         generation: id("generation"),
@@ -288,7 +284,8 @@ fn review_publication_and_independent_nonfix_disposition_complete_without_a_push
         d.next.scope.subject.members[0].head, f.member.head,
         "non-fix route does not require or invent a push"
     );
-    p.facts.inventory.as_mut().unwrap().findings = vec![(f.id, Some(Disposition::Rejected))];
+    p.facts.inventory.as_mut().unwrap().findings =
+        vec![(f.id.clone(), Some(Disposition::Rejected))];
     let c = next(&d.next, "complete-inventory", Action::Findings);
     let done = s.execute(&c, &mut p).unwrap();
     assert_eq!(done.next.review_state, ReviewState::Resolved);
@@ -301,6 +298,7 @@ fn review_publication_and_independent_nonfix_disposition_complete_without_a_push
     drop(s);
     let mut s = Store::open(&path).unwrap();
     assert_eq!(s.execute(&c, &mut Closed).unwrap(), done);
+    s.stage_finding(&opened, &f, &mut Closed).unwrap();
     assert_eq!(s.outbox().unwrap(), outbox);
 }
 #[test]
