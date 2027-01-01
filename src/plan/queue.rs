@@ -396,7 +396,11 @@ pub(crate) fn next_with_factory_events(
     let mut evidence = evidence
         .clone()
         .at(crate::work_scope::now_ms())
-        .with_change_rules(rules.of(Kind::Change).ok());
+        .with_plan_rules(
+            rules.of(Kind::Change).ok(),
+            rules.of(Kind::Batch).ok(),
+            rules.of(Kind::LandingGroup).ok(),
+        );
     evidence.include_handoffs(&handoffs);
     let mut found = Vec::new();
     let mut waiting = Vec::new();

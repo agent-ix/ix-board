@@ -614,7 +614,7 @@ impl<'a> Editor<'a> {
         Ok(())
     }
 
-    #[implements("FR-055-AC-27")]
+    #[implements("FR-055-AC-27", "FR-090-AC-19")]
     pub(super) fn check_handoff_assignment(&self, id: &str, lane: &str) -> Result<(), PlanError> {
         if self.plan.handoffs.is_empty() && self.plan.delivery.is_empty() {
             return Ok(());
@@ -669,7 +669,11 @@ impl<'a> Editor<'a> {
         }
         let evidence =
             crate::factory::view::dispatch_evidence(&self.plan, &self.factory_events, u64::MAX)
-                .with_change_rules(self.rules.of(Kind::Change).ok())
+                .with_plan_rules(
+                    self.rules.of(Kind::Change).ok(),
+                    self.rules.of(Kind::Batch).ok(),
+                    self.rules.of(Kind::LandingGroup).ok(),
+                )
                 .at(self.base.at_ms);
         let busy = super::queue::in_progress(&self.plan, self.rules, &evidence)?;
         for subject in std::iter::once(id).chain(

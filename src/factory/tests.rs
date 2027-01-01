@@ -3144,6 +3144,7 @@ mod view_tests {
             [
                 (Kind::Change, FoldKind::Change),
                 (Kind::Batch, FoldKind::Batch),
+                (Kind::LandingGroup, FoldKind::LandingGroup),
             ]
             .into_iter()
             .map(|(kind, fold)| (kind, world.rules.of(fold).unwrap().clone()))
@@ -3249,7 +3250,7 @@ mod view_tests {
     #[test]
     #[trace("FR-081-AC-4", "FR-090-AC-5", "FR-090-AC-19")]
     fn overlap_uses_open_members_and_exact_landings_without_hiding_new_work() {
-        use crate::factory::event::Assigned;
+        use crate::factory::event::{Assigned, LaneAssigned};
         use crate::factory::model::LaneName;
         use crate::plan::queue::Withhold;
 
@@ -3275,10 +3276,10 @@ mod view_tests {
             let report = view(world, events, Cut::default(), &[]);
             assert!(!data(&report.why_not_moving).contains_key("T-3"));
         };
-        let held = |world: &World, events: &[Event], blocker: &str| {
+        let held = |world: &World, events: &[Event], blocker: &str, file: &str| {
             let queue = dispatch_queue(world, events);
             assert!(!queue.queue.iter().any(|row| row.item == "T-3"));
-            let files = vec!["b.rs".to_owned()];
+            let files = vec![file.to_owned()];
             assert!(queue.withheld.iter().any(|row| row.item == "T-3"
                 && row.why
                     == Withhold::SharedFiles {
@@ -3295,16 +3296,27 @@ mod view_tests {
         };
         // A merged change still awaits tracker closure while the open member reserves only b.rs.
         offered(&world, &[]);
+        let lane_reassigned = event(
+            "lane-reassigned",
+            11,
+            Subject::Lane(LaneName::new("another").unwrap()),
+            Payload::LaneAssigned(LaneAssigned {
+                item: ItemId::new("T-1").unwrap(),
+            }),
+        );
+        held(&world, &[lane_reassigned], "B-1", "a.rs");
         world.plan.changes[2].radius.as_mut().unwrap().files = vec!["b.rs".into()];
-        held(&world, &[], "B-1");
+        held(&world, &[], "B-1", "b.rs");
 
-        // The exact landed batch releases a stale Building row but does not change its state.
+        // An older final batch may have neither today's ended bit nor a member lane.
         world.plan.batches[0].status.state = "Landed".into();
-        world.plan.batches[0].status.ended = true;
         world.plan.batches[0].status.since_ms = secs(10).millis();
         world.plan.batches[0].facts.insert("landed".into(), true);
+        world.plan.changes[1].status.lane = None;
+        assert!(!world.plan.batches[0].status.ended);
         offered(&world, &[]);
         assert_eq!(world.plan.changes[1].status.state, "Building");
+        world.plan.changes[1].status.lane = Some("another".into());
 
         let reassigned = event(
             "reassigned",
@@ -3316,7 +3328,7 @@ mod view_tests {
                 lane: Some(LaneName::new("another").unwrap()),
             }),
         );
-        held(&world, &[reassigned], "T-2");
+        held(&world, &[reassigned], "T-2", "b.rs");
 
         let mut newer = world.plan.batches[0].clone();
         newer.name = "B-2".into();
@@ -3325,7 +3337,56 @@ mod view_tests {
         newer.status.ended = false;
         newer.facts.clear();
         world.plan.batches.push(newer);
-        held(&world, &[], "B-2");
+        held(&world, &[], "B-2", "b.rs");
+    }
+
+    #[test]
+    #[trace("FR-090-AC-5", "FR-090-AC-19")]
+    fn an_ordinary_ingress_into_a_merge_destination_keeps_its_file_reservation() {
+        use crate::plan::queue::Withhold;
+
+        let mut world = world();
+        world.rules = world.rules.with(
+            FoldKind::Change,
+            pack(
+                &world._dir.path().join("ambiguous"),
+                "T-CHANGE",
+                &["Planned", "Merged", "Closed"],
+                &[
+                    ("Planned", "Merged", "merge", None),
+                    ("Planned", "Merged", "check", None),
+                    ("Merged", "Closed", "close", None),
+                ],
+                &json!({"merge": {"sets": {"merged": true}}}),
+                &json!([]),
+            ),
+        );
+        world.plan.batches.clear();
+        world.plan.landing_groups.clear();
+        world.plan.changes[0].status.state = "Merged".into();
+        world.plan.changes[0].status.lane = Some("another".into());
+        let files = vec!["a.rs".to_owned()];
+        for n in [0, 2] {
+            world.plan.changes[n].radius = Some(Radius {
+                files: files.clone(),
+                ..Radius::default()
+            });
+        }
+        let queue = dispatch_queue(&world, &[]);
+        assert!(queue.withheld.iter().any(|row| row.item == "T-3"
+            && row.why
+                == Withhold::SharedFiles {
+                    with: "T-1".into(),
+                    files: files.clone()
+                }));
+        let report = view(&world, &[], Cut::default(), &[]);
+        assert_eq!(
+            data(&report.why_not_moving)["T-3"],
+            [Hold::FileConflict {
+                with: "T-1".into(),
+                files,
+            }]
+        );
     }
 
     #[test]

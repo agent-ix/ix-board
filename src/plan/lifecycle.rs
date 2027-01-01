@@ -191,10 +191,12 @@ impl Lifecycle {
 
     /// The operations that lead to `state`.
     pub(crate) fn operations_into<'a>(&'a self, state: &'a str) -> impl Iterator<Item = &'a str> {
-        self.moves
-            .iter()
-            .filter(move |step| step.to == state)
-            .map(|step| step.operation.as_str())
+        self.moves_into(state).map(|step| step.operation.as_str())
+    }
+
+    /// The moves that lead to `state`, preserving their distinct source states.
+    pub(crate) fn moves_into<'a>(&'a self, state: &'a str) -> impl Iterator<Item = &'a Move> {
+        self.moves.iter().filter(move |step| step.to == state)
     }
 
     /// Whether no move leaves `state`.
