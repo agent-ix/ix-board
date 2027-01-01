@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2027 Agent-IX
 //! Complete public owner routes with synthetic source originals and no provider credentials.
+use ix_board::review::lifecycle::clocks::{ClockAction, ClockKind, ClockOwner, ClockRead};
 use ix_board::review::lifecycle::{
     Record,
     ports::{Closed, Owners},
@@ -39,6 +40,17 @@ fn absent() -> ContractError {
 }
 struct Sources {
     facts: Facts,
+}
+struct DutyRead(ClockRead);
+impl ClockOwner for DutyRead {
+    fn read(
+        &mut self,
+        _: &Command,
+        _: ClockKind,
+        _: ClockAction,
+    ) -> Result<Option<ClockRead>, ContractError> {
+        Ok(Some(self.0.clone()))
+    }
 }
 impl Owners for Sources {
     fn read(&mut self, c: &Command) -> Result<Readback, ContractError> {
@@ -245,6 +257,55 @@ fn review_publication_and_independent_nonfix_disposition_complete_without_a_push
     let c = next(&d.next, "accept", Action::AcceptReview);
     let d = s.execute(&c, &mut p).unwrap();
     assert_eq!(d.next.review_state, ReviewState::FindingsOpen);
+    let due = ClockRead {
+        owner: QualifiedRef {
+            issuer: "Board".into(),
+            kind: "clock-owner".into(),
+            issued_id: "M14".into(),
+        },
+        domain: "synthetic-original-duty-domain".into(),
+        instance: rev("original-review-due-instance"),
+        deadline: 100,
+        kind: ClockKind::ReviewDue,
+        action: ClockAction::Settle,
+        source_command: c.id.clone(),
+        source_revision: d.next.revision,
+        scope: c.scope.clone(),
+        finding: None,
+        proposal: None,
+        original: original("M14-exact-same-duty-closure"),
+    };
+    let receipt = s
+        .project_clock(
+            &c,
+            ClockKind::ReviewDue,
+            ClockAction::Settle,
+            &mut DutyRead(due.clone()),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt.row, "M45-ReviewDueClosed");
+    assert_eq!(
+        s.project_clock(
+            &c,
+            ClockKind::ReviewDue,
+            ClockAction::Settle,
+            &mut DutyRead(due.clone())
+        )
+        .unwrap(),
+        Some(receipt)
+    );
+    let mut foreign = due;
+    foreign.scope.round += 1;
+    assert!(
+        s.project_clock(
+            &c,
+            ClockKind::ReviewDue,
+            ClockAction::Settle,
+            &mut DutyRead(foreign)
+        )
+        .is_err()
+    );
     let proposal = Proposal {
         revision: 1,
         kind: ProposalKind::Reject,
@@ -292,8 +353,8 @@ fn review_publication_and_independent_nonfix_disposition_complete_without_a_push
     let outbox = s.outbox().unwrap();
     assert_eq!(
         outbox.len(),
-        5,
-        "one E192, E191, E193, E194 and E195 original"
+        6,
+        "one E192, E191, E193, E194, E195 and exact same-duty clock closure"
     );
     drop(s);
     let mut s = Store::open(&path).unwrap();
