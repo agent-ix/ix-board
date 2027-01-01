@@ -9,6 +9,7 @@ mod approval;
 mod caller;
 mod diff;
 mod gate;
+pub mod lifecycle;
 mod post;
 mod profile;
 #[cfg(any(target_os = "linux", test))]
@@ -952,8 +953,25 @@ pub(crate) fn run_with(
 }
 
 /// Run a parsed review command against Linear and the local repository.
-#[implements("FR-066-AC-13")]
+#[implements("FR-066-AC-13", "FR-1685-AC-7")]
 pub fn run(command: Command) -> ExitCode {
+    // Later owner enrollment is explicit. Historical review mechanics cannot authorize a write
+    // or establish current applicability when that protected interface is not installed.
+    if matches!(command, Command::Post(_) | Command::MergeReady(_)) {
+        return ExitCode::from(fail(
+            &mut std::io::stdout().lock(),
+            &mut std::io::stderr().lock(),
+            &lifecycle::ports::publication_unavailable(),
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    if matches!(command, Command::ProtectedProvider { .. }) {
+        return ExitCode::from(fail(
+            &mut std::io::stdout().lock(),
+            &mut std::io::stderr().lock(),
+            &lifecycle::ports::publication_unavailable(),
+        ));
+    }
     let request_caller = match &command {
         Command::Post(args) => Some(post_caller(
             args,

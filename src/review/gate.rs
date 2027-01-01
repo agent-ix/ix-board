@@ -132,6 +132,8 @@ struct Live(PullRequestReads);
 
 impl Reads for Live {
     fn pull_request(&self, repository: &str, number: u64) -> Result<ChangePullRequest, String> {
+        // Only the installed owning applicability adapter can qualify an operating merge.
+        super::lifecycle::ports::require_current_owner().map_err(|e| e.to_string())?;
         self.0.change_pull_request(repository, number)
     }
 

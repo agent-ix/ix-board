@@ -16,7 +16,7 @@ use super::{
     diff::Diff,
     post::check_ticket_key,
     profile,
-    record::{self, LeadKind, Outcome, Records, ReviewRecord, pr_key, sr_id},
+    record::{self, Outcome, Records, ReviewRecord, pr_key, sr_id},
 };
 use crate::fleet::github::MarkdownFile;
 use crate::flow::pack::{Pack, RiskLevel};
@@ -347,73 +347,22 @@ pub struct Readiness {
     pub requirements: Requirements,
 }
 
-/// Coverage from the reviewed head through passing rebase and one-line final-fix
-/// records. On success, the findings closed by the final-fix records on the chain
-/// that reaches `head`.
-#[implements("FR-067-AC-3", "FR-067-AC-4")]
+/// Historical head comparison. Only an exact head matches; lead prose closes no finding.
+#[implements("FR-1685-AC-7")]
 fn covers(
     reviewed: &str,
     head: &str,
-    pr: &str,
-    records: &Records,
-    diff: &dyn Diff,
+    _pr: &str,
+    _records: &Records,
+    _diff: &dyn Diff,
 ) -> Result<BTreeSet<(u64, String)>, Vec<String>> {
-    // Each covered commit maps to the lead record that first reached it.
-    let mut covered: BTreeMap<String, Option<usize>> =
-        BTreeMap::from([(reviewed.to_owned(), None)]);
-    let mut detail = BTreeSet::new();
-    loop {
-        let mut grew = false;
-        for (index, lead) in records.lead.iter().enumerate() {
-            if lead.pr != pr
-                || !covered.contains_key(&lead.from)
-                || covered.contains_key(&lead.head)
-            {
-                continue;
-            }
-            let step = match &lead.kind {
-                LeadKind::Rebase { exit: 0 } => Ok(()),
-                LeadKind::Rebase { exit } => Err(format!(
-                    "rebase record {} has exit={exit}",
-                    lead.stamp.comment_id
-                )),
-                LeadKind::FinalFix { .. } => match diff.numstat(&lead.from, &lead.head) {
-                    Ok((added, deleted)) if added <= 1 && deleted <= 1 => Ok(()),
-                    Ok((added, deleted)) => Err(format!(
-                        "final-fix record {} adds {added} and deletes {deleted} lines",
-                        lead.stamp.comment_id
-                    )),
-                    Err(e) => Err(format!("final-fix record {}: {e}", lead.stamp.comment_id)),
-                },
-            };
-            match step {
-                Ok(()) => {
-                    covered.insert(lead.head.clone(), Some(index));
-                    grew = true;
-                }
-                Err(e) => {
-                    detail.insert(e);
-                }
-            }
-        }
-        if !grew {
-            break;
-        }
+    if reviewed == head {
+        Ok(BTreeSet::new())
+    } else {
+        Err(vec![
+            "current exact M45/M46 owner readback required for another head".into(),
+        ])
     }
-    let mut closes = BTreeSet::new();
-    let mut at = covered
-        .get(head)
-        .ok_or_else(|| detail.into_iter().collect::<Vec<_>>())?;
-    while let Some(index) = at {
-        let Some(lead) = records.lead.get(*index) else {
-            break;
-        };
-        if let LeadKind::FinalFix { closes: named } = &lead.kind {
-            closes.extend(named.iter().cloned());
-        }
-        at = covered.get(&lead.from).unwrap_or(&None);
-    }
-    Ok(closes)
 }
 
 /// Whether some review of `reviews` by `method` reaches the head: `None` when one does, else the
