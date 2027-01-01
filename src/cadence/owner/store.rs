@@ -408,7 +408,6 @@ impl Store {
         self.fence(&c.subject, &c.id, &bytes(c)?)?;
         let old = self.read(&c.subject)?;
         if old.as_ref().map_or(0, |(r, _)| *r) != c.revision {
-            self.release_fence(&c.subject, &c.id)?;
             return Err(refused(Refusal::StaleRevision));
         }
         let selected = match (&c.action, old.as_ref().map(|(_, r)| r)) {
@@ -426,10 +425,7 @@ impl Store {
         };
         let mut d = match selected {
             Ok(d) => d,
-            Err(e) => {
-                self.release_fence(&c.subject, &c.id)?;
-                return Err(refused(e));
-            }
+            Err(e) => return Err(refused(e)),
         };
         if d.next.as_ref() == old.as_ref().map(|(_, record)| record) {
             d.revision = c.revision;

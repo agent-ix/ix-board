@@ -2069,6 +2069,67 @@ fn operating_original_pend_recovers_with_current_handler_after_originating_grant
 }
 
 #[test]
+#[trace("FR-1693-AC-3", "FR-1693-AC-4")]
+fn operating_pending_source_fence_survives_a_new_failed_source_read() {
+    let mut s = store::Store::from_connection(Connection::open_in_memory().unwrap()).unwrap();
+    let mut p = Sources::default();
+    let declare = named(
+        command(
+            Action::Cadence(j::Action::Declare { declaration: job() }),
+            "job",
+        ),
+        "declare-before-unknown-cut",
+        0,
+    );
+    apply(&mut s, &mut p, &declare, vec![Fact::Job(job())]);
+    let registration = registration(&declare.subject);
+    p.domain = Some(domain(&registration));
+    s.enroll(&registration, &mut p).unwrap();
+    let evaluate = named(
+        command(Action::Cadence(j::Action::EvaluateDue), "job"),
+        "admitted-original-due",
+        1,
+    );
+    p.allow(
+        &evaluate,
+        vec![Fact::Due(j::DueEvaluation::Window {
+            due: due(),
+            previous_receipt: None,
+            observed: 100,
+        })],
+    );
+    p.lose_pend = true;
+    assert_eq!(
+        s.execute(&evaluate, &mut p).unwrap_err().code,
+        ErrorCode::Unavailable
+    );
+    let exact = p.cuts.get(&evaluate.id).unwrap().clone();
+    p.cuts
+        .get_mut(&evaluate.id)
+        .unwrap()
+        .observations
+        .retain(|o| !matches!(o.fact, Fact::Due(_)));
+    assert!(s.execute(&evaluate, &mut p).is_err());
+    let competing = named(
+        command(
+            Action::Cadence(j::Action::Control { enabled: false }),
+            "job",
+        ),
+        "writer-after-failed-original-read",
+        1,
+    );
+    p.allow(&competing, vec![]);
+    assert!(
+        s.execute(&competing, &mut p).is_err(),
+        "a failed fresh read must not release the original source fence"
+    );
+    assert_eq!(p.pend_calls, 1);
+    p.cuts.insert(evaluate.id.clone(), exact);
+    assert_eq!(s.execute(&evaluate, &mut p).unwrap().row, "M57-T04");
+    assert_eq!(p.pend_calls, 1);
+}
+
+#[test]
 #[trace(
     "FR-1628-AC-1",
     "FR-1628-AC-2",
