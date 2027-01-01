@@ -141,9 +141,9 @@ fn verify_mounts(mounts: &str) -> Result<(), String> {
             | ("/dev/shm", "tmpfs")
             | ("/dev/mqueue", "mqueue") => base == "/",
             ("/sys", "sysfs") | ("/sys/fs/cgroup", "cgroup2") => read_only,
-            ("/etc/hosts", _) => base.ends_with("/hosts"),
-            ("/etc/hostname", _) => base.ends_with("/hostname"),
-            ("/etc/resolv.conf", _) => base.ends_with("/resolv.conf"),
+            ("/etc/hosts" | "/etc/hostname" | "/etc/resolv.conf", _) => target
+                .strip_prefix("/etc/")
+                .is_some_and(|file| docker_identity_mount(base, file)),
             (
                 "/proc/interrupts"
                 | "/proc/kcore"
@@ -168,9 +168,17 @@ fn verify_mounts(mounts: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+fn docker_identity_mount(source: &str, file: &str) -> bool {
+    let parts: Vec<_> = source.rsplitn(3, '/').collect();
+    matches!(parts.as_slice(), [name, container, root]
+        if *name == file && root.ends_with("/containers") && container.len() == 64
+            && container.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use super::{address, verify_restrictions};
+    use super::{address, verify_mounts, verify_restrictions};
 
     const STATUS: &str = "NoNewPrivs:\t1\nCapEff:\t0000\nCapPrm:\t0000\nCapAmb:\t0000";
 
@@ -193,5 +201,31 @@ mod tests {
         ] {
             assert!(address(address_text).is_err(), "{address_text}");
         }
+    }
+
+    /// Trace: FR-057-AC-38
+    #[test]
+    fn fake_provider_mount_fence_rejects_host_data_and_foreign_masks() {
+        let container = "d".repeat(64);
+        let mounts = format!(
+            "10 1 0:10 / / rw - overlay overlay rw\n\
+             11 10 0:11 / /dev rw - tmpfs tmpfs rw\n\
+             12 10 0:11 /null /proc/kcore rw - tmpfs tmpfs rw\n\
+             13 10 8:0 /docker/containers/{container}/hosts /etc/hosts rw - ext4 /dev/sda rw"
+        );
+        assert!(verify_mounts(&mounts).is_ok());
+        assert!(verify_mounts(&mounts.replace("0:11 /null", "0:12 /null")).is_err());
+        assert!(
+            verify_mounts(
+                &mounts.replace(&format!("/docker/containers/{container}"), "/home/user")
+            )
+            .is_err()
+        );
+        assert!(
+            verify_mounts(&format!(
+                "{mounts}\n14 10 8:0 /run /run rw - ext4 /dev/sda rw"
+            ))
+            .is_err()
+        );
     }
 }

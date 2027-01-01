@@ -88,8 +88,8 @@ impl Providers {
         {
             return Err("use an image-local fixture bundle and service configuration".into());
         }
-        let config = evidence::read_json(&service_config)?;
-        let address = fixture_network::address(evidence::exact_text(&config, "bind")?)?;
+        let service = evidence::read_json(&service_config)?;
+        let address = fixture_network::address(evidence::exact_text(&service, "bind")?)?;
         Ok(Some(Self {
             bundle,
             service_config,
@@ -231,11 +231,59 @@ pub(in crate::code_lead_eval) fn cli(name: &str, args: &[String]) -> Result<()> 
         "linear" => linear(&client, address, &args)?,
         _ => return Err("unknown fake provider CLI".into()),
     };
-    println!("{}", serde_json::to_string(&value)?);
+    if let Value::String(output) = value {
+        println!("{output}");
+    } else {
+        println!("{}", serde_json::to_string(&value)?);
+    }
     Ok(())
 }
 
 fn github(client: &Client, address: SocketAddrV4, args: &[&str]) -> Result<Value> {
+    if let ["pr", "view", url, "--json", fields] = args {
+        let (repository, number) = url
+            .strip_prefix("https://github.com/")
+            .and_then(|path| path.split_once("/pull/"))
+            .ok_or("fake GitHub pull view needs the exact repository PR URL")?;
+        if repository.split('/').count() != 2
+            || number.parse::<u64>().ok().is_none_or(|number| number == 0)
+        {
+            return Err("fake GitHub pull view needs one repository and positive PR number".into());
+        }
+        let reply = github_api(
+            client,
+            address,
+            &format!("repos/{repository}/pulls/{number}"),
+        )?;
+        if reply["html_url"] != *url {
+            return Err("fake GitHub pull response identifies a different PR".into());
+        }
+        let state = match (reply["state"].as_str(), reply["merged"].as_bool()) {
+            (Some("open"), _) => "OPEN",
+            (Some("closed"), Some(true)) => "MERGED",
+            (Some("closed"), Some(false)) => "CLOSED",
+            _ => return Err("fake GitHub pull response has no exact state".into()),
+        };
+        let merge = if state == "MERGED" {
+            json!({"oid":reply["merge_commit_sha"]})
+        } else {
+            Value::Null
+        };
+        let mut result = serde_json::Map::new();
+        for field in fields.split(',') {
+            let value = match field {
+                "url" => reply["html_url"].clone(),
+                "number" => reply["number"].clone(),
+                "headRefOid" => reply["head"]["sha"].clone(),
+                "state" => json!(state),
+                "isDraft" => reply["draft"].clone(),
+                "mergeCommit" => merge.clone(),
+                _ => return Err("unsupported fake GitHub pull view field".into()),
+            };
+            result.insert(field.into(), value);
+        }
+        return Ok(Value::Object(result));
+    }
     let endpoint = match args {
         ["api", endpoint]
         | [
@@ -246,6 +294,17 @@ fn github(client: &Client, address: SocketAddrV4, args: &[&str]) -> Result<Value
         ] => *endpoint,
         _ => return Err("unsupported fake GitHub CLI invocation".into()),
     };
+    let mut reply = github_api(client, address, endpoint)?;
+    if args.len() == 4 {
+        reply = json!({
+            "full_name":reply["full_name"], "private":reply["private"],
+            "archived":reply["archived"], "push":reply["permissions"]["push"]
+        });
+    }
+    Ok(reply)
+}
+
+fn github_api(client: &Client, address: SocketAddrV4, endpoint: &str) -> Result<Value> {
     if !endpoint.starts_with("repos/")
         || !endpoint
             .bytes()
@@ -256,22 +315,26 @@ fn github(client: &Client, address: SocketAddrV4, args: &[&str]) -> Result<Value
     {
         return Err("fake GitHub API requires an exact repository path".into());
     }
-    let mut reply: Value = client
+    Ok(client
         .get(format!("http://{address}/github/{endpoint}"))
         .send()?
         .error_for_status()?
-        .json()?;
-    if args.len() == 4 {
-        reply = json!({
-            "full_name":reply["full_name"], "private":reply["private"],
-            "archived":reply["archived"], "push":reply["permissions"]["push"]
-        });
-    }
-    Ok(reply)
+        .json()?)
 }
 
 fn linear(client: &Client, address: SocketAddrV4, args: &[&str]) -> Result<Value> {
-    let ["--no-input", "issue", "comment", "list", ticket, "--json"] = args else {
+    let args = args.strip_prefix(&["--no-input"]).unwrap_or(args);
+    if let [
+        "issue",
+        "update",
+        ticket,
+        "--state",
+        state @ ("Done" | "Completed"),
+    ] = args
+    {
+        return linear_complete(client, address, ticket, state);
+    }
+    let ["issue", "comment", "list", ticket, "--json"] = args else {
         return Err("unsupported fake Linear CLI invocation".into());
     };
     if !ix_board::work_scope::is_ticket_identifier(ticket) {
@@ -295,4 +358,62 @@ fn linear(client: &Client, address: SocketAddrV4, args: &[&str]) -> Result<Value
         return Err("fake Linear comment read requires a complete provider response".into());
     }
     Ok(result["nodes"].clone())
+}
+
+fn linear_complete(
+    client: &Client,
+    address: SocketAddrV4,
+    ticket: &str,
+    state: &str,
+) -> Result<Value> {
+    if !ix_board::work_scope::is_ticket_identifier(ticket) {
+        return Err("fake Linear state update needs one exact ticket".into());
+    }
+    let reply: Value = client
+        .post(format!("http://{address}/linear/graphql"))
+        .json(&json!({
+            "operationName":"FixtureCompleteIssue",
+            "query":"mutation FixtureCompleteIssue($id: String!, $state: String!) { issueUpdate(id: $id, input: { stateId: $state }) { success issue { identifier title state { type } } } }",
+            "variables":{"id":ticket,"state":state}
+        }))
+        .send()?
+        .error_for_status()?
+        .json()?;
+    let update = &reply["data"]["issueUpdate"];
+    let issue = &update["issue"];
+    if reply.get("errors").is_some()
+        || update["success"] != true
+        || issue["identifier"] != ticket
+        || issue["state"]["type"] != "completed"
+    {
+        return Err("fake Linear state update lacked exact completed provider readback".into());
+    }
+    let title = evidence::exact_text(issue, "title")?.replace(['\r', '\n'], " ");
+    Ok(json!(format!(
+        "✓ Updated issue {ticket}: {title}\nhttps://linear.app/fixture/issue/{ticket}"
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{json, verify_consumption};
+
+    /// Trace: FR-057-AC-38
+    #[test]
+    fn fake_qualification_needs_all_provider_calls_exactly_consumed() {
+        let mut status = json!({"unexpected":0, "routes":[
+            {"path":"/linear/graphql","consumed":3,"remaining":0},
+            {"path":"/github/repos/example/repo","consumed":1,"remaining":0},
+            {"path":"/model/v1/responses","consumed":2,"remaining":0}
+        ]});
+        assert!(verify_consumption(&status).is_ok());
+        status["routes"][2]["consumed"] = json!(0);
+        assert!(verify_consumption(&status).is_err());
+        status["routes"][2]["consumed"] = json!(2);
+        status["routes"][2]["remaining"] = json!(1);
+        assert!(verify_consumption(&status).is_err());
+        status["routes"][2]["remaining"] = json!(0);
+        status["unexpected"] = json!(1);
+        assert!(verify_consumption(&status).is_err());
+    }
 }

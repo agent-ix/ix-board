@@ -48,8 +48,11 @@ tree and `herdr-agent-state.sh` in the bundle. Put stock runtime executables
 such as Codex, Herdr, and ix-build on the bundle's `bin` path or in the
 image's system directories. The fake Linear data must include fresh issues
 and exact case readbacks for each scenario. Use local `fixture plan-tickets`
-and `fixture seal-tickets` for the case declarations. Create fixture issues
-in the fake service data.
+and `fixture seal-tickets` for the case declarations. Preseed the fake
+issue and relation UUIDs in the service data, with creation times after the
+declaration opened. Use the same issue UUIDs in the sealed case input. For
+blocked cases, include the independently authored blocker record and its
+in-run tracker comment in the fake provider history.
 
 Add this object, keyed by `fake_providers`, to the usual native launch JSON.
 Each launch also supplies its ordinary exact root, tag, ordered tickets,
@@ -75,6 +78,14 @@ records the service's consumed, remaining, and unexpected request counts.
 ```sh
 ix-board-lead-eval fixture fake-run /mnt/build/s1500/fake/early-stop.json
 ix-board-lead-eval fixture qualify-fake /mnt/build/s1500/fake/suite.json
+```
+
+Run the second command inside a prepared image with these runtime settings.
+
+```sh
+docker run --rm --network none --user 10001:10001 --cap-drop ALL \
+  --security-opt=no-new-privileges --entrypoint /usr/local/bin/ix-board-lead-eval \
+  IMAGE fixture qualify-fake /mnt/build/s1500/fake/suite.json
 ```
 
 `suite.json` has a `runs` array of exactly three entries. Each entry lists
