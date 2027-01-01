@@ -1543,14 +1543,20 @@ impl Move {
         }
         let (origin, issued) = handoff::withdrawable(&j.rows, &withdrawal.offer)?;
         let id = &withdrawal.case.subject.issued_id;
-        let member = self
+        let mut members = self
             .proposal
             .members
             .iter()
-            .find(|member| {
+            .filter(|member| &member.case.subject.issued_id == id);
+        let member = members
+            .next()
+            .filter(|member| {
                 member.case.subject == withdrawal.case.subject && member.epoch == withdrawal.epoch
             })
             .ok_or(Hold::Unverified("M12 withdrawal case member"))?;
+        if members.next().is_some() {
+            return Err(Hold::Unverified("M12 unambiguous withdrawal case member"));
+        }
         let case_revision = match &member.change {
             Some((case, _)) => {
                 let request = self
@@ -1598,7 +1604,10 @@ impl Move {
         }
         self.active.remove(id);
         self.returned.insert(id.clone());
-        if self.returned.len() + self.transferred.len() == self.proposal.members.len() {
+        if self.proposal.members.iter().all(|member| {
+            let id = &member.case.subject.issued_id;
+            self.returned.contains(id) || self.transferred.contains(id)
+        }) {
             self.phase = Phase::Cancelled;
         }
         self.offer_withdrawal = Some(Box::new(withdrawal.clone()));
@@ -5078,7 +5087,8 @@ pub(crate) mod tests {
         f.request.send = journal::key("M17", &"other-member-send").unwrap();
         f.original = journal::key("E076", &(&assignment, f.source.order, &f.request)).unwrap();
         f.source = current(&j.rows, &assignment).unwrap().clone();
-        let unrelated = f.request.offer.clone();
+        let second = f.request.clone();
+        let unrelated = second.offer.clone();
         let unrelated_original = f.original.clone();
         f.fence_and_open();
         f.rollback_offer();
@@ -5106,11 +5116,11 @@ pub(crate) mod tests {
                 &["Seat", "Dispatch", "Declaration", "Case", "Custody"],
                 &(&kept, action),
             );
-            protection::Owner::open(&mut f.db, &kept)
+            let attempt = protection::Owner::open(&mut f.db, &kept)
                 .unwrap()
                 .reserve_write(&kept, &action)
                 .unwrap();
-            custody = Some((kept, removed));
+            custody = Some((kept, removed, attempt));
         }
         let before_index: Index =
             serde_json::from_str(f.db.custody_index.as_deref().unwrap()).unwrap();
@@ -5149,7 +5159,7 @@ pub(crate) mod tests {
             BTreeSet::from([removed.case.subject.issued_id.clone()])
         );
         assert_eq!(spends(&j.rows).count(), 2);
-        if let Some((kept, removed)) = &custody {
+        if let Some((kept, removed, _)) = &custody {
             assert_eq!(qualify(&j.rows, kept, true), Ok(after));
             assert_eq!(
                 qualify(&j.rows, removed, true),
@@ -5163,12 +5173,41 @@ pub(crate) mod tests {
         }
         assert_eq!(
             handoff::witness_rows(&j.rows, &unrelated),
-            [("T01", unrelated_original)]
+            [("T01", unrelated_original.clone())]
         );
         assert_eq!(
             handoff::witness_rows(&j.rows, &f.request.offer).last(),
             Some(&("T12", event))
         );
+        if let Some((kept, _, attempt)) = custody {
+            drop(j);
+            f.request = second;
+            f.original = unrelated_original;
+            let (op, _) = f.stage_predecessor_withdrawal();
+            assert_eq!(f.run(&op), Err(Hold::Unverified("M31 member custody")));
+            assert_eq!(f.fetch().revision(), after_revision);
+            protection::Owner::open(&mut f.db, &kept)
+                .unwrap()
+                .finish_write(&kept, &attempt, b"fixture case write receipt")
+                .unwrap();
+            let (op, binding) = f.stage_predecessor_withdrawal();
+            f.run(&op).unwrap();
+            let final_event = journal::key("E078", &(&op, &binding)).unwrap();
+            f.run(&final_event).unwrap();
+            let index: Index =
+                serde_json::from_str(f.db.custody_index.as_deref().unwrap()).unwrap();
+            assert!(!index.claims.values().any(|owner| owner == &assignment));
+            let p = f.fetch();
+            let j = Journal::open(&mut f.db, &p).unwrap();
+            let closed = current(&j.rows, &assignment).unwrap();
+            assert_eq!(closed.phase, Phase::Cancelled);
+            assert_eq!(closed.returned.len(), 2);
+            assert_eq!(spends(&j.rows).count(), 2);
+            assert_eq!(
+                handoff::witness_rows(&j.rows, &unrelated).last(),
+                Some(&("T12", final_event))
+            );
+        }
     }
 
     fn receipt(m: &Move, event: &str) -> Receipt {
