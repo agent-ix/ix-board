@@ -1075,12 +1075,15 @@ impl Drop for Herdr {
 
 pub(super) fn start(file: &str, mode: &str) -> Result<()> {
     if mode == fake::MODE {
-        ix_board::fixture_network::verify_start()?;
+        ix_board::fixture_network::verify_supervisor()?;
     }
     supervise(&fs::read(file)?, mode)
 }
 
 pub(super) fn supervise(input: &[u8], mode: &str) -> Result<()> {
+    if mode == fake::MODE {
+        ix_board::fixture_network::verify_supervisor()?;
+    }
     let launch: Launch = serde_json::from_slice(input)?;
     let fake = fake::Providers::admit(mode, launch.fake_providers.as_ref())?;
     let root = runtime::canonical_run_root(&launch.root)?;
@@ -1092,6 +1095,9 @@ pub(super) fn worker(mode: &str) -> Result<()> {
         ix_board::fixture_network::verify_start()?;
     }
     let supervisor = runtime::require_supervisor()?;
+    if mode == fake::MODE && !supervisor.is_pid_namespace_root() {
+        return Err("fake fixture worker needs the exact PID-1 supervisor".into());
+    }
     if !matches!(
         mode,
         "run" | "dry" | "preflight" | "fleet-preflight" | "writable-readback" | fake::MODE

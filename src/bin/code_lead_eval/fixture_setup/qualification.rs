@@ -44,7 +44,7 @@ struct Freshness {
 
 #[implements("FR-057-AC-38")]
 pub(super) fn run(path: &Path) -> Result<()> {
-    ix_board::fixture_network::verify_start()?;
+    ix_board::fixture_network::verify_supervisor()?;
     let path = path.canonicalize()?;
     let suite: Suite = serde_json::from_value(evidence::read_json(&path)?)?;
     let bundle = path

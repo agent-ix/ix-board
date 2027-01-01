@@ -33,6 +33,10 @@ pub(super) struct RunnerIdentity {
 }
 
 impl RunnerIdentity {
+    pub(super) fn is_pid_namespace_root(&self) -> bool {
+        self.pid == 1
+    }
+
     fn active(pid: u32) -> Result<Self> {
         let start_ticks = start_ticks(pid)?.ok_or("exact fixture runner PID vanished")?;
         Ok(Self {

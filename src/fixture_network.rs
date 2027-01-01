@@ -39,7 +39,17 @@ pub fn verify() -> Result<(), String> {
     Err("fake provider execution requires isolated Linux loopback".into())
 }
 
-/// Verify isolation before the supervisor or provider service starts.
+/// Verify that the outer evaluator is the kernel's PID 1 before reading an input.
+#[implements("FR-057-AC-38")]
+pub fn verify_supervisor() -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    if rustix::process::getpid().as_raw_pid() != 1 {
+        return Err("fake qualification needs its evaluator as private PID 1".into());
+    }
+    verify_start()
+}
+
+/// Verify isolation and inherited stdio before a trusted fixture process starts.
 #[cfg(target_os = "linux")]
 pub fn verify_start() -> Result<(), String> {
     use std::{
@@ -225,10 +235,15 @@ fn verify_mounts(mounts: &str) -> Result<(), String> {
                 | "/proc/kcore"
                 | "/proc/keys"
                 | "/proc/latency_stats"
+                | "/proc/sched_debug"
                 | "/proc/timer_list",
                 "tmpfs",
             ) if base == "/null" && dev == Some(device) => true,
-            (target, "proc" | "tmpfs") if target.starts_with("/proc/") => read_only,
+            (
+                "/proc/bus" | "/proc/fs" | "/proc/irq" | "/proc/sys" | "/proc/sysrq-trigger",
+                "proc",
+            ) => read_only && target.strip_prefix("/proc") == Some(base),
+            ("/proc/acpi" | "/proc/asound" | "/proc/scsi", "tmpfs") => read_only && base == "/",
             ("/sys/firmware" | "/sys/devices/virtual/powercap", "tmpfs") => read_only,
             _ => false,
         };
@@ -301,6 +316,12 @@ mod tests {
         assert!(
             verify_mounts(&format!(
                 "{mounts}\n14 10 8:0 /run /run rw - ext4 /dev/sda rw"
+            ))
+            .is_err()
+        );
+        assert!(
+            verify_mounts(&format!(
+                "{mounts}\n14 10 0:14 / /proc/1 ro - tmpfs tmpfs ro"
             ))
             .is_err()
         );
