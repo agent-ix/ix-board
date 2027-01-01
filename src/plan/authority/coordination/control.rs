@@ -288,6 +288,11 @@ pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Re
         _ => "Operator",
     };
     ingress::require(j, source, &(op, &request))?;
+    if matches!(request.action, Action::Complete { .. })
+        && !assignment::lane_free(&j.rows, &request.lane)
+    {
+        return Err(Hold::Unverified("M12 active member"));
+    }
     if matches!(request.action, Action::Retire { .. }) {
         ingress::require(j, "Custody", &(op, &request))?;
         if !assignment::lane_free(&j.rows, &request.lane) {
@@ -376,6 +381,68 @@ pub(super) fn drain(
 mod tests {
     use super::*;
     use ix_trace_rs::trace;
+    #[test]
+    #[trace("FR-041-AC-28", "FR-1572-AC-3")]
+    fn live_member_blocks_drain_completion_and_retirement_until_exact_disposition() {
+        use super::super::assignment::tests::{issued_fixture, release_fixture};
+        let (mut db, cut) = issued_fixture();
+        let name = &cut.program.subject.issued_id;
+        let lane = cut.holder.issued_id.clone();
+        let drain = journal::key("Operator", &1).unwrap();
+        let run = |db: &mut crate::program_store::MemoryStore, op: &Original, revision, action| {
+            let p = crate::program_registry::fetch(db, name).unwrap();
+            let request = Request {
+                lane: lane.clone(),
+                revision,
+                action,
+                at: revision as i64,
+            };
+            ingress::witness(db, name, &["Operator", "Custody"], &(op, &request));
+            ingress::stage(db, op, ingress::Command::Control(request));
+            ingress::apply(&mut Journal::open(db, &p).unwrap(), &op.id)
+        };
+        run(
+            &mut db,
+            &drain,
+            1,
+            Action::Drain {
+                retire: true,
+                deadline: Deadline {
+                    clock: "Relay".into(),
+                    at: i64::MAX,
+                },
+            },
+        )
+        .unwrap();
+        let finish = Action::Complete {
+            original: drain.clone(),
+            empty: journal::key("M49", &1).unwrap(),
+        };
+        let op = journal::key("Board", &1).unwrap();
+        assert!(run(&mut db, &op, 2, finish.clone()).is_err());
+        release_fixture(&mut db, &cut);
+        run(&mut db, &op, 2, finish).unwrap();
+        run(
+            &mut db,
+            &journal::key("Operator", &3).unwrap(),
+            3,
+            Action::Retire {
+                original: drain,
+                refreshed: journal::key("M49", &2).unwrap(),
+                no_custody: journal::key("M49", &3).unwrap(),
+            },
+        )
+        .unwrap();
+        let p = crate::program_registry::fetch(&mut db, name).unwrap();
+        assert_eq!(
+            current(&Journal::open(&mut db, &p).unwrap(), &lane)
+                .unwrap()
+                .unwrap()
+                .event
+                .as_deref(),
+            Some("E064")
+        );
+    }
     #[test]
     #[trace("FR-041-AC-28")]
     fn only_published_roster_creates_and_original_timer_survives_pause() {

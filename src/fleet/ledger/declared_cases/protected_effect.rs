@@ -995,7 +995,7 @@ pub(super) fn accept(
         if existing.record.identity != *identity {
             return Err(conflict());
         }
-        if existing.record.as_ref() != &prior {
+        if existing.record != prior {
             return Err(mismatch());
         }
     } else {
@@ -1021,7 +1021,7 @@ pub(super) fn accept(
     if matches!(result.record.state.as_str(), "Committed" | "Abandoned")
         && result.record.claim.is_some()
     {
-        if current_on(&store.connection, &identity.intent)? != *result.record {
+        if current_on(&store.connection, &identity.intent)? != result.record {
             return Err(mismatch());
         }
         owner.settle(identity, input).map_err(denied)?;

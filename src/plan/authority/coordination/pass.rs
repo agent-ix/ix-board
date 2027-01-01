@@ -643,6 +643,31 @@ mod tests {
 
     #[test]
     #[trace("FR-054-AC-28", "FR-055-AC-29")]
+    fn create_through_current_seat_original_and_refuse_a_foreign_generation() {
+        let (mut db, p) = enrolled();
+        let mut request = create(&p);
+        let op = key("E050");
+        ingress::stage(
+            &mut db,
+            &op,
+            ingress::Command::Pass(Box::new(request.clone())),
+        );
+        assert!(ingress::apply(&mut Journal::open(&mut db, &p).unwrap(), &op.id).is_err());
+        ingress::witness(&mut db, p.name(), &["Seat"], &(&op, &request));
+        db.lose_owner_reply = true;
+        ingress::apply(&mut Journal::open(&mut db, &p).unwrap(), &op.id).unwrap();
+        let read = fetch(&mut db, p.name()).unwrap();
+        assert_eq!(read.revision(), p.revision() + 1);
+        ingress::apply(&mut Journal::open(&mut db, &read).unwrap(), &op.id).unwrap();
+        request.holder.generation += 1;
+        ingress::stage(&mut db, &op, ingress::Command::Pass(Box::new(request)));
+        assert_eq!(
+            ingress::apply(&mut Journal::open(&mut db, &read).unwrap(), &op.id),
+            Err(Hold::Conflict)
+        );
+    }
+    #[test]
+    #[trace("FR-054-AC-28", "FR-055-AC-29")]
     fn original_pass_survives_reply_loss_and_cannot_be_created_twice() {
         let (mut db, p) = enrolled();
         let request = create(&p);

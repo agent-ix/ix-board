@@ -30,6 +30,17 @@ pub enum Command {
         #[arg(long)]
         original: String,
     },
+    /// Claim a due, independently selected M11 intervention by exact action.
+    ClaimDuty {
+        #[arg(long)]
+        program: String,
+        #[arg(long)]
+        subject: String,
+        #[arg(long)]
+        payload: String,
+        #[arg(long)]
+        executor: String,
+    },
     /// Recheck the live E086 original immediately before executor dispatch.
     VerifyIntervention {
         #[arg(long)]
@@ -173,6 +184,24 @@ pub fn run(command: Command, json: bool) -> ExitCode {
                 }
             }
         }
+        Command::ClaimDuty {
+            program,
+            subject,
+            payload,
+            executor,
+        } => match crate::plan::authority::coordination::intervention::reminder(
+            &program,
+            &subject,
+            &payload,
+            &executor,
+            super::now_ms(),
+        ) {
+            Ok(receipt) => {
+                println!("{receipt}");
+                ExitCode::SUCCESS
+            }
+            Err(_) => ExitCode::FAILURE,
+        },
         Command::VerifyIntervention {
             program,
             claim,

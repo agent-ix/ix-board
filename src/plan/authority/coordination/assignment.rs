@@ -2049,4 +2049,33 @@ pub(crate) mod tests {
         other.attempt = reference("other");
         assert!(verify_opening(&mut j, &other).is_err());
     }
+
+    pub(crate) fn release_fixture(
+        db: &mut crate::program_store::MemoryStore,
+        cut: &CaseAuthorityCut,
+    ) {
+        let p = crate::program_registry::fetch(db, &cut.program.subject.issued_id).unwrap();
+        let mut j = Journal::open(db, &p).unwrap();
+        let mut m = qualify(&j.rows, cut, true).unwrap().clone();
+        for member in m.proposal.members.clone() {
+            let name = member.case.subject.issued_id;
+            if !m.active.contains(&name) {
+                m = m
+                    .update(
+                        &mut j,
+                        &journal::key("E040", &name).unwrap(),
+                        Disposition::Activate(name.clone()),
+                    )
+                    .unwrap();
+            }
+            m = m
+                .update(
+                    &mut j,
+                    &journal::key("M49", &name).unwrap(),
+                    Disposition::Return(name, key("settlement")),
+                )
+                .unwrap();
+        }
+        m.update(&mut j, &key("M49"), Disposition::Release).unwrap();
+    }
 }
