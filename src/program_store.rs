@@ -576,6 +576,10 @@ impl ProgramStore for RelayStore {
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Debug, Default)]
 pub struct MemoryStore {
+    #[cfg(test)]
+    pub(crate) fail_next_get: bool,
+    #[cfg(test)]
+    pub(crate) delete_calls: usize,
     pub(crate) repo_fence: Option<RepoFence>,
     pub(crate) repo_action: Option<RepoAction>,
     records: std::collections::BTreeMap<String, ProgramRecord>,
@@ -630,6 +634,10 @@ impl ProgramStore for MemoryStore {
     }
 
     fn get(&mut self, name: &str) -> Result<Option<ProgramRecord>, StoreError> {
+        #[cfg(test)]
+        if std::mem::take(&mut self.fail_next_get) {
+            return Err(StoreError::Relay("lookup unavailable".into()));
+        }
         if let Some(error) = self.broken.get(name) {
             return Err(StoreError::Broken(error.clone()));
         }
@@ -830,6 +838,10 @@ impl ProgramStore for MemoryStore {
     }
 
     fn delete_undecodable(&mut self, name: &str) -> Result<bool, StoreError> {
+        #[cfg(test)]
+        {
+            self.delete_calls += 1;
+        }
         if self.records.contains_key(name) {
             return Err(StoreError::Decodable);
         }
@@ -842,6 +854,10 @@ impl ProgramStore for MemoryStore {
     }
 
     fn delete(&mut self, name: &str, expected: u64) -> Result<bool, StoreError> {
+        #[cfg(test)]
+        {
+            self.delete_calls += 1;
+        }
         match self.records.get(name).map(|record| record.revision) {
             None => Ok(false),
             Some(current) if current != expected => Err(StoreError::RevisionMismatch { current }),

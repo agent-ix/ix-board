@@ -1042,17 +1042,32 @@ pub fn delete(
         program: program.to_owned(),
         message,
     };
-    if revision.is_some()
-        && let Ok(current) = fetch(store, program)
-        && current.scope().protected()
-    {
-        return Err(entry(
-            "retirement requires the original M03 custody disposition".into(),
-        ));
-    }
-    let result = match revision {
-        Some(revision) => store.delete(program, revision),
-        None => store.delete_undecodable(program),
+    // FR-055-AC-21 permits repair of a schema-invalid document by revision.
+    // Inspect the pinned raw envelope so a schema error cannot mask custody.
+    let result = match (store.get(program), revision) {
+        (Ok(Some(record)), Some(expected)) => {
+            if record.body.get("lifecycle").is_some() || record.body.get("originals").is_some() {
+                return Err(entry(
+                    "retirement requires the original M03 custody disposition".into(),
+                ));
+            }
+            if record.revision != expected {
+                return Err(entry(format!(
+                    "is at revision {}, not {expected}; nothing was deleted (read the revision with `ix-board program list`)",
+                    record.revision
+                )));
+            }
+            store.delete(program, expected)
+        }
+        (Ok(Some(_)), None) => Err(StoreError::Decodable),
+        (Err(StoreError::Broken(_)), None) => store.delete_undecodable(program),
+        (Err(StoreError::Broken(_)), Some(_)) => {
+            return Err(entry(format!(
+                "the relay record does not decode, so it has no revision; nothing was deleted; delete it with `ix-board program delete {program}` (no --revision)"
+            )));
+        }
+        (Ok(None), _) => Ok(false),
+        (Err(error), _) => Err(error),
     };
     match result {
         Ok(true) => Ok(()),
@@ -2205,6 +2220,32 @@ mod tests {
             fetched.contains("`ix-board program delete ZZZ` (no --revision)"),
             "{fetched}"
         );
+    }
+
+    #[test]
+    #[trace("FR-055-AC-21")]
+    fn program_lookup_failure_never_dispatches_a_delete() {
+        let mut db = store();
+        for revision in [Some(1), None] {
+            db.fail_next_get = true;
+            assert!(
+                delete(&mut db, "EXAMPLE", revision)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("lookup unavailable")
+            );
+            assert_eq!(db.delete_calls, 0);
+            assert_eq!(fetch(&mut db, "EXAMPLE").unwrap().revision(), 1);
+        }
+        db.put(
+            "EXAMPLE",
+            Some(1),
+            &serde_json::json!({"version":0,"lifecycle":{}}),
+            "fixture",
+        )
+        .unwrap();
+        assert!(delete(&mut db, "EXAMPLE", Some(2)).is_err());
+        assert_eq!(db.delete_calls, 0);
     }
 
     #[test]
