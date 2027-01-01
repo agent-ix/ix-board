@@ -1593,9 +1593,23 @@ fn board_adoption_and_original_claim_survive_fencing_without_reauthorizing_the_h
         assert_eq!(held.claim, submitted.claim);
         assert_eq!(held.reservation, submitted.reservation);
         assert_eq!(replay_count(&store, "m31_slot"), 1);
-        let source = reconciliation(&held);
+        let mut source = reconciliation(&held);
+        use crate::plan::authority::coordination::intervention::tests::{reconciliation_fixture,assert_debit};
+        reconciliation_fixture(&mut db,name,&mut source);
         reject_premature_m14_result(&mut store, &m, &held, &source);
         let (accepted, receipt) = accept_original_m14(&mut store, &held, &source);
-        verify_original_m14_result(&mut store, &m, &accepted, &source, &receipt);
+        let mut owner=Owner::open(&mut db,&cut).unwrap();
+        owner.verify_claim(&source).unwrap();
+        owner.handoff(&source,&receipt,None).unwrap();
+        let mut f=facts(&i);
+        f.provider=Some(provider(&accepted,ProviderOutcome::Applied));
+        let read=input(&m,&i,"m31_t22_reconciling_1_1",f);
+        witness(&mut db,name,&["Reconciliation"],&(&i,&read,&dispatch));
+        let mut owner=Owner::open(&mut db,&cut).unwrap();
+        let verified=accept(&mut store,&mut owner,&i,&read).unwrap();
+        assert_eq!(verified.state,"Verified");
+        owner.handoff(&source,&receipt,Some(true)).unwrap();
+        assert_debit(&mut db,name,&source);
+        assert_eq!(replay_count(&store,"m31_slot"),1);
     }
 }

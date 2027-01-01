@@ -1001,10 +1001,7 @@ pub(super) fn accept(
         };
         owner.handoff(source,acceptance,spent).map_err(denied)?;
     }
-    if matches!(
-        input.row_id.as_str(),
-        "m31_t22_reconciling_1_1" | "m31_t23_reconciling_1_1"
-    ) {
+    if input.row_id=="m31_t23_reconciling_1_1" && result.record.state=="Abandoned" {
         owner.settle(identity, input).map_err(denied)?;
     }
     Ok(*result.record)

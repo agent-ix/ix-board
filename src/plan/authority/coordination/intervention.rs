@@ -557,7 +557,7 @@ pub(crate) fn reminder(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use ix_trace_rs::trace;
     fn key(issuer: &str) -> Original {
@@ -588,6 +588,39 @@ mod tests {
             held: false,
         }
     }
+    pub(crate) fn reconciliation_fixture(db:&mut crate::program_store::MemoryStore,name:&str,source:&mut ReconciliationRead){
+        let p=crate::program_registry::fetch(db,name).unwrap();
+        let mut j=Journal::open(db,&p).unwrap();
+        let mut ledger=observed();
+        ledger.duty=Duty::ReconcileProviderEffect;
+        ledger.lookup=Original{issuer:source.binding.recovery_lookup.issuer.clone(),id:source.binding.recovery_lookup.issued_id.clone()};
+        commit(&mut j,&ledger.condition,Movement::Intervention(Box::new(ledger.clone()))).unwrap();
+        let due=ledger.apply(&mut j,&key("E085"),Input::Due,100).unwrap();
+        let claimed=due.apply(&mut j,&key("E086"),attempt(),101).unwrap();
+        let claim=claimed.claim.as_ref().unwrap();
+        source.obligation.subject.issuer="Board".into();
+        source.obligation.subject.issued_id=claim.obligation.id.clone();
+        source.obligation.revision=claimed.revision.to_string();
+        source.claim.subject.issuer="Board".into();
+        source.claim.subject.issued_id=claim.attempt.id.clone();
+        source.claim.revision=claimed.revision.to_string();
+        source.epoch=claim.epoch.to_string();
+        source.ordinal=claim.ordinal;
+        source.budget.revision=claim.budget.to_string();
+        source.original.source=source.claim.clone();
+        source.original.bytes=serde_json::to_vec(claim).unwrap();
+    }
+
+    pub(crate) fn assert_debit(db:&mut crate::program_store::MemoryStore,name:&str,source:&ReconciliationRead){
+        let p=crate::program_registry::fetch(db,name).unwrap();
+        let j=Journal::open(db,&p).unwrap();
+        let ledger=original_claim(&j,source).unwrap();
+        assert_eq!(ledger.phase,Phase::Superseded);
+        assert!(ledger.claim.is_none());
+        assert_eq!(ledger.count(),1);
+        assert_eq!(ledger.ordinal,1);
+    }
+
     fn attempt() -> Input {
         Input::Claim {
             executor: "coord".into(),
@@ -788,7 +821,8 @@ pub(super) fn original_claim(j:&Journal<'_>,source:&ReconciliationRead)->Result<
         source.claim.subject.issued_id!=claim.attempt.id || source.binding.recovery_lookup.issued_id!=claim.lookup.id
         || source.binding.recovery_lookup.issuer!=claim.lookup.issuer || source.epoch!=claim.epoch.to_string()
         || source.ordinal!=claim.ordinal || source.budget.revision!=claim.budget.to_string()
-        || source.principal.issued_id==claim.executor || source.original.source!=source.claim{
+        || source.principal.issued_id==claim.executor || source.original.source!=source.claim
+        || serde_json::from_slice::<Claim>(&source.original.bytes).as_ref().ok()!=Some(claim){
         return Err(Hold::Conflict);
     }
     Ok(ledger.clone())
