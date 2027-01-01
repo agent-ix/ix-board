@@ -4431,6 +4431,13 @@ mod tests {
     pub(crate) fn mock_linear_http(
         responses: Vec<MockResponse>,
     ) -> (String, JoinHandle<Vec<Value>>) {
+        timed_linear(responses, None)
+    }
+
+    fn timed_linear(
+        responses: Vec<MockResponse>,
+        clock: Option<TestClock>,
+    ) -> (String, JoinHandle<Vec<Value>>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock Linear endpoint");
         let endpoint = format!(
             "http://{}/graphql",
@@ -4441,6 +4448,9 @@ mod tests {
             for (status, headers, response) in responses {
                 let (mut stream, _) = listener.accept().expect("accept GraphQL request");
                 requests.push(read_request(&mut stream).0);
+                if let Some(now) = &clock {
+                    now.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
                 let body = serde_json::to_vec(&response).expect("encode GraphQL response");
                 write!(
                     stream,
@@ -4457,6 +4467,69 @@ mod tests {
             requests
         });
         (endpoint, server)
+    }
+
+    #[test]
+    #[trace("FR-088-AC-6", "FR-030-AC-3")]
+    fn repeated_workspace_continuation_keeps_the_last_complete_interval_until_retry() {
+        use serde_json::json;
+        let page =
+            |nodes: Value| json!({"nodes":nodes,"pageInfo":{"hasNextPage":false,"endCursor":null}});
+        let known = json!({"id":"p1","name":"known","description":"Goal","priority":2,"sortOrder":1.0,
+            "updatedAt":"2026-11-20T00:00:00Z","status":{"name":"Started","type":"started"},
+            "teams":page(json!([{"key":"SWM"}])),"projectMilestones":page(json!([])),"initiatives":page(json!([]))});
+        let projects = json!({"data":{"projects":page(json!([]))}});
+        let issues = json!({"data":{"issues":page(json!([]))}});
+        let repeated = json!({"data":{"issues":{"nodes":[],"pageInfo":{"hasNextPage":true,"endCursor":"again"}}}});
+        let clock = TestClock(Arc::new(std::sync::atomic::AtomicI64::new(1_800_000_000)));
+        let replies = vec![
+            json!({"data":{"projects":page(json!([known]))}}),
+            issues.clone(),
+            projects.clone(),
+            repeated.clone(),
+            repeated,
+            projects,
+            issues,
+            json!({"data":{"initiatives":page(json!([]))}}),
+        ];
+        let (endpoint, server) = timed_linear(
+            replies.into_iter().map(|v| (200, vec![], v)).collect(),
+            Some(clock.clone()),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("cache.sqlite");
+        let source = LinearGraphQlSource::with_endpoint("fixture-only", endpoint).unwrap();
+        let mut reader = ReadService::with_clock(source, &db, clock.clone()).unwrap();
+        let before = reader.workspace_snapshot().unwrap();
+        assert_eq!(before.fetched_at, 1_800_000_000);
+        assert_eq!(reader.force_refresh_workspace().unwrap(), before);
+        assert!(reader.cache_freshness().unwrap().stale);
+        assert_eq!(
+            reader.cached_workspace_snapshot().unwrap(),
+            Some(before.clone())
+        );
+        let bound = clock.now_epoch_seconds();
+        let after = reader.force_refresh_workspace().unwrap();
+        assert_eq!(after.projects, before.projects);
+        assert_eq!(after.fetched_at, bound);
+        assert!(clock.now_epoch_seconds() > bound);
+        let requests = server.join().unwrap();
+        assert_eq!(requests[4]["variables"]["after"], "again");
+        let since = chrono::DateTime::from_timestamp(before.fetched_at - 60, 0)
+            .unwrap()
+            .to_rfc3339();
+        for request in &requests[2..] {
+            assert_eq!(request["variables"]["filter"]["updatedAt"]["gte"], since);
+        }
+        let db = rusqlite::Connection::open(db).unwrap();
+        let sends: usize = db
+            .query_row(
+                "SELECT COUNT(*) FROM source_attempts WHERE dispatched IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(sends, requests.len());
     }
 
     #[test]
