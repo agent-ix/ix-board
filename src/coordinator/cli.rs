@@ -30,6 +30,24 @@ pub enum Command {
         #[arg(long)]
         original: String,
     },
+    /// Recheck the live E086 original immediately before executor dispatch.
+    VerifyIntervention {
+        #[arg(long)]
+        program: String,
+        #[arg(long)]
+        claim: String,
+        #[arg(long)]
+        payload: String,
+        #[arg(long)]
+        executor: String,
+    },
+    /// Publish a Board original as the operator-delegated owner of that port.
+    PublishOriginal {
+        #[arg(long)]
+        program: String,
+        #[arg(long)]
+        input: String,
+    },
     /// Apply an independently retained owner operation to the current program.
     Advance {
         #[arg(long)]
@@ -151,6 +169,26 @@ pub fn run(command: Command, json: bool) -> ExitCode {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(hold) => {
                     eprintln!("enrollment held: {hold:?}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Command::VerifyIntervention {
+            program,
+            claim,
+            payload,
+            executor,
+        } => match crate::plan::authority::coordination::intervention::recheck(
+            &program, &claim, &payload, &executor,
+        ) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        },
+        Command::PublishOriginal { program, input } => {
+            match crate::plan::authority::coordination::ingress::publish(&program, &input) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(hold) => {
+                    eprintln!("publication held {hold:?}");
                     ExitCode::FAILURE
                 }
             }

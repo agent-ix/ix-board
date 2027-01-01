@@ -52,6 +52,8 @@ struct Proposal {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Native {
+    invocation: QualifiedRef,
+    attempt: QualifiedRef,
     holder: QualifiedRef,
     session: QualifiedRef,
     generation: QualifiedRef,
@@ -542,6 +544,17 @@ impl Move {
                 self.message = Some(receipt);
             }
             (Phase::Committed, "E095") => {}
+            (Phase::DispatchPending | Phase::Delivered, "E107")
+                if self.message.as_ref().is_some_and(|old| {
+                    old.message == receipt.message && old.generation != receipt.generation
+                }) =>
+            {
+                self.message = Some(receipt);
+                self.phase = Phase::DispatchPending;
+                self.delivery = None;
+                self.consumption = None;
+                self.uptake = None;
+            }
             (Phase::DispatchPending | Phase::Delivered, kind)
                 if self.message.as_ref().is_some_and(|r| {
                     r.message == receipt.message && r.generation == receipt.generation
@@ -593,6 +606,8 @@ impl Move {
                 &native.generation,
                 &native.role_assignment,
                 &native.turn,
+                &native.invocation,
+                &native.attempt,
             ]
             .iter()
             .any(|v| v.validate().is_err())
@@ -718,6 +733,7 @@ enum Input {
     Propose(Box<Proposal>),
     Append(Box<Proposal>),
     Relay(Receipt),
+    Supersede(Receipt, Box<Proposal>, Original),
     Uptake(Box<Native>, Original),
     Adopt(Box<Native>),
     Update(Disposition),
@@ -734,6 +750,9 @@ pub(super) struct Request {
 
 #[implements("FR-1572-AC-1", "FR-1572-AC-2", "FR-1572-AC-5")]
 fn authorize(j: &mut Journal<'_>, p: &Proposal) -> Result<(), Hold> {
+    if capacity::latest(&j.rows, &p.lane) != Some(&p.capacity) {
+        return Err(Hold::Unverified("M13 original E081 offer"));
+    }
     ingress::require(j, "Seat", &(p, &p.pass))?;
     ingress::require(j, "Declaration", &(&p.role, &p.members))?;
     ingress::require(j, "Resource", &(&p.capacity, &p.reservation, &p.slots))?;
@@ -790,7 +809,52 @@ pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Re
             ingress::require(j, "Relay", &subject)?;
             prior.ok_or(Hold::Stale)?.relay(j, r.clone())?;
         }
+        Input::Supersede(receipt, successor, settlement)
+            if receipt.proof == *op && op.issuer == "E106" =>
+        {
+            let mut m = prior.ok_or(Hold::Stale)?;
+            if m.proposal.route != Route::Relay
+                || !matches!(
+                    m.phase,
+                    Phase::Committed | Phase::DispatchPending | Phase::Delivered
+                )
+                || receipt.assignment != m.proposal.id
+                || receipt.order != m.order
+                || receipt.epochs != m.proposal.epochs()
+                || m.message.as_ref().is_some_and(|prev| {
+                    prev.message != receipt.message || prev.generation != receipt.generation
+                })
+                || !receipt.message.valid()
+                || !m.fenced.is_empty()
+            {
+                return Err(Hold::Conflict);
+            }
+            for authority in [
+                "Relay",
+                "Custody",
+                "Seat",
+                "Resource",
+                "Case",
+                "Declaration",
+                "Planner",
+            ] {
+                ingress::require(j, authority, &subject)?;
+            }
+            if capacity::latest(&j.rows, &successor.lane) != Some(&successor.capacity) {
+                return Err(Hold::Stale);
+            }
+            m.fenced = m
+                .proposal
+                .members
+                .iter()
+                .map(|m| m.case.subject.issued_id.clone())
+                .collect();
+            m.previous = Some(m.phase);
+            m.phase = Phase::TransferPending;
+            m.transfer(j, op, settlement, successor, &None)?;
+        }
         Input::Uptake(n, dispatch) if &n.receipt == op => {
+            verify_opening(j, n)?;
             ingress::require(j, "Dispatch", &subject)?;
             ingress::require(j, "Seat", &subject)?;
             prior
@@ -798,6 +862,7 @@ pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Re
                 .acknowledge(j, *n.clone(), dispatch)?;
         }
         Input::Adopt(n) => {
+            verify_opening(j, n)?;
             let m = prior.ok_or(Hold::Stale)?;
             ingress::require(j, "Dispatch", &subject)?;
             ingress::require(j, "Seat", &subject)?;
@@ -843,7 +908,9 @@ pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Re
                     ] {
                         ingress::require(j, authority, &subject)?;
                     }
-                    if successor.program.subject.issued_id != j.program.name() {
+                    if capacity::latest(&j.rows, &successor.lane) != Some(&successor.capacity)
+                        || successor.program.subject.issued_id != j.program.name()
+                    {
                         return Err(Hold::Conflict);
                     }
                     "Custody"
@@ -931,10 +998,10 @@ impl Move {
         if self.phase != Phase::TransferPending
             || self.previous.is_none()
             || self.fenced.is_empty()
-            || current(&j.rows, &self.proposal.id) != Some(&self)
+            || (op.issuer != "E106" && current(&j.rows, &self.proposal.id) != Some(&self))
             || current(&j.rows, &proposal.id).is_some()
             || protection::busy(&j.rows, &self.proposal.id, Some(&self.fenced))
-            || op.issuer != "M21"
+            || !matches!(op.issuer.as_str(), "M21" | "E106")
             || settled.issuer != "M49"
             || !settled.valid()
             || self.offered != offer.clone().map(|id| (id, expected))
@@ -1010,7 +1077,10 @@ impl Move {
             previous
         };
         self.revision = self.revision.checked_add(1).ok_or(Hold::Stale)?;
-        self.event = proposal.projection("E077")?;
+        self.event = Some(journal::key(
+            "E077",
+            &(op, &self.proposal.id, &self.transferred, proposal, settled),
+        )?);
         commit(
             j,
             op,
@@ -1048,6 +1118,11 @@ impl Move {
                 return Err(Hold::Unverified("M31 release custody"));
             }
             _ => {}
+        }
+        if matches!(action, Disposition::Replace(_) | Disposition::Fence(_))
+            && protection::writing(&j.rows, &self.proposal.id)
+        {
+            return Err(Hold::Unverified("M29 case intent"));
         }
         let mut emit = None;
         match action {
@@ -1263,6 +1338,20 @@ pub(super) fn qualify<'a>(
     Ok(m)
 }
 
+#[implements("FR-1572-AC-2")]
+fn verify_opening(j: &mut Journal<'_>, n: &Native) -> Result<(), Hold> {
+    let raw = j
+        .pin()?
+        .sources
+        .get("Opening")
+        .ok_or(Hold::Unverified("M26 retained invocation"))?;
+    let original: Native =
+        serde_json::from_str(raw).map_err(|_| Hold::Unverified("M26 opening"))?;
+    if &original != n || n.dispatch.issuer != "E067" || n.attempt == n.invocation {
+        return Err(Hold::Conflict);
+    }
+    Ok(())
+}
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1389,6 +1478,8 @@ pub(crate) mod tests {
     }
     fn native(m: &Move) -> Native {
         Native {
+            invocation: reference("invocation"),
+            attempt: reference("attempt"),
             holder: reference(&m.proposal.lane),
             session: reference("seat"),
             generation: reference("generation"),
@@ -1722,5 +1813,240 @@ pub(crate) mod tests {
             );
             assert_eq!(spends(&j.rows).count(), 2 + next.transferred.len());
         }
+    }
+
+    #[test]
+    #[trace("FR-1572-AC-4")]
+    fn every_accepted_state_is_reachable_and_has_an_exit_or_is_terminal() {
+        const MACHINE: &str = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/spec/machines/assignment-ownership-epoch/machine.md"
+        ));
+        let phases = [
+            Phase::Proposed,
+            Phase::Reserved,
+            Phase::Committed,
+            Phase::DispatchPending,
+            Phase::Delivered,
+            Phase::Adopted,
+            Phase::Active,
+            Phase::TransferPending,
+            Phase::Released,
+            Phase::Superseded,
+            Phase::Refused,
+            Phase::Cancelled,
+        ];
+        let names = phases.map(|p| format!("{p:?}"));
+        let states: Vec<_> = MACHINE
+            .split_once("| State | Description |")
+            .unwrap()
+            .1
+            .lines()
+            .skip(2)
+            .take_while(|l| l.starts_with("| "))
+            .map(|l| l.split('|').nth(1).unwrap().trim())
+            .collect();
+        assert_eq!(states, names);
+        let mut reachable = BTreeSet::from(["Proposed"]);
+        let mut exits = BTreeSet::new();
+        let mut triggers = BTreeSet::new();
+        let mut edges = Vec::new();
+        for line in MACHINE
+            .lines()
+            .filter(|l| l.starts_with("| ") && l.contains("| m12_t"))
+        {
+            let row: Vec<_> = line.split('|').map(str::trim).collect();
+            assert!(states.contains(&row[1]) && states.contains(&row[2]));
+            assert!(triggers.insert(row[3]));
+            assert!(!row[4].is_empty());
+            if row[1] != row[2] {
+                exits.insert(row[1]);
+            }
+            edges.push((row[1], row[2]));
+        }
+        assert_eq!(triggers.len(), 69);
+        for _ in 0..phases.len() {
+            for &(from, to) in &edges {
+                if reachable.contains(from) {
+                    reachable.insert(to);
+                }
+            }
+        }
+        for (name, phase) in states.iter().zip(phases) {
+            assert!(reachable.contains(name));
+            assert_eq!(exits.contains(name), !phase.terminal());
+        }
+    }
+
+    #[test]
+    #[trace("FR-1572-AC-1", "FR-1572-AC-3", "FR-1572-AC-5")]
+    fn append_admits_one_fresh_member_without_reissuing_the_prior_members() {
+        let (mut db, p) = governing::Record::ready_fixture();
+        enroll(&mut db, &p);
+        let mut j = Journal::open(&mut db, &p).unwrap();
+        let mut proposal = setup(&mut j, Route::Native);
+        let mut delta = proposal.clone();
+        proposal.members.truncate(1);
+        delta.members.remove(0);
+        for p in [&mut proposal, &mut delta] {
+            p.capacity.kind = digest(&(
+                &p.role,
+                p.members
+                    .iter()
+                    .map(|m| &m.declarations.task_kind)
+                    .collect::<Vec<_>>(),
+            ))
+            .unwrap();
+        }
+        delta.slots = ["host:work:lane:2".into()].into();
+        delta.reservation = journal::key("M13", &"second-slot").unwrap();
+        let issued = Move::propose(&mut j, proposal)
+            .unwrap()
+            .reserve(&mut j)
+            .unwrap()
+            .issue(&mut j)
+            .unwrap();
+        let initial = issued.issue.clone();
+        let stale = native(&issued);
+        let issued = issued
+            .acknowledge(&mut j, stale.clone(), &stale.dispatch)
+            .unwrap();
+        let op = journal::key("M12-T19", &(issued.order, &delta)).unwrap();
+        let appended = issued.clone().append(&mut j, &op, delta.clone()).unwrap();
+        assert_eq!(appended.order, 2);
+        assert_eq!(appended.issue, initial);
+        assert_eq!(appended.proposal.members[0], issued.proposal.members[0]);
+        assert_eq!(appended.proposal.members[1], delta.members[0]);
+        assert_eq!(appended.event.as_ref().unwrap().issuer, "E074");
+        assert!(issued.append(&mut j, &op, delta).is_err());
+        assert!(appended.clone().adopt(&mut j, &stale).is_err());
+        appended.deliver_changes(&mut j).unwrap();
+        let mut n = native(&appended);
+        n.receipt = journal::key("E333", &n.revision).unwrap();
+        let adopted = appended
+            .acknowledge(&mut j, n.clone(), &n.dispatch)
+            .unwrap()
+            .adopt(&mut j, &n)
+            .unwrap();
+        let mut cut = scope(&adopted, &n);
+        let added = &adopted.proposal.members[1];
+        cut.case = added.case.subject.clone();
+        cut.assignment.revision = "2".into();
+        cut.assignment_epoch = added.epoch.to_string();
+        cut.pre_revision = adopted.adopted.as_ref().unwrap().successors
+            [&added.change.as_ref().unwrap().0.ticket]
+            .to_string();
+        assert!(qualify(&j.rows, &cut, false).is_ok());
+        cut.pre_revision = "foreign".into();
+        assert!(qualify(&j.rows, &cut, false).is_err());
+        assert_eq!(spends(&j.rows).count(), 2);
+        assert_eq!(change_outcomes(&j.rows).count(), 2);
+    }
+
+    #[test]
+    #[trace(
+        "FR-1572-AC-1",
+        "FR-1572-AC-5",
+        "FR-1573-AC-1",
+        "FR-1573-AC-2",
+        "FR-055-AC-29"
+    )]
+    fn standalone_controller_issues_with_exact_published_capacity_and_no_ticket_projection() {
+        use crate::program_registry::fetch;
+        use ingress::{Command, stage, witness};
+        let (mut db, p) = governing::Record::ready_fixture();
+        enroll(&mut db, &p);
+        let mut j = Journal::open(&mut db, &p).unwrap();
+        let mut proposal = setup(&mut j, Route::Native);
+        let name = p.name();
+        proposal.members.truncate(1);
+        let m = &mut proposal.members[0];
+        m.case = version("standalone");
+        m.declarations.case_kind = version("incident");
+        m.change = None;
+        proposal.capacity.kind =
+            digest(&(&proposal.role, vec![&m.declarations.task_kind])).unwrap();
+        let a = capacity::Assessment {
+            revision: 1,
+            sample: proposal.capacity.clone(),
+        };
+        let operation = journal::key("E081", &a).unwrap();
+        let mut p = j.program.clone();
+        drop(j);
+        witness(&mut db, name, &["Resource"], &(&operation, &a));
+        witness(&mut db, name, &["Custody"], &a.sample);
+        stage(&mut db, &operation, Command::Assess(a));
+        ingress::apply(&mut Journal::open(&mut db, &p).unwrap(), &operation.id).unwrap();
+        for (revision, issuer, input) in [
+            (0, "M12-T01", Input::Propose(Box::new(proposal.clone()))),
+            (1, "M12-T02", Input::Reserve),
+            (2, "M12-T05", Input::Issue),
+        ] {
+            p = fetch(&mut db, name).unwrap();
+            let op = journal::key(issuer, &proposal.id).unwrap();
+            let request = Request {
+                assignment: proposal.id.clone(),
+                revision,
+                input,
+            };
+            stage(&mut db, &op, Command::Assignment(Box::new(request.clone())));
+            assert!(ingress::apply(&mut Journal::open(&mut db, &p).unwrap(), &op.id).is_err());
+            witness(&mut db, name, &["Seat"], &(&proposal, &proposal.pass));
+            witness(
+                &mut db,
+                name,
+                &["Declaration"],
+                &(&proposal.role, &proposal.members),
+            );
+            witness(
+                &mut db,
+                name,
+                &["Resource"],
+                &(&proposal.capacity, &proposal.reservation, &proposal.slots),
+            );
+            witness(
+                &mut db,
+                name,
+                &["Custody"],
+                &(&proposal.lane, &proposal.members, &proposal.slots),
+            );
+            witness(
+                &mut db,
+                name,
+                &["Case"],
+                &(&proposal.plan, &proposal.members),
+            );
+            ingress::apply(&mut Journal::open(&mut db, &p).unwrap(), &op.id).unwrap();
+            let next = fetch(&mut db, name).unwrap();
+            assert_eq!(next.revision(), p.revision() + 1);
+            ingress::apply(&mut Journal::open(&mut db, &next).unwrap(), &op.id).unwrap();
+            stage(
+                &mut db,
+                &op,
+                Command::Assignment(Box::new(Request {
+                    revision: revision + 1,
+                    ..request
+                })),
+            );
+            assert_eq!(
+                ingress::apply(&mut Journal::open(&mut db, &next).unwrap(), &op.id),
+                Err(Hold::Conflict)
+            );
+        }
+        let p = fetch(&mut db, name).unwrap();
+        let j = Journal::open(&mut db, &p).unwrap();
+        let issued = current(&j.rows, &proposal.id).unwrap();
+        assert_eq!(issued.phase, Phase::Committed);
+        assert!(issued.event.is_none());
+        assert_eq!(spends(&j.rows).count(), 0);
+        assert!(!lane_free(&j.rows, &proposal.lane));
+        let n = native(issued);
+        db.owner_sources
+            .insert("Opening".into(), serde_json::to_string(&n).unwrap());
+        let mut j = Journal::open(&mut db, &p).unwrap();
+        verify_opening(&mut j, &n).unwrap();
+        let mut other = n;
+        other.attempt = reference("other");
+        assert!(verify_opening(&mut j, &other).is_err());
     }
 }

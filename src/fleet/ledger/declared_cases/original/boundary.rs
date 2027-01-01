@@ -161,10 +161,17 @@ fn prior(store: &CaseStore, scope: &CaseAuthorityCut) -> Result<CaseRecord, Cont
 pub(crate) fn record_decision(record: &OriginalDecisionRecord) -> Result<Vec<u8>, ContractError> {
     record.validate()?;
     with_owner(&record.key, &record.scope, |owner| {
-        owner.current(&record.scope, record).map_err(denied)?;
         let mut store = cases(true)?;
         let case = prior(&store, &record.scope)?;
-        super::record_decision(&mut store, &case, record)
+        let attempt = owner.reserve_write(&record.scope, record).map_err(denied)?;
+        let bytes = super::record_decision(&mut store, &case, record)?;
+        if stored_decision(&store.connection, &key_bytes(&record.key)?)?.as_ref() != Some(&bytes) {
+            return Err(mismatch());
+        }
+        owner
+            .finish_write(&record.scope, &attempt, &bytes)
+            .map_err(denied)?;
+        Ok(bytes)
     })
 }
 
@@ -177,17 +184,37 @@ pub(crate) fn commit_move(
     decision.validate()?;
     commit.validate()?;
     with_owner(&decision.key, &decision.scope, |owner| {
-        owner
-            .current(&decision.scope, &(decision, commit, next))
-            .map_err(denied)?;
         let mut store = cases(true)?;
-        let case = prior(&store, &decision.scope)?;
+        let key = key_bytes(&decision.key)?;
+        let case = if stored_commit(&store.connection, &key)?.is_some() {
+            let raw: Vec<u8> = store
+                .connection
+                .query_row(
+                    "SELECT prior_case_payload FROM original_move_commit WHERE original_key=?1",
+                    params![&key],
+                    |r| r.get(0),
+                )
+                .map_err(|_| unreadable())?;
+            serde_json::from_slice(&raw).map_err(|_| unreadable())?
+        } else {
+            prior(&store, &decision.scope)?
+        };
         let bytes =
             stored_decision(&store.connection, &key_bytes(&decision.key)?)?.ok_or_else(mismatch)?;
         if codec::encode(decision)? != bytes {
             return Err(mismatch());
         }
-        super::commit_original_move(&mut store, &case, next.clone(), commit)
+        let attempt = owner
+            .reserve_write(&decision.scope, &(decision, commit, next))
+            .map_err(denied)?;
+        let bytes = super::commit_original_move(&mut store, &case, next.clone(), commit)?;
+        if stored_commit(&store.connection, &key)?.as_ref() != Some(&bytes) {
+            return Err(mismatch());
+        }
+        owner
+            .finish_write(&decision.scope, &attempt, &bytes)
+            .map_err(denied)?;
+        Ok(bytes)
     })
 }
 

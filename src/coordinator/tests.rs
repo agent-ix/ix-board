@@ -2324,3 +2324,37 @@ fn observation_publication_failure_preserves_caller_result_and_old_pointer() {
         "failed"
     );
 }
+
+#[test]
+#[trace("FR-054-AC-29", "FR-1570-AC-4")]
+fn governed_lost_roster_is_sealed_but_foreign_lanes_are_refused() {
+    use super::store::Collection;
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&directory.path().join("guard.db")).unwrap();
+    let mut program = scoped_collection();
+    program.scope.owner_tip = Some("protected".into());
+    let Collection::Start(id) = store
+        .collection(
+            &program,
+            PROGRAM,
+            "check",
+            std::time::Duration::from_secs(10),
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    store.collecting(&id, &program, PROGRAM).unwrap();
+    let mut cut = scoped_cut(&program, super::now_ms());
+    cut.lanes[0].lane = "foreign:other:lane".into();
+    assert!(store.seal(&id, &program, PROGRAM, &cut).is_err());
+    cut.lanes.clear();
+    store.seal(&id, &program, PROGRAM, &cut).unwrap();
+    let report = store.observe_attempt(PROGRAM, &program, cut, &id).unwrap();
+    assert_eq!(report.result, ResultKind::Unknown);
+    assert_eq!(
+        report.inventory.unavailable.first().map(String::as_str),
+        Some("RosterUnavailable")
+    );
+    assert!(!report.evidence_complete);
+}

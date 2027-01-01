@@ -804,17 +804,17 @@ impl Store {
                 if finding.eligible
                     && !finding.escalated
                     && finding.suppressed.is_none()
-                    && crate::plan::authority::coordination::intervention::reminder(
-                        program,
-                        &finding.lane,
-                        &finding.id,
-                        &binding.session_id,
-                        now,
-                    )
-                    .is_ok()
+                    && let Ok(receipt) =
+                        crate::plan::authority::coordination::intervention::reminder(
+                            program,
+                            &finding.lane,
+                            &finding.id,
+                            &binding.session_id,
+                            now,
+                        )
                 {
                     return Ok(Some(format!(
-                        "{} [{}] {}",
+                        "{} [{}] {} [E086 {receipt}]",
                         finding.lane, finding.id, finding.action
                     )));
                 }

@@ -1567,6 +1567,10 @@ fn board_adoption_and_original_claim_survive_fencing_without_reauthorizing_the_h
         let owners = ["Seat", "Dispatch", "Declaration", "Case", "Custody"];
         witness(&mut db, name, &owners, &(&cut, (&i, &event)));
         let mut owner = Owner::open(&mut db, &cut).unwrap();
+        // Crash between the Board reservation and the local business write.
+        owner.transition(&i, &event).unwrap();
+        witness(&mut db, name, &owners, &(&cut, (&i, &event)));
+        let mut owner = Owner::open(&mut db, &cut).unwrap();
         let submitted = accept(&mut store, &mut owner, &i, &event).unwrap();
         assert_eq!(submitted.claim.as_ref(), Some(&claim));
         fence_fixture(&mut db, &cut, replace);

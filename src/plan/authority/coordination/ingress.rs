@@ -21,11 +21,12 @@ struct Reservation {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-enum Command {
+pub(super) enum Command {
     Program(ProgramControl),
     Case(Box<crate::fleet::ledger::declared_cases::original::boundary::Operation>),
     Pass(Box<pass::Request>),
     Control(control::Request),
+    Assess(capacity::Assessment),
     Assignment(Box<assignment::Request>),
     Intervention(Box<intervention::Request>),
 }
@@ -58,7 +59,7 @@ pub(super) fn require(
         || record.valid_from <= 0
         || record.valid_from > now
         || record.valid_until <= now
-        || record.subject != digest(subject)?
+        || record.subject != canonical(subject)?
     {
         return Err(Hold::Unverified(owner));
     }
@@ -77,7 +78,7 @@ pub(crate) fn advance(name: &str, id: &str) -> Result<(), Hold> {
 }
 
 #[implements("FR-055-AC-29", "FR-1572-AC-5")]
-fn apply(j: &mut Journal<'_>, id: &str) -> Result<(), Hold> {
+pub(super) fn apply(j: &mut Journal<'_>, id: &str) -> Result<(), Hold> {
     let raw = j
         .pin()?
         .sources
@@ -115,10 +116,27 @@ fn apply(j: &mut Journal<'_>, id: &str) -> Result<(), Hold> {
             .execute(j.program.name())
             .map_err(|_| Hold::Unverified("M29/M31 protected original")),
         Command::Pass(request) => pass::accept(j, op, &request),
+        Command::Assess(a) => capacity::assess(j, op, a),
         Command::Control(request) => control::accept(j, op, request),
         Command::Assignment(request) => assignment::accept(j, op, *request),
         Command::Intervention(request) => intervention::accept(j, op, *request),
     }
+}
+
+#[cfg(test)]
+pub(super) fn stage(
+    db: &mut crate::program_store::MemoryStore,
+    original: &Original,
+    command: Command,
+) {
+    db.owner_sources.insert(
+        "Controller".into(),
+        serde_json::to_string(&Envelope {
+            original: original.clone(),
+            command,
+        })
+        .unwrap(),
+    );
 }
 
 #[cfg(test)]
@@ -136,7 +154,7 @@ pub(crate) fn witness(
             operation: journal::key(owner, subject).unwrap(),
             valid_from: 1,
             valid_until: i64::MAX,
-            subject: digest(subject).unwrap(),
+            subject: canonical(subject).unwrap(),
         };
         db.owner_sources
             .insert(owner.to_string(), serde_json::to_string(&seal).unwrap());
@@ -201,4 +219,73 @@ mod tests {
             p = next;
         }
     }
+}
+
+fn canonical(subject: &impl Serialize) -> Result<String, Hold> {
+    digest(&serde_json::to_value(subject).map_err(|_| Hold::Conflict)?)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Publication {
+    owner: String,
+    revision: u64,
+    previous: Option<String>,
+    valid_until: i64,
+    subject: serde_json::Value,
+}
+
+/// Operator-managed principal keys delegate only the named Board port.
+/// Runtime, Relay, Seat and other external originals have no local writer.
+#[implements("FR-055-AC-29", "FR-1572-AC-5")]
+pub(crate) fn publish(name: &str, input: &str) -> Result<(), Hold> {
+    let publication: Publication = serde_json::from_str(input).map_err(|_| Hold::Conflict)?;
+    let owner = publication.owner.as_str();
+    if !matches!(
+        owner,
+        "Controller" | "Operator" | "Planner" | "Case" | "Resource" | "Declaration"
+    ) {
+        return Err(Hold::Refused("external port"));
+    }
+    let caller =
+        program_registry::caller_address().map_err(|_| Hold::Unverified("relay caller"))?;
+    let mut db = program_registry::connect().map_err(|_| Hold::Stale)?;
+    let p = program_registry::fetch(&mut db, name).map_err(|_| Hold::Stale)?;
+    let now = crate::work_scope::now_ms();
+    if p.revision() != publication.revision
+        || publication.valid_until <= now
+        || caller.trim().is_empty()
+        || owner == "Planner" && p.scope().planner.as_ref() != Some(&caller)
+    {
+        return Err(Hold::Stale);
+    }
+    let raw = if owner == "Controller" {
+        let envelope: Envelope =
+            serde_json::from_value(publication.subject).map_err(|_| Hold::Conflict)?;
+        if !envelope.original.valid() {
+            return Err(Hold::Conflict);
+        }
+        serde_json::to_string(&envelope)
+    } else {
+        let subject = canonical(&publication.subject)?;
+        let reservation = Reservation {
+            operation: journal::key(owner, &(&caller, name, publication.revision, &subject))?,
+            activation: activation(&p)?,
+            revision: publication.revision,
+            valid_from: now,
+            valid_until: publication.valid_until,
+            subject,
+        };
+        serde_json::to_string(&reservation)
+    }
+    .map_err(|_| Hold::Conflict)?;
+    db.publish_coordination_source(
+        name,
+        p.revision(),
+        owner,
+        &caller,
+        &raw,
+        publication.previous.as_deref(),
+    )
+    .map_err(|_| Hold::Unverified("current delegated owner and original"))
 }

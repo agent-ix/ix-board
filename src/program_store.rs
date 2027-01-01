@@ -167,6 +167,7 @@ pub(crate) const COORDINATION_OWNERS: &[&str] = &[
     "Runtime",
     "Seat",
     "Dispatch",
+    "Opening",
     "Resource",
     "Custody",
     "Controller",
@@ -437,6 +438,20 @@ pub struct RelayStore {
 }
 
 impl RelayStore {
+    #[implements("FR-055-AC-29")]
+    pub(crate) fn publish_coordination_source(
+        &self,
+        name: &str,
+        revision: u64,
+        owner: &str,
+        caller: &str,
+        raw: &str,
+        previous: Option<&str>,
+    ) -> Result<(), StoreError> {
+        self.stream
+            .publish_coordination_source(name, revision, owner, caller, raw, previous)
+            .map_err(StoreError::Relay)
+    }
     #[implements("FR-057-AC-8", "FR-058-AC-1")]
     pub(crate) fn recovery_spent(&mut self, lane: &str) -> Option<Vec<String>> {
         self.relay.recovery_spent(lane).ok()

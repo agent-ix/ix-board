@@ -446,3 +446,56 @@ mod tests {
         .unwrap();
     }
 }
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Assessment {
+    pub(super) revision: u64,
+    pub(super) sample: Capacity,
+}
+#[implements("FR-1573-AC-1", "FR-1573-AC-2")]
+pub(super) fn latest<'a>(rows: &'a [journal::Record], lane: &str) -> Option<&'a Capacity> {
+    records(rows).rev().find_map(|(_, r)| match &r.movement {
+        Movement::Assessment(a) if a.sample.lane == lane => Some(&a.sample),
+        _ => None,
+    })
+}
+#[implements("FR-1573-AC-1", "FR-1573-AC-2")]
+pub(super) fn assess(j: &mut Journal<'_>, op: &Original, a: Assessment) -> Result<(), Hold> {
+    let s = &a.sample;
+    let now = crate::work_scope::now_ms();
+    let old = records(&j.rows).rev().find_map(|(_, r)| match &r.movement {
+        Movement::Assessment(a) if a.sample.lane == s.lane => Some(a.clone()),
+        _ => None,
+    });
+    if old.as_ref().map_or(0, |a| a.revision).checked_add(1) != Some(a.revision)
+        || s.observed > now
+        || s.observed <= 0
+        || s.expires <= now
+        || s.kind.trim().is_empty()
+        || !s.policy.valid()
+        || old.as_ref().is_some_and(|v| {
+            v.sample.observed >= s.observed || v.sample.measurement == s.measurement
+        })
+        || *op != journal::key("E081", &a)?
+    {
+        return Err(Hold::Stale);
+    }
+    ingress::require(j, "Resource", &(op, &a))?;
+    ingress::require(j, "Custody", &s)?;
+    let (revision, overlay) = control::capacity_state(j, &s.lane)?;
+    if s.control != revision {
+        return Err(Hold::Stale);
+    }
+    let mut next = s.clone();
+    next.status = old.as_ref().map_or(Status::Unmeasured, |v| v.sample.status);
+    match (next.status, overlay) {
+        (_, Some(status)) => next.status = status,
+        (Status::Draining | Status::Unavailable, None) => next.status = Status::Unmeasured,
+        _ => next.classify(&s.kind, now, s.complete, s.overload, s.recovered),
+    }
+    if next.status != s.status || s.retired != (overlay == Some(Status::Unavailable)) {
+        return Err(Hold::Conflict);
+    }
+    j.valid_until = Some(j.valid_until.unwrap_or(i64::MAX).min(s.expires));
+    commit(j, op, Movement::Assessment(Box::new(a)))
+}

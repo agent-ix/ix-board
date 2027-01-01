@@ -404,6 +404,25 @@ impl Ledger {
         let mut actions: Vec<Action> = Vec::new();
         for item in &planned.actions {
             let mut action = item.action.clone();
+            if let Some(name) = commit.settings.governed_program.as_deref() {
+                if item.record_only {
+                    continue;
+                }
+                let Some(claim) = commit.session.and_then(|session| {
+                    crate::plan::authority::coordination::intervention::tick(
+                        name, &action, session, run_ms,
+                    )
+                    .ok()
+                }) else {
+                    planned.suppressed.push(crate::fleet::tick::Suppressed {
+                        kind: action.kind,
+                        subject: action.subject,
+                        reason: "M14 current original claim unavailable".into(),
+                    });
+                    continue;
+                };
+                action.intervention = Some(claim);
+            }
             if item.is_new && action.kind != ActionKind::LadderRung {
                 action.id = insert_action(&tx, tick_id, run_ms, &action)?;
                 ids.insert(item.key.clone(), action.id);
@@ -432,21 +451,6 @@ impl Ledger {
                 )?;
             }
             if !item.record_only {
-                if let Some(name) = commit.settings.governed_program.as_deref()
-                    && commit.session.is_none_or(|session| {
-                        crate::plan::authority::coordination::intervention::tick(
-                            name, &action, session, run_ms,
-                        )
-                        .is_err()
-                    })
-                {
-                    planned.suppressed.push(crate::fleet::tick::Suppressed {
-                        kind: action.kind,
-                        subject: action.subject,
-                        reason: "M14 current original claim unavailable".into(),
-                    });
-                    continue;
-                }
                 actions.push(action);
             }
         }

@@ -437,6 +437,36 @@ impl RelayStream {
         Ok(())
     }
 
+    #[implements("FR-055-AC-29")]
+    pub(crate) fn publish_coordination_source(
+        &self,
+        name: &str,
+        revision: u64,
+        owner: &str,
+        caller: &str,
+        raw: &str,
+        previous: Option<&str>,
+    ) -> Result<(), String> {
+        let key = format!("{}board:original:{owner}:{name}", self.prefix);
+        let principal = format!("{}board:principal:{owner}:{name}", self.prefix);
+        let doc = format!("{}program:{name}", self.prefix);
+        let mut conn = self.connection().map_err(|e| e.to_string())?;
+        let accepted = redis::transaction(&mut conn, &[&key, &principal, &doc], |conn, pipe| {
+            let prior = conn.get::<_, Option<String>>(&key)?;
+            if conn.get::<_, Option<String>>(&principal)?.as_deref() != Some(caller)
+                || conn.hget::<_, _, Option<u64>>(&doc, "revision")? != Some(revision)
+                || (prior.as_deref() != previous && prior.as_deref() != Some(raw))
+            {
+                return Ok(Some(false));
+            }
+            pipe.set(&key, raw).ignore();
+            Ok(pipe.query::<Option<()>>(conn)?.map(|()| true))
+        })
+        .map_err(|e| e.to_string())?;
+        accepted
+            .then_some(())
+            .ok_or_else(|| "owner publication changed".into())
+    }
     #[implements("FR-055-AC-28")]
     pub(crate) fn coordination_snapshot(&self, name: &str) -> Result<CoordinationSnapshot, String> {
         let keys = self.coordination_keys(name);

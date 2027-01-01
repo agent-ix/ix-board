@@ -128,6 +128,7 @@ enum Movement {
     Protection(protection::Protection),
     Control(control::Move),
     Campaign(capacity::Campaign),
+    Assessment(Box<capacity::Assessment>),
     Intervention(Box<intervention::Ledger>),
     Assignment(Box<assignment::Move>),
     Transfer {

@@ -239,6 +239,9 @@ pub struct Target {
 /// One action of the list.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Action {
+    /// E086 original and lookup. Governed executors must recheck at dispatch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub intervention: Option<serde_json::Value>,
     /// Ledger id, stable while the condition persists.
     pub id: i64,
     /// Kind.
@@ -738,6 +741,9 @@ impl TickOutput {
             );
         }
         for a in &self.actions {
+            if let Some(original) = &a.intervention {
+                let _ = writeln!(out, "M14 claim {original}");
+            }
             let _ = writeln!(
                 out,
                 "action {} {} {} -> {}{} reason={} severity={} due_by={}{}",

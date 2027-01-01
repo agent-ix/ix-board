@@ -244,6 +244,9 @@ fn current<'a>(j: &'a Journal<'_>, lane: &str) -> Result<Option<&'a Move>, Hold>
 /// Only the activation verified by Journal::open can bootstrap a lane.
 #[implements("FR-041-AC-28")]
 pub(super) fn enabled(j: &mut Journal<'_>, lane: &str) -> Result<u64, Hold> {
+    if j.phase != "Active" {
+        return Err(Hold::Refused("M03 intake closed"));
+    }
     if let Some(m) = current(j, lane)? {
         return if m.state == State::Enabled {
             Ok(m.revision)
@@ -326,7 +329,29 @@ pub(super) fn drain(
     if j.get(&op, "coordination.v1").is_some() {
         return Ok(());
     }
-    let revision = enabled(j, lane)?.checked_add(1).ok_or(Hold::Stale)?;
+    let sample = capacity::latest(&j.rows, lane)
+        .ok_or(Hold::Unverified("M13 E081"))?
+        .clone();
+    let now = crate::work_scope::now_ms();
+    if sample.status != capacity::Status::Overloaded
+        || sample.measurement.id != basis
+        || sample.expires <= now
+        || sample.observed > at
+        || at > now
+        || deadline <= now
+        || sample.control != enabled(j, lane)?
+    {
+        return Err(Hold::Stale);
+    }
+    ingress::require(j, "Resource", &(&op, &sample, at, deadline, basis))?;
+    ingress::require(j, "Seat", &(&op, &sample))?;
+    j.valid_until = Some(
+        j.valid_until
+            .unwrap_or(i64::MAX)
+            .min(sample.expires)
+            .min(deadline),
+    );
+    let revision = sample.control.checked_add(1).ok_or(Hold::Stale)?;
     let action = Action::Drain {
         retire: false,
         deadline: Deadline {
@@ -422,4 +447,21 @@ mod tests {
         assert_eq!((retired.clone(), emit), (State::Retired, Some("E064")));
         assert!(transition(&retired, &Action::Resume, &operator, 44).is_err());
     }
+}
+
+pub(super) fn capacity_state(
+    j: &Journal<'_>,
+    lane: &str,
+) -> Result<(u64, Option<capacity::Status>), Hold> {
+    let m = current(j, lane)?.ok_or(Hold::Stale)?;
+    let status = match m.state {
+        State::Enabled => None,
+        State::Draining(_)
+        | State::Retiring(_)
+        | State::Paused {
+            pending: Some(_), ..
+        } => Some(capacity::Status::Draining),
+        State::Retired | State::Paused { .. } => Some(capacity::Status::Unavailable),
+    };
+    Ok((m.revision, status))
 }

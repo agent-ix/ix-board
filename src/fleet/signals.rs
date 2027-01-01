@@ -378,6 +378,29 @@ pub fn annotate(
                         ssh_target(&hosts, &row.host),
                         &mut diagnostics,
                     );
+                    let empty = if program.protected()
+                        && row.scope.is_none()
+                        && row.pause.is_none()
+                        && row.class == super::ClassKind::Idle
+                        && row.evidence_complete
+                    {
+                        row.session_id
+                            .as_ref()
+                            .zip(row.activity.as_ref().and_then(|a| a.idle.as_ref()))
+                            .filter(|(_, idle)| {
+                                idle.proven_since_ms.is_some_and(|since| {
+                                    since > 0 && since <= crate::work_scope::now_ms()
+                                })
+                            })
+                            .and_then(|(session, idle)| {
+                                crate::plan::authority::coordination::obligation::unassigned(
+                                    program, &row.lane, session, idle,
+                                )
+                                .ok()
+                            })
+                    } else {
+                        None
+                    };
                     if let Some(activity) = row.activity.as_mut() {
                         activity.signals.request_only = program.lanes.iter().any(|lane| {
                             lane.address.eq_ignore_ascii_case(&row.lane) && lane.binding.is_some()
@@ -399,6 +422,13 @@ pub fn annotate(
                                 gaps: r.gaps,
                                 evidence_observed_ms: r.evidence_observed_ms,
                                 missing_pr_records: r.missing_pr_records,
+                            },
+                            Err(_) if empty.is_some() => Continuation {
+                                status: empty.unwrap().as_str().into(),
+                                native_complete: true,
+                                occupied: Some(0),
+                                session: row.session_id.clone(),
+                                ..Default::default()
                             },
                             Err(reason) => Continuation {
                                 worker_reconciliation: diagnostics,

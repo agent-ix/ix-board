@@ -133,6 +133,8 @@ pub(super) struct Claim {
     ordinal: u64,
     budget: u64,
     expires: i64,
+    #[serde(default)]
+    admission: Option<(u64, String)>,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -221,6 +223,13 @@ impl Ledger {
         }
         let mut next = self.clone();
         next.reduce(op, &input, now)?;
+        if matches!(input, Input::Claim { .. })
+            && let Some(c) = next.claim.as_mut()
+        {
+            let revision = j.program.revision().checked_add(1).ok_or(Hold::Stale)?;
+            c.expires = c.expires.min(j.valid_until.unwrap_or(i64::MAX));
+            c.admission = Some((revision, admission(j)?));
+        }
         next.revision = next.revision.checked_add(1).ok_or(Hold::Stale)?;
         next.evidence.push(op.clone());
         commit(j, op, Movement::Intervention(Box::new(next.clone())))?;
@@ -280,7 +289,11 @@ impl Ledger {
                     epoch: *epoch,
                     ordinal: self.ordinal,
                     budget: self.budget,
-                    expires: now.checked_add(45_000).ok_or(Hold::Stale)?,
+                    admission: None,
+                    expires: now
+                        .checked_add(45_000)
+                        .ok_or(Hold::Stale)?
+                        .min(self.valid_until),
                 });
                 self.phase = Claimed;
             }
@@ -354,6 +367,9 @@ impl Ledger {
                 self.budget = self.budget.checked_add(1).ok_or(Hold::Stale)?;
             }
             Input::Terminal(phase, handoff) if phase.terminal() && op.issuer == "E092" => {
+                if *phase == Resolved && (!current || self.phase != Recovering) {
+                    return Err(Hold::Unverified("current recovery evidence"));
+                }
                 if !self.settled() {
                     let h = handoff
                         .as_ref()
@@ -476,6 +492,26 @@ pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Re
                 Input::Uncertain(_) | Input::Returned(_) => "Custody",
                 _ => "Case",
             };
+            if let Input::Terminal(phase, None) = input.as_ref() {
+                let evidence = match phase {
+                    Phase::Resolved => "Resource",
+                    Phase::Withdrawn => "Operator",
+                    Phase::Superseded => "Custody",
+                    _ => return Err(Hold::Conflict),
+                };
+                ingress::require(
+                    j,
+                    evidence,
+                    &(
+                        &ledger.condition,
+                        &ledger.generation,
+                        &ledger.subject,
+                        ledger.epoch,
+                        phase,
+                        op,
+                    ),
+                )?;
+            }
             ingress::require(j, owner, &subject)?;
             ledger.apply(j, op, *input.clone(), now).map(drop)
         }
@@ -526,12 +562,24 @@ fn claim(
         generation: item.generation.clone(),
         attempt,
     };
+    let now = now.max(crate::work_scope::now_ms());
+    j.valid_until = Some(
+        j.valid_until
+            .unwrap_or(i64::MAX)
+            .min(item.valid_until)
+            .min(now.saturating_add(45_000)),
+    );
     let next = item.apply(&mut j, &op, input, now)?;
     next.claim.ok_or(Hold::Conflict)
 }
 
 #[implements("FR-1574-AC-1", "FR-1574-AC-4")]
-pub(crate) fn tick(name: &str, action: &Action, executor: &str, now: i64) -> Result<(), Hold> {
+pub(crate) fn tick(
+    name: &str,
+    action: &Action,
+    executor: &str,
+    now: i64,
+) -> Result<serde_json::Value, Hold> {
     let payload = digest(&(
         action.kind,
         &action.subject,
@@ -547,7 +595,11 @@ pub(crate) fn tick(name: &str, action: &Action, executor: &str, now: i64) -> Res
         Some(action.kind),
         now,
     )
-    .map(|_| ())
+    .and_then(|claim| {
+        let receipt = serde_json::to_string(&claim).map_err(|_| Hold::Conflict)?;
+        recheck(name, &receipt, &payload, executor)?;
+        Ok(serde_json::json!({"program":name,"payload":payload,"claim":claim}))
+    })
 }
 
 #[implements("FR-1574-AC-1", "FR-1574-AC-4")]
@@ -557,8 +609,11 @@ pub(crate) fn reminder(
     payload: &str,
     executor: &str,
     now: i64,
-) -> Result<(), Hold> {
-    claim(name, subject, payload, executor, None, now).map(|_| ())
+) -> Result<String, Hold> {
+    let claimed = claim(name, subject, payload, executor, None, now)?;
+    let receipt = serde_json::to_string(&claimed).map_err(|_| Hold::Conflict)?;
+    recheck(name, &receipt, payload, executor)?;
+    Ok(receipt)
 }
 
 #[cfg(test)]
@@ -703,7 +758,7 @@ pub(crate) mod tests {
             .apply(
                 &mut j,
                 &key("E092"),
-                Input::Terminal(Phase::Resolved, Some(handoff.clone())),
+                Input::Terminal(Phase::Superseded, Some(handoff.clone())),
                 46_000,
             )
             .unwrap();
@@ -716,7 +771,7 @@ pub(crate) mod tests {
             )
             .unwrap();
         assert_eq!(settled.count(), 1);
-        assert_eq!(settled.phase, Phase::Resolved);
+        assert_eq!(settled.phase, Phase::Superseded);
         assert_eq!(settled.ordinal, 1);
         assert!(
             settled
@@ -900,4 +955,50 @@ pub(super) fn handoff(
         )?;
     }
     Ok(())
+}
+
+/// A serialized action is a proposal. Dispatch requires the exact live claim
+/// and original condition. A late executor cannot spend another ordinal.
+#[implements("FR-1574-AC-1", "FR-1574-AC-2")]
+pub(crate) fn recheck(
+    name: &str,
+    receipt: &str,
+    payload: &str,
+    executor: &str,
+) -> Result<(), Hold> {
+    let c: Claim = serde_json::from_str(receipt).map_err(|_| Hold::Conflict)?;
+    let mut db = program_registry::connect().map_err(|_| Hold::Stale)?;
+    let p = program_registry::fetch(&mut db, name).map_err(|_| Hold::Stale)?;
+    let mut j = Journal::open(&mut db, &p)?;
+    let item = current(&j, &c.obligation).ok_or(Hold::Stale)?.clone();
+    if item.claim.as_ref() != Some(&c)
+        || item.phase != Phase::Claimed
+        || item.held
+        || item.action_digest != payload
+        || c.executor != executor
+        || c.epoch != item.epoch
+        || c.lookup != item.lookup
+        || c.budget != item.budget
+        || c.ordinal != item.ordinal
+    {
+        return Err(Hold::Stale);
+    }
+    let now = crate::work_scope::now_ms();
+    if now >= item.valid_until || now >= c.expires {
+        return Err(Hold::Stale);
+    }
+    if c.admission != Some((j.program.revision(), admission(&mut j)?)) {
+        return Err(Hold::Stale);
+    }
+    Ok(())
+}
+
+fn admission(j: &mut Journal<'_>) -> Result<String, Hold> {
+    let snap = j.pin()?;
+    digest(&(
+        &snap.enrollment,
+        snap.sources.get("Seat"),
+        snap.sources.get("Case"),
+        snap.sources.get("Custody"),
+    ))
 }

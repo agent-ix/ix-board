@@ -148,3 +148,56 @@ mod tests {
         }
     }
 }
+
+/// A missing work snapshot supplies no vacancy proof. The M12 index, lane
+/// policy, native session and the M10 idle interval must name the same lane.
+#[ix_trace_rs::implements("FR-1571-AC-3", "FR-1571-AC-4")]
+pub(crate) fn unassigned(
+    program: &crate::program_review::ProgramScope,
+    lane: &str,
+    session: &str,
+    idle: &impl serde::Serialize,
+) -> Result<Label, super::Hold> {
+    use super::*;
+    let mut store = crate::program_registry::connect().map_err(|_| Hold::Stale)?;
+    let p =
+        crate::program_registry::fetch(&mut store, &program.program).map_err(|_| Hold::Stale)?;
+    if p.scope().report_revision() != program.report_revision() {
+        return Err(Hold::Stale);
+    }
+    let mut j = Journal::open(&mut store, &p)?;
+    let (revision, overlay) = control::capacity_state(&j, lane)?;
+    if overlay.is_some() || session.trim().is_empty() || !assignment::lane_free(&j.rows, lane) {
+        return Err(Hold::Stale);
+    }
+    let pin = (lane, session, revision, idle);
+    for source in ["Declaration", "Seat", "Custody"] {
+        ingress::require(&mut j, source, &pin)?;
+    }
+    Ok(Role {
+        empty_idle: true,
+        ..Role::default()
+    }
+    .select())
+}
+#[ix_trace_rs::implements("FR-1571-AC-3")]
+pub(crate) fn subscribed(program: &str, lane: &str, session: &str) -> bool {
+    use super::*;
+    let read = || -> Result<(), Hold> {
+        let mut store = crate::program_registry::connect().map_err(|_| Hold::Stale)?;
+        let p = crate::program_registry::fetch(&mut store, program).map_err(|_| Hold::Stale)?;
+        let mut j = Journal::open(&mut store, &p)?;
+        let s = capacity::latest(&j.rows, lane).ok_or(Hold::Stale)?.clone();
+        if control::capacity_state(&j, lane)? != (s.control, None)
+            || s.room(&s.kind, crate::work_scope::now_ms())
+                .is_none_or(|n| n == 0)
+        {
+            return Err(Hold::Stale);
+        }
+        for source in ["Declaration", "Seat", "Resource"] {
+            ingress::require(&mut j, source, &(&s, session))?;
+        }
+        Ok(())
+    };
+    read().is_ok()
+}

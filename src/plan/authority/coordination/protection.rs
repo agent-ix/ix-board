@@ -202,11 +202,6 @@ fn transition(
     }
     current(j, scope, &(identity, input))?;
     if input.row_id == "m31_t10_dispatching_1_1" {
-        if Protection::outstanding(&j.rows, &key).is_some()
-            || j.get(&attempt, "coordination.v1").is_some()
-        {
-            return Err(Hold::Refused("original dispatch already held"));
-        }
         let native = input
             .facts
             .native_claim
@@ -227,6 +222,16 @@ fn transition(
             dispatch,
             settlement: None,
         };
+        if let Some(old) = Protection::outstanding(&j.rows, &claim.key) {
+            return if old == &claim {
+                Ok(())
+            } else {
+                Err(Hold::Conflict)
+            };
+        }
+        if j.get(&attempt, "coordination.v1").is_some() {
+            return Err(Hold::Conflict);
+        }
         commit(j, &attempt, Movement::Protection(claim))?;
     }
     Ok(())
@@ -236,19 +241,19 @@ fn transition(
 /// Neither interruption nor a handoff alone can release custody.
 #[implements("FR-1572-AC-2", "FR-1592-AC-8")]
 fn settle(j: &mut Journal<'_>, identity: &EffectIdentity, input: &EffectInput) -> Result<(), Hold> {
-    if !matches!(
-        input.row_id.as_str(),
-        "m31_t22_reconciling_1_1" | "m31_t23_reconciling_1_1"
-    ) || !input.event.ends_with("/E009")
-    {
-        return Err(Hold::Unverified("M31 E009"));
+    let (key, attempt) = coordinates(identity)?;
+    let receipt = journal::key("M31-final", &(identity, input))?;
+    if j.get(&receipt, "coordination.v1").is_some() {
+        return Ok(());
     }
-    original(j, identity, input)?;
-    let (key, _) = coordinates(identity)?;
     let mut claim = Protection::outstanding(&j.rows, &key)
         .cloned()
         .ok_or(Hold::Stale)?;
-    let receipt = journal::key("E009", &(identity, input))?;
+    if claim.attempt != attempt {
+        return Err(Hold::Conflict);
+    }
+    // The adapter calls only after comparing the durable final record to
+    // this exact reduction. E009 accounting can already have advanced M14.
     claim.settlement = Some(receipt.clone());
     commit(j, &receipt, Movement::Protection(claim))
 }
@@ -274,5 +279,67 @@ impl Owner<'_> {
         spent: Option<bool>,
     ) -> Result<(), Hold> {
         intervention::handoff(&mut self.0, source, acceptance, spent)
+    }
+}
+/// A replay can finish the same local write after a crash. Only a matching
+/// readback releases it. The reservation prevents a generation or case fence
+/// from overtaking the SQLite transaction.
+#[implements("FR-1572-AC-3", "FR-1592-AC-3")]
+pub(super) fn writing(rows: &[journal::Record], assignment: &Original) -> bool {
+    records(rows).any(|(_,r)| matches!(&r.movement,Movement::Protection(p) if p.attempt.issuer=="M29" && p.assignment==*assignment && Protection::outstanding(rows,&p.key)==Some(p)))
+}
+
+impl Owner<'_> {
+    #[implements("FR-1572-AC-3", "FR-1592-AC-3")]
+    pub(crate) fn reserve_write(
+        &mut self,
+        scope: &CaseAuthorityCut,
+        action: &impl Serialize,
+    ) -> Result<Original, Hold> {
+        let key = digest(&("M29", &scope.case))?;
+        let attempt = journal::key("M29", &(scope, action))?;
+        let claim = Protection {
+            assignment: Original {
+                issuer: "M12".into(),
+                id: scope.assignment.subject.issued_id.clone(),
+            },
+            case: scope.case.issued_id.clone(),
+            key: key.clone(),
+            attempt: attempt.clone(),
+            dispatch: journal::key("M29-write", action)?,
+            settlement: None,
+        };
+        if let Some(prior) = Protection::outstanding(&self.0.rows, &key) {
+            if *prior == claim {
+                return Ok(attempt);
+            }
+            return Err(Hold::Conflict);
+        }
+        self.current(scope, action)?;
+        if self.0.get(&attempt, "coordination.v1").is_none() {
+            commit(&mut self.0, &attempt, Movement::Protection(claim))?;
+        }
+        Ok(attempt)
+    }
+    #[implements("FR-1572-AC-3", "FR-1592-AC-3")]
+    pub(crate) fn finish_write(
+        &mut self,
+        scope: &CaseAuthorityCut,
+        attempt: &Original,
+        bytes: &[u8],
+    ) -> Result<(), Hold> {
+        let key = digest(&("M29", &scope.case))?;
+        let op = journal::key("M29-readback", &(attempt, bytes))?;
+        if self.0.get(&op, "coordination.v1").is_some() {
+            return Ok(());
+        }
+        let mut claim = Protection::outstanding(&self.0.rows, &key)
+            .cloned()
+            .ok_or(Hold::Stale)?;
+        if &claim.attempt != attempt {
+            return Err(Hold::Conflict);
+        }
+        claim.settlement = Some(op.clone());
+        commit(&mut self.0, &op, Movement::Protection(claim))
     }
 }

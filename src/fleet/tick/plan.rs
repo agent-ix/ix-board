@@ -688,6 +688,7 @@ pub fn plan(input: &PlanInput<'_>) -> Plan {
             .map(|lane| input.settings.leads.get(&lane.to_lowercase()));
         let planned = Planned {
             action: Action {
+                intervention: None,
                 id,
                 kind: cond.kind,
                 subject: cond.subject.clone(),
@@ -754,6 +755,7 @@ pub fn plan(input: &PlanInput<'_>) -> Plan {
             }
             rungs.push(Planned {
                 action: Action {
+                    intervention: None,
                     id: 0,
                     kind: ActionKind::LadderRung,
                     subject: lane.clone(),

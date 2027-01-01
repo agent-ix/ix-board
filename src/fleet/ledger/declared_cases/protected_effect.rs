@@ -990,8 +990,18 @@ pub(super) fn accept(
     if prior.identity != *identity {
         return Err(mismatch());
     }
-    let competing = competing_on(&store.connection, identity)?;
-    reduce(&model, &prior, input, competing)?;
+    let prior_result = replay(&store.connection, input, &request_bytes(input, None)?)?;
+    if let Some(existing) = &prior_result {
+        if existing.record.identity != *identity {
+            return Err(conflict());
+        }
+        if existing.record.as_ref() != &prior {
+            return Err(mismatch());
+        }
+    } else {
+        let competing = competing_on(&store.connection, identity)?;
+        reduce(&model, &prior, input, competing)?;
+    }
     owner.transition(identity, input).map_err(denied)?;
     if let Some(source) = input.facts.reconciliation.as_ref() {
         owner.verify_claim(source).map_err(denied)?;
@@ -1008,7 +1018,12 @@ pub(super) fn accept(
         };
         owner.handoff(source, acceptance, spent).map_err(denied)?;
     }
-    if input.row_id == "m31_t23_reconciling_1_1" && result.record.state == "Abandoned" {
+    if matches!(result.record.state.as_str(), "Committed" | "Abandoned")
+        && result.record.claim.is_some()
+    {
+        if current_on(&store.connection, &identity.intent)? != *result.record {
+            return Err(mismatch());
+        }
         owner.settle(identity, input).map_err(denied)?;
     }
     Ok(*result.record)
