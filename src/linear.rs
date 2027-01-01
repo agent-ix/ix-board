@@ -2105,13 +2105,19 @@ impl LinearGraphQlSource {
     ) -> Result<WorkspaceSnapshot, Error> {
         let since = baseline
             .and_then(|snapshot| {
-                chrono::DateTime::from_timestamp(snapshot.fetched_at.saturating_sub(60), 0)
+                chrono::DateTime::from_timestamp(
+                    snapshot
+                        .fetched_at
+                        .saturating_sub(crate::source::LINEAR_OVERLAP),
+                    0,
+                )
             })
             .map(|time| time.to_rfc3339());
         let mut removed_projects = BTreeSet::new();
         let mut removed_issues = BTreeSet::new();
         let mut projects = Vec::new();
         let mut after = None;
+        let mut cursors = BTreeSet::new();
         for page in 0..PAGE_LIMIT {
             let result: ProjectData = self.request_within(
                 deadline,
@@ -2185,12 +2191,11 @@ impl LinearGraphQlSource {
             if !connection.page_info.has_next_page {
                 break;
             }
-            after = Some(
-                connection
-                    .page_info
-                    .end_cursor
-                    .ok_or(Error::MissingCursor)?,
-            );
+            after = Some(crate::source::continuation(
+                &mut cursors,
+                connection.page_info.end_cursor,
+                "workspace",
+            )?);
             if page + 1 == PAGE_LIMIT {
                 return Err(Error::PaginationLimit { pages: PAGE_LIMIT });
             }
@@ -2198,6 +2203,7 @@ impl LinearGraphQlSource {
 
         let mut raw_issues = Vec::new();
         let mut after = None;
+        let mut cursors = BTreeSet::new();
         for page in 0..PAGE_LIMIT {
             let result: IssueData = self.request_within(
                 deadline,
@@ -2227,12 +2233,11 @@ impl LinearGraphQlSource {
             if !connection.page_info.has_next_page {
                 break;
             }
-            after = Some(
-                connection
-                    .page_info
-                    .end_cursor
-                    .ok_or(Error::MissingCursor)?,
-            );
+            after = Some(crate::source::continuation(
+                &mut cursors,
+                connection.page_info.end_cursor,
+                "workspace",
+            )?);
             if page + 1 == PAGE_LIMIT {
                 return Err(Error::PaginationLimit { pages: PAGE_LIMIT });
             }
