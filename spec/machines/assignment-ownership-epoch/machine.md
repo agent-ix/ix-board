@@ -732,7 +732,16 @@ operating_contract:
         - fact: ix://agent-ix/ix-board/AssignmentIssuanceBasis
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
-    - clause: AdoptionCaseMismatch
+    - clause: AdoptionRelayCaseMismatch
+      evidence:
+        - fact: ix://agent-ix/ix-board/AssignmentIssuanceBasis
+          authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/M12-AdoptionRequested
+          authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-relay/E101
+          authority: ix://agent-ix/ix-relay/M20
+      on_unknown: wait-for-evidence
+    - clause: AdoptionNativeCaseMismatch
       evidence:
         - fact: ix://agent-ix/ix-board/AssignmentIssuanceBasis
           authority: ix://agent-ix/ix-board/FR-1572
@@ -1199,12 +1208,20 @@ self.adoptioncurrent_established = true and self.declaredbindingcurrent_establis
 
 For both paths, verify any pre-issuance E105 solely as the immutable offered-transfer authority. A direct Coordinator issuance has no such receipt. For first Change adoption, original M06 E039 may qualify the Assigned successor of the pinned Ready revision. Verify the original move, both revisions and unchanged case, assignment, epoch, lane and declaration identities. Board commits the active receipt and E075 once, with no further claim or M05 spend.
 
-### AdoptionCaseMismatch
+### AdoptionRelayCaseMismatch
 
 The otherwise qualified offered adoption fails the case revision comparison against the authoritative current case on the commit cut.
 
 ```filament
-self.adoptioncasemismatch_established = true
+self.adoptioncurrent_established = false and self.adoptioncasemismatch_established = true and self.declaredbindingcurrent_established = true and self.issuancebasiscurrent_established = true and self.originaluptakechain_established = true and self.relayroute_established = true and self.exactrelayadoptionproof_established = true
+```
+
+### AdoptionNativeCaseMismatch
+
+The otherwise qualified native adoption compares a different case revision under the same case-owner fence.
+
+```filament
+self.adoptioncurrent_established = false and self.adoptioncasemismatch_established = true and self.declaredbindingcurrent_established = true and self.issuancebasiscurrent_established = true and self.originaluptakechain_established = true and self.relayroute_established = false
 ```
 
 ### MemberActivationCurrent
@@ -1569,13 +1586,13 @@ Pre: AdoptionNativeCurrent
 
 Qualify the exact offered successor and all applicable adoption evidence before comparing the attempted case revision to the current read from the case owner. A qualified mismatch under the Board commit fence records M12-AdoptionCompareRefused once. Committed and Delivered retain their state and custody. A stale write rereads and classifies the current evidence.
 
-Pre: AdoptionCaseMismatch
+Pre: AdoptionRelayCaseMismatch
 
 ### m12_t15n_refused
 
 Compare the offered native binding under the same case-owner rule. Commit the original refusal with Committed unchanged.
 
-Pre: AdoptionCaseMismatch
+Pre: AdoptionNativeCaseMismatch
 
 ### m12_t17
 
@@ -1945,8 +1962,8 @@ The authoritative assignment record retains the exact eligibility readback for e
 | Delivered | Delivered | m12_t14d | ExactNativeAcknowledgement | |
 | Delivered | Adopted | m12_t15r | AdoptionRelayCurrent | |
 | Committed | Adopted | m12_t15n | AdoptionNativeCurrent | |
-| Delivered | Delivered | m12_t15r_refused | AdoptionCaseMismatch | |
-| Committed | Committed | m12_t15n_refused | AdoptionCaseMismatch | |
+| Delivered | Delivered | m12_t15r_refused | AdoptionRelayCaseMismatch | |
+| Committed | Committed | m12_t15n_refused | AdoptionNativeCaseMismatch | |
 | Adopted | Active | m12_t17 | MemberActivationCurrent | |
 | Active | Active | m12_t21 | MemberActivationCurrent | |
 | Active | Active | m12_t22 | ReturnedMemberClose | |
