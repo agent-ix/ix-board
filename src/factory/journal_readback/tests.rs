@@ -7,7 +7,8 @@ use super::*;
 use crate::factory::model::Source;
 
 #[derive(Default)]
-struct Sources {
+pub(in crate::factory) struct Sources {
+    committed: Option<CommittedCut>,
     handler: Option<StreamCut>,
     admissions: BTreeMap<u64, FactKey>,
     owners: BTreeMap<String, OwnerRecord>,
@@ -23,6 +24,9 @@ struct Sources {
 impl owner::Sealed for Sources {}
 
 impl OriginalSources for Sources {
+    fn committed(&self, _: &AdmissionTail) -> Result<CommittedCut, Hold> {
+        self.committed.clone().ok_or(Hold::OwnerUnavailable)
+    }
     fn authorize_reader(&self, stream: &StreamCut) -> Result<(), Hold> {
         if self.handler.as_ref() == Some(stream) {
             Ok(())
@@ -373,6 +377,7 @@ fn manifest(reader: &mut JournalReadback<Sources>, facts: &[FactKey]) {
             issuer: scoped.receipt.issuer().clone(),
             event_ref: scoped.receipt.event_ref().into(),
         }],
+        required_commit: None,
         current: StoredValue {
             identity: "control-instance".into(),
             bytes: b"enrollment and checkpoint revision 1".to_vec(),
@@ -426,6 +431,7 @@ fn journal_readback_publication_requires_exact_current_owner_in_the_same_domain(
         }],
         checkpoints: vec![reader.sources.checkpoints[&10].value.clone()],
         receipts: vec![scoped_receipt(&fact)],
+        admitted_commit: None,
     });
     assert!(matches!(
         reader.publication_fence(&request, "relay-b"),
@@ -517,6 +523,7 @@ fn journal_readback_cannot_choose_completed_batch_a_to_hide_pending_batch_b() {
         manifests: prefix_a.manifests,
         checkpoints: vec![reader.sources.checkpoints[&10].value.clone()],
         receipts: vec![scoped_receipt(&first)],
+        admitted_commit: None,
     });
     let old_fence = reader.publication_fence(&hint_a, "actual-relay").unwrap();
 
@@ -571,6 +578,16 @@ fn journal_readback_cannot_choose_completed_batch_a_to_hide_pending_batch_b() {
         reader.publication_fence(&through_tail, "actual-relay"),
         Err(Hold::PublicationUnavailable)
     ));
+
+    let mut repeated = second;
+    repeated.fact = first.fact.clone();
+    reader.sources.manifests.get_mut("batch-b").unwrap().facts = vec![repeated.clone()];
+    admit(&mut reader, &repeated, OwnerResult::Observed);
+    checkpoint(&mut reader, &repeated);
+    assert!(matches!(
+        reader.durable_prefix(&through_tail),
+        Err(Hold::Mismatch)
+    ));
 }
 
 fn scoped_receipt(fact: &FactKey) -> ScopedReceipt {
@@ -604,4 +621,60 @@ fn scoped_receipt(fact: &FactKey) -> ScopedReceipt {
         },
         receipt,
     }
+}
+
+/// Separate controller, admission and Stage B records for a prospective cut.
+pub(in crate::factory) fn controller_journal(
+    commit: CommittedCut,
+    position: u64,
+    event: EventId,
+    line: Vec<u8>,
+    admitted: StoredValue,
+) -> JournalReadback<Sources> {
+    let work = &commit.work;
+    let mut original = fact(1, position);
+    original.stream = StreamCut {
+        program: work.request.program.clone(),
+        program_instance: work.program_instance.clone(),
+        scope_revision: work.request.scope_revision,
+        stream: work.stream.clone(),
+        generation: work.generation,
+    };
+    original.fact = event;
+    original.line = line;
+    original.source_record.clone_from(&commit.boundary.seal);
+    original.evidence_cut.clone_from(&work.original_cut);
+    original.model_revision.clone_from(&work.model_revision);
+    let mut reader = JournalReadback::bind(Sources {
+        prior: Some(AdmissionCursor {
+            batch: None,
+            sequence: 0,
+            position: None,
+        }),
+        ..Sources::default()
+    });
+    manifest(&mut reader, std::slice::from_ref(&original));
+    admit(&mut reader, &original, OwnerResult::Observed);
+    checkpoint(&mut reader, &original);
+    let tail = reader.sources.tail.as_mut().unwrap();
+    tail.required_repairs.clear();
+    tail.required_commit = Some(commit.boundary.seal.clone());
+    tail.original_cut.clone_from(&work.original_cut);
+    let manifest = &reader.sources.manifests["batch"];
+    reader.sources.publication = Some(PublicationRecord {
+        relay_domain: "relay".into(),
+        tail: tail.clone(),
+        manifests: vec![StoredValue {
+            identity: manifest.identity.clone(),
+            bytes: manifest.canonical.clone(),
+        }],
+        checkpoints: vec![reader.sources.checkpoints[&position].value.clone()],
+        receipts: vec![],
+        admitted_commit: Some(CommitAdmission {
+            original,
+            value: admitted,
+        }),
+    });
+    reader.sources.committed = Some(commit);
+    reader
 }

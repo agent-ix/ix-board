@@ -50,21 +50,19 @@ fn classify(
 /// The owning reader supplies only its sealed checkpoints. The projection has
 /// no effect API. Scope and sequence are checked independently of physical log
 /// offsets, which may include other sources.
-#[allow(dead_code)] // #466 exposes checkpoints on the same publication fence after integration.
 #[implements("FR-088-AC-18")]
-fn replay<'a>(
+pub(in crate::factory) fn replay(
     stream: &StreamCut,
     prior: u64,
     admitted: &[FactKey],
-    checkpoints: &'a [Checkpoint],
-) -> Result<Vec<&'a Checkpoint>, Hold> {
+    checkpoints: &[Checkpoint],
+) -> Result<(), Hold> {
     if admitted.is_empty() || admitted.len() != checkpoints.len() {
         return Err(Hold::Prefix);
     }
     let mut previous = prior;
     let mut position = None;
     let mut seen = BTreeMap::new();
-    let mut result = Vec::new();
     for (input, record) in admitted.iter().zip(checkpoints) {
         let original = record.disposition().original();
         if input.stream != *stream
@@ -80,9 +78,8 @@ fn replay<'a>(
         }
         previous = input.sequence;
         position = Some(input.position);
-        result.push(record);
     }
-    Ok(result)
+    Ok(())
 }
 
 #[cfg(test)]
