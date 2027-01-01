@@ -35,7 +35,7 @@ relationships:
   - type: raises
     target: ix://agent-ix/ix-board/E373
   - type: raises
-    target: ix://agent-ix/ix-relay/E093
+    target: ix://agent-ix/dev-team/E093
   - type: consumes
     target: ix://agent-ix/ix-board/M12-AdoptionCompareRefused
   - type: consumes
@@ -262,7 +262,7 @@ operating_contract:
       actor: actor_11
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-relay/E093]
+      emitted_events: [ix://agent-ix/dev-team/E093]
     - id: m21_step_029
       operation: m21_step_029
       event: ix://agent-ix/ix-relay/E106

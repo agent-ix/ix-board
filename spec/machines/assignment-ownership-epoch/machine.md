@@ -738,6 +738,15 @@ operating_contract:
           authority: ix://agent-ix/ix-board/FR-1572
         - fact: ix://agent-ix/ix-board/M12-AdoptionRequested
           authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/AssignmentCaseBinding
+          authority: ix://agent-ix/ix-board/FR-1572
+          freshness_rule: ix://agent-ix/ix-board/FR-1572-AC-5
+        - fact: ix://agent-ix/ix-board/E039
+          authority: ix://agent-ix/ix-board/M06
+        - fact: ix://agent-ix/ix-runtime/E333
+          authority: ix://agent-ix/ix-runtime/M29
+        - fact: ix://agent-ix/ix-runtime/E067
+          authority: ix://agent-ix/ix-runtime/M26
         - fact: ix://agent-ix/ix-relay/E101
           authority: ix://agent-ix/ix-relay/M20
       on_unknown: wait-for-evidence
@@ -747,6 +756,15 @@ operating_contract:
           authority: ix://agent-ix/ix-board/FR-1572
         - fact: ix://agent-ix/ix-board/M12-AdoptionRequested
           authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/AssignmentCaseBinding
+          authority: ix://agent-ix/ix-board/FR-1572
+          freshness_rule: ix://agent-ix/ix-board/FR-1572-AC-5
+        - fact: ix://agent-ix/ix-board/E039
+          authority: ix://agent-ix/ix-board/M06
+        - fact: ix://agent-ix/ix-runtime/E333
+          authority: ix://agent-ix/ix-runtime/M29
+        - fact: ix://agent-ix/ix-runtime/E067
+          authority: ix://agent-ix/ix-runtime/M26
       on_unknown: wait-for-evidence
     - clause: MemberActivationCurrent
       evidence:
@@ -1211,6 +1229,8 @@ For both paths, verify any pre-issuance E105 solely as the immutable offered-tra
 ### AdoptionRelayCaseMismatch
 
 The otherwise qualified offered adoption fails the case revision comparison against the authoritative current case on the commit cut.
+
+The AssignmentCaseBinding evidence is an independent current case-owner read. Its case identity, epoch and issued binding match the attempt. On a ticket route, the original E039 establishes the attempted predecessor of the comparison and the current M06 owner journal supplies the observed case revision and original. On a standalone route, the pinned task-kind owner supplies the watched current read. E039 is applicable only to a ticket binding. An otherwise qualified Relay successor with a newer committed case revision satisfies this clause using exact E101, E333 and E067 originals.
 
 ```filament
 self.adoptioncurrent_established = false and self.adoptioncasemismatch_established = true and self.declaredbindingcurrent_established = true and self.issuancebasiscurrent_established = true and self.originaluptakechain_established = true and self.relayroute_established = true and self.exactrelayadoptionproof_established = true
