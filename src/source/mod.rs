@@ -3,4 +3,5 @@
 
 //! Source-operation ownership and publication.
 
+pub(crate) mod attempt;
 pub(crate) mod refresh;

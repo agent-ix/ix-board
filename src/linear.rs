@@ -1818,34 +1818,37 @@ impl LinearGraphQlSource {
             .request_caller
             .clone()
             .unwrap_or_else(crate::quota::RequestCaller::from_process);
+        let body =
+            serde_json::to_vec(&GraphQlRequest { query, variables }).map_err(Error::CacheEncode)?;
+        let attempt = crate::source::attempt::Proposal::linear(
+            &self.cache_namespace,
+            &body,
+            self.endpoint == ENDPOINT,
+            crate::quota::RequestClass::of(&caller.command),
+        )?;
         let budget = self.observation_budget();
         if let Some(budget) = &budget {
             budget.take()?;
         }
         let reservation = quota
-            .reserve_evaluated_for(
+            .reserve_attempt(
                 ESTIMATED_COMPLEXITY,
                 &caller,
                 RequestLabel::of(query, self.acting),
                 effective_deadline,
+                Some(&attempt),
             )
             .inspect_err(|_| {
                 if let Some(budget) = &budget {
                     budget.give_back();
                 }
             })?;
-        EVAL_REQUESTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.metrics
-            .requests
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.metrics
-            .complexity
-            .fetch_add(ESTIMATED_COMPLEXITY, std::sync::atomic::Ordering::Relaxed);
         let mut request = self
             .client
             .post(&self.endpoint)
             .header(reqwest::header::AUTHORIZATION, self.api_key.expose_secret())
-            .json(&GraphQlRequest { query, variables });
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body);
         let mut timeout = REQUEST_TIMEOUT;
         let mut deadline_bound = None;
         if let Some(deadline) = effective_deadline {
@@ -1870,6 +1873,14 @@ impl LinearGraphQlSource {
             Some(limit) if error.is_timeout() => Error::ReadTimeout { deadline: limit },
             _ => Error::Http(error),
         };
+        quota.dispatch(&attempt, &reservation, effective_deadline)?;
+        EVAL_REQUESTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.metrics
+            .requests
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.metrics
+            .complexity
+            .fetch_add(ESTIMATED_COMPLEXITY, std::sync::atomic::Ordering::Relaxed);
         let response = request.send().map_err(transport_error)?;
         let status = response.status().as_u16();
         let headers = response.headers().clone();

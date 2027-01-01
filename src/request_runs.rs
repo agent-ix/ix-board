@@ -143,7 +143,7 @@ impl<'a> RequestLabel<'a> {
 }
 
 /// This process's run identity: when it was first asked for, and the process.
-fn run_id() -> &'static str {
+pub(crate) fn run_id() -> &'static str {
     static RUN: OnceLock<String> = OnceLock::new();
     RUN.get_or_init(|| format!("{:x}-{:x}", crate::work_scope::now_ms(), std::process::id()))
 }
@@ -151,6 +151,7 @@ fn run_id() -> &'static str {
 /// Adds the run columns to a ledger written before them, and the table of runs.
 #[implements("FR-031-AC-8")]
 pub(crate) fn migrate(connection: &Connection) -> Result<(), Error> {
+    crate::source::attempt::migrate(connection)?;
     for column in ["run_id", "operation", "purpose"] {
         let present: bool = connection
             .query_row(

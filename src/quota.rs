@@ -937,6 +937,7 @@ impl QuotaGate {
                 [now],
             )
             .map_err(Error::Cache)?;
+        crate::source::attempt::recover_ended(connection, now)?;
         self.retire_unanswered(connection, now, window)?;
         self.project_observations(connection)?;
         Ok(())
@@ -1090,6 +1091,18 @@ impl QuotaGate {
         label: crate::request_runs::RequestLabel<'_>,
         deadline: Option<&Deadline<'_>>,
     ) -> Result<Reservation, Error> {
+        self.reserve_attempt(estimated_cost, caller, label, deadline, None)
+    }
+
+    #[implements("FR-031-AC-8", "FR-076-AC-30")]
+    pub(crate) fn reserve_attempt(
+        &self,
+        estimated_cost: u64,
+        caller: &RequestCaller,
+        label: crate::request_runs::RequestLabel<'_>,
+        deadline: Option<&Deadline<'_>>,
+        attempt: Option<&crate::source::attempt::Proposal<'_>>,
+    ) -> Result<Reservation, Error> {
         self.transaction(deadline, |transaction| {
             let now = self.effective_now(transaction)?;
             self.advance(transaction, now)?;
@@ -1107,6 +1120,7 @@ impl QuotaGate {
             transaction.execute("INSERT INTO linear_quota_reservations(generation,estimate,server_complexity_generation,paired_owner,reserved_at)
                 SELECT local_generation,?1,server_complexity_generation,1,?2 FROM linear_shared_quota WHERE singleton=1",params![cost,now]).map_err(Error::Cache)?;
             let reservation_id = transaction.last_insert_rowid();
+            if let Some(attempt) = attempt {attempt.reserve(transaction, reservation_id, now, deadline, label.purpose == crate::request_runs::Purpose::Observation)?;}
             transaction.execute(
                 "INSERT INTO linear_request_events(occurred_at,command,program,lane) VALUES(?1,?2,?3,?4)",
                 params![now, caller.command, caller.program, caller.lane],
@@ -1119,6 +1133,33 @@ impl QuotaGate {
             let (database_identity, server_complexity_generation) = transaction.query_row("SELECT database_identity,server_complexity_generation FROM linear_shared_quota WHERE singleton=1",[],|row|Ok((row.get(0)?,row.get(1)?))).map_err(Error::Cache)?;
             Ok(Ok(Reservation { id:reservation_id,generation:state.local_generation,estimated_cost:cost,database_identity,server_complexity_generation,reserved_at:now }))
         })?
+    }
+
+    /// Consume the exact invocation in a separate short transaction immediately before send.
+    #[implements("FR-031-AC-8")]
+    pub(crate) fn dispatch(
+        &self,
+        attempt: &crate::source::attempt::Proposal<'_>,
+        token: &Reservation,
+        deadline: Option<&Deadline<'_>>,
+    ) -> Result<(), Error> {
+        self.transaction(deadline, |tx| {
+            let now = self.effective_now(tx)?;
+            self.advance(tx, now)?;
+            let matches = tx
+                .query_row(
+                    "SELECT database_identity=?1 FROM linear_shared_quota WHERE singleton=1",
+                    [&token.database_identity],
+                    |row| row.get::<_, bool>(0),
+                )
+                .map_err(Error::Cache)?;
+            if !matches {
+                return Err(Error::InvalidQuotaReservation {
+                    reason: "M53 reservation belongs to another ledger",
+                });
+            }
+            attempt.dispatch(tx, token.id, now)
+        })
     }
 
     /// Counts admitted requests by caller since an exact rolling-window boundary.
@@ -1664,6 +1705,7 @@ impl QuotaGate {
             });
         }
         let actual = actual.unwrap_or(reservation.estimated_cost);
+        crate::source::attempt::settle(transaction, reservation.id, actual, now)?;
         let delta = i64::try_from(actual).map_err(|_| Error::InvalidQuotaReservation {
             reason: "actual complexity exceeds persistent accounting range",
         })? - i64::try_from(reservation.estimated_cost).map_err(|_| {
