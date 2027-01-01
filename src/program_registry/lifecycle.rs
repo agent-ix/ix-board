@@ -433,6 +433,9 @@ mod tests {
         db.conflicts = 1;
         assert!(run(&mut db, 1, Action::Validate).is_err());
         assert!(db.event_lines("swm").unwrap().is_empty());
+        assert_eq!(fetch(&mut db, "swm").unwrap().revision(), 2);
+        assert!(run(&mut db, 1, Action::Validate).is_err());
+        let mut db = store(&scope());
         let program = run(&mut db, 1, Action::Validate).unwrap();
         assert_eq!(project(&mut db, &program).unwrap(), "Validating");
         assert_eq!(run(&mut db, 1, Action::Validate).unwrap().revision(), 2);

@@ -393,8 +393,10 @@ mod tests {
             .unwrap();
         db.conflicts = 1;
         assert!(run(&mut db).is_err());
+        assert_eq!(fetch(&mut db, "DEMO").unwrap().revision(), 2);
+        assert_eq!(db.event_lines("DEMO").unwrap().len(), 4);
         let committed = run(&mut db).unwrap();
-        assert_eq!(committed.revision, 2);
+        assert_eq!(committed.revision, 3);
         assert_eq!(
             committed.satisfaction.as_deref(),
             Some("plan:M04:E326:DEMO:9")
