@@ -41,7 +41,7 @@ pub(crate) struct Args {
     /// Independently pinned owner/repository for starting work in the checkout.
     #[arg(long)]
     work_repository: Option<String>,
-    /// Independent `ix-board issues --json` response for positive B4 evidence.
+    /// Independent `ix-board issues --json` response for D1/D2 blocker and B4 evidence.
     #[arg(long)]
     issues_capture: Option<PathBuf>,
     /// Independent `gh pr view --json` response for the selected B4 head.
@@ -179,6 +179,17 @@ pub(crate) fn run(program: &str, checks: &[String], inputs: Inputs<'_>, args: &A
                 .filter(|turn| !turn.is_empty())
                 .ok_or("missing --turn")?;
             let selector = native_check(check).ok_or("unrecognized native Stop check")?;
+            let issues = if matches!(check.as_str(), "D1" | "D2") {
+                optional_json::<IssueBatch>(args.issues_capture.as_deref(), "--issues-capture")?
+            } else {
+                None
+            };
+            if matches!(check.as_str(), "D1" | "D2") && issues.is_none() {
+                return Err(
+                    "D1/D2 require an independent --issues-capture for the exact open blocker"
+                        .into(),
+                );
+            }
             stop::evaluate(
                 selector,
                 &StopEvidence {
@@ -189,6 +200,7 @@ pub(crate) fn run(program: &str, checks: &[String], inputs: Inputs<'_>, args: &A
                     ticket,
                     board,
                     report,
+                    issues: issues.as_ref(),
                     rollout,
                     worktree: args.worktree.as_deref(),
                     work_repository: args.work_repository.as_deref(),

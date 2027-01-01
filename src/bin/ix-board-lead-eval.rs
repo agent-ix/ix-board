@@ -512,6 +512,27 @@ fn collect_live_c6(
             }
         };
     let after = c6_inventory::read_queue();
+    let window = c6_inventory::SampleWindow {
+        since_ms: capture.started_unix_ms,
+        through_ms: capture.started_unix_ms.saturating_add(capture.elapsed_ms),
+    };
+    score_c6_capture(
+        &capture,
+        samples,
+        window,
+        before.as_ref().ok().map(|read| read.before()),
+        after.as_ref().ok().map(|read| read.after()),
+    )
+}
+
+fn score_c6_capture(
+    capture: &code_lead_eval::live_capture::Capture,
+    samples: usize,
+    window: code_lead_eval::c6_inventory::SampleWindow,
+    before: Option<code_lead_eval::c6_inventory::QueueSample<'_>>,
+    after: Option<code_lead_eval::c6_inventory::QueueSample<'_>>,
+) -> (code_lead_eval::live_lane::Verdict, bool) {
+    use code_lead_eval::{c6_inventory, live_lane::Verdict};
     let captured = capture.samples.saturating_sub(1);
     let detail = format!(
         "samples={captured}/{samples} elapsed_ms={}",
@@ -537,7 +558,7 @@ fn collect_live_c6(
         .map(|line| line.text.as_str())
         .collect::<Vec<_>>()
         .join("\n");
-    let verdict = inspect_text_capture(program, lane, &text);
+    let verdict = inspect_text_capture(&capture.program, &capture.lane, &text);
     if !verdict.passed || verdict.observations < samples {
         return (
             Verdict::Fail(format!(
@@ -550,17 +571,13 @@ fn collect_live_c6(
             false,
         );
     }
-    let window = c6_inventory::SampleWindow {
-        since_ms: capture.started_unix_ms,
-        through_ms: capture.started_unix_ms.saturating_add(capture.elapsed_ms),
-    };
     match c6_inventory::evaluate_empty(
-        program,
-        lane,
+        &capture.program,
+        &capture.lane,
         &text,
         window,
-        before.as_ref().ok().map(|read| read.before()),
-        after.as_ref().ok().map(|read| read.after()),
+        before,
+        after,
     ) {
         Ok(()) => (Verdict::Pass(detail), false),
         Err(error) => {

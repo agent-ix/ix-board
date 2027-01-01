@@ -6,12 +6,14 @@
 use std::{
     collections::BTreeMap,
     io::{Read, Seek, SeekFrom},
+    net::SocketAddrV4,
+    path::Path,
     process::{Child, Command, Stdio},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use ix_trace_rs::implements;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Bounds on when the retained watcher frames were produced, not copied.
 #[derive(Clone, Copy)]
@@ -33,9 +35,14 @@ pub(crate) struct QueueRead {
     started_ms: u64,
     finished_ms: u64,
     report: Value,
+    stdout: String,
 }
 
 impl QueueRead {
+    /// Preserve the unprojected stock status and its command bounds.
+    pub(super) fn evidence(&self) -> Value {
+        json!({"started_ms":self.started_ms,"finished_ms":self.finished_ms,"stdout":self.stdout})
+    }
     /// Use the latest possible observation time to bound a subsequent capture.
     pub(crate) fn before(&self) -> QueueSample<'_> {
         QueueSample {
@@ -61,6 +68,25 @@ const QUEUE_OUTPUT_LIMIT: u64 = 16 * 1024 * 1024;
 pub(crate) fn read_queue() -> Result<QueueRead, String> {
     let mut command = Command::new("ix-build");
     command.arg("queue-status");
+    read_queue_command(command, QUEUE_READ_LIMIT)
+}
+
+/// Read the admitted private endpoint without consulting caller queue defaults.
+#[implements("FR-057-AC-38", "FR-062-AC-2")]
+pub(super) fn read_private_queue(
+    binary: &Path,
+    address: SocketAddrV4,
+    fake_auth: &Path,
+) -> Result<QueueRead, String> {
+    ix_board::fixture_network::verify()?;
+    if !address.ip().is_loopback() || address.port() == 0 {
+        return Err("C6 queue must be a private loopback endpoint".into());
+    }
+    let mut command = Command::new(binary);
+    command
+        .env_clear()
+        .env("IX_BUILD_QUEUE_TOKEN_FILE", fake_auth)
+        .args(["queue-status", "--queue", &address.to_string()]);
     read_queue_command(command, QUEUE_READ_LIMIT)
 }
 
@@ -141,15 +167,32 @@ fn read_queue_command(mut command: Command, limit: Duration) -> Result<QueueRead
         started_ms,
         finished_ms,
         report,
+        stdout: String::from_utf8(bytes).map_err(|_| "central queue output is not UTF-8")?,
     })
 }
 
-fn queue_clock_ms() -> Result<u64, String> {
+pub(super) fn queue_clock_ms() -> Result<u64, String> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
         .and_then(|duration| u64::try_from(duration.as_millis()).ok())
         .ok_or_else(|| "central queue observation clock is unavailable".into())
+}
+
+/// Require both real reads to lie strictly outside the fresh capture bounds.
+#[implements("FR-057-AC-38", "FR-062-AC-2")]
+pub(super) fn require_private_bracket(
+    window: SampleWindow,
+    before: &QueueRead,
+    after: &QueueRead,
+) -> Result<(), String> {
+    if !valid_window(window)
+        || before.finished_ms >= window.since_ms
+        || after.started_ms <= window.through_ms
+    {
+        return Err("private queue reads do not strictly bracket the C6 watcher capture".into());
+    }
+    Ok(())
 }
 
 fn stop_queue_command(child: &mut Child) {
@@ -406,5 +449,55 @@ mod queue_read_tests {
             matches!(read_queue_command(malformed, Duration::from_secs(2)),
             Err(error) if error.contains("valid JSON") && !error.contains("credential"))
         );
+    }
+
+    #[test]
+    #[trace("FR-057-AC-38", "FR-062-AC-2")]
+    fn private_c6_needs_strict_bounds_and_rejects_unattributed_running_job() {
+        let read = |at, report| QueueRead {
+            started_ms: at,
+            finished_ms: at,
+            report,
+            stdout: String::new(),
+        };
+        let empty = json!({"jobs":[]});
+        let before = read(9, empty.clone());
+        let after = read(21, empty.clone());
+        let window = SampleWindow {
+            since_ms: 10,
+            through_ms: 20,
+        };
+        assert!(require_private_bracket(window, &before, &after).is_ok());
+        assert!(require_private_bracket(window, &read(10, empty.clone()), &after).is_err());
+        assert!(require_private_bracket(window, &before, &read(20, empty)).is_err());
+
+        let lane = "titan:test:lead";
+        let frame = json!({"program":"TEST","recovery":[{"lane":lane,"outcome":"SKIPPED","reason":"no attributed running build"}]}).to_string();
+        let inventory = json!({"jobs":[{"id":1,"owner":lane,"ticket":"SWM-99001","host":"titan","state":"running","admission_id":"local","cancelling":false}]});
+        let running_before = read(9, inventory.clone());
+        let running_after = read(21, inventory);
+        assert!(matches!(
+            evaluate_empty(
+                "TEST",
+                lane,
+                &frame,
+                window,
+                Some(running_before.before()),
+                Some(running_after.after())
+            ),
+            Err(InventoryFailure::Unverified(_))
+        ));
+        assert!(matches!(
+            evaluate_empty(
+                "TEST",
+                lane,
+                &frame,
+                window,
+                Some(before.before()),
+                Some(running_after.after())
+            ),
+            Err(InventoryFailure::Changed(_))
+        ));
+        assert!(evaluate_empty("TEST", lane, &frame, window, None, Some(after.after())).is_err());
     }
 }

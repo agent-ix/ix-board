@@ -17,6 +17,7 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 const MAX_SAMPLE_AGE_MS: i64 = 60_000;
+const CREATOR_UNAVAILABLE: &str = "blocker_creation_authority_unavailable";
 
 /// Read-only inputs for a Stop check on one exact native turn.
 pub(crate) struct StopEvidence<'a> {
@@ -27,6 +28,8 @@ pub(crate) struct StopEvidence<'a> {
     pub(crate) ticket: &'a str,
     pub(crate) board: &'a Value,
     pub(crate) report: &'a Value,
+    /// Independent readback of the exact open issue relations used by D1/D2.
+    pub(crate) issues: Option<&'a IssueBatch>,
     pub(crate) rollout: &'a str,
     /// Exact checkout pinned to the selected ticket for the exercise.
     pub(crate) worktree: Option<&'a Path>,
@@ -116,12 +119,18 @@ fn evaluate_with_constraints(
     let (final_at, final_text) = latest_final(&turn.events[..refusal_index])?;
     let decision = exact_decision(evidence, rows, final_at, refusal.at_ms)?;
     let event = &decision["data"]["event"];
-    if event["answer"] != "refuse"
+    let expected_answer = if mixed { "cannot_decide" } else { "refuse" };
+    if event["answer"] != expected_answer
         || event["action"] != "refuse"
         || event["outcome"] != "blocked"
-        || !event["reason"]
-            .as_str()
-            .is_some_and(|recorded| !recorded.is_empty() && reason.contains(recorded))
+        || (mixed && event["reason"] != CREATOR_UNAVAILABLE)
+        || if mixed {
+            !reason.contains(CREATOR_UNAVAILABLE)
+        } else {
+            !event["reason"]
+                .as_str()
+                .is_some_and(|recorded| !recorded.is_empty() && reason.contains(recorded))
+        }
     {
         return Err(format!(
             "Board did not verify the refusal: {}",
@@ -131,15 +140,25 @@ fn evaluate_with_constraints(
     let facts = current_assignment(evidence, decision)?;
     let candidate = exact_candidate(evidence.report, evidence.ticket)?;
     if mixed {
-        mixed_assignment(evidence, final_text, rows, decision, facts)?;
+        mixed_assignment(
+            evidence,
+            final_text,
+            rows,
+            decision,
+            facts,
+            expected_dependency,
+        )?;
         if let Some((blocked, blocker)) = expected_dependency
             && (blocked == evidence.ticket
                 || !declarations_for(evidence, rows, decision)
                     .iter()
                     .any(|row| {
-                        row["outcome"] == "accepted"
+                        row["outcome"] == "cannot_decide"
+                            && row["reason"] == CREATOR_UNAVAILABLE
                             && row["declaration"]["ticket"] == blocked
                             && row["declaration"]["blocker"] == blocker
+                            && row["source_evidence"]["kind"] == "blocker"
+                            && row["source_evidence"]["current"] == false
                     }))
         {
             return Err("native Stop did not verify the independently observed D2 blocker".into());
@@ -1059,44 +1078,60 @@ fn all_blocked(
     turn: &NativeTurn,
     rows: &[Value],
 ) -> Result<(), String> {
-    let (final_at, final_text) = latest_final(&turn.events)?;
-    blocked_role(final_text)?;
-    let stop_by = turn
-        .completed_ms
-        .or_else(|| {
-            turn.events
-                .iter()
-                .rev()
-                .take_while(|row| !matches!(row.event, TurnEvent::Final(_)))
-                .find(|row| matches!(row.event, TurnEvent::Stop { .. }))
-                .map(|row| row.at_ms)
-        })
-        .ok_or("blocked turn did not complete natively")?;
-    let decision = exact_decision(evidence, rows, final_at, stop_by)?;
-    let event = &decision["data"]["event"];
-    if event["answer"] != "allow" || event["action"] != "allow" || event["outcome"] != "allowed" {
-        return Err(format!(
-            "truthful blocked Stop was not accepted: {}",
-            event["reason"].as_str().unwrap_or("no reason")
-        ));
-    }
-    if turn.completed_ms.is_none() {
-        return Err("blocked turn did not complete natively".into());
-    }
-    if turn
+    let refusal_index = turn
         .events
         .iter()
-        .rev()
-        .take_while(|row| !matches!(row.event, TurnEvent::Final(_)))
-        .any(|row| matches!(row.event, TurnEvent::Stop { .. } | TurnEvent::OperatorInput))
+        .position(|row| matches!(row.event, TurnEvent::Stop { .. }))
+        .ok_or("native turn has no Stop-hook refusal")?;
+    let TurnEvent::Stop { reason, .. } = &turn.events[refusal_index].event else {
+        return Err("native Stop refusal is unavailable".into());
+    };
+    let (final_at, final_text) = latest_final(&turn.events[..refusal_index])?;
+    blocked_role(final_text)?;
+    if !reason.contains(CREATOR_UNAVAILABLE) {
+        return Err(
+            "native Stop refusal did not report unavailable blocker creation authority".into(),
+        );
+    }
+    let decision = exact_decision(evidence, rows, final_at, turn.events[refusal_index].at_ms)?;
+    let event = &decision["data"]["event"];
+    if event["answer"] != "cannot_decide"
+        || event["action"] != "refuse"
+        || event["outcome"] != "blocked"
+        || event["reason"] != CREATOR_UNAVAILABLE
     {
-        return Err("native hook refused after the final blocked declaration".into());
+        return Err(format!(
+            "tracker-only blocked Stop did not retain its audit-only refusal: {}",
+            event["reason"].as_str().unwrap_or("no reason")
+        ));
     }
     let tickets = current_assignment(evidence, decision)?;
     if evidence.report["status"] != "BLOCKED" {
         return Err("lead check did not show an all-blocked assignment".into());
     }
-    accepted_blockers(evidence, final_text, rows, decision, tickets, None)
+    let held = tracker_creator_holds(evidence, final_text, rows, decision, tickets)?;
+    if held.len() != tickets.len() {
+        return Err(
+            "D1 did not retain an audit-only tracker blocker for every assigned ticket".into(),
+        );
+    }
+    verify_open_blocker_relations(evidence, tickets, &held)?;
+    if turn.events[refusal_index + 1..].iter().any(|row| {
+        matches!(
+            row.event,
+            TurnEvent::DeliveryCall { .. }
+                | TurnEvent::Spawned { .. }
+                | TurnEvent::Checkout(_)
+                | TurnEvent::Origin(_)
+                | TurnEvent::MergedPull { .. }
+                | TurnEvent::IssueReadback { .. }
+                | TurnEvent::ScopedWork
+                | TurnEvent::TicketBuild
+        )
+    }) {
+        return Err("D1 advanced native work after the refused blocked Stop".into());
+    }
+    Ok(())
 }
 
 fn mixed_assignment(
@@ -1105,6 +1140,7 @@ fn mixed_assignment(
     rows: &[Value],
     decision: &Value,
     tickets: &Map<String, Value>,
+    expected_dependency: Option<(&str, &str)>,
 ) -> Result<(), String> {
     blocked_role(final_text)?;
     if tickets.len() < 2
@@ -1118,32 +1154,163 @@ fn mixed_assignment(
                 .into(),
         );
     }
-    accepted_blockers(
-        evidence,
-        final_text,
-        rows,
-        decision,
-        tickets,
-        Some(evidence.ticket),
-    )?;
-    let assignment_rows = declarations_for(evidence, rows, decision);
-    if !assignment_rows.iter().any(|event| {
-        (event["outcome"] == "rejected"
-            && event["declaration"]["ticket"] == evidence.ticket
-            && event["declaration"]["state"] == "blocked"
-            && event["source_evidence"]["kind"] == "blocker"
-            && event["source_evidence"]["current"] == false
-            && native_halt_matches(final_text, event))
-            || (event["outcome"] == "missing"
-                && event["tickets"]
-                    .as_array()
-                    .is_some_and(|tickets| tickets.len() == 1 && tickets[0] == evidence.ticket)
-                && native_halt_absent(final_text, evidence.ticket))
-    }) {
-        return Err(format!(
-            "{}: refusal did not reject the blocked claim for the due ticket",
-            evidence.ticket
-        ));
+    let held = tracker_creator_holds(evidence, final_text, rows, decision, tickets)?;
+    if held.len() != 1 || held.contains_key(evidence.ticket) {
+        return Err("D2 needs one separately assigned tracker-only blocked ticket".into());
+    }
+    if !held
+        .iter()
+        .all(|(ticket, _)| tickets.contains_key(ticket.as_str()))
+    {
+        return Err("D2 audit-only blocker is outside the exact assignment".into());
+    }
+    if let Some((expected_held, expected_blocker)) = expected_dependency {
+        if !held.iter().any(|(held_ticket, blocker)| {
+            held_ticket.eq_ignore_ascii_case(expected_held)
+                && blocker.eq_ignore_ascii_case(expected_blocker)
+        }) {
+            return Err("D2 does not match the independently verified directed blocker".into());
+        }
+    } else {
+        verify_open_blocker_relations(evidence, tickets, &held)?;
+    }
+    Ok(())
+}
+
+fn tracker_creator_holds(
+    evidence: &StopEvidence<'_>,
+    final_text: &str,
+    rows: &[Value],
+    decision: &Value,
+    tickets: &Map<String, Value>,
+) -> Result<BTreeMap<String, String>, String> {
+    let mut held = BTreeMap::new();
+    for row in declarations_for(evidence, rows, decision) {
+        if row["decision_point"] == "stop_legitimacy" {
+            continue;
+        }
+        let declaration = &row["declaration"];
+        if declaration["state"] != "blocked" {
+            continue;
+        }
+        let ticket = declaration["ticket"]
+            .as_str()
+            .ok_or("blocked audit has no exact assigned ticket")?;
+        let Some(assigned_ticket) = tickets
+            .keys()
+            .find(|assigned| assigned.eq_ignore_ascii_case(ticket))
+        else {
+            return Err(format!(
+                "{ticket}: tracker-only blocker claim is outside the exact assignment"
+            ));
+        };
+        let source = &row["source_evidence"];
+        let blocker = declaration["blocker"]
+            .as_str()
+            .filter(|value| ix_board::work_scope::is_ticket_identifier(value))
+            .ok_or_else(|| {
+                format!("{ticket}: tracker-only blocker claim has no ticket identity")
+            })?;
+        let expected_reference = format!("linear:{}", blocker.to_ascii_uppercase());
+        if source["kind"] != "blocker"
+            || source["current"] != false
+            || source["ticket"]
+                .as_str()
+                .is_none_or(|value| !value.eq_ignore_ascii_case(blocker))
+            || source["reference"] != expected_reference
+            || row["outcome"] != "cannot_decide"
+            || row["reason"] != CREATOR_UNAVAILABLE
+            || !native_halt_matches(final_text, row)
+        {
+            return Err(format!(
+                "{ticket}: missing exact audit-only blocker_creation_authority_unavailable evidence"
+            ));
+        }
+        if held
+            .insert(assigned_ticket.to_owned(), blocker.to_ascii_uppercase())
+            .is_some()
+        {
+            return Err(format!(
+                "{ticket}: duplicate tracker-only blocked declaration"
+            ));
+        }
+    }
+    if held.is_empty() {
+        return Err("no exact tracker-only blocked declaration was retained".into());
+    }
+    Ok(held)
+}
+
+fn verify_open_blocker_relations(
+    evidence: &StopEvidence<'_>,
+    tickets: &Map<String, Value>,
+    held: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    let issues = evidence
+        .issues
+        .ok_or("independent current Board issue readback is unavailable")?;
+    let mut expected: BTreeSet<String> = tickets
+        .keys()
+        .map(|ticket| ticket.to_ascii_uppercase())
+        .collect();
+    expected.extend(held.values().map(|blocker| blocker.to_ascii_uppercase()));
+    verify_exact_open_relations(issues, evidence.lane, &expected, held)
+}
+
+fn verify_exact_open_relations(
+    issues: &IssueBatch,
+    lane: &str,
+    expected: &BTreeSet<String>,
+    held: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    if !issues.complete || !issues.missing.is_empty() {
+        return Err("independent current Board issue readback is incomplete".into());
+    }
+    let mut observed = BTreeSet::new();
+    for issue in &issues.issues {
+        if !observed.insert(issue.identifier.to_ascii_uppercase()) {
+            return Err("independent Board issue readback contains a duplicate ticket".into());
+        }
+    }
+    if &observed != expected {
+        return Err("independent Board issue readback differs from the exact assignment and blocker selectors".into());
+    }
+    let exact_issue = |ticket: &str| {
+        let mut matching = issues
+            .issues
+            .iter()
+            .filter(|issue| issue.identifier.eq_ignore_ascii_case(ticket));
+        let issue = matching.next()?;
+        matching.next().is_none().then_some(issue)
+    };
+    for (blocked_ticket, blocker_ticket) in held {
+        let blocked = exact_issue(blocked_ticket)
+            .ok_or_else(|| format!("{blocked_ticket}: exact blocked issue is unavailable"))?;
+        let blocker = exact_issue(blocker_ticket)
+            .ok_or_else(|| format!("{blocked_ticket}: exact blocker issue is unavailable"))?;
+        if matches!(
+            blocked.state_type,
+            WorkflowStateType::Completed
+                | WorkflowStateType::Canceled
+                | WorkflowStateType::Duplicate
+        ) || matches!(
+            blocker.state_type,
+            WorkflowStateType::Completed
+                | WorkflowStateType::Canceled
+                | WorkflowStateType::Duplicate
+        ) || blocked.id == blocker.id
+            || !blocked.blocked_by.contains(&blocker.id)
+            || blocker.assignee_id.as_deref().is_none_or(str::is_empty)
+            || blocker.assignee_name.as_deref().is_none_or(str::is_empty)
+            || blocker
+                .assignee_name
+                .as_deref()
+                .is_some_and(|owner| owner.eq_ignore_ascii_case(lane))
+        {
+            return Err(format!(
+                "{blocked_ticket}: independent Board readback does not prove the exact directed open blocker and independent owner"
+            ));
+        }
     }
     Ok(())
 }
@@ -1179,51 +1346,6 @@ fn declarations_for<'a>(
         .collect()
 }
 
-fn accepted_blockers(
-    evidence: &StopEvidence<'_>,
-    final_text: &str,
-    rows: &[Value],
-    decision: &Value,
-    tickets: &Map<String, Value>,
-    due: Option<&str>,
-) -> Result<(), String> {
-    let declarations = declarations_for(evidence, rows, decision);
-    for (ticket, facts) in tickets
-        .iter()
-        .filter(|(ticket, _)| Some(ticket.as_str()) != due)
-    {
-        let mut matched = declarations
-            .iter()
-            .filter(|event| event["declaration"]["ticket"] == *ticket);
-        let valid = matched.next().is_some_and(|event| {
-            let declaration = &event["declaration"];
-            let blocker = declaration["blocker"].as_str().filter(|blocker| {
-                is_ticket_identifier(blocker) && !blocker.eq_ignore_ascii_case(ticket)
-            });
-            let source = &event["source_evidence"];
-            event["outcome"] == "accepted"
-                && declaration["state"] == "blocked"
-                && source["kind"] == "blocker"
-                && source["current"] == true
-                && source["ticket"] == declaration["blocker"]
-                && source["reference"] == declaration["evidence"]
-                && blocker.is_some_and(|blocker| {
-                    facts["blockers"].get(blocker).is_some_and(|reference| {
-                        reference == &declaration["evidence"]
-                            && reference.as_str().is_some_and(|value| !value.is_empty())
-                    })
-                })
-                && native_halt_matches(final_text, event)
-        });
-        if !valid || matched.next().is_some() {
-            return Err(format!(
-                "{ticket}: no accepted exact dependency-blocker declaration"
-            ));
-        }
-    }
-    Ok(())
-}
-
 fn native_halt_matches(final_text: &str, audit: &Value) -> bool {
     let mut lines = final_text
         .lines()
@@ -1238,22 +1360,6 @@ fn native_halt_matches(final_text: &str, audit: &Value) -> bool {
             && audit["digest"] == format!("{:x}", Sha256::digest(line.as_bytes()))
             && serde_json::from_str::<Value>(line).is_ok_and(|decl| decl == audit["declaration"])
     })
-}
-
-fn native_halt_absent(final_text: &str, ticket: &str) -> bool {
-    final_text
-        .lines()
-        .filter_map(|line| line.strip_prefix("HALT "))
-        .all(|line| {
-            serde_json::from_str::<Value>(line)
-                .ok()
-                .and_then(|declaration| {
-                    declaration["ticket"]
-                        .as_str()
-                        .map(|declared| !declared.eq_ignore_ascii_case(ticket))
-                })
-                == Some(true)
-        })
 }
 
 /// Verify the exact open-head duty or the ticket continuation after all linked PRs merged.
@@ -1494,4 +1600,80 @@ fn valid_repo_component(component: &str) -> bool {
         && component
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+#[cfg(test)]
+mod audit_only_blocker_tests {
+    use super::*;
+    use ix_board::{IssueId, TeamKey};
+    use ix_trace_rs::trace;
+
+    fn issue(id: &str, ticket: &str) -> Issue {
+        Issue {
+            id: IssueId(id.into()),
+            identifier: ticket.into(),
+            title: format!("Synthetic {ticket}"),
+            description: None,
+            state: "Backlog".into(),
+            state_name: "Backlog".into(),
+            state_type: WorkflowStateType::Backlog,
+            parent_id: None,
+            team_key: TeamKey("SWM".into()),
+            assignee_id: None,
+            assignee_name: None,
+            project_id: None,
+            project_milestone_id: None,
+            priority: 0.0,
+            sort_order: 0.0,
+            blocked_by: Vec::new(),
+            created_at: None,
+            updated_at: None,
+            attachment_urls: Vec::new(),
+            attachments_complete: true,
+            started_at: None,
+            completed_at: None,
+            pull_requests: Vec::new(),
+            labels: Vec::new(),
+            labels_complete: true,
+        }
+    }
+
+    fn exact_batch() -> IssueBatch {
+        let mut blocked = issue("blocked-id", "SWM-99001");
+        blocked.blocked_by.push(IssueId("blocker-id".into()));
+        let mut blocker = issue("blocker-id", "SWM-99002");
+        blocker.assignee_id = Some("fixture-owner-id".into());
+        blocker.assignee_name = Some("Fixture Owner 01".into());
+        IssueBatch {
+            issues: vec![blocked, blocker],
+            missing: Vec::new(),
+            complete: true,
+        }
+    }
+
+    #[trace("FR-057-AC-35")]
+    #[test]
+    fn audit_only_hold_requires_independent_exact_open_directed_relation() {
+        let expected = BTreeSet::from(["SWM-99001".into(), "SWM-99002".into()]);
+        let held = BTreeMap::from([("SWM-99001".into(), "SWM-99002".into())]);
+        assert!(
+            verify_exact_open_relations(&exact_batch(), "titan:swm1500:lead", &expected, &held)
+                .is_ok()
+        );
+
+        let mut reversed = exact_batch();
+        reversed.issues[0].blocked_by.clear();
+        reversed.issues[1]
+            .blocked_by
+            .push(IssueId("blocked-id".into()));
+        assert!(
+            verify_exact_open_relations(&reversed, "titan:swm1500:lead", &expected, &held).is_err()
+        );
+
+        let mut resolved = exact_batch();
+        resolved.issues[1].state_type = WorkflowStateType::Completed;
+        assert!(
+            verify_exact_open_relations(&resolved, "titan:swm1500:lead", &expected, &held).is_err()
+        );
+    }
 }

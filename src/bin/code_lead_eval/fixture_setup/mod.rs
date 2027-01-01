@@ -3,6 +3,7 @@
 
 //! Private stock-Codex setup shared by the disposable lead fixtures.
 
+mod c6_queue;
 mod coord;
 mod d2;
 mod directory;

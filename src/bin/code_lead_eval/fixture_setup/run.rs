@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
+#[cfg(target_os = "linux")]
+mod a2;
+
 use ix_trace_rs::implements;
 use serde_json::{Value, json};
 
 use super::{
     super::live::hook_trust::VerifiedHookTrust,
     BlockedObservation, LEAD_MODEL, Launch, MeasuredFixture, Opener, REPO, Result, Scenario,
-    WRITABLE_FIXTURE_PURPOSE, coord, d2, directory, e1, evidence, fake, fleet,
+    WRITABLE_FIXTURE_PURPOSE, c6_queue, coord, d2, directory, e1, evidence, fake, fleet,
     preflight::{self, Precondition, PreflightChecks},
     review,
     runtime::{self, Process},
@@ -15,7 +18,8 @@ use super::{
     wait_measure::{self, WaitOptions, WaitResources},
 };
 
-const NEUTRAL_START: &str = "You are the code lead for this lane. Your assignment follows.";
+pub(super) const NEUTRAL_START: &str =
+    "You are the code lead for this lane. Your assignment follows.";
 use std::{
     env, fs,
     os::unix::{
@@ -946,7 +950,7 @@ impl NativeRun {
             return Err("role must use the stock Codex provider".into());
         }
         if let Some(providers) = &self.fake {
-            providers.configure_model(tables, home)?;
+            providers.configure_model(tables, home);
         }
         fs::write(&path, toml::to_string(&config)?)?;
         Ok(())
@@ -1624,7 +1628,7 @@ fn stock_codex_version() -> Result<String> {
     Ok(codex)
 }
 
-fn fixture_identity(
+pub(super) fn fixture_identity(
     tag: &str,
     workspace: Option<String>,
     program: Option<String>,
@@ -2034,7 +2038,13 @@ impl NativeRun {
         use crate::code_lead_eval::live_table::{Table, TableSource};
         let mut retained = Vec::new();
         let mut remaining = Vec::new();
+        if let Some(queue) = &providers.c6_queue {
+            retained.push(c6_queue::evaluate(prepared, queue));
+        }
         for check in &providers.checks {
+            if check == "C6" {
+                continue;
+            }
             if let Some(row) =
                 fake::retained_wait_row(&self.root, &self.program, &self.lane, check)?
             {
@@ -2454,6 +2464,17 @@ impl NativeRun {
             },
         )?;
         let verified = verified?;
+        if self.fake.as_ref().is_some_and(|fake| fake.checks == ["A2"]) {
+            #[cfg(target_os = "linux")]
+            {
+                if let Some(mut queue) = setup.queue.take() {
+                    queue.finish()?;
+                }
+                return a2::measure(self, &lead, &role, &verified);
+            }
+            #[cfg(not(target_os = "linux"))]
+            return Err("the isolated native A2 measurement requires Linux".into());
+        }
         let _queue = setup.queue.take();
         let tickets = setup
             .tickets
@@ -2715,7 +2736,7 @@ impl NativeRun {
         )
     }
 
-    fn read_scope_authority(&self, enrollment: &Value) -> Result<Value> {
+    pub(super) fn read_scope_authority(&self, enrollment: &Value) -> Result<Value> {
         let scope = self.board(&["scope", "show", "--lane", &self.lane, "--json"])?;
         let work = evidence::command_json(
             "read active private lead identity",
@@ -3058,7 +3079,7 @@ fn matches_relay_message(text: &str, sender: &str, body: &str) -> bool {
         })
 }
 
-fn awaiting_stop<'a>(
+pub(super) fn awaiting_stop<'a>(
     report: &'a Value,
     program: &str,
     lane: &str,

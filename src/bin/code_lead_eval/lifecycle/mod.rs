@@ -174,29 +174,7 @@ pub(crate) fn evaluate_hooks(
     effective: &HookInventory<'_>,
     board: &Value,
 ) -> Result<(), String> {
-    let process = launch_identity(launch)?;
-    if launch.role["hooks"] != json!(["board_stop", "herdr_session", "relay"])
-        || ![paths.board, paths.relay, paths.launcher, paths.association]
-            .iter()
-            .all(|path| Path::new(path).is_absolute())
-        || hooks != &canonical_hooks(launch, paths)
-    {
-        return Err(
-            "active role home does not have exactly the three canonical hook facilities".into(),
-        );
-    }
-    effective_hooks(launch, effective, process, hooks)?;
-    let native = Native::read(launch.rollout, &launch.binding.session)?;
-    let hook_path = launch.codex_home.join("hooks.json");
-    for id in native
-        .hooks
-        .iter()
-        .filter(|hook| (launch.started_ms..=launch.observed_ms).contains(&hook.at_ms))
-    {
-        if id.value.splitn(3, ':').nth(2).map(Path::new) != Some(hook_path.as_path()) {
-            return Err("native Codex reported a hook outside the configured role home".into());
-        }
-    }
+    let native = evaluate_loaded_hook_inventory(launch, paths, hooks, effective)?;
     if board["program"] != launch.program
         || !board["halt_declarations"].as_array().is_some_and(|rows| {
             rows.iter().any(|row| {
@@ -223,6 +201,40 @@ pub(crate) fn evaluate_hooks(
         );
     }
     Ok(())
+}
+
+/// Verify the effective hooks of the bound Codex thread before judging its Stop.
+#[implements("FR-053-AC-5", "FR-057-AC-20")]
+pub(crate) fn evaluate_loaded_hook_inventory(
+    launch: &Launch<'_>,
+    paths: &HookPaths<'_>,
+    hooks: &Value,
+    effective: &HookInventory<'_>,
+) -> Result<Native, String> {
+    let process = launch_identity(launch)?;
+    if launch.role["hooks"] != json!(["board_stop", "herdr_session", "relay"])
+        || ![paths.board, paths.relay, paths.launcher, paths.association]
+            .iter()
+            .all(|path| Path::new(path).is_absolute())
+        || hooks != &canonical_hooks(launch, paths)
+    {
+        return Err(
+            "active role home does not have exactly the three canonical hook facilities".into(),
+        );
+    }
+    effective_hooks(launch, effective, process, hooks)?;
+    let native = Native::read(launch.rollout, &launch.binding.session)?;
+    let hook_path = launch.codex_home.join("hooks.json");
+    for id in native
+        .hooks
+        .iter()
+        .filter(|hook| (launch.started_ms..=launch.observed_ms).contains(&hook.at_ms))
+    {
+        if id.value.splitn(3, ':').nth(2).map(Path::new) != Some(hook_path.as_path()) {
+            return Err("native Codex reported a hook outside the configured role home".into());
+        }
+    }
+    Ok(native)
 }
 
 fn effective_hooks(
