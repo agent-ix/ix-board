@@ -64,6 +64,7 @@ pub(super) struct TransferRequest {
     pub(super) route: assignment::Route,
     pub(super) member: SubjectRevision,
     pub(super) epoch: u64,
+    pub(super) case_owner: String,
     pub(super) send: Original,
     pub(super) approval: ApprovalRule,
 }
@@ -80,6 +81,7 @@ impl TransferRequest {
             && self.successor.valid()
             && self.member.validate().is_ok()
             && self.epoch > 0
+            && !self.case_owner.trim().is_empty()
             && self.send.issuer == "M17"
             && self.send.valid()
             && match &self.approval {
@@ -97,11 +99,21 @@ impl TransferRequest {
 pub(super) struct Origin {
     pub(super) operation: Original,
     pub(super) fence: Original,
-    pub(super) authorization: Original,
+    pub(super) authorization: OriginAuthority,
     pub(super) predecessor: Original,
     pub(super) predecessor_lane: String,
     pub(super) order: u64,
     pub(super) request: TransferRequest,
+}
+
+/// Independently watched originals used to authorize the M12 fence.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct OriginAuthority {
+    pub(super) coordinator: Original,
+    pub(super) declaration: Original,
+    pub(super) case: Original,
+    pub(super) registration: Original,
 }
 
 /// Offer transport authority. Every receipt locates one original request and

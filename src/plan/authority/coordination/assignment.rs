@@ -1059,11 +1059,13 @@ pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Re
         }
         Input::Update(Disposition::FenceOffer(offer)) => {
             let before = prior.ok_or(Hold::Stale)?;
-            let caller = ingress::require(j, "Operator", &subject)?;
-            ingress::require(j, "Declaration", &subject)?;
-            ingress::require(j, "Case", &subject)?;
-            ingress::require(j, "Seat", &subject)?;
-            before.fence_offer(j, op, caller, offer)?;
+            let authority = handoff::OriginAuthority {
+                coordinator: ingress::require(j, "Operator", &subject)?,
+                declaration: ingress::require(j, "Declaration", &subject)?,
+                case: ingress::require(j, "Case", &subject)?,
+                registration: ingress::require(j, "Seat", &subject)?,
+            };
+            before.fence_offer(j, op, authority, offer)?;
         }
         Input::Update(Disposition::Transfer {
             settled,
@@ -1229,7 +1231,7 @@ impl Move {
         mut self,
         j: &mut Journal<'_>,
         op: &Original,
-        authority: Original,
+        authority: handoff::OriginAuthority,
         request: &handoff::TransferRequest,
     ) -> Result<Self, Hold> {
         let member = self
@@ -1249,6 +1251,7 @@ impl Move {
             || request.recipient.declarations != member.declarations
             || request.member.revision != revision
             || request.epoch != member.epoch
+            || (member.change.is_some() && request.case_owner != "M06")
             || request.successor == self.proposal.id
             || request.recipient.lane == self.proposal.lane
             || j.program.scope().assigner() != Some(request.coordinator.as_str())
@@ -1356,7 +1359,7 @@ impl Move {
             }
             [] => (
                 member.case.clone(),
-                member.declarations.task_kind.subject.issuer.as_str(),
+                basis.origin.request.case_owner.as_str(),
             ),
             _ => return Err(Hold::Unverified("M12 exact case owner read")),
         };
@@ -2710,6 +2713,12 @@ pub(crate) mod tests {
                 route: target.route.clone(),
                 member: target.members[0].case.clone(),
                 epoch: source.proposal.members[0].epoch,
+                case_owner: if standalone {
+                    "standalone-owner"
+                } else {
+                    "M06"
+                }
+                .into(),
                 send: key("M17"),
                 approval: handoff::ApprovalRule::NoSeparateApproval,
             };
@@ -2968,10 +2977,7 @@ pub(crate) mod tests {
                     key("M06"),
                 )
             } else {
-                (
-                    member.case.clone(),
-                    key(&member.declarations.task_kind.subject.issuer),
-                )
+                (member.case.clone(), key(&self.request.case_owner))
             };
             let op = journal::key("M12-AdoptionRequested", &(binding, n, &attempted)).unwrap();
             let mut observed = attempted.clone();
@@ -3253,6 +3259,55 @@ pub(crate) mod tests {
             1
         );
         assert_eq!(change_outcomes(&j.rows).count(), 2);
+
+        let mut reused = HandoffFixture::new(false, Route::Native);
+        let ticket = &reused.source.proposal.members[0]
+            .change
+            .as_ref()
+            .unwrap()
+            .0
+            .ticket;
+        let settled = &reused
+            .source
+            .assignment_spend(ticket)
+            .unwrap()
+            .claim
+            .grant
+            .approval;
+        let approval = SubjectRevision {
+            subject: QualifiedRef {
+                kind: "approval".into(),
+                issuer: settled.issuer.clone(),
+                issued_id: settled.id.clone(),
+            },
+            revision: "1".into(),
+        };
+        reused.request.approval = handoff::ApprovalRule::Separate(approval.clone());
+        reused.original = journal::key(
+            "E076",
+            &(
+                &reused.source.proposal.id,
+                reused.source.order,
+                &reused.request,
+            ),
+        )
+        .unwrap();
+        reused.upgrade();
+        reused.fence_and_open();
+        let acted = reused.accept_offer();
+        let issue = reused.stage_issue(&acted);
+        handoff::witness_approval(
+            &mut reused.db,
+            &reused.name,
+            (&issue, &key("M49"), &reused.request.offer),
+            &reused.target,
+            &approval,
+        );
+        assert_eq!(reused.run(&issue), Err(Hold::Conflict));
+        let p = reused.fetch();
+        let j = Journal::open(&mut reused.db, &p).unwrap();
+        assert_eq!(spends(&j.rows).count(), 1);
+        assert!(current(&j.rows, &reused.target.id).is_none());
     }
 
     #[test]
@@ -3412,6 +3467,54 @@ pub(crate) mod tests {
             }
             self.store.put_coordination(write)
         }
+    }
+
+    #[test]
+    #[trace("FR-1584-AC-4", "FR-1584-AC-7")]
+    fn m21_first_handoff_write_watches_reader_enrollment() {
+        let mut f = HandoffFixture::new(true, Route::Native);
+        f.upgrade();
+        f.stage_fence();
+        let p = f.fetch();
+        let mut changed = f.db.clone();
+        let raw = changed.enrollments.get_mut(&f.name).unwrap();
+        let mut enrollment: Deployment = serde_json::from_str(raw).unwrap();
+        enrollment.revision += 1;
+        enrollment.operator = journal::key("Operator", &enrollment.revision).unwrap();
+        enrollment
+            .confirmed
+            .get_mut("board")
+            .unwrap()
+            .codecs
+            .remove(HANDOFF_CODEC);
+        let next = serde_json::to_string(&enrollment).unwrap();
+        assert!(verify_enrollment(
+            &f.name,
+            &enrollment.activation,
+            &enrollment.operator.id,
+            Some(raw),
+            &next
+        ));
+        *raw = next;
+        let mut store = ConcurrentOwnerWrite {
+            store: f.db,
+            winner: Some(changed),
+            lose_change_reply: false,
+            lost_change_replies: 0,
+        };
+        let mut j = Journal::open(&mut store, &p).unwrap();
+        assert_eq!(ingress::apply(&mut j, &f.original.id), Err(Hold::Stale));
+        assert!(store.winner.is_none());
+        f.db = store.store;
+        assert_eq!(f.fetch().revision(), p.revision());
+        let original = f.original.clone();
+        assert_eq!(
+            f.run(&original),
+            Err(Hold::Unverified("installed coordination readers"))
+        );
+        f.upgrade();
+        f.fence_and_open();
+        assert_eq!(f.projection(), [("T01", original)]);
     }
 
     #[test]
