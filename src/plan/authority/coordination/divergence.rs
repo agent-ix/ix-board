@@ -589,10 +589,11 @@ fn reduce(
             if duty.as_ref() != &next.investigation || !duty.active() {
                 return Err(Hold::Conflict);
             }
-            if request.event.issuer == "E085" {
-                intervention::verify_investigation_due(duty, proof)?;
-            } else {
-                valid(proof)?;
+            intervention::verify_investigation_due(duty, proof)?;
+            if request.event.id != proof.source.subject.issued_id
+                || request.event.issuer != proof.source.subject.kind
+            {
+                return Err(Hold::Conflict);
             }
             effects.push(Effect::RetainInvestigation(duty.id.clone()));
         }
@@ -843,6 +844,8 @@ pub(in crate::plan::authority) fn prepare_change(
         || observation.original.source.subject.issued_id != closure.tracker_receipt.id
         || observation.original.source.subject.issuer != closure.tracker_receipt.issuer
         || current(&j.rows, &request.occurrence).is_some()
+        || originals(&j.rows)
+            .any(|(_, t)| t.state.observation.original.source == observation.original.source)
         || investigation.revision != 1
         || investigation.disposition.is_some()
     {
@@ -916,8 +919,19 @@ fn membership_on(
     j: &Journal<'_>,
     scope: Option<&intervention::InvestigationScope>,
 ) -> Result<ProtectedMembership, Hold> {
-    if records(&j.rows).any(|(_, r)| matches!(r.movement, Movement::ChangeRevision(_))) {
-        return Err(Hold::Unverified("M32 legacy closure custody"));
+    for (_, record) in records(&j.rows) {
+        if let Movement::ChangeRevision(change) = &record.movement {
+            let (occurrence, obligation, case) = change.custody();
+            let state = current(&j.rows, occurrence)
+                .ok_or(Hold::Unverified("M32 legacy closure custody"))?;
+            if state.investigation.id != *obligation
+                || state.investigation.scope
+                    != intervention::InvestigationScope::Change(case.clone())
+            {
+                return Err(Hold::Conflict);
+            }
+            intervention::read_investigation(&j.rows, obligation)?;
+        }
     }
     if let Some(scope) = scope {
         scope.validate()?;

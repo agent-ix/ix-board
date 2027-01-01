@@ -166,7 +166,11 @@ fn request_for(operation: &str, binding: &Binding) -> (Occurrence, Request) {
         },
         5 | 26 => Evidence::Due {
             investigation: Box::new(state.investigation.clone()),
-            proof: due(&state),
+            proof: {
+                let mut proof = due(&state);
+                proof.source.subject.kind = binding.event.clone();
+                proof
+            },
         },
         12 | 14 | 15 => {
             let cause = match binding.row {
@@ -226,6 +230,7 @@ fn request_for(operation: &str, binding: &Binding) -> (Occurrence, Request) {
         _ => unreachable!(),
     };
     let event_id = match &evidence {
+        Evidence::Due { proof, .. } => proof.source.subject.issued_id.clone(),
         Evidence::Route(route) => match &route.cause {
             RouteCause::Deadline { due, .. } => due.source.subject.issued_id.clone(),
             RouteCause::Correction { outcome, .. } => {
@@ -559,7 +564,10 @@ fn administrative_closure_keeps_the_original_duty_before_due_and_after_due() {
             revision: closed.revision,
             operation: name.clone(),
             actor: binding.actor.clone(),
-            event: id(&binding.event, "retained"),
+            event: id(
+                &binding.event,
+                if binding.row == 26 { "due" } else { "retained" },
+            ),
             evidence,
         };
         let result = reduce(Some(&closed), &request, &mut TestOwners::default()).unwrap();
@@ -789,6 +797,98 @@ fn original_observation_cannot_be_readmitted_under_another_occurrence_identity()
     let mut j = Journal::recover(&mut db, &p).unwrap();
     assert_eq!(accept(&mut j, &op, changed), Err(Hold::Conflict));
     assert_eq!(originals(&j.rows).count(), 1);
+}
+
+#[test]
+#[trace("FR-1593-AC-4")]
+fn deadline_rows_refuse_a_foreign_event_identity_or_an_amended_original_due_instant() {
+    for (name, binding) in bindings()
+        .unwrap()
+        .iter()
+        .filter(|(_, b)| matches!(b.row, 5 | 26))
+    {
+        let (state, request) = request_for(name, binding);
+        let mut foreign = request.clone();
+        foreign.event.id.push_str("-foreign");
+        assert_eq!(
+            reduce(Some(&state), &foreign, &mut TestOwners::default()),
+            Err(Hold::Conflict)
+        );
+        let mut amended = request;
+        let Evidence::Due { proof, .. } = &mut amended.evidence else {
+            unreachable!()
+        };
+        let mut original: intervention::InvestigationDue =
+            serde_json::from_slice(&proof.bytes).unwrap();
+        original.due_at += 1;
+        proof.bytes = serde_json::to_vec(&original).unwrap();
+        assert_eq!(
+            reduce(Some(&state), &amended, &mut TestOwners::default()),
+            Err(Hold::Conflict)
+        );
+    }
+}
+
+#[test]
+#[trace("FR-1593-AC-1", "FR-1593-AC-3")]
+fn m06_cannot_recreate_an_observation_or_admit_a_legacy_key_only_investigation() {
+    let (mut db, p) = enrolled();
+    let tracker = id("Linear", "tracker-receipt");
+    let case = super::super::super::Case {
+        program: p.name().into(),
+        ticket: "T-1".into(),
+        revision: 1,
+        epoch: 1,
+    };
+    let successor = super::super::super::Case {
+        revision: 2,
+        ..case.clone()
+    };
+    let mut initial = closure_fixture(&successor, &tracker);
+    let Evidence::Admit {
+        observation,
+        investigation,
+    } = &mut initial.evidence
+    else {
+        unreachable!()
+    };
+    let scope = intervention::InvestigationScope::Source(reference("source", "Linear", "tracker"));
+    observation.scope = scope.clone();
+    investigation.scope = scope;
+    let op = id("Board", "admit");
+    authorize(&mut db, &p, &op, &initial);
+    let mut j = Journal::open(&mut db, &p).unwrap();
+    accept(&mut j, &op, initial).unwrap();
+    let mut fresh = closure_fixture(&successor, &tracker);
+    fresh.occurrence = id("M32", "other-occurrence");
+    let Evidence::Admit {
+        observation,
+        investigation,
+    } = &mut fresh.evidence
+    else {
+        unreachable!()
+    };
+    observation.occurrence = fresh.occurrence.clone();
+    investigation.occurrence = fresh.occurrence.clone();
+    let mut closure = super::super::super::change::assignment::PrematureClosure {
+        current: case,
+        prior: id("M06", "prior"),
+        tracker_receipt: tracker,
+        investigation: Some(Box::new(fresh)),
+    };
+    assert_eq!(
+        prepare_change(&mut j, &id("E205", "close"), &closure, &successor),
+        Err(Hold::Conflict)
+    );
+    closure.investigation = None;
+    let bytes = serde_json::to_vec(&closure).unwrap();
+    let restored: super::super::super::change::assignment::PrematureClosure =
+        serde_json::from_slice(&bytes).unwrap();
+    assert!(restored.investigation.is_none());
+    assert_eq!(
+        prepare_change(&mut j, &id("E205", "close"), &restored, &successor),
+        Err(Hold::Unverified("M14 premature closure investigation"))
+    );
 }
 
 #[test]

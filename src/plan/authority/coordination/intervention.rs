@@ -160,7 +160,7 @@ pub(super) fn verify_investigation_due(
     proof.validate().map_err(|_| Hold::Conflict)?;
     let due: InvestigationDue = serde_json::from_slice(&proof.bytes)
         .map_err(|_| Hold::Unverified("M14 original due read"))?;
-    if proof.source.subject.kind != "E085"
+    if !matches!(proof.source.subject.kind.as_str(), "E085" | "E002")
         || due.investigation != i.id
         || due.revision != i.revision
         || due.policy != i.policy

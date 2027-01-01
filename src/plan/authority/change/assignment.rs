@@ -105,6 +105,12 @@ pub(in crate::plan::authority) struct Revision {
     reconciliation: Original,
 }
 
+impl Revision {
+    pub(in crate::plan::authority) fn custody(&self) -> (&Original, &Original, &Case) {
+        (&self.divergence, &self.reconciliation, &self.successor)
+    }
+}
+
 /// Commit the exact M06 premature-closure disposition before it can supply
 /// current case evidence. The independently qualified delivery comparison
 /// authorizes reconciliation, while case state and epoch stay Assigned.
