@@ -659,7 +659,7 @@ pub(super) fn pending_release(
     }
     saved.release = Some(command.occurrence.clone());
     Ok(Some(Step {
-        next: super::State::Batch(Box::new(next)),
+        next: super::State::Batch(next),
         effects: vec![request(
             "reconcile_batch_hold_release",
             &command.scope.subject.subject,

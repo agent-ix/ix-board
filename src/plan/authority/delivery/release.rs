@@ -580,7 +580,7 @@ pub(super) fn reopen_after_release(
         return Err(Refusal::Scope);
     }
     Ok(Some(Step {
-        next: super::State::Release(Box::new(state.clone())),
+        next: super::State::Release(state.clone()),
         effects: vec![request("open_successor_case", ticket)],
     }))
 }
