@@ -4,6 +4,7 @@
 //! Owner-protected per-ticket lifecycle cases adjacent to the fleet ledger.
 
 pub(crate) mod adopt;
+pub(crate) mod original;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -26,7 +27,7 @@ use crate::{
     plan::assign::AssignmentTransition,
 };
 
-const SCHEMA: i64 = 1;
+const SCHEMA: i64 = 2;
 const MAX_CASE_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -227,11 +228,21 @@ impl CaseStore {
                     BEGIN SELECT RAISE(ABORT,'declared case history is append-only'); END;",
             )
             .map_err(|_| "declared case database initialization failed")?;
+            original::initialize(&tx).map_err(|_| "original case schema initialization failed")?;
             tx.pragma_update(None, "user_version", SCHEMA)
                 .map_err(|_| "declared case database initialization failed")?;
             tx.commit()
                 .map_err(|_| "declared case database initialization failed")?;
-        } else if found != SCHEMA {
+        } else if found == 1 && write {
+            let tx = connection
+                .unchecked_transaction()
+                .map_err(|_| "original case migration unavailable")?;
+            original::initialize(&tx).map_err(|_| "original case migration failed")?;
+            tx.pragma_update(None, "user_version", SCHEMA)
+                .map_err(|_| "original case migration version failed")?;
+            tx.commit()
+                .map_err(|_| "original case migration commit failed")?;
+        } else if found != SCHEMA && !(found == 1 && !write) {
             return Err("declared case database has an unsupported version".into());
         }
         Ok(Self { connection })

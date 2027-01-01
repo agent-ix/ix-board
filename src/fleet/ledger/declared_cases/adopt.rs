@@ -125,46 +125,19 @@ impl CaseStore {
     ) -> Result<CaseRecord, String> {
         let prior_revision = i64::try_from(prior.revision)
             .map_err(|_| "declared case revision exceeds its bound")?;
-        let next_revision = prior_revision
-            .checked_add(1)
-            .ok_or("declared case revision exceeds its bound")?;
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| "declared case revision fence unavailable")?;
         read_current_revision(&tx, prior, prior_revision)?;
-        let mut next = next()?;
-        next.revision = next_revision as u64;
-        let payload =
-            serde_json::to_string(&next).map_err(|_| "declared case serialization failed")?;
-        if payload.len() > MAX_CASE_BYTES {
-            return Err("declared case exceeds its storage bound".into());
-        }
-        tx.execute(
-            "UPDATE declared_case_current SET revision=?1,payload=?2
-             WHERE program=?3 AND ticket=?4 AND case_id=?5 AND revision=?6",
-            params![
-                next_revision,
-                payload,
-                prior.program,
-                prior.ticket,
-                prior.case_id,
-                prior_revision,
-            ],
-        )
-        .map_err(|_| "declared case revision write failed")?;
-        tx.execute(
-            "INSERT INTO declared_case_event(case_id,revision,payload) VALUES(?1,?2,?3)",
-            params![prior.case_id, next_revision, payload],
-        )
-        .map_err(|_| "declared case history write failed")?;
+        let next = write_case_revision(&tx, prior, next()?)?;
         tx.commit()
             .map_err(|_| "declared case revision commit failed")?;
         Ok(next)
     }
 }
 
-fn read_current_revision(
+pub(super) fn read_current_revision(
     tx: &rusqlite::Transaction<'_>,
     prior: &CaseRecord,
     prior_revision: i64,
@@ -193,6 +166,64 @@ fn read_current_revision(
         return Err("declared case history does not match its current revision".into());
     }
     Ok(())
+}
+
+/// One current/history update used by legacy mechanisms and new original owning commits.
+/// This function does not manufacture original provenance for legacy callers.
+pub(super) fn write_case_revision(
+    tx: &rusqlite::Transaction<'_>,
+    prior: &CaseRecord,
+    mut next: CaseRecord,
+) -> Result<CaseRecord, String> {
+    let revision = prior
+        .revision
+        .checked_add(1)
+        .ok_or("declared case revision exceeds its bound")?;
+    let prior_revision =
+        i64::try_from(prior.revision).map_err(|_| "declared case revision exceeds its bound")?;
+    let next_revision =
+        i64::try_from(revision).map_err(|_| "declared case revision exceeds its bound")?;
+    if next.case_id != prior.case_id
+        || next.program != prior.program
+        || next.ticket != prior.ticket
+        || next.lane != prior.lane
+        || next.scope_revision != prior.scope_revision
+        || next.scope_set_at_ms != prior.scope_set_at_ms
+        || next.assignment_epoch_ms != prior.assignment_epoch_ms
+        || next.binding != prior.binding
+        || next.transition.from != prior.state
+        || next.transition.to != next.state
+    {
+        return Err("case revision cannot replace assignment or native identity".into());
+    }
+    next.revision = revision;
+    let payload = serde_json::to_string(&next).map_err(|_| "declared case serialization failed")?;
+    if payload.len() > MAX_CASE_BYTES {
+        return Err("declared case exceeds its storage bound".into());
+    }
+    let changed = tx
+        .execute(
+            "UPDATE declared_case_current SET revision=?1,payload=?2
+         WHERE program=?3 AND ticket=?4 AND case_id=?5 AND revision=?6",
+            params![
+                next_revision,
+                payload,
+                prior.program,
+                prior.ticket,
+                prior.case_id,
+                prior_revision
+            ],
+        )
+        .map_err(|_| "declared case revision write failed")?;
+    if changed != 1 {
+        return Err("the exact declared case revision changed".into());
+    }
+    tx.execute(
+        "INSERT INTO declared_case_event(case_id,revision,payload) VALUES(?1,?2,?3)",
+        params![prior.case_id, next_revision, payload],
+    )
+    .map_err(|_| "declared case history write failed")?;
+    Ok(next)
 }
 
 pub(crate) fn authorize(
