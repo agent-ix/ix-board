@@ -106,7 +106,9 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
                 "propose_nonfix"
             };
             let a = actor(&r.scope, q, capability)?;
-            if p.proposer != a.principal || q.facts.proposal.as_ref() != Some(p) {
+            if p.proposer != a.principal
+                || q.facts.proposal.as_ref().ok_or(Refusal::UnknownEvidence)? != p
+            {
                 return Err(Refusal::WrongScope);
             }
             if p.revision
@@ -148,7 +150,7 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
         Action::RequestVerification if kind(f.state).is_some() => {
             actor(&r.scope, q, "request_verification")?;
             let p = f.proposal.as_ref().ok_or(Refusal::UnknownEvidence)?;
-            if q.facts.proposal.as_ref() != Some(p) {
+            if q.facts.proposal.as_ref().ok_or(Refusal::UnknownEvidence)? != p {
                 return Err(Refusal::StaleRevision);
             }
             let expected = subject(q)?;
@@ -164,7 +166,7 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
                 }
             } else {
                 let tests = q.facts.tests.as_ref().ok_or(Refusal::UnknownEvidence)?;
-                if q.facts.test_head.as_ref() != Some(head) {
+                if q.facts.test_head.as_ref().ok_or(Refusal::UnknownEvidence)? != head {
                     return Err(Refusal::WrongScope);
                 }
                 if p.kind == ProposalKind::Defer
@@ -197,7 +199,7 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
             if a.principal == p.proposer || r.reviewer.as_ref().is_none_or(|bound| bound != a) {
                 return Err(Refusal::ReviewerNotIndependent);
             }
-            if q.facts.proposal.as_ref() != Some(p) {
+            if q.facts.proposal.as_ref().ok_or(Refusal::UnknownEvidence)? != p {
                 return Err(Refusal::StaleRevision);
             }
             let verification = f.verification.as_ref().ok_or(Refusal::UnknownEvidence)?;
@@ -216,7 +218,7 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
             {
                 return Err(Refusal::UnknownEvidence);
             }
-            if q.facts.test_head.as_ref() != Some(&verification.1) {
+            if q.facts.test_head.as_ref().ok_or(Refusal::UnknownEvidence)? != &verification.1 {
                 return Err(Refusal::WrongScope);
             }
             if p.kind == ProposalKind::Defer && q.facts.linked_work.as_ref() != Some(&p.linked_work)
@@ -266,7 +268,7 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
             } else {
                 RetirementKind::Supersession
             };
-            if q.facts.retirement_kind != Some(kind) {
+            if q.facts.retirement_kind.ok_or(Refusal::UnknownEvidence)? != kind {
                 return Err(Refusal::WrongScope);
             }
             if q.facts.retirement.is_none() {

@@ -10,6 +10,8 @@ relationships:
 
 ## Description
 
+Operating authorization is governed by [FR-1685](../machines/review/FR-1685.md) and [FR-1686](../machines/finding/FR-1686.md). Publication requires the original protected M31 operation and current M45/M46 owner checks. An uninstalled owner adapter returns unavailable before any provider mutation. The record construction, conflict detection and provider request accounting below remain subordinate mechanisms; they authorize no direct posting or unbound terminal disposition.
+
 `ix-board review post` SHALL record one review method's result, or one disposition round of it, as one marked comment on the pull request's tracker ticket. The reviewer supplies the ticket, the pull request, the method, the reviewed head and the SpecReview (SR) file the method wrote. The command SHALL allocate the SR identifier, build the marker and the data block from the SR file, validate both, refuse a duplicate record, post the comment, read it back, verify it, check that no other reviewer record took the same SR identifier and add the `has-review` label. One call can record several methods, or the same round of several methods. The comment SHALL have the layout the dev-team reviewer role defines (FR-017 of dev-team), so that `ix-board retro eval`, team metrics and lead recovery (FR-064) read it unchanged. Review records go to the tracker only: the command SHALL refuse any GitHub target.
 
 ## SR file input

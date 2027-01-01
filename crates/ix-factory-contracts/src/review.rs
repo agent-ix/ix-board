@@ -285,6 +285,8 @@ pub struct Posting {
     pub key: QualifiedRef,
     /// Original allocated attempt.
     pub attempt: QualifiedRef,
+    /// Exact original operation identity, distinct from its allocated attempt.
+    pub operation: QualifiedRef,
     /// Attributable same-attempt source discriminator.
     pub disposition: PostingDisposition,
     /// M31 custody readback.
@@ -326,6 +328,8 @@ pub struct PriorReview {
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Facts {
+    /// Applicable method/depth result independently read from M70.
+    pub methods: Option<BTreeSet<String>>,
     /// Current independently qualified actor.
     pub actor: Option<Actor>,
     /// Current complete subject, including changed membership with unchanged anchor.
@@ -377,6 +381,7 @@ pub enum Source {
     LinkedWork,
     Duty,
     PriorReview,
+    Methods,
 }
 /// One attributed original fact, not a grant from its decoder.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

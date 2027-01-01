@@ -239,10 +239,10 @@ held back is not one of these: it is a 'tracker' failure and was not posted.
 
 const READY_HELP: &str = concat!(
     "\
-Say whether a pull request's review record on the tracker ticket allows a merge.
-Reads the ticket's reviewer and reviewer-dispositions markers and the PR's
-lead-record rebase and final-fix records. Checks, GitHub mergeability and CI are
-not judged here.
+Say whether the exact current M45/M46 owner results allow review applicability.
+The operating command holds with exit 4 while its qualified owner adapter is
+uninstalled. Historical reviewer and reviewer-dispositions markers remain
+diagnostic input. M70 owns current required methods; a KB pack grants no authority.
 
 Reasons (each named in 'reasons'):
   no_review_record              no reviewer record names this PR
@@ -258,8 +258,7 @@ Reasons (each named in 'reasons'):
                                 live review
   artifact_without_dispositions an artifact with findings has no dispositions record
   finding_open                  a finding's latest outcome (highest round) is
-                                still-open or missing, and no final-fix record on
-                                the covered chain names it as SR-NNN/FND-NNN
+                                still-open or missing; a lead final-fix closes none
   head_not_covered              --head is not covered from the reviewed head
 
 Required methods ('required_methods', each with where it is 'from'):
@@ -288,14 +287,10 @@ Binding: a dispositions record belongs to the live review with the same
 repository, SR id and PR; without pr= it binds only when exactly one reviewer
 record on the ticket carries that repository and SR id, loser or not. One that binds to nothing closes no finding.
 
-Coverage: the reviewed head is the head= of the latest-created reviewer or bound
-reviewer-dispositions record of this PR. A head is covered when it is the
-reviewed head, or one step from a covered commit C by a rebase record with
-exit=0 from C, or by a final-fix record from C whose `git diff --numstat` in
---repo-dir (a checkout of the PR's repository, by default the working directory)
-adds at most one line and deletes at most one. Commit values must be
-full hashes. A final-fix record closes the findings it names only when it is a
-step of the chain that covers --head.
+Coverage: historical records match only their exact head. Rebase exit=0 and
+one-line final-fix records supply no current applicability and close no finding.
+Full current subject and every independent disposition require exact M45/M46
+owner readback. --repo-dir identifies a checkout of the PR's repository.
 
 Output: one JSON object {\"ready\",\"ticket\",\"pr\",\"head\",\"reviewed_head\",
 \"artifacts\",\"reasons\",\"required_from\",\"required_methods\",
@@ -495,7 +490,7 @@ pub struct ReadyArgs {
     /// A method the review must have run besides the declared ones; repeat for each.
     #[arg(long = "method")]
     pub methods: Vec<String>,
-    /// Checkout of the pull request's repository, where final-fix diffs are measured [default: .].
+    /// Checkout of the pull request's repository [default: .].
     #[arg(long)]
     pub repo_dir: Option<PathBuf>,
 }

@@ -77,6 +77,9 @@ impl Owners for Closed {
 }
 fn required(f: &Facts) -> BTreeSet<Source> {
     let mut s = BTreeSet::new();
+    if f.methods.is_some() {
+        s.insert(Source::Methods);
+    }
     if f.actor.is_some() {
         s.insert(Source::Assignment);
     }

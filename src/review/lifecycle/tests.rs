@@ -105,6 +105,7 @@ fn fixture() -> (Record, Command, Qualified) {
         intent: rev("intent"),
         key: id("key"),
         attempt: id("attempt"),
+        operation: id("operation"),
         disposition: PostingDisposition::RecordedCurrent,
         custody: Custody::Settled,
         reviewer: a.principal.clone(),
@@ -136,6 +137,7 @@ fn fixture() -> (Record, Command, Qualified) {
     };
     let q = Qualified {
         facts: Facts {
+            methods: Some(s.methods.clone()),
             actor: Some(a),
             subject: Some(s.subject.clone()),
             design: Some(s.design.clone()),
@@ -190,6 +192,10 @@ fn review_case(n: u16, from: &str) -> (Record, Command, Qualified) {
     r.review_state = serde_json::from_value(serde_json::Value::String(from.into())).unwrap();
     if r.review_state == ReviewState::Recording {
         r.posting = q.facts.posting.clone();
+        let original = r.posting.as_mut().unwrap();
+        original.disposition = PostingDisposition::DispatchObserved;
+        original.custody = Custody::Unresolved;
+        original.record = None;
     }
     c.action = match n {
         1 | 2 | 11 | 73 => Action::Assign,
@@ -258,10 +264,17 @@ fn review_case(n: u16, from: &str) -> (Record, Command, Qualified) {
             90 => PostingDisposition::RecordedStale,
             _ => PostingDisposition::RecordedCurrent,
         };
+        if matches!(n, 8 | 10) {
+            p.record = None;
+        }
+        if matches!(n, 9 | 39) {
+            p.custody = Custody::Unresolved;
+        }
     }
     if matches!(n, 6 | 7) {
         r.recorded = true;
         r.applicable = true;
+        r.posting = q.facts.posting.clone();
     }
     if matches!(n, 7 | 13 | 14) {
         r.findings = vec![f_record(&r.scope)];
@@ -274,6 +287,10 @@ fn review_case(n: u16, from: &str) -> (Record, Command, Qualified) {
                 None
             },
         )];
+        if n == 14 {
+            r.findings[0].state = FindingState::Fixed;
+            r.findings[0].disposition = Some(Disposition::Fixed);
+        }
     }
     (r, c, q)
 }
@@ -473,6 +490,16 @@ fn every_pinned_semantic_row_has_an_independent_exact_state_event_and_refusal_or
                 transition::transition(&r, &stale, &q),
                 Err(Refusal::StaleRevision)
             );
+            let missing = Qualified {
+                facts: Facts::default(),
+                evidence: vec![],
+            };
+            assert_eq!(
+                transition::transition(&r, &c, &missing),
+                Err(Refusal::UnknownEvidence),
+                "{} missing owner",
+                binding.id
+            );
             assert!(visited.insert(binding.id.clone()));
         }
         assert_eq!(visited.len(), count);
@@ -520,6 +547,7 @@ impl ports::Owners for Synthetic {
             Source::Tests,
             Source::LinkedWork,
             Source::PriorReview,
+            Source::Methods,
         ] {
             r.sources.push(SourceFact {
                 owner,

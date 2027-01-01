@@ -60,6 +60,7 @@ impl Owners for Sources {
             Source::Candidate,
             Source::Tests,
             Source::LinkedWork,
+            Source::Methods,
         ] {
             r.sources.push(SourceFact {
                 owner,
@@ -144,6 +145,7 @@ fn fixture() -> (Command, Sources) {
         .collect(),
     };
     let facts = Facts {
+        methods: Some(scope.methods.clone()),
         actor: Some(actor),
         subject: Some(scope.subject.clone()),
         design: Some(scope.design.clone()),
@@ -226,6 +228,7 @@ fn review_publication_and_independent_nonfix_disposition_complete_without_a_push
         intent: rev("M31-intent"),
         key: id("stable-key"),
         attempt: id("original-attempt"),
+        operation: id("original-operation"),
         disposition: PostingDisposition::AttemptRecovered,
         custody: Custody::Settled,
         reviewer: id("reviewer"),

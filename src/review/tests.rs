@@ -936,7 +936,7 @@ fn merge_ready_help_names_inputs_rule_reasons_and_exits() {
         "collision loser",
         "sr_id_lost",
         "unbound_dispositions",
-        "step of the chain that covers --head",
+        "exact M45/M46",
         "exit=0",
         "--pack",
         "IX_BOARD_FLOW_PACK",

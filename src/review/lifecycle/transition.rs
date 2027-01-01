@@ -49,6 +49,14 @@ pub(super) fn inventory<'a>(r: &Record, q: &'a Qualified) -> Result<&'a Inventor
     if !i.complete || ids.len() != i.findings.len() || ids != expected {
         return Err(Refusal::IncompleteInventory);
     }
+    if r.findings.iter().any(|f| {
+        i.findings
+            .iter()
+            .find(|(id, _)| id == &f.original.id)
+            .is_none_or(|(_, d)| d != &f.disposition)
+    }) {
+        return Err(Refusal::WrongScope);
+    }
     Ok(i)
 }
 pub(super) fn carry(r: &Record, q: &Qualified) -> Result<(), Refusal> {
@@ -86,6 +94,9 @@ pub(super) fn admit(c: &Command, q: &Qualified) -> Result<Decision, Refusal> {
         return Err(Refusal::WrongPhase);
     };
     actor(&c.scope, q, "request_review")?;
+    if q.facts.methods.as_ref().ok_or(Refusal::UnknownEvidence)? != &c.scope.methods {
+        return Err(Refusal::WrongScope);
+    }
     if subject(q)? != &c.scope.subject {
         return Err(Refusal::WrongScope);
     }
@@ -132,8 +143,14 @@ fn posting<'a>(r: &Record, q: &'a Qualified) -> Result<&'a Posting, Refusal> {
     {
         return Err(Refusal::WrongScope);
     }
+    if p.custody == Custody::Absent {
+        return Err(Refusal::WrongScope);
+    }
     if let Some(old) = &r.posting {
         if old.intent != p.intent || old.key != p.key || old.attempt != p.attempt {
+            return Err(Refusal::Conflict);
+        }
+        if old.operation != p.operation {
             return Err(Refusal::Conflict);
         }
     }
@@ -183,6 +200,9 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
                 ReviewState::Requested | ReviewState::Interrupted | ReviewState::FindingsOpen
             ) =>
         {
+            if q.facts.methods.as_ref().ok_or(Refusal::UnknownEvidence)? != &r.scope.methods {
+                return Err(Refusal::WrongScope);
+            }
             let base = match r.review_state {
                 ReviewState::Requested => 1,
                 ReviewState::Interrupted => 73,
@@ -222,7 +242,9 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
         }
         Action::Start if r.review_state == ReviewState::Assigned => {
             let a = actor(&r.scope, q, "review")?;
-            if r.reviewer.as_ref() != Some(a) || q.facts.native != Some(NativePhase::Started) {
+            if r.reviewer.as_ref() != Some(a)
+                || q.facts.native.ok_or(Refusal::UnknownEvidence)? != NativePhase::Started
+            {
                 return Err(Refusal::WrongScope);
             }
             next.review_state = ReviewState::Examining;
@@ -261,6 +283,12 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
             };
             if matches!(row, 8 | 10 | 37 | 90) && p.custody != Custody::Settled {
                 return Err(Refusal::UnsettledCustody);
+            }
+            if matches!(row, 8 | 10) && p.record.is_some() {
+                return Err(Refusal::WrongScope);
+            }
+            if matches!(row, 9 | 39) && p.custody != Custody::Unresolved {
+                return Err(Refusal::WrongScope);
             }
             if matches!(row, 75 | 76) && p.record.is_none() && p.custody != Custody::Unresolved {
                 return Err(Refusal::UnknownEvidence);
@@ -323,10 +351,18 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
             row
         }
         Action::AcceptReview if r.review_state == ReviewState::Recording => {
+            if q.facts.methods.as_ref().ok_or(Refusal::UnknownEvidence)? != &r.scope.methods {
+                return Err(Refusal::WrongScope);
+            }
             if !r.recorded || !r.applicable || subject(q)? != &r.scope.subject {
                 return Err(Refusal::WrongScope);
             }
             let p = posting(r, q)?;
+            if p.disposition != PostingDisposition::RecordedCurrent
+                || r.posting.as_ref().and_then(|old| old.record.as_ref()) != p.record.as_ref()
+            {
+                return Err(Refusal::WrongScope);
+            }
             complete(p)?;
             settled(r, q)?;
             let i = inventory(r, q)?;
@@ -362,8 +398,8 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
             if subject(q)? == &r.scope.subject || q.facts.correction.is_none() {
                 return Err(Refusal::WrongScope);
             }
-            if q.facts.rule_unchanged != Some(true)
-                || q.facts.design.as_ref() != Some(&r.scope.design)
+            if !q.facts.rule_unchanged.ok_or(Refusal::UnknownEvidence)?
+                || q.facts.design.as_ref().ok_or(Refusal::UnknownEvidence)? != &r.scope.design
             {
                 return Err(Refusal::InvalidDelta);
             }
@@ -384,7 +420,7 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
             } else {
                 RetirementKind::SubjectInvalidation
             };
-            if q.facts.retirement_kind != Some(kind) {
+            if q.facts.retirement_kind.ok_or(Refusal::UnknownEvidence)? != kind {
                 return Err(Refusal::WrongScope);
             }
             if *design {
@@ -417,7 +453,9 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
         }
         Action::ApplySupersession => {
             let base = exit_base(r.review_state)?;
-            if q.facts.retirement_kind != Some(RetirementKind::Supersession) {
+            if q.facts.retirement_kind.ok_or(Refusal::UnknownEvidence)?
+                != RetirementKind::Supersession
+            {
                 return Err(Refusal::WrongScope);
             }
             settled(r, q)?;
@@ -436,7 +474,9 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
                 return outcome(74, "M45", next, q, Some(Refusal::UnsettledCustody), events);
             }
             let base = exit_base(r.review_state)?;
-            if q.facts.retirement_kind != Some(RetirementKind::Withdrawal) {
+            if q.facts.retirement_kind.ok_or(Refusal::UnknownEvidence)?
+                != RetirementKind::Withdrawal
+            {
                 return Err(Refusal::WrongScope);
             }
             settled(r, q)?;
@@ -459,12 +499,18 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
             } else {
                 NativePhase::Lost
             };
-            if q.facts.native != Some(expected) || r.reviewer.as_ref() != q.facts.actor.as_ref() {
+            if q.facts.native.ok_or(Refusal::UnknownEvidence)? != expected
+                || r.reviewer.as_ref()
+                    != Some(q.facts.actor.as_ref().ok_or(Refusal::UnknownEvidence)?)
+            {
                 return Err(Refusal::WrongScope);
             }
             let offset = u16::from(*interrupted);
             match settled(r, q) {
                 Ok(()) => {
+                    if r.recorded {
+                        return Err(Refusal::WrongPhase);
+                    }
                     let row = match r.review_state {
                         ReviewState::Assigned => 65,
                         ReviewState::Examining => 67,
