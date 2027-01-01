@@ -287,6 +287,48 @@ fn bucket(operation: &str) -> Result<u8, Refusal> {
         .ok_or(Refusal::Model)
 }
 
+#[cfg(test)]
+pub(super) fn dispatch_and_hold_fixture(form: &super::Input) -> [super::Input; 2] {
+    use super::tests::{original, reference};
+
+    let Data::Batch(data) = &form.data else {
+        panic!("M43 fixture");
+    };
+    let Input::Form(definition) = data.as_ref() else {
+        panic!("M43 formation fixture");
+    };
+    let command = |revision, event, actor: &str, data| super::Input {
+        scope: Scope {
+            revision,
+            ..form.scope.clone()
+        },
+        event: format!("ix://agent-ix/ix-board/{event}"),
+        actor: actor.into(),
+        occurrence: original(event, "exact batch operation"),
+        data: Data::Batch(Box::new(data)),
+    };
+    [
+        command(
+            1,
+            "E217",
+            "dispatch_lead",
+            Input::Dispatch {
+                membership: definition.membership.clone(),
+                approved: definition.designs.clone(),
+            },
+        ),
+        command(
+            2,
+            "E218",
+            "delivery_controller",
+            Input::Hold {
+                condition: reference("condition", "exact planned obligation"),
+                pending_merge: None,
+            },
+        ),
+    ]
+}
+
 #[implements("FR-1688-AC-2", "FR-1688-AC-3", "FR-1688-AC-4")]
 pub(super) fn apply(
     prior: &Record,

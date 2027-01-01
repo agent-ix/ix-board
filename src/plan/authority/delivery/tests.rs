@@ -408,6 +408,84 @@ fn authenticated_batch_route_commits_owner_and_event_and_replays() {
     );
 }
 
+#[test]
+#[trace("FR-1688-AC-4")]
+fn batch_dispatch_and_hold_retain_individually_delegated_originals() {
+    let (mut db, program, id) = command_fixture();
+    let mut form = batch();
+    let Data::Batch(data) = &mut form.data else {
+        panic!("batch fixture");
+    };
+    batch::governed_fixture(
+        data,
+        program.scope().originals.as_ref().unwrap().governing_id(),
+        "T-2",
+    );
+    advance(&mut db, &program, None, &id, &[Machine::Batch], None).unwrap();
+
+    let [dispatch, hold] = batch::dispatch_and_hold_fixture(&form);
+    for (input, owners, changed) in [
+        (
+            dispatch,
+            &["Planner", "Dispatch", "Case", "Declaration"][..],
+            "Dispatch",
+        ),
+        (hold, &["Planner", "Custody"][..], "Custody"),
+    ] {
+        let current = crate::program_registry::fetch(&mut db, program.name()).unwrap();
+        let operation = journal::key("Controller", &input).unwrap();
+        ingress::stage_delivery(&mut db, &operation, input.clone());
+        ingress::witness(&mut db, program.name(), owners, &(&operation, &input));
+        db.owner_sources
+            .insert(format!("principal:{changed}"), "different delegate".into());
+        let before = db.event_lines(program.name()).unwrap();
+        assert_eq!(
+            advance(
+                &mut db,
+                &current,
+                None,
+                &operation.id,
+                &[Machine::Batch],
+                None
+            ),
+            Err(Hold::Unverified(changed))
+        );
+        assert_eq!(db.event_lines(program.name()).unwrap(), before);
+        ingress::witness(&mut db, program.name(), owners, &(&operation, &input));
+        let next = advance(
+            &mut db,
+            &current,
+            None,
+            &operation.id,
+            &[Machine::Batch],
+            None,
+        )
+        .unwrap();
+        assert_eq!(next, current.revision() + 1);
+        let durable = db.event_lines(program.name()).unwrap();
+        assert_eq!(durable.len(), before.len() + 1);
+        assert!(
+            durable
+                .last()
+                .unwrap()
+                .contains(&serde_json::to_string(&input.occurrence).unwrap())
+        );
+        let current = crate::program_registry::fetch(&mut db, program.name()).unwrap();
+        assert_eq!(
+            advance(
+                &mut db,
+                &current,
+                None,
+                &operation.id,
+                &[Machine::Batch],
+                None
+            ),
+            Ok(next)
+        );
+        assert_eq!(db.event_lines(program.name()).unwrap(), durable);
+    }
+}
+
 fn drive(
     mut db: crate::program_store::MemoryStore,
     program: crate::program_registry::ProgramDefinition,
@@ -542,7 +620,7 @@ fn authenticated_landing_compares_exact_union_pin_and_dissolution_accounting() {
         Ok(revision + 3)
     );
     let emitted = db.event_lines(p.name()).unwrap();
-    for (expected, input) in [("E429", changed), ("E221", accounted)] {
+    for (expected, input) in [("E429", &changed), ("E221", &accounted)] {
         let facts = emitted
             .iter()
             .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
@@ -554,6 +632,30 @@ fn authenticated_landing_compares_exact_union_pin_and_dissolution_accounting() {
             serde_json::to_value(&input.occurrence).unwrap()
         );
     }
+    let requests = emitted
+        .iter()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|line| line["payload"]["event"] == "owner_request")
+        .map(|line| {
+            serde_json::from_value::<OwnerRequest>(line["payload"]["request"].clone()).unwrap()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(requests.len(), 2);
+    let cancel = requests
+        .iter()
+        .find(|request| request.kind == RequestKind::CancelOriginalCombinedTest)
+        .unwrap();
+    assert_eq!(cancel.subject, reference("build", "combined"));
+    assert_eq!(
+        cancel.predecessor,
+        Some(journal::key("Controller", &landing::combined_test_fixture(&input, false)).unwrap())
+    );
+    assert_eq!(
+        cancel.decision,
+        journal::key("Controller", &changed).unwrap()
+    );
+    assert_eq!(cancel.input, changed);
+    effect::permission_tests::assert_original_handoff(&mut db, p.name(), Machine::Landing, cancel);
 }
 
 #[test]

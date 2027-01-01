@@ -155,7 +155,7 @@ pub(super) fn owner_request(
         return Err(Hold::Refused("M03 delivery request intake closed"));
     }
     let owner = request.kind.owner();
-    ingress::require(journal, owner, &request)?;
+    ingress::require_delivery(journal, owner, &request)?;
     let receipt = match port
         .read_handoff(&request)
         .map_err(delivery::Refusal::hold)?
@@ -238,7 +238,7 @@ pub(super) fn dispatch_delivery(
     }
     decision.verify_effect_owner(&latest)?;
     for owner in decision.input().owners() {
-        ingress::require(journal, owner, request)?;
+        ingress::require_delivery(journal, owner, request)?;
     }
     decision.qualify_dispatch_cut(journal, request)?;
     delivery::effect::dispatch(journal, operation, request, &decision, ports)

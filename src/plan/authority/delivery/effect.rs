@@ -176,7 +176,7 @@ pub(in crate::plan::authority) fn dispatch(
         .min(request.identity.authorization_deadline)
         .min(request.identity.reservation_deadline)
         .min(owner_cutoff);
-    super::super::coordination::ingress::require(journal, "Custody", request)?;
+    super::super::coordination::ingress::require_delivery(journal, "Custody", request)?;
     check_cutoff(ports, request, cutoff).map_err(Refusal::hold)?;
     let handoff = Handoff {
         key: handoff_key(request)?,
@@ -267,7 +267,7 @@ pub(in crate::plan::authority) fn reconcile(
     ports: &impl NativeExecutor,
     handoff: &Handoff,
 ) -> Result<(), Hold> {
-    super::super::coordination::ingress::require(journal, "Reconciliation", request)?;
+    super::super::coordination::ingress::require_delivery(journal, "Reconciliation", request)?;
     if handoff.claim.is_none() {
         let claim = ports.original_claim(request).map_err(Refusal::hold)?;
         record_claim(journal, ports, handoff, &claim).map_err(Refusal::hold)?;
@@ -964,7 +964,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod permission_tests {
+pub(super) mod permission_tests {
     use super::super::tests::{original, reference, revision};
     use super::tests::{BoardPorts, bind_arguments};
     use super::*;
@@ -1103,6 +1103,49 @@ mod permission_tests {
         fn project(&self, request: &Dispatch, claim: &NativeClaimRead) -> Result<(), Refusal> {
             self.provider.as_ref().unwrap().project(request, claim)
         }
+    }
+
+    pub(in crate::plan::authority::delivery) fn assert_original_handoff(
+        db: &mut crate::program_store::MemoryStore,
+        name: &str,
+        machine: Machine,
+        request: &OwnerRequest,
+    ) {
+        use crate::plan::authority::coordination::ingress;
+        use crate::program_registry::fetch;
+        use crate::program_store::ProgramStore;
+
+        let mut owner = Participant {
+            disposition: None,
+            pends: 0,
+            lose_reply: false,
+            populated: false,
+            enrolled: false,
+            handoff: None,
+            handoff_submissions: 0,
+            provider: None,
+        };
+        let operation = journal::key("Controller", &request.id).unwrap();
+        let before = db.event_lines(name).unwrap().len();
+        let mut deliver = |owner: &mut Participant| {
+            let program = fetch(db, name).unwrap();
+            ingress::stage_owner_request(
+                db,
+                &operation,
+                request.decision.clone(),
+                request.id.clone(),
+            );
+            ingress::witness(db, name, &[request.kind.owner()], request);
+            advance_with_ports(db, &program, None, &operation.id, &[machine], None, owner)
+        };
+        assert_eq!(
+            deliver(&mut owner),
+            Err(Hold::Unverified("fixture lost owner acknowledgement"))
+        );
+        let accepted = deliver(&mut owner).unwrap();
+        assert_eq!(deliver(&mut owner), Ok(accepted));
+        assert_eq!(owner.handoff_submissions, 1);
+        assert_eq!(db.event_lines(name).unwrap().len(), before + 1);
     }
 
     #[test]
@@ -1334,33 +1377,7 @@ mod permission_tests {
             assert_eq!(request.predecessor, Some(predecessor));
             assert_eq!(request.subject, expected_lookup);
             assert_eq!(request.kind, RequestKind::ReconcileOriginalMerge);
-            let handoff = journal::key("Controller", &request.id).unwrap();
-            let mut deliver = |native: &mut Participant| {
-                let p = fetch(&mut db, &name).unwrap();
-                ingress::stage_owner_request(
-                    &mut db,
-                    &handoff,
-                    request.decision.clone(),
-                    request.id.clone(),
-                );
-                ingress::witness(&mut db, &name, &["Reconciliation"], &request);
-                advance_with_ports(
-                    &mut db,
-                    &p,
-                    None,
-                    &handoff.id,
-                    &[Machine::Merge],
-                    None,
-                    native,
-                )
-            };
-            assert_eq!(
-                deliver(&mut native),
-                Err(Hold::Unverified("fixture lost owner acknowledgement"))
-            );
-            let accepted = deliver(&mut native).unwrap();
-            assert_eq!(deliver(&mut native), Ok(accepted));
-            assert_eq!(native.handoff_submissions, 1);
+            assert_original_handoff(&mut db, &name, Machine::Merge, &request);
         }
     }
 

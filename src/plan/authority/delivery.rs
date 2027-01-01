@@ -763,7 +763,9 @@ pub(super) fn current_owners(
     input
         .owners()
         .into_iter()
-        .map(|owner| super::coordination::ingress::require(journal, owner, &(operation, input)))
+        .map(|owner| {
+            super::coordination::ingress::require_delivery(journal, owner, &(operation, input))
+        })
         .collect()
 }
 
