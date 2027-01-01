@@ -36,6 +36,20 @@ pub struct RequestCaller {
 }
 
 impl RequestCaller {
+    /// An attribution label can only lower the authority of the command.
+    pub(crate) fn admission_class(&self) -> RequestClass {
+        let args = std::env::args().skip(1).collect::<Vec<_>>();
+        self.class_for_command(&command_label(&args))
+    }
+
+    fn class_for_command(&self, command: &str) -> RequestClass {
+        if command == self.command && command != UNATTRIBUTED {
+            RequestClass::of(command)
+        } else {
+            RequestClass::Background
+        }
+    }
+
     /// Builds a conservative caller identity from the command line and, for what it leaves out,
     /// the environment.
     pub fn from_process() -> Self {
@@ -1106,7 +1120,7 @@ impl QuotaGate {
         self.transaction(deadline, |transaction| {
             let now = self.effective_now(transaction)?;
             self.advance(transaction, now)?;
-            let class = RequestClass::of(&caller.command);
+            let class = attempt.map_or_else(|| RequestClass::of(&caller.command), |attempt| attempt.class);
             let (decision, _) = self.evaluate(transaction, estimated_cost, now, class)?;
             if decision.state != QuotaState::Available {
                 return Ok(Err(Error::QuotaAdmissionRefused { decision: Box::new(decision) }));
@@ -1937,6 +1951,24 @@ mod tests {
             .expect("runs")
             .runs;
         assert_eq!((runs.len(), runs[0].lane.as_deref()), (1, lane));
+    }
+
+    #[test]
+    #[trace("FR-076-AC-29", "FR-032-AC-14")]
+    fn caller_attribution_cannot_promote_a_background_run() {
+        let caller =
+            RequestCaller::from_args(&["cadence".into(), "run".into(), "job".into()], |name| {
+                (name == "IX_BOARD_REQUEST_CALLER").then(|| "plan.show".into())
+            });
+        assert_eq!(caller.command, "plan.show");
+        assert_eq!(
+            caller.class_for_command("cadence.run.job"),
+            RequestClass::Background
+        );
+        assert_eq!(
+            caller.class_for_command("plan.show"),
+            RequestClass::Operator
+        );
     }
 
     #[test]

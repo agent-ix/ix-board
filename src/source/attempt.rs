@@ -42,6 +42,7 @@ pub(crate) enum Scope {
 }
 
 pub(crate) struct Proposal<'a> {
+    pub(crate) class: RequestClass,
     key: String,
     namespace: &'a str,
     request_hash: String,
@@ -78,6 +79,7 @@ impl<'a> Proposal<'a> {
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .map_err(|_| refused("M53 attempt identity exhausted"))?;
         Ok(Self {
+            class,
             key: format!("{}:{sequence}", run_id()),
             namespace,
             request_hash: format!("{:x}", Sha256::digest(body)),

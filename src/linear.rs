@@ -237,6 +237,13 @@ mutation ProjectUpdate($id: String!, $input: ProjectUpdateInput!) {
   }
 }"#;
 
+struct LinearReply {
+    quota: crate::quota::QuotaGate,
+    reservation: crate::quota::Reservation,
+    response: reqwest::blocking::Response,
+    deadline_bound: Option<std::time::Duration>,
+}
+
 /// Linear GraphQL client for structured project/issue reads and scoped project updates.
 #[derive(Clone)]
 pub struct LinearGraphQlSource {
@@ -246,6 +253,7 @@ pub struct LinearGraphQlSource {
     cache_namespace: String,
     quota_path: std::path::PathBuf,
     request_caller: Option<crate::quota::RequestCaller>,
+    source_scope: crate::source::attempt::Scope,
     metrics: std::sync::Arc<TransportMetrics>,
     retro_eval_budget: Option<std::sync::Arc<LinearRequestBudget>>,
     observation_budget: Option<std::sync::Arc<ObservationBudget>>,
@@ -534,6 +542,7 @@ impl LinearGraphQlSource {
             cache_namespace,
             quota_path,
             request_caller: None,
+            source_scope: crate::source::attempt::Scope::Local,
             metrics: std::sync::Arc::default(),
             retro_eval_budget: LinearRequestScope::current(),
             observation_budget: BudgetScope::current(),
@@ -590,13 +599,12 @@ impl LinearGraphQlSource {
     /// Returns a transport error without including the credential or response body.
     #[implements("FR-050-AC-2")]
     pub fn auth_status(&self) -> Result<u16, Error> {
-        let response = self
-            .client
-            .post(&self.endpoint)
-            .header(reqwest::header::AUTHORIZATION, self.api_key.expose_secret())
-            .json(&serde_json::json!({"query":"query HostCheck { viewer { id } }"}))
-            .send()?;
-        Ok(response.status().as_u16())
+        let reply = self.send_graphql(None, "query HostCheck { viewer { id } }", ())?;
+        let status = reply.response.status().as_u16();
+        reply
+            .quota
+            .observe(reply.reservation, status, reply.response.headers(), None)?;
+        Ok(status)
     }
 
     /// Builds a source with a controlled credential provider and HTTP endpoint.
@@ -1793,15 +1801,14 @@ impl LinearGraphQlSource {
             .map(|(data, _)| data)
     }
 
-    /// Like [`Self::request_within`], with the time Linear gives its answer in the `Date` header,
-    /// in Unix seconds.
+    /// All GraphQL operations, including the host probe, share this physical send fence.
     #[implements("FR-047-AC-9", "FR-066-AC-13", "FR-071-AC-17")]
-    pub(crate) fn request_dated<T: DeserializeOwned, V: Serialize>(
+    fn send_graphql<V: Serialize>(
         &self,
         deadline: Option<&Deadline<'_>>,
         query: &str,
         variables: V,
-    ) -> Result<(T, Option<i64>), Error> {
+    ) -> Result<LinearReply, Error> {
         if let Some(budget) = self.retro_eval_budget.as_ref() {
             budget.admit_request()?;
         }
@@ -1823,8 +1830,8 @@ impl LinearGraphQlSource {
         let attempt = crate::source::attempt::Proposal::linear(
             &self.cache_namespace,
             &body,
-            crate::source::attempt::Scope::Local,
-            crate::quota::RequestClass::of(&caller.command),
+            self.source_scope,
+            caller.admission_class(),
         )?;
         let budget = self.observation_budget();
         if let Some(budget) = &budget {
@@ -1882,7 +1889,6 @@ impl LinearGraphQlSource {
             .complexity
             .fetch_add(ESTIMATED_COMPLEXITY, std::sync::atomic::Ordering::Relaxed);
         let response = request.send().map_err(transport_error)?;
-        let status = response.status().as_u16();
         let headers = response.headers().clone();
         if let Some(actual) = headers
             .get("x-complexity")
@@ -1907,6 +1913,37 @@ impl LinearGraphQlSource {
                 );
             }
         }
+        Ok(LinearReply {
+            quota,
+            reservation,
+            response,
+            deadline_bound,
+        })
+    }
+
+    pub(crate) fn request_dated<T: DeserializeOwned, V: Serialize>(
+        &self,
+        deadline: Option<&Deadline<'_>>,
+        query: &str,
+        variables: V,
+    ) -> Result<(T, Option<i64>), Error> {
+        let LinearReply {
+            quota,
+            reservation,
+            response,
+            deadline_bound,
+        } = self.send_graphql(deadline, query, variables)?;
+        let effective_deadline = deadline.or_else(|| {
+            self.retro_eval_budget
+                .as_ref()
+                .map(|budget| &budget.deadline)
+        });
+        let status = response.status().as_u16();
+        let headers = response.headers().clone();
+        let transport_error = |error: reqwest::Error| match deadline_bound {
+            Some(limit) if error.is_timeout() => Error::ReadTimeout { deadline: limit },
+            _ => Error::Http(error),
+        };
         let status_error = response.error_for_status_ref().err();
         let retry_after = rate_limit_delay(response.headers(), std::time::SystemTime::now());
         // Linear deliberately uses HTTP 400 for GraphQL RATELIMITED responses.
@@ -4418,6 +4455,65 @@ mod tests {
             requests
         });
         (endpoint, server)
+    }
+
+    #[test]
+    #[trace("FR-066-AC-13")]
+    fn protected_request_never_retries_as_an_ordinary_read() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let mut source = LinearGraphQlSource::with_endpoint(
+            "fixture-only",
+            format!("http://{}", listener.local_addr().unwrap()),
+        )
+        .unwrap();
+        source.quota_path = directory.path().join("quota.sqlite");
+        source.source_scope = crate::source::attempt::Scope::Protected;
+        let client = source.with_request_caller(crate::quota::RequestCaller {
+            command: "plan.show".into(),
+            program: Some("test".into()),
+            lane: None,
+        });
+        assert!(matches!(
+            client.request::<Value, _>("query Test { ok }", ()),
+            Err(Error::InvalidQuotaReservation { .. })
+        ));
+        assert!(matches!(
+            client.auth_status(),
+            Err(Error::InvalidQuotaReservation { .. })
+        ));
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        let gate = crate::quota::QuotaGate::open(
+            &client.quota_path,
+            &crate::quota::QuotaConfig::default(),
+        )
+        .unwrap();
+        assert_eq!(gate.status().unwrap().requests_used, 0);
+    }
+
+    #[test]
+    #[trace("FR-050-AC-2", "FR-031-AC-8")]
+    fn host_check_is_one_fenced_physical_request() {
+        let (endpoint, server) = mock_linear_http(vec![(401, vec![], serde_json::json!({}))]);
+        let dir = tempfile::tempdir().unwrap();
+        let mut source = LinearGraphQlSource::with_endpoint("fixture-only", endpoint).unwrap();
+        source.quota_path = dir.path().join("quota.sqlite");
+        assert_eq!(source.auth_status().unwrap(), 401);
+        assert_eq!(server.join().unwrap().len(), 1);
+        let db = rusqlite::Connection::open(source.quota_path).unwrap();
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM source_attempt_events WHERE kind IN ('E232','E224')",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+            2
+        );
     }
 
     #[test]
