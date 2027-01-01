@@ -14,7 +14,7 @@ use std::{
 };
 
 use ix_trace_rs::implements;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
@@ -73,10 +73,27 @@ struct Queue {
 struct HostStore {
     home: PathBuf,
     path: PathBuf,
+    directory: fs::File,
     policy: PathBuf,
     policy_sha256: String,
     host: String,
 }
+
+#[derive(Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum StoreGeneration {
+    EmptyDirectory {
+        device: u64,
+        inode: u64,
+    },
+    Initialized {
+        device: u64,
+        inode: u64,
+        store_id: String,
+    },
+}
+
+const EMPTY_STORE_ID: &str = "00000000000000000000000000000000";
 
 impl HostStore {
     fn configured(prepared: &PreparedNative<'_>) -> Result<Self> {
@@ -99,24 +116,42 @@ impl HostStore {
             .split_once(':')
             .ok_or("C6 lane has no host")?;
         let policy_sha256 = evidence::file_digest(&policy)?;
+        let directory = pin_directory(&path)?;
         Ok(Self {
             home,
             path,
+            directory,
             policy,
             policy_sha256,
             host: host.into(),
         })
     }
 
-    fn verify(&self, report: &Value) -> Result<()> {
+    fn directory_identity(&self) -> Result<(u64, u64)> {
+        let held = self.directory.metadata()?;
+        let current = fs::symlink_metadata(&self.path)?;
+        let identity = (held.dev(), held.ino());
+        if !current.is_dir()
+            || current.uid() != rustix::process::geteuid().as_raw()
+            || current.mode() & 0o077 != 0
+            || identity != (current.dev(), current.ino())
+        {
+            return Err("the pinned private C6 store directory changed or lost its privacy".into());
+        }
+        Ok(identity)
+    }
+
+    #[implements("FR-057-AC-38", "FR-062-AC-2")]
+    fn verify(&self, report: &Value) -> Result<StoreGeneration> {
+        let (device, inode) = self.directory_identity()?;
         if report["state_path"].as_str().map(Path::new) != Some(self.path.as_path())
+            || report["store"]["path"].as_str().map(Path::new) != Some(self.path.as_path())
+            || report["store"]["available"] != true
+            || report["store"].get("problem") != Some(&Value::Null)
             || report["policy_file"]["path"].as_str().map(Path::new) != Some(self.policy.as_path())
             || report["policy_file"]["sha256"] != self.policy_sha256
             || report["host"] != self.host
-            || report["store_id"]
-                .as_str()
-                .is_none_or(|id| id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()))
-            || !report["source_error"].is_null()
+            || report.get("source_error") != Some(&Value::Null)
             || !report["requests"].is_array()
         {
             return Err(
@@ -124,14 +159,67 @@ impl HostStore {
                     .into(),
             );
         }
-        Ok(())
+        let id = report["store_id"]
+            .as_str()
+            .filter(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .ok_or("C6 host status has no valid store identifier")?;
+        let state = rustix::fs::statat(
+            &self.directory,
+            "state.json",
+            rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+        );
+        match (report["store"]["state_file_present"].as_bool(), state) {
+            (Some(true), Ok(metadata))
+                if id != EMPTY_STORE_ID
+                    && rustix::fs::FileType::from_raw_mode(metadata.st_mode)
+                        == rustix::fs::FileType::RegularFile
+                    && metadata.st_uid == rustix::process::geteuid().as_raw() =>
+            {
+                Ok(StoreGeneration::Initialized {
+                    device,
+                    inode,
+                    store_id: id.into(),
+                })
+            }
+            (Some(false), Err(rustix::io::Errno::NOENT))
+                if id == EMPTY_STORE_ID
+                    && report["store"]["other_files"]
+                        .as_array()
+                        .is_some_and(Vec::is_empty)
+                    && report["requests"].as_array().is_some_and(Vec::is_empty)
+                    && report["events"].as_array().is_some_and(Vec::is_empty)
+                    && report["used_units"] == 0
+                    && report["queued_by_owner"]
+                        .as_object()
+                        .is_some_and(serde_json::Map::is_empty)
+                    && report["running_by_owner"]
+                        .as_object()
+                        .is_some_and(serde_json::Map::is_empty) =>
+            {
+                Ok(StoreGeneration::EmptyDirectory { device, inode })
+            }
+            _ => Err(
+                "C6 host status does not prove a durable store or its qualified empty directory"
+                    .into(),
+            ),
+        }
     }
+}
+
+fn pin_directory(path: &Path) -> Result<fs::File> {
+    use rustix::fs::{Mode, OFlags, open};
+    Ok(fs::File::from(open(
+        path,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?))
 }
 
 struct Inventory {
     queue: QueueRead,
     local: QueueRead,
     worker_seen_ms: u64,
+    generation: StoreGeneration,
 }
 
 impl Queue {
@@ -207,6 +295,7 @@ impl Queue {
                 "pid":process.id(), "endpoint":address.to_string(), "listener_inode":socket_inode,
                 "store":data, "ix_build_sha256":config.binary_sha256, "limits_sha256":limits_digest,
                 "worker_pid":worker.id(), "host":store.host, "host_state":store.path,
+                "host_directory_identity":store.directory_identity()?,
                 "host_policy":store.policy, "host_policy_sha256":store.policy_sha256,
             }),
         )?;
@@ -255,6 +344,7 @@ impl Queue {
 
     fn read(&mut self, before: bool) -> Result<Inventory> {
         self.verify()?;
+        self.store.directory_identity()?;
         let local = || {
             c6_inventory::read_private_host(
                 &self.binary,
@@ -272,12 +362,13 @@ impl Queue {
             (local()?, queue)
         };
         self.verify()?;
-        self.store.verify(local.report())?;
+        let generation = self.store.verify(local.report())?;
         let worker_seen_ms = worker_seen(&queue, &self.store.host)?;
         Ok(Inventory {
             queue,
             local,
             worker_seen_ms,
+            generation,
         })
     }
 }
@@ -444,9 +535,7 @@ fn observe(
         let scope_after = sample_scope(prepared)?;
         evidence::write_json(&directory.join("scope-after.json"), &scope_after)?;
         require_scope(&scope, &scope_after)?;
-        if after.worker_seen_ms <= before.worker_seen_ms
-            || before.local.report()["store_id"] != after.local.report()["store_id"]
-        {
+        if after.worker_seen_ms <= before.worker_seen_ms || before.generation != after.generation {
             return Err("C6 cannot confirm continuous use of the private worker store".into());
         }
         c6_inventory::require_private_bracket(window, &before.queue, &after.queue)?;
@@ -461,7 +550,7 @@ fn observe(
                 "queue_listener_inode":queue.socket_inode, "watcher_stdout":log,
                 "watcher_pid":watcher_pid, "host_agent_pid":queue.worker.id(),
                 "host_name":queue.store.host, "host_state":queue.store.path,
-                "host_store_id":before.local.report()["store_id"], "host_policy":queue.store.policy,
+                "host_store_generation":before.generation, "host_policy":queue.store.policy,
                 "worker_seen_before_ms":before.worker_seen_ms, "worker_seen_after_ms":after.worker_seen_ms,
                 "watcher_stdout_identity":capture.source_identity,
                 "since_ms":window.since_ms, "through_ms":window.through_ms,
@@ -532,7 +621,7 @@ mod tests {
 
     #[test]
     #[trace("FR-057-AC-38", "FR-062-AC-2")]
-    fn c6_requires_fresh_enrolled_worker_and_exact_local_store() {
+    fn c6_requires_fresh_enrolled_worker() {
         let worker = json!({"hosts":{"titan":{"platform":"linux","seen_ms":9_800}}});
         assert_eq!(
             fresh_worker(&worker, "titan", 10_000, 10_100).unwrap(),
@@ -541,20 +630,57 @@ mod tests {
         assert!(fresh_worker(&worker, "other", 10_000, 10_100).is_err());
         assert!(fresh_worker(&worker, "titan", 20_000, 21_000).is_err());
         assert!(fresh_worker(&json!({"hosts":{}}), "titan", 10_000, 10_100).is_err());
+    }
 
+    #[test]
+    #[trace("FR-057-AC-38", "FR-062-AC-2")]
+    fn c6_binds_a_qualified_empty_store_to_its_held_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("state");
+        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
         let store = HostStore {
-            home: "/private/home".into(),
-            path: "/private/home/state".into(),
-            policy: "/private/home/policy.json".into(),
+            home: root.path().into(),
+            directory: pin_directory(&path).unwrap(),
+            path,
+            policy: root.path().join("policy.json"),
             policy_sha256: "fixture-policy".into(),
             host: "titan".into(),
         };
-        let mut status = json!({"host":"titan", "store_id":"428d548d2cba4b80b4df923425c9ada5",
-            "source_error":null,"requests":[], "state_path":"/private/home/state",
-            "policy_file":{"path":"/private/home/policy.json","sha256":"fixture-policy"}});
-        assert!(store.verify(&status).is_ok());
-        status["state_path"] = json!("/other/state");
-        assert!(store.verify(&status).is_err());
+        let empty = json!({"host":"titan", "store_id":EMPTY_STORE_ID,
+            "source_error":null,"requests":[],"events":[],"used_units":0,
+            "queued_by_owner":{},"running_by_owner":{},"state_path":store.path,
+            "store":{"path":store.path,"available":true,"state_file_present":false,"other_files":[],"problem":null},
+            "policy_file":{"path":store.policy,"sha256":"fixture-policy"}});
+        let generation = store.verify(&empty).unwrap();
+        assert!(matches!(generation, StoreGeneration::EmptyDirectory { .. }));
+        assert_eq!(store.verify(&empty).unwrap(), generation);
+        let mut stale = empty.clone();
+        stale["state_path"] = json!("/other/state");
+        assert!(store.verify(&stale).is_err());
+        let mut history = empty.clone();
+        history["store"]["other_files"] = json!(["initialized.json"]);
+        assert!(store.verify(&history).is_err());
+        let mut occupied = empty.clone();
+        occupied["requests"] = json!([{"request_id":"unexpected"}]);
+        assert!(store.verify(&occupied).is_err());
+
+        evidence::write_once(&store.path.join("state.json"), b"{}").unwrap();
+        assert!(store.verify(&empty).is_err());
+        let mut initialized = empty.clone();
+        initialized["store"]["state_file_present"] = json!(true);
+        assert!(store.verify(&initialized).is_err());
+        initialized["store_id"] = json!("428d548d2cba4b80b4df923425c9ada5");
+        assert!(matches!(
+            store.verify(&initialized).unwrap(),
+            StoreGeneration::Initialized { .. }
+        ));
+
+        fs::rename(&store.path, root.path().join("replaced")).unwrap();
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&store.path)
+            .unwrap();
+        assert!(store.verify(&empty).is_err());
     }
 
     #[cfg(target_os = "linux")]

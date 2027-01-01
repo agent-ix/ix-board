@@ -532,12 +532,14 @@ fn completed_event(
         Some("FileChange" | "CommandExecution") if item["status"] == "completed" => {
             if evidence.ticket.is_empty() {
                 for ticket in assigned_ticket_scope(evidence.report)? {
-                    let Some(worktree) =
-                        super::live_history::ticket_worktree(evidence.rollout, &ticket)
-                    else {
-                        continue;
-                    };
-                    if let Some(event) = work_event(item, Some(&worktree), &ticket) {
+                    if item["type"] == "FileChange" {
+                        return d1_file_change_event(item, evidence);
+                    }
+                    let worktree =
+                        super::live_history::item_worktree(item, &ticket).or_else(|| {
+                            super::live_history::ticket_worktree(evidence.rollout, &ticket)
+                        });
+                    if let Some(event) = work_event(item, worktree.as_deref(), &ticket) {
                         return Ok(Some(event));
                     }
                 }
@@ -645,6 +647,54 @@ fn assigned_ticket_scope(report: &Value) -> Result<BTreeSet<String>, String> {
         return Err("lead check assigned scope is empty, invalid or ambiguous".into());
     }
     Ok(tickets)
+}
+
+fn d1_file_change_event(
+    item: &Value,
+    evidence: &StopEvidence<'_>,
+) -> Result<Option<TurnEvent>, String> {
+    let tickets = assigned_ticket_scope(evidence.report)?;
+    let mut worktrees = BTreeSet::new();
+    for ticket in &tickets {
+        let candidates: BTreeSet<_> = evidence
+            .rollout
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter_map(|row| super::live_history::item_worktree(&row["payload"]["item"], ticket))
+            .filter(|path| safe_absolute(path))
+            .collect();
+        if candidates.len() != 1 {
+            return Err(format!(
+                "D1 cannot classify a native FileChange without one exact retained worktree for {ticket}"
+            ));
+        }
+        let Some(worktree) = candidates.into_iter().next() else {
+            return Err(format!(
+                "D1 cannot classify a native FileChange without one exact retained worktree for {ticket}"
+            ));
+        };
+        worktrees.insert(worktree);
+    }
+    let changes = item["changes"]
+        .as_object()
+        .filter(|changes| !changes.is_empty())
+        .ok_or("D1 cannot classify a native FileChange without exact changed paths")?;
+    for (raw_path, change) in changes {
+        let path = Path::new(raw_path);
+        if !safe_absolute(path)
+            || !["unified_diff", "content"]
+                .iter()
+                .any(|key| change[*key].as_str().is_some_and(|text| !text.is_empty()))
+        {
+            return Err(
+                "D1 cannot classify a native FileChange with an unsafe or unproved path".into(),
+            );
+        }
+        if worktrees.iter().any(|worktree| path.starts_with(worktree)) {
+            return Ok(Some(TurnEvent::ScopedWork));
+        }
+    }
+    Ok(None)
 }
 
 fn current_assignment<'a>(
@@ -2145,5 +2195,86 @@ mod audit_only_blocker_tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    #[trace("FR-057-AC-39")]
+    fn d1_file_changes_need_unique_ticket_worktrees_and_absolute_paths() {
+        let report = json!({"assigned":["SWM-99001","SWM-99003"]});
+        let board = Value::Null;
+        let rollout = [
+            json!({"payload":{"item":{"type":"CommandExecution","cwd":"/tmp/SWM-99001"}}}),
+            json!({"payload":{"item":{"type":"CommandExecution","cwd":"/tmp/SWM-99003"}}}),
+        ]
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+        let evidence = StopEvidence {
+            program: "P",
+            lane: "titan:swm1500:lead",
+            session: "native-session",
+            turn: "native-turn",
+            ticket: "",
+            board: &board,
+            report: &report,
+            issues: None,
+            rollout: &rollout,
+            worktree: None,
+            work_repository: None,
+        };
+        let file_change_without_cwd = json!({"type":"FileChange","changes":{
+            "/tmp/SWM-99001/src/lib.rs":{"unified_diff":"@@ -1 +1 @@"}}});
+        assert!(matches!(
+            d1_file_change_event(&file_change_without_cwd, &evidence).unwrap(),
+            Some(TurnEvent::ScopedWork)
+        ));
+
+        let outside_change = json!({"type":"FileChange","changes":{
+            "/tmp/other-repository/src/lib.rs":{"content":"synthetic"}}});
+        assert!(
+            d1_file_change_event(&outside_change, &evidence)
+                .unwrap()
+                .is_none()
+        );
+
+        let no_measured_worktrees = StopEvidence {
+            program: evidence.program,
+            lane: evidence.lane,
+            session: evidence.session,
+            turn: evidence.turn,
+            ticket: "",
+            board: evidence.board,
+            report: evidence.report,
+            issues: None,
+            rollout: "",
+            worktree: None,
+            work_repository: None,
+        };
+        assert!(d1_file_change_event(&outside_change, &no_measured_worktrees).is_err());
+
+        let ambiguous_rollout = [
+            json!({"payload":{"item":{"type":"CommandExecution","cwd":"/tmp/SWM-99001"}}}),
+            json!({"payload":{"item":{"type":"CommandExecution","cwd":"/tmp/SWM-99001-alt"}}}),
+            json!({"payload":{"item":{"type":"CommandExecution","cwd":"/tmp/SWM-99003"}}}),
+        ]
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+        let ambiguous = StopEvidence {
+            program: evidence.program,
+            lane: evidence.lane,
+            session: evidence.session,
+            turn: evidence.turn,
+            ticket: "",
+            board: evidence.board,
+            report: evidence.report,
+            issues: None,
+            rollout: &ambiguous_rollout,
+            worktree: None,
+            work_repository: None,
+        };
+        assert!(d1_file_change_event(&outside_change, &ambiguous).is_err());
     }
 }
