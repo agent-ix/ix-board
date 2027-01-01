@@ -7,7 +7,7 @@ mod bindings;
 mod graph;
 mod write;
 
-pub(crate) use bindings::{Bindings, Effect};
+pub(crate) use bindings::Bindings;
 pub(crate) use graph::Graph;
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
