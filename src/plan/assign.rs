@@ -181,7 +181,7 @@ pub fn record(
     wanted: &Wanted,
 ) -> Result<Option<Recorded>, PlanError> {
     let current = program_registry::fetch(store, program.name())?;
-    if current.revision() != program.revision() {
+    if !super::authority::program::same(program, &current) {
         return Err(PlanError::new(
             PlanCode::StaleRevision,
             format!("{} changed during assignment", program.name()),

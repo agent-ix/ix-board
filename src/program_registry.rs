@@ -899,6 +899,9 @@ pub fn create(
         )));
     }
     match store.put(&scope.program, None, &body, updated_by) {
+        Ok(record) if !crate::plan::authority::program::published(scope, 0, &record) => Err(entry(
+            "program creation readback differs from the validated document".into(),
+        )),
         Ok(record) => Ok(ProgramDefinition::new(record.revision, scope.clone())),
         Err(StoreError::Exists) => Err(entry(
             "already exists; change it with the program commands".to_owned(),

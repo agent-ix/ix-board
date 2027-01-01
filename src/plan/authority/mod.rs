@@ -13,6 +13,9 @@ use std::collections::BTreeMap;
 
 #[allow(dead_code)] // The protected owner must supply original M06 and M47 records.
 mod change;
+pub(crate) mod grant;
+pub(crate) mod intake;
+pub(crate) mod program;
 #[allow(dead_code)] // Requires the original M06 cut and owner commit, absent from legacy plans.
 mod satisfaction;
 

@@ -418,19 +418,29 @@ impl<G: GraphQl> FeedbackTracker for LinearTracker<G> {
     fn open_issue_with(&self, project_id: &str, marker: &str) -> Result<Option<IssueRef>, String> {
         let mut nodes = Vec::new();
         let mut after: Option<String> = None;
+        let mut coverage = crate::plan::authority::intake::Search::default();
         for _ in 0..OPEN_ISSUE_PAGES {
             let data: IssueData = decode(self.0.call(
                 OPEN_ISSUE_FIND,
                 json!({"project": project_id, "marker": marker, "after": after}),
             )?)?;
             nodes.extend(data.issues.nodes);
-            match data.issues.page_info {
-                PageInfo {
-                    has_next_page: true,
-                    end_cursor: Some(cursor),
-                } => after = Some(cursor),
-                PageInfo { .. } => break,
+            let PageInfo {
+                has_next_page,
+                end_cursor,
+            } = data.issues.page_info;
+            after = coverage.page(has_next_page, end_cursor)?;
+            if after.is_none() {
+                break;
             }
+        }
+        coverage.finish()?;
+        if nodes.iter().any(|n| {
+            n.id.trim().is_empty()
+                || n.identifier.trim().is_empty()
+                || n.created_at.as_deref().is_none_or(|s| s.trim().is_empty())
+        }) {
+            return Err("incomplete matching issue identity or creation evidence".into());
         }
         // The oldest open ticket is the one every later occurrence links to.
         nodes.sort_by(|a, b| {
@@ -884,6 +894,33 @@ mod tests {
             created_team(&[("team-b", "B"), ("team-c", "C")], None),
             None
         );
+    }
+
+    #[test]
+    #[trace("FR-068-AC-3")]
+    fn incomplete_existing_work_search_has_no_tracker_effect() {
+        for pages in [
+            vec![json!({"issues":{"nodes":[],"pageInfo":{"hasNextPage":true,"endCursor":null}}})],
+            vec![issues(json!([]), Some("same")); 2],
+            (0..OPEN_ISSUE_PAGES)
+                .map(|i| issues(json!([]), Some(&i.to_string())))
+                .collect(),
+        ] {
+            let count = pages.len();
+            let tracker = LinearTracker(Script::new(
+                std::iter::once(project_reply()).chain(pages).collect(),
+            ));
+            assert!(file(&tracker, "feedback", Some("EX"), &report("queue paused")).is_err());
+            assert_eq!(tracker.0.operations().len(), count + 1);
+            assert!(
+                tracker
+                    .0
+                    .operations()
+                    .iter()
+                    .skip(1)
+                    .all(|op| op == "ProblemOpenIssue")
+            );
+        }
     }
 
     #[test]

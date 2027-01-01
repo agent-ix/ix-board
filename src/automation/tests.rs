@@ -380,3 +380,21 @@ fn an_append_keeps_the_description_without_a_block_token() {
     let next = plan::append(Some(&held), &["PROG-2".into()], "orchestrator");
     assert_eq!(next.description.as_deref(), Some("block/limits was merged"));
 }
+
+#[test]
+#[trace("FR-061-AC-2", "FR-055-AC-19")]
+fn same_revision_with_different_grant_or_assignment_mode_is_not_authority() {
+    let (mut store, def, data) = fixture();
+    let approved = approve()
+        .write(&mut store, &def, PLANNER, || Ok(data.clone()))
+        .unwrap();
+    let scope = approved.scope();
+    let mut other = scope.clone();
+    let mut grant = scope.automation.queues[0].clone();
+    grant.approval_id.push('x');
+    assert!(plan::inventory(scope, &grant, LANE, &data, &BTreeMap::new(), &[]).is_err());
+    other.assignment = crate::program_review::AssignmentMode::Blocks;
+    let changed = ProgramDefinition::new(approved.revision(), other);
+    assert!(!crate::plan::authority::program::same(&approved, &changed));
+    assert!(crate::plan::authority::program::same(&approved, &approved));
+}

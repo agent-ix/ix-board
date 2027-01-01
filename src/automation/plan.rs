@@ -158,9 +158,7 @@ pub(super) fn inventory(
     spent: &[String],
 ) -> Result<Inventory, String> {
     delivery_lane(p, lane)?;
-    if !matches_role(&p.planner, &q.approved_by)
-        || !q.lanes.iter().any(|l| l.eq_ignore_ascii_case(lane))
-    {
+    if !crate::plan::authority::grant::permits(p, q, lane) {
         return Err("queue grant no longer applies".into());
     }
     let program_members = p.scope.as_ref().ok_or("no program scope")?.members(data);
