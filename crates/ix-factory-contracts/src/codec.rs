@@ -31,6 +31,35 @@ pub const MAX_M29_RESPONSE_BYTES: usize = 10 * MAX_REQUEST_BYTES + 4096;
 /// Absolute pre-decode bound. Each decoded class also enforces its own narrower limit.
 pub const MAX_RECORD_BYTES: usize = MAX_M29_RESPONSE_BYTES;
 
+/// Protected endpoint profile, selected by owner launch configuration rather than the caller.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RecordProfile {
+    /// Original M29 decision/commit reader.
+    M29,
+    /// Exact one-member source permission operation/readback.
+    PermissionMember,
+    /// Native-resolved complete affected-domain permission operation/readback.
+    PermissionGroup,
+}
+
+impl RecordProfile {
+    /// Maximum JSON payload bytes; the transport must separately account for its delimiter.
+    #[implements("FR-1592-AC-7")]
+    pub const fn request_payload_limit(self) -> usize {
+        MAX_REQUEST_BYTES
+    }
+
+    /// Maximum complete response payload, excluding the transport delimiter.
+    #[implements("FR-1592-AC-7")]
+    pub const fn response_payload_limit(self) -> usize {
+        match self {
+            Self::M29 => MAX_M29_RESPONSE_BYTES,
+            Self::PermissionMember => MAX_PERMISSION_RESPONSE_BYTES,
+            Self::PermissionGroup => MAX_GROUP_RESPONSE_BYTES,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Envelope<'a> {
