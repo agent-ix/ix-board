@@ -31,7 +31,7 @@ impl Operation {
         if scope.program.subject.issued_id!=program{return Err(mismatch());}
         match self{
             Self::Decision(r)=>record_decision(r).map(drop),
-            Self::Commit(d,c,next)=>commit_candidate(d,c,next).map(drop),
+            Self::Commit(d,c,next)=>commit_move(d,c,next).map(drop),
             Self::Read(r)=>read_original(r).map(drop),
             Self::Effect(i,input)=>protected_transition(i,input).map(drop),
             Self::Lookup(q)=>protected_lookup(q).map(drop),
@@ -90,16 +90,8 @@ pub(crate) fn record_decision(record:&OriginalDecisionRecord)->Result<Vec<u8>,Co
     })
 }
 
-/// Existing two-argument readers have no authenticated successor payload.
-#[cfg(test)]
-pub(crate) fn commit_move(decision:&OriginalDecisionRecord,commit:&OriginalMoveCommit)->Result<Vec<u8>,ContractError>{
-    decision.validate()?;
-    commit.validate()?;
-    with_owner(&decision.key,&decision.scope,|_|Err(denied(())))
-}
-
 #[implements("FR-1592-AC-8")]
-fn commit_candidate(decision:&OriginalDecisionRecord,commit:&OriginalMoveCommit,next:&CaseRecord)->Result<Vec<u8>,ContractError>{
+pub(crate) fn commit_move(decision:&OriginalDecisionRecord,commit:&OriginalMoveCommit,next:&CaseRecord)->Result<Vec<u8>,ContractError>{
     decision.validate()?;
     commit.validate()?;
     with_owner(&decision.key,&decision.scope,|owner|{

@@ -907,7 +907,7 @@ pub(super) fn qualify<'a>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use ix_trace_rs::trace;
     fn reference(s: &str) -> QualifiedRef {
@@ -1149,6 +1149,38 @@ mod tests {
             assert!(qualify(&j.rows, &cut, true).is_err());
             assert_eq!(qualify(&j.rows, &cut, false), Ok(&replaced));
             assert_eq!(spends(&j.rows).count(), 2);
+        }
+    }
+
+    pub(crate) fn issued_fixture()->(crate::program_store::MemoryStore,CaseAuthorityCut){
+        let (mut db,p)=governing::Record::ready_fixture();
+        enroll(&mut db,&p);
+        let mut j=Journal::open(&mut db,&p).unwrap();
+        let proposal=setup(&mut j,Route::Native);
+        let proposed=Move::propose(&mut j,proposal).unwrap();
+        let issued=proposed.reserve(&mut j).unwrap().issue(&mut j).unwrap();
+        issued.deliver_changes(&mut j).unwrap();
+        let n=native(&issued);
+        let adopted=issued.acknowledge(&mut j,n.clone(),&n.dispatch).unwrap().adopt(&mut j,&n).unwrap();
+        let cut=scope(&adopted,&n);
+        adopted.update(&mut j,&key("E040"),Disposition::Activate(cut.case.issued_id.clone())).unwrap();
+        (db,cut)
+    }
+
+    pub(crate) fn fence_fixture(db:&mut crate::program_store::MemoryStore,cut:&CaseAuthorityCut,replace:bool){
+        let p=crate::program_registry::fetch(db,&cut.program.subject.issued_id).unwrap();
+        let mut j=Journal::open(db,&p).unwrap();
+        let m=qualify(&j.rows,cut,true).unwrap().clone();
+        let (op,action)=if replace{
+            (key("M26"),Disposition::Replace(reference("later")))
+        }else{
+            (key("E076"),Disposition::Fence([cut.case.issued_id.clone()].into()))
+        };
+        let fenced=m.update(&mut j,&op,action).unwrap();
+        assert!(qualify(&j.rows,cut,true).is_err());
+        assert!(qualify(&j.rows,cut,false).is_ok());
+        if !replace{
+            assert!(fenced.update(&mut j,&key("M21"),Disposition::Rollback(key("M49"))).is_err());
         }
     }
 }

@@ -144,3 +144,8 @@ fn settle(j:&mut Journal<'_>,identity:&EffectIdentity,input:&EffectInput)->Resul
     claim.settlement=Some(receipt.clone());
     commit(j,&receipt,Movement::Protection(claim))
 }
+
+#[cfg(test)]
+pub(crate) fn claim_fixture(claim:&ix_factory_contracts::scope::OriginalEvidence)->Original{
+    journal::key("M31-claim",claim).unwrap()
+}
