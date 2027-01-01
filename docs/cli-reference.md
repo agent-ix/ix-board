@@ -1225,7 +1225,8 @@ On macOS, an ordinary local Codex check can report the verified assignment and
 native activity while role policy is unavailable. `native_role_policy: unsupported`
 keeps the check at `UNKNOWN` unless a pause is verified. The observation makes no
 tracker request, leaves tracker counts unknown and carries no next duty,
-candidates or wake authority.
+candidates or wake authority. A registered lane without a Relay assignment
+reports an empty assignment with no scope timestamp or worker occupancy.
 A full lane can still resolve findings. A completed ticket can still need cleanup.
 `PAUSED`, `FULL`, `AVAILABLE`, `IN_FLIGHT`, `COMPLETE` and `NO_START` yield no recommendation.
 `UNASSIGNED` means the lane has no scope. `BLOCKED` lists known external
