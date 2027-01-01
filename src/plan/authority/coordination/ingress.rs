@@ -34,6 +34,8 @@ pub(super) enum Command {
     Intervention(Box<intervention::Request>),
     Handoff(Box<handoff::Request>),
     ChangeRevision(Box<super::super::change::assignment::PrematureClosure>),
+    Delivery(Box<super::super::delivery::Input>),
+    DeliveryDispatch(Box<super::super::delivery::effect::Dispatch>),
     Divergence(Box<divergence::Request>),
     Investigation(Box<intervention::InvestigationDisposition>),
     PublishDivergence(Original),
@@ -224,6 +226,8 @@ fn apply_selected(
         Command::Assignment(request) => assignment::accept(j, op, *request),
         Command::Intervention(request) => intervention::accept(j, op, *request),
         Command::Handoff(request) => handoff::accept(j, op, *request),
+        Command::Delivery(request) => delivery_route::apply_delivery(j, op, *request),
+        Command::DeliveryDispatch(request) => delivery_route::dispatch_delivery(j, &request),
         Command::Divergence(request) => divergence::accept(j, op, *request),
         Command::Investigation(request) => {
             intervention::apply_investigation_disposition(j, op, *request)

@@ -22,6 +22,7 @@ pub(crate) fn install_readers(name: &str, operation: &str) -> Result<(), Hold> {
     let active = activation(&p)?;
     let (rows, _) = journal::retained_prefix(&mut store, &p)?;
     let handoff = requires_handoff_codec(&rows);
+    let delivery = records(&rows).any(|(_, record)| record.movement.delivery_codec());
     let divergence = records(&rows).any(|(_, r)| {
         matches!(
             r.movement,
@@ -42,6 +43,9 @@ pub(crate) fn install_readers(name: &str, operation: &str) -> Result<(), Hold> {
                 && (!divergence
                     || serde_json::from_str::<Deployment>(raw)
                         .is_ok_and(|d| d.revoked || d.supports(&[divergence::CODEC])))
+                && (!delivery
+                    || serde_json::from_str::<Deployment>(raw)
+                        .is_ok_and(|d| d.revoked || d.supports(&[super::delivery::CODEC])))
         })
         .map_err(|_| Hold::Unverified("operator enrollment"))
 }
@@ -98,6 +102,7 @@ pub(crate) mod assignment;
 pub(crate) mod capacity;
 pub(crate) mod control;
 pub(crate) mod divergence;
+mod delivery_route;
 pub(crate) mod handoff;
 pub(crate) mod ingress;
 pub(crate) mod intervention;
@@ -181,6 +186,11 @@ enum Movement {
     Handoff(Box<handoff::Transition>),
     AdoptionRefused(Box<handoff::AdoptionRefusal>),
     Divergence(Box<divergence::Transition>),
+    Delivery {
+        record: Box<super::delivery::Record>,
+        assignment: Option<Box<assignment::Move>>,
+    },
+    DeliveryPend(Box<super::delivery::effect::Pending>),
     Investigation(Box<intervention::Investigation>),
     InvestigationDeadline {
         investigation: Original,
@@ -203,6 +213,10 @@ fn requires_handoff_codec(rows: &[journal::Record]) -> bool {
 }
 
 impl Movement {
+    fn delivery_codec(&self) -> bool {
+        matches!(self, Self::Delivery { .. } | Self::DeliveryPend(_))
+    }
+
     fn handoff_codec(&self) -> bool {
         match self {
             Self::Handoff(_) | Self::AdoptionRefused(_) => true,
@@ -446,6 +460,7 @@ impl Record {
             "board.coordination.v1",
         ];
         let handoff_codec = self.movement.handoff_codec() || requires_handoff_codec(rows);
+        let delivery_codec = self.movement.delivery_codec() || records(rows).any(|(_, record)| record.movement.delivery_codec());
         let divergence_codec = matches!(
             self.movement,
             Movement::Divergence(_)
@@ -473,11 +488,14 @@ impl Record {
             || !deployment.supports(&required)
             || handoff_codec && !deployment.supports(&[HANDOFF_CODEC])
             || divergence_codec && !deployment.supports(&[divergence::CODEC])
+            || delivery_codec && !deployment.supports(&[super::delivery::CODEC])
         {
             return Err(Hold::Unverified("installed coordination readers"));
         }
         verify_head(p, rows, raw)?;
-        if let Movement::Assignment(move_record) = &self.movement {
+        if let Movement::Assignment(move_record)
+            | Movement::Delivery { assignment: Some(move_record), .. } = &self.movement
+        {
             move_record.fence(&mut index, rows)?;
         }
         if let Movement::Transfer {

@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 
 pub(crate) mod change;
 pub(crate) mod coordination;
+pub(crate) mod delivery;
 pub(crate) mod governing;
 pub(crate) mod grant;
 pub(crate) mod intake;

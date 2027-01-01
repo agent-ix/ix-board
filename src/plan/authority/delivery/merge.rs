@@ -1,0 +1,538 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2027 Agent IX
+
+use super::*;
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Candidate {
+    member: Member,
+    target: String,
+    design: SubjectRevision,
+    freeze: OriginalEvidence,
+    group: Option<GroupPin>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct GroupPin {
+    membership: SubjectRevision,
+    position: u32,
+    tree: String,
+    expected_base: String,
+}
+
+impl Candidate {
+    fn validate(&self) -> Result<(), Refusal> {
+        self.member.validate()?;
+        valid(&self.design)?;
+        valid(&self.freeze)?;
+        if !target(&self.target) || self.freeze.source.subject.kind != "E041" {
+            return Err(Refusal::Scope);
+        }
+        if let Some(group) = &self.group {
+            valid(&group.membership)?;
+            if !git_oid(&group.tree) || !git_oid(&group.expected_base) {
+                return Err(Refusal::Scope);
+            }
+        }
+        Ok(())
+    }
+
+    fn matches(&self, merge: &MergeReceipt) -> bool {
+        merge.candidate == self.member
+            && merge.target == self.target
+            && self.group.as_ref().is_none_or(|group| group.expected_base == merge.base)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Guard {
+    Plan,
+    Assignment,
+    Generation,
+    ReviewerGrant,
+    Artifact,
+    MemberCoverage,
+    GroupTest,
+    Assessment,
+    Findings,
+    Tests,
+    Methods,
+    Qualification,
+    Repository,
+    ProtectedEffect,
+    ProviderBoundary,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Source {
+    revision: SubjectRevision,
+    fence: OriginalEvidence,
+    original: OriginalEvidence,
+    disposition: GuardDisposition,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum GuardDisposition { Qualified, Refused, Unknown }
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct GuardCut {
+    candidate: Candidate,
+    policy: SubjectRevision,
+    plan: SubjectRevision,
+    required_methods: BTreeMap<QualifiedRef, String>,
+    accepted_methods: BTreeMap<QualifiedRef, Method>,
+    author: QualifiedRef,
+    lead: QualifiedRef,
+    reviewer: QualifiedRef,
+    sources: BTreeMap<Guard, Source>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Method {
+    revision: String,
+    member: Member,
+    original: OriginalEvidence,
+}
+
+impl GuardCut {
+    #[implements("FR-1690-AC-1")]
+    fn status(&self, candidate: &Candidate) -> Result<GuardDisposition, Refusal> {
+        self.candidate.validate()?;
+        if &self.candidate != candidate { return Err(Refusal::Scope); }
+        valid(&self.policy)?;
+        valid(&self.plan)?;
+        valid(&self.author)?;
+        valid(&self.lead)?;
+        valid(&self.reviewer)?;
+        if self.reviewer == self.author || self.reviewer == self.lead {
+            return Ok(GuardDisposition::Refused);
+        }
+        for record in self.sources.values() {
+            valid(&record.revision)?;
+            valid(&record.fence)?;
+            valid(&record.original)?;
+        }
+        if self.sources.values().any(|fact| fact.disposition == GuardDisposition::Refused) {
+            return Ok(GuardDisposition::Refused);
+        }
+        let required = [
+            Guard::Plan, Guard::Assignment, Guard::Generation, Guard::ReviewerGrant,
+            Guard::Artifact, Guard::MemberCoverage, Guard::Assessment, Guard::Findings,
+            Guard::Tests, Guard::Methods, Guard::Qualification, Guard::Repository,
+            Guard::ProtectedEffect, Guard::ProviderBoundary,
+        ];
+        if required.into_iter().chain(candidate.group.iter().map(|_| Guard::GroupTest))
+            .any(|guard| self.sources.get(&guard).is_none_or(|source| source.disposition != GuardDisposition::Qualified))
+        {
+            return Ok(GuardDisposition::Unknown);
+        }
+        for (id, revision) in &self.required_methods {
+            valid(id)?;
+            let Some(accepted) = self.accepted_methods.get(id) else { return Ok(GuardDisposition::Unknown); };
+            valid(&accepted.original)?;
+            if &accepted.revision != revision || accepted.member != candidate.member {
+                return Ok(GuardDisposition::Refused);
+            }
+        }
+        Ok(GuardDisposition::Qualified)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Clock {
+    instance: SubjectRevision,
+    owner: QualifiedRef,
+    pub(super) armed_at: u64,
+    pub(super) expires: u64,
+}
+
+impl Clock {
+    fn validate(&self, duration: u64) -> Result<(), Refusal> {
+        valid(&self.instance)?;
+        valid(&self.owner)?;
+        if duration == 0 || self.armed_at.checked_add(duration) != Some(self.expires) {
+            return Err(Refusal::Scope);
+        }
+        Ok(())
+    }
+
+    pub(super) fn before(&self, now: u64) -> bool {
+        self.armed_at <= now && now < self.expires
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Authorization {
+    intent: SubjectRevision,
+    clock: Clock,
+    duration_override: Option<u64>,
+    cut: GuardCut,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct State {
+    candidate: Candidate,
+    cut: Option<GuardCut>,
+    authorization: Option<Authorization>,
+    attempt: Option<Attempt>,
+    dispatch: Option<OriginalEvidence>,
+    merged: Option<MergeReceipt>,
+    finality: Option<OriginalEvidence>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+pub(super) enum Input {
+    Freeze(Candidate),
+    Check(GuardCut),
+    Authorize(Authorization),
+    Hold { cut: GuardCut, duty: SubjectRevision },
+    Reserve { attempt: Attempt, observed_at: u64 },
+    Admit { attempt: Attempt, cut: GuardCut, observed_at: u64 },
+    PinMismatch(Candidate),
+    Dispatched(Attempt),
+    Merged(MergeReceipt),
+    Outside { receipt: MergeReceipt, no_competitor: OriginalEvidence },
+    Refused { attempt: Attempt, finality: Option<OriginalEvidence> },
+    Recovered { attempt: Attempt, receipt: Option<MergeReceipt>, finality: Option<OriginalEvidence> },
+    Uncertain(Attempt),
+    RefMoved { head: String, base: Option<String>, current: Option<GuardCut>, custody: Custody },
+    Withdraw { custody: Custody },
+    Fence { custody: Custody, observed_at: u64 },
+    Lapse { clock: Clock, observed_at: u64, custody: Custody },
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) enum Custody {
+    NoAdmission(OriginalEvidence),
+    FinalUnused { attempt: Attempt, proof: OriginalEvidence },
+    Active(Attempt),
+}
+
+impl State {
+    fn same_attempt(&self, attempt: &Attempt) -> bool {
+        self.attempt.as_ref() == Some(attempt)
+    }
+
+    fn unused(&self, custody: &Custody) -> Result<bool, Refusal> {
+        match custody {
+            Custody::NoAdmission(proof) if self.attempt.is_none() && self.dispatch.is_none() => {
+                valid(proof)?;
+                Ok(proof.source.subject.kind == "merge_not_dispatched")
+            }
+            Custody::FinalUnused { attempt, proof } if self.same_attempt(attempt) && self.dispatch.is_none() => {
+                valid(proof)?;
+                Ok(matches!(proof.source.subject.kind.as_str(), "E009" | "merge_not_dispatched"))
+            }
+            _ => Ok(false),
+        }
+    }
+
+    fn active(&self, custody: &Custody) -> bool {
+        matches!(custody, Custody::Active(attempt) if self.same_attempt(attempt))
+    }
+
+    fn admit(&self, attempt: &Attempt, cut: &GuardCut, now: u64) -> Result<(), Refusal> {
+        let authorization = self.authorization.as_ref().ok_or_else(|| Refusal::Unknown("M47 E198".into()))?;
+        if !self.same_attempt(attempt)
+            || !authorization.clock.before(now)
+            || &authorization.cut != cut
+            || cut.status(&self.candidate)? != GuardDisposition::Qualified
+            || self.dispatch.is_some() || self.finality.is_some() || self.merged.is_some()
+        {
+            return Err(Refusal::Scope);
+        }
+        Ok(())
+    }
+}
+
+#[implements("FR-1690-AC-1")]
+pub(super) fn found(command: &super::Input, data: &Input) -> Result<Step, Refusal> {
+    let Input::Freeze(candidate) = data else { return Err(Refusal::NoTransition); };
+    candidate.validate()?;
+    if !matches!(command.event.as_str(), "ix://agent-ix/ix-board/E041" | "ix://agent-ix/ix-board/E043")
+        || command.actor != "case_authority"
+    {
+        return Err(Refusal::Scope);
+    }
+    Ok(Step {
+        next: super::State::Merge(State {
+            candidate: candidate.clone(), cut: None, authorization: None, attempt: None, dispatch: None, merged: None, finality: None,
+        }),
+        effects: vec![],
+    })
+}
+
+pub(super) fn owners(input: &Input) -> Vec<&'static str> {
+    match input {
+        Input::Freeze(_) => vec!["Case", "Repository"],
+        Input::Check(_) | Input::Authorize(_) | Input::Admit { .. } => {
+            vec!["Case", "Seat", "Plan", "Declaration", "Review", "Finding", "Build", "Methods", "Custody", "Repository"]
+        }
+        Input::Hold { .. } => vec!["Case", "Declaration", "Custody"],
+        Input::Reserve { .. } => vec!["Case", "Seat", "Custody"],
+        Input::Outside { .. } | Input::Merged(_) | Input::Refused { .. } => vec!["Repository", "Custody"],
+        Input::Dispatched(_) | Input::Recovered { .. } | Input::Uncertain(_) => vec!["Reconciliation", "Custody"],
+        Input::PinMismatch(_) | Input::RefMoved { .. } => vec!["Repository", "Custody"],
+        Input::Withdraw { .. } => vec!["Case", "Custody"],
+        Input::Fence { .. } => vec!["Runtime", "Custody"],
+        Input::Lapse { .. } => vec!["Clock", "Custody"],
+    }
+}
+
+pub(super) fn exclusive(records: &[Record], input: &super::Input, prior: Option<&Record>) -> Result<(), Hold> {
+    let Data::Merge(data) = &input.data else { return Ok(()); };
+    let Input::Reserve { .. } = data.as_ref() else { return Ok(()); };
+    let Some(Record { next: super::State::Merge(own), .. }) = prior else { return Err(Hold::Stale); };
+    let mut seen = BTreeSet::new();
+    for record in records.iter().rev() {
+        let super::State::Merge(state) = &record.next else { continue; };
+        if !seen.insert(&record.input.scope.subject.subject) || record.same_subject(input) { continue; }
+        if state.candidate.member.repository == own.candidate.member.repository
+            && state.candidate.member.pull == own.candidate.member.pull
+            && state.attempt.is_some() && state.finality.is_none() && state.merged.is_none()
+        {
+            return Err(Hold::Refused("original merge attempt unsettled"));
+        }
+    }
+    Ok(())
+}
+
+#[implements("FR-1690-AC-1", "FR-1690-AC-2", "FR-1690-AC-3")]
+pub(super) fn apply(
+    state: &State,
+    command: &super::Input,
+    data: &Input,
+    operation: &str,
+) -> Result<Option<Step>, Refusal> {
+    let row: u16 = operation.strip_prefix("m47_t").and_then(|x| x.parse().ok()).ok_or(Refusal::Model)?;
+    let subject = &command.scope.subject.subject;
+    let mut next = state.clone();
+    let mut effects = Vec::new();
+    match (row, data) {
+        (1 | 5 | 61 | 63..=67, Input::Check(cut)) => {
+            cut.status(&state.candidate)?;
+            next.cut = Some(cut.clone());
+        }
+        (2, Input::Authorize(authorization)) => {
+            valid(&authorization.intent)?;
+            authorization.clock.validate(authorization.duration_override.unwrap_or(600_000))?;
+            if !matches!(authorization.clock.owner.kind.as_str(), "board_merge_clock")
+                || authorization.cut.status(&state.candidate)? != GuardDisposition::Qualified
+                || state.cut.as_ref() != Some(&authorization.cut)
+            {
+                return Err(Refusal::Unknown("current merge guard cut".into()));
+            }
+            next.authorization = Some(authorization.clone());
+            effects.push(publish("E198", subject));
+        }
+        (3 | 4, Input::Hold { cut, duty }) => {
+            valid(duty)?;
+            let expected = if row == 3 { GuardDisposition::Refused } else { GuardDisposition::Unknown };
+            if cut.status(&state.candidate)? != expected { return Ok(None); }
+            next.cut = Some(cut.clone());
+            effects.push(publish("E422", subject));
+        }
+        (13, Input::Reserve { attempt, observed_at }) => {
+            attempt.validate()?;
+            let Some(authorization) = &state.authorization else { return Ok(None); };
+            if !authorization.clock.before(*observed_at) || authorization.intent != attempt.intent
+                || state.attempt.is_some()
+            {
+                return Err(Refusal::Scope);
+            }
+            next.attempt = Some(attempt.clone());
+        }
+        (16, Input::Admit { attempt, cut, observed_at }) => {
+            state.admit(attempt, cut, *observed_at)?;
+            effects.push(publish("E199", subject));
+            effects.push(Effect::Invoke { attempt: attempt.clone() });
+        }
+        (17, Input::PinMismatch(candidate)) if state.candidate != *candidate => {
+            candidate.validate()?;
+        }
+        (18, Input::Dispatched(attempt)) if state.same_attempt(attempt) => {
+            next.dispatch = Some(command.occurrence.clone());
+        }
+        (20 | 24 | 160, Input::Merged(receipt)) => {
+            receipt.validate()?;
+            if !state.candidate.matches(receipt) || !receipt.attempt.as_ref().is_some_and(|a| state.same_attempt(a)) {
+                return Err(Refusal::Scope);
+            }
+            next.merged = Some(receipt.clone());
+            effects.push(request("observe_original_delivery", &receipt.candidate.case.subject));
+        }
+        (21 | 25 | 150 | 151 | 164, Input::Recovered { attempt, receipt: Some(receipt), finality: None })
+            if state.same_attempt(attempt) =>
+        {
+            receipt.validate()?;
+            if !state.candidate.matches(receipt) || receipt.attempt.as_ref() != Some(attempt) {
+                return Err(Refusal::Scope);
+            }
+            next.merged = Some(receipt.clone());
+            effects.push(request("observe_original_delivery", &receipt.candidate.case.subject));
+        }
+        (26 | 152 | 165, Input::Recovered { attempt, receipt: None, finality: Some(finality) })
+        | (97 | 100 | 162, Input::Refused { attempt, finality: Some(finality) })
+            if state.same_attempt(attempt) =>
+        {
+            valid(finality)?;
+            if finality.source.subject.kind != "E009" { return Err(Refusal::Scope); }
+            next.finality = Some(finality.clone());
+        }
+        (22 | 103 | 104 | 154 | 161, Input::Uncertain(attempt))
+        | (98 | 101 | 163, Input::Refused { attempt, finality: None })
+        | (27 | 153 | 166, Input::Recovered { attempt, receipt: None, finality: None })
+            if state.same_attempt(attempt) =>
+        {
+            effects.push(request("reconcile_original_merge", &attempt.lookup));
+        }
+        (28 | 29, Input::RefMoved { custody, .. }) if state.active(custody) => {}
+        (30..=34, Input::RefMoved { head, custody, .. })
+            if head != &state.candidate.member.head && git_oid(head) && state.unused(custody)? =>
+        {
+            effects.push(publish("E424", subject));
+            revoke(&mut next, &mut effects, subject);
+        }
+        (72 | 77 | 82 | 87 | 92, Input::RefMoved { head, base: Some(base), current: Some(cut), .. })
+            if state.candidate.group.is_none() && head == &state.candidate.member.head
+                && git_oid(base) && cut.status(&state.candidate)? == GuardDisposition::Qualified => {}
+        (73 | 78 | 83 | 88 | 93, Input::RefMoved { custody: Custody::Active(attempt), .. })
+        | (99 | 102, Input::Withdraw { custody: Custody::Active(attempt) })
+            if state.same_attempt(attempt) =>
+        {
+            effects.push(request("reconcile_original_merge", &attempt.lookup));
+        }
+        (74 | 79 | 84 | 89 | 94, Input::Outside { receipt, no_competitor })
+            if state.attempt.is_none() && receipt.attempt.is_none() =>
+        {
+            receipt.validate()?;
+            valid(no_competitor)?;
+            if receipt.candidate.repository != state.candidate.member.repository
+                || receipt.candidate.pull != state.candidate.member.pull
+                || receipt.target != state.candidate.target || no_competitor.source.subject.kind != "no_competing_merge"
+            {
+                return Err(Refusal::Scope);
+            }
+            next.merged = Some(receipt.clone());
+            effects.push(request("record_external_merge_divergence", subject));
+            effects.push(request("observe_original_delivery", &receipt.candidate.case.subject));
+        }
+        (75 | 76 | 80 | 81 | 85 | 86 | 90 | 91 | 95 | 96, Input::Withdraw { custody })
+            if state.unused(custody)? => revoke(&mut next, &mut effects, subject),
+        (70 | 71, Input::Withdraw { custody }) if state.unused(custody)? => {
+            revoke(&mut next, &mut effects, subject);
+        }
+        (105 | 107, Input::Fence { custody, observed_at })
+            if state.unused(custody)? && state.authorization.as_ref().is_some_and(|a| a.clock.before(*observed_at)) =>
+        {
+            next.attempt = None;
+        }
+        (106 | 108, Input::Fence { custody: Custody::Active(attempt), .. }) if state.same_attempt(attempt) => {
+            effects.push(request("reconcile_original_merge", &attempt.lookup));
+        }
+        (130..=134, Input::RefMoved { head, base: Some(base), custody, .. })
+            if state.candidate.group.as_ref().is_some_and(|group| &group.expected_base != base)
+                && head == &state.candidate.member.head && git_oid(base) && state.unused(custody)? =>
+        {
+            revoke(&mut next, &mut effects, subject);
+            effects.push(request("repin_group_test", subject));
+        }
+        (155 | 156, Input::Lapse { clock, observed_at, custody })
+            if elapsed(state, clock, *observed_at) && state.unused(custody)? =>
+        {
+            revoke(&mut next, &mut effects, subject);
+        }
+        (157 | 158, Input::Lapse { clock, observed_at, custody: Custody::Active(attempt) })
+            if elapsed(state, clock, *observed_at) && state.same_attempt(attempt) =>
+        {
+            effects.push(request("reconcile_original_merge", &attempt.lookup));
+        }
+        _ => return Ok(None),
+    }
+    Ok(Some(Step { next: super::State::Merge(next), effects }))
+}
+
+fn revoke(state: &mut State, effects: &mut Vec<Effect>, subject: &QualifiedRef) {
+    if state.authorization.take().is_some() {
+        effects.push(publish("E423", subject));
+    }
+    state.attempt = None;
+}
+
+fn elapsed(state: &State, clock: &Clock, now: u64) -> bool {
+    state.authorization.as_ref().is_some_and(|a| &a.clock == clock && now >= clock.expires)
+}
+
+pub(in crate::plan::authority) fn invalidates(record: &Record) -> bool {
+    matches!(&record.next, super::State::Merge(_))
+        && matches!(record.phase.as_str(), "Held" | "Superseded" | "CommitUnknown")
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ClockKind { Authorization, Duty, Reconciliation }
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ClockProjection {
+    kind: ClockKind,
+    arm: bool,
+    clock: Clock,
+    core: OriginalEvidence,
+}
+
+pub(super) fn clock_owners(data: &ClockProjection) -> Vec<&'static str> {
+    let owner = match data.kind {
+        ClockKind::Authorization => "Merge",
+        ClockKind::Duty => "Obligation",
+        ClockKind::Reconciliation => "Custody",
+    };
+    vec![owner, "Clock"]
+}
+
+pub(super) fn found_clock(command: &super::Input, data: &ClockProjection) -> Result<Step, Refusal> {
+    valid(&data.core)?;
+    valid(&data.clock.instance)?;
+    valid(&data.clock.owner)?;
+    if data.clock.expires <= data.clock.armed_at
+        || command.scope.subject != data.clock.instance
+        || command.event.rsplit('/').next() != Some("M47-MergeClockProjectionReadback")
+    {
+        return Err(Refusal::Scope);
+    }
+    Ok(Step { next: super::State::MergeClock(data.clone()), effects: vec![] })
+}
+
+pub(super) fn apply_clock(
+    state: &ClockProjection,
+    command: &super::Input,
+    data: &ClockProjection,
+    operation: &str,
+) -> Result<Option<Step>, Refusal> {
+    if state != data { return Err(Refusal::Scope); }
+    let (expected, emitted) = match (data.kind, data.arm) {
+        (ClockKind::Authorization, true) => ("project_t01", "M47-AuthorizationClockArmed"),
+        (ClockKind::Duty, true) => ("project_t02", "M47-MergeDutyArmed"),
+        (ClockKind::Reconciliation, true) => ("project_t03", "M47-ReconciliationArmed"),
+        (ClockKind::Authorization, false) => ("project_t04", "M47-MergeClockSettled"),
+        (ClockKind::Duty, false) => ("project_t05", "M47-MergeClockSettled"),
+        (ClockKind::Reconciliation, false) => ("project_t06", "M47-MergeClockSettled"),
+    };
+    if expected != operation { return Ok(None); }
+    Ok(Some(Step {
+        next: super::State::MergeClock(data.clone()),
+        effects: vec![publish(emitted, &command.scope.subject.subject)],
+    }))
+}

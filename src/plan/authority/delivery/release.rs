@@ -1,0 +1,296 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2027 Agent IX
+
+use ix_factory_contracts::scope::CaseAuthorityCut;
+
+use super::*;
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Settlement {
+    member: CaseAuthorityCut,
+    tracker: Option<QualifiedRef>,
+    children: BTreeSet<QualifiedRef>,
+    resources: BTreeSet<QualifiedRef>,
+    effects: BTreeSet<QualifiedRef>,
+    waits: BTreeSet<QualifiedRef>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Duty {
+    owner: QualifiedRef,
+    session: Option<QualifiedRef>,
+    original: OriginalEvidence,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Capacity {
+    release: OriginalEvidence,
+    scope: CaseAuthorityCut,
+    measurement: OriginalEvidence,
+    released: u32,
+    remaining: u32,
+    sibling_epochs: BTreeMap<QualifiedRef, String>,
+    lane_enabled: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct State {
+    scope: Settlement,
+    outcome: Option<OriginalEvidence>,
+    child_settlement: Option<Inventory>,
+    resource_settlement: Option<Inventory>,
+    cleanup: Option<OriginalEvidence>,
+    effect_settlement: Option<Inventory>,
+    wake_settlement: Option<Inventory>,
+    duties: BTreeMap<QualifiedRef, Duty>,
+    release: Option<OriginalEvidence>,
+    capacity: Option<Capacity>,
+    clock: Option<merge::Clock>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+pub(super) enum Input {
+    Adopt(Settlement),
+    CaseOutcome { member: CaseAuthorityCut, original: OriginalEvidence, tracker_closed: Option<OriginalEvidence> },
+    Transferred { member: CaseAuthorityCut, fence: OriginalEvidence },
+    Withdrawn { member: CaseAuthorityCut, original: OriginalEvidence },
+    Proposed(CaseAuthorityCut),
+    Start { original: OriginalEvidence, arm: Option<merge::Clock> },
+    Children { inventory: Inventory, arm: Option<merge::Clock> },
+    Generation { generation: QualifiedRef },
+    Cleanup { worktree: QualifiedRef, ordered: Vec<QualifiedRef>, exclusions: BTreeSet<QualifiedRef> },
+    Resources { inventory: Inventory, arm: Option<merge::Clock> },
+    ResourceNotice { resource: QualifiedRef },
+    Effects { inventory: Inventory, wakes: Inventory, arm: Option<merge::Clock> },
+    Commit { member: CaseAuthorityCut, settlement: OriginalEvidence, children: Inventory, resources: Inventory, effects: Inventory, wakes: Inventory, duties: BTreeMap<QualifiedRef, Duty>, arm: Option<merge::Clock> },
+    Measure(Capacity),
+    CapacityUnknown,
+    Reopen(QualifiedRef),
+    Deadline { clock: merge::Clock, observed_at: u64 },
+}
+
+pub(super) fn found(command: &super::Input, data: &Input) -> Result<Step, Refusal> {
+    let Input::Adopt(scope) = data else { return Err(Refusal::NoTransition); };
+    valid(&scope.member)?;
+    if command.occurrence != scope.member.adoption
+        || command.occurrence.source.subject.kind != "E075"
+        || command.scope.subject.subject != scope.member.case
+        || command.scope.subject.revision != scope.member.assignment_epoch
+        || command.actor != "assignment"
+    {
+        return Err(Refusal::Scope);
+    }
+    if let Some(tracker) = &scope.tracker { valid(tracker)?; }
+    scope.children.iter().chain(&scope.resources).chain(&scope.effects).chain(&scope.waits).try_for_each(valid)?;
+    Ok(Step {
+        next: super::State::Release(State {
+            scope: scope.clone(),
+            outcome: None, child_settlement: None, resource_settlement: None, cleanup: None,
+            effect_settlement: None, wake_settlement: None, duties: BTreeMap::new(),
+            release: None, capacity: None, clock: None,
+        }),
+        effects: vec![],
+    })
+}
+
+pub(super) fn owners(input: &Input) -> Vec<&'static str> {
+    match input {
+        Input::Adopt(_) | Input::Proposed(_) => vec!["Case", "Seat", "Dispatch"],
+        Input::CaseOutcome { tracker_closed, .. } => {
+            let mut owners = vec!["Case", "Custody"];
+            if tracker_closed.is_some() { owners.extend(["Tracker", "Delivery"]); }
+            owners
+        }
+        Input::Transferred { .. } => vec!["Case", "Runtime", "Custody"],
+        Input::Withdrawn { .. } => vec!["Case", "Custody"],
+        Input::Start { .. } => vec!["Case", "Custody"],
+        Input::Children { .. } | Input::Generation { .. } => vec!["Runtime", "Custody"],
+        Input::Cleanup { .. } => vec!["Resource", "Custody", "Case"],
+        Input::Resources { .. } | Input::ResourceNotice { .. } => vec!["Resource", "Custody"],
+        Input::Effects { .. } => vec!["Runtime", "Custody", "Wake"],
+        Input::Commit { .. } => vec!["Case", "Runtime", "Resource", "Custody", "Wake", "Declaration"],
+        Input::Measure(_) => vec!["Capacity", "Lane", "Custody", "Obligation"],
+        Input::CapacityUnknown => vec!["Capacity"],
+        Input::Reopen(_) => vec!["Case", "Tracker"],
+        Input::Deadline { .. } => vec!["Clock", "Custody"],
+    }
+}
+
+pub(in crate::plan::authority) fn release_member(record: &Record) -> Option<&CaseAuthorityCut> {
+    match (&record.input.data, record.phase.as_str()) {
+        (Data::Release(data), "Released") => match data.as_ref() {
+            Input::Commit { member, .. } => Some(member),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+pub(in crate::plan::authority) fn adopt_member(input: &super::Input) -> Option<&CaseAuthorityCut> {
+    match &input.data {
+        Data::Release(data) => match data.as_ref() {
+            Input::Adopt(scope) => Some(&scope.member),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+#[implements("FR-1692-AC-1", "FR-1692-AC-2", "FR-1692-AC-3", "FR-1692-AC-4")]
+pub(super) fn apply(
+    state: &State,
+    command: &super::Input,
+    data: &Input,
+    operation: &str,
+) -> Result<Option<Step>, Refusal> {
+    let mut next = state.clone();
+    let mut effects = Vec::new();
+    let subject = &command.scope.subject.subject;
+    let mut entered_step = false;
+    match (operation, data) {
+        ("m49_t02" | "m49_t02_readback", Input::CaseOutcome { member, original, tracker_closed })
+            if member == &state.scope.member =>
+        {
+            valid(original)?;
+            if let Some(tracker) = &state.scope.tracker {
+                let Some(closed) = tracker_closed else { return Err(Refusal::Unknown("M48 protected Closed".into())); };
+                valid(closed)?;
+                if closed.source.subject.kind != "M48-ClosureFinalized"
+                    || original.source.subject.kind != "E205"
+                    || original.source.subject.issued_id != tracker.issued_id
+                {
+                    return Err(Refusal::Scope);
+                }
+            } else if tracker_closed.is_some() || operation == "m49_t02" {
+                return Ok(None);
+            }
+            next.outcome = Some(original.clone());
+            entered_step = true;
+        }
+        ("m49_t04", Input::Transferred { member, fence }) | ("m49_t05", Input::Withdrawn { member, original: fence })
+            if member == &state.scope.member =>
+        {
+            valid(fence)?;
+            next.outcome = Some(fence.clone());
+            entered_step = true;
+        }
+        ("m49_t06", Input::Proposed(member)) if member == &state.scope.member => {}
+        ("m49_t07", Input::Start { original, arm }) if state.outcome.as_ref() == Some(original) => {
+            next.clock = arm.clone();
+            entered_step = true;
+        }
+        ("m49_t08_evaluate" | "m49_t08_child" | "m49_t08_inventory" | "m49_t09", Input::Children { inventory, arm }) => {
+            let settled = inventory_matches(&state.scope.children, inventory)?;
+            if (operation == "m49_t09") == settled { return Ok(None); }
+            if settled {
+                next.child_settlement = Some(inventory.clone());
+                next.clock = arm.clone();
+                entered_step = true;
+            } else {
+                effects.push(request("retain_child_custody", subject));
+            }
+        }
+        ("m49_t10_fence" | "m49_t10_close", Input::Generation { generation })
+            if generation == &state.scope.member.native_generation =>
+        {
+            effects.push(request("read_original_child_inventory", subject));
+        }
+        ("m49_t10_cleanup", Input::Cleanup { worktree, ordered, exclusions }) => {
+            if state.cleanup.is_some() || state.child_settlement.is_none() || !ordered.contains(worktree)
+                || ordered.iter().collect::<BTreeSet<_>>().len() != ordered.len()
+                || ordered.iter().any(|id| exclusions.contains(id) || !state.scope.resources.contains(id))
+            {
+                return Err(Refusal::Scope);
+            }
+            next.cleanup = Some(command.occurrence.clone());
+            effects.push(publish("E206", subject));
+        }
+        ("m49_t11_evaluate" | "m49_t11_cleanup" | "m49_t11_artifact" | "m49_t11_resource" | "m49_t12", Input::Resources { inventory, arm }) => {
+            let settled = inventory_matches(&state.scope.resources, inventory)?;
+            if (operation == "m49_t12") == settled { return Ok(None); }
+            if settled {
+                next.resource_settlement = Some(inventory.clone());
+                next.clock = arm.clone();
+                entered_step = true;
+            } else {
+                effects.push(request("retain_owned_resource", subject));
+            }
+        }
+        ("m49_t13_request" | "m49_t13_publication", Input::ResourceNotice { resource }) if state.scope.resources.contains(resource) => {
+            effects.push(request("read_original_artifact_custody", resource));
+        }
+        ("m49_t14_evaluate" | "m49_t14_wait" | "m49_t15_evaluation", Input::Effects { inventory, wakes, arm }) => {
+            let settled = inventory_matches(&state.scope.effects, inventory)? & inventory_matches(&state.scope.waits, wakes)?;
+            if (operation == "m49_t15_evaluation") == settled { return Ok(None); }
+            if settled {
+                next.effect_settlement = Some(inventory.clone());
+                next.wake_settlement = Some(wakes.clone());
+                next.clock = arm.clone();
+                entered_step = true;
+            } else {
+                effects.push(request("retain_original_effect_or_wake", subject));
+            }
+        }
+        ("m49_t16_ticket" | "m49_t16_case", Input::Commit { member, settlement, children, resources, effects: pending, wakes, duties, arm }) => {
+            if (operation == "m49_t16_ticket") != state.scope.tracker.is_some() { return Ok(None); }
+            valid(settlement)?;
+            if member != &state.scope.member || state.release.is_some()
+                || !inventory_matches(&state.scope.children, children)?
+                || !inventory_matches(&state.scope.resources, resources)?
+                || !inventory_matches(&state.scope.effects, pending)?
+                || !inventory_matches(&state.scope.waits, wakes)?
+                || state.child_settlement.as_ref() != Some(children)
+                || state.resource_settlement.as_ref() != Some(resources)
+                || state.effect_settlement.as_ref() != Some(pending)
+                || state.wake_settlement.as_ref() != Some(wakes)
+            {
+                return Err(Refusal::Scope);
+            }
+            for (id, duty) in duties {
+                valid(id)?;
+                valid(&duty.owner)?;
+                valid(&duty.original)?;
+                if let Some(session) = &duty.session { valid(session)?; }
+            }
+            next.release = Some(command.occurrence.clone());
+            next.duties = duties.clone();
+            next.clock = arm.clone();
+            effects.push(publish("M49-ReleaseCommitted", subject));
+            if state.scope.tracker.is_some() { effects.push(publish("E427", subject)); }
+        }
+        ("m49_t17" | "m49_t18", Input::Measure(capacity)) => {
+            valid(&capacity.measurement)?;
+            if state.release.as_ref() != Some(&capacity.release) || capacity.scope != state.scope.member
+                || capacity.sibling_epochs.contains_key(&capacity.scope.case)
+            {
+                return Err(Refusal::Scope);
+            }
+            let available = capacity.lane_enabled && capacity.remaining > 0
+                && !state.duties.values().any(|duty| duty.session.as_ref() == Some(&capacity.scope.native_session));
+            if (operation == "m49_t17") != available { return Ok(None); }
+            next.capacity = Some(capacity.clone());
+            if available { effects.push(publish("E208", subject)); }
+        }
+        ("m49_t19", Input::CapacityUnknown) => effects.push(request("read_qualified_capacity", subject)),
+        ("m49_t20_1" | "m49_t20_2" | "m49_t20_3" | "m49_t20_4" | "m49_t20_5", Input::Reopen(ticket))
+            if state.scope.tracker.as_ref() == Some(ticket) && state.release.is_none() =>
+        {
+            next.outcome = None;
+            next.clock = None;
+            effects.push(publish("M49-SettlementAbandoned", subject));
+        }
+        ("m49_t25_clock_1" | "m49_t25_clock_2" | "m49_t25_clock_3" | "m49_t25_clock_4", Input::Deadline { clock, observed_at })
+            if state.clock.as_ref() == Some(clock) && *observed_at >= clock.expires =>
+        {
+            effects.push(request("read_overdue_settlement_owner", subject));
+        }
+        _ => return Ok(None),
+    }
+    if entered_step { effects.push(publish("E428", subject)); }
+    Ok(Some(Step { next: super::State::Release(next), effects }))
+}

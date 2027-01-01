@@ -600,6 +600,8 @@ pub enum Payload {
     PlanActivityRecorded(ActivityRecorded),
     /// Typed original retained by the program owner, separate from plan history.
     PlanOwnerRecorded(Box<OwnerRecorded>),
+    /// Original event committed by one Board delivery machine.
+    PlanDeliveryRecorded(Box<crate::plan::authority::delivery::Publication>),
     /// `plan.handoff_recorded`.
     PlanHandoffRecorded(Box<HandoffRecorded>),
     /// `plan.item_added`.
@@ -737,6 +739,7 @@ impl Payload {
         match self {
             Self::PlanActivityRecorded(_) => EventKind::PlanActivityRecorded,
             Self::PlanOwnerRecorded(_) => EventKind::PlanOwnerRecorded,
+            Self::PlanDeliveryRecorded(_) => EventKind::PlanDeliveryRecorded,
             Self::PlanHandoffRecorded(_) => EventKind::PlanHandoffRecorded,
             Self::PlanItemAdded(_) => EventKind::PlanItemAdded,
             Self::PlanMoved(_) => EventKind::PlanMoved,
@@ -805,6 +808,7 @@ impl Payload {
         Ok(match kind {
             EventKind::PlanActivityRecorded => Self::PlanActivityRecorded(typed(value)?),
             EventKind::PlanOwnerRecorded => Self::PlanOwnerRecorded(Box::new(typed(value)?)),
+            EventKind::PlanDeliveryRecorded => Self::PlanDeliveryRecorded(Box::new(typed(value)?)),
             EventKind::PlanHandoffRecorded => Self::PlanHandoffRecorded(Box::new(typed(value)?)),
             EventKind::PlanItemAdded => Self::PlanItemAdded(typed(value)?),
             EventKind::PlanMoved => Self::PlanMoved(typed(value)?),

@@ -1,0 +1,514 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2027 Agent IX
+
+//! Board delivery decisions and their original receipts. Provider actions use the protected
+//! adapter boundary, separately from the durable Board decision.
+use std::collections::{BTreeMap, BTreeSet};
+
+use ix_factory_contracts::{
+    Validate,
+    identity::{QualifiedRef, SubjectRevision},
+    machine::MachineUnknownDisposition,
+    scope::OriginalEvidence,
+};
+use ix_trace_rs::implements;
+use serde::{Deserialize, Serialize};
+
+use super::{Hold, Original, journal};
+
+mod batch;
+mod closure;
+pub(in crate::plan::authority) mod effect;
+mod landing;
+pub(in crate::plan::authority) mod merge;
+mod model;
+pub(in crate::plan::authority) mod release;
+#[cfg(test)]
+mod tests;
+
+pub(super) const CODEC: &str = "board.coordination.delivery.v1";
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Machine {
+    Batch,
+    Landing,
+    Merge,
+    MergeClock,
+    Closure,
+    Release,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Scope {
+    machine: Machine,
+    subject: SubjectRevision,
+    revision: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Input {
+    scope: Scope,
+    event: String,
+    actor: String,
+    occurrence: OriginalEvidence,
+    data: Data,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+enum Data {
+    Batch(Box<batch::Input>),
+    Landing(Box<landing::Input>),
+    Merge(Box<merge::Input>),
+    MergeClock(Box<merge::ClockProjection>),
+    Closure(Box<closure::Input>),
+    Release(Box<release::Input>),
+}
+
+impl Data {
+    fn machine(&self) -> Machine {
+        match self {
+            Self::Batch(_) => Machine::Batch,
+            Self::Landing(_) => Machine::Landing,
+            Self::Merge(_) => Machine::Merge,
+            Self::MergeClock(_) => Machine::MergeClock,
+            Self::Closure(_) => Machine::Closure,
+            Self::Release(_) => Machine::Release,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Member {
+    case: SubjectRevision,
+    repository: QualifiedRef,
+    pull: QualifiedRef,
+    head: String,
+}
+
+impl Member {
+    fn validate(&self) -> Result<(), Refusal> {
+        valid(&self.case)?;
+        valid(&self.repository)?;
+        valid(&self.pull)?;
+        if !git_oid(&self.head) {
+            return Err(Refusal::Scope);
+        }
+        Ok(())
+    }
+}
+
+fn git_oid(value: &str) -> bool {
+    matches!(value.len(), 40 | 64)
+        && value.bytes().all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+}
+
+fn valid(value: &impl Validate) -> Result<(), Refusal> {
+    value.validate().map_err(|_| Refusal::Scope)
+}
+
+fn members(items: &[Member]) -> Result<(), Refusal> {
+    if items.is_empty() || items.len() > 256 {
+        return Err(Refusal::Scope);
+    }
+    let mut seen = BTreeSet::new();
+    for member in items {
+        member.validate()?;
+        if !seen.insert(&member.case.subject) {
+            return Err(Refusal::Conflict);
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Attempt {
+    intent: SubjectRevision,
+    reservation: SubjectRevision,
+    lookup: QualifiedRef,
+    attempt: QualifiedRef,
+}
+
+impl Attempt {
+    fn validate(&self) -> Result<(), Refusal> {
+        valid(&self.intent)?;
+        valid(&self.reservation)?;
+        valid(&self.lookup)?;
+        valid(&self.attempt)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Verdict {
+    Live,
+    Passed,
+    Failed,
+    NoVerdict,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Verification {
+    request: QualifiedRef,
+    pin: SubjectRevision,
+    scope: String,
+    commands: BTreeMap<QualifiedRef, String>,
+    verdict: Verdict,
+}
+
+impl Verification {
+    fn validate(&self, pin: &SubjectRevision, scope: &str) -> Result<(), Refusal> {
+        valid(&self.request)?;
+        if &self.pin != pin || self.scope != scope || self.commands.is_empty() {
+            return Err(Refusal::Scope);
+        }
+        self.commands.iter().try_for_each(|(id, revision)| {
+            valid(id)?;
+            if revision.trim().is_empty() { Err(Refusal::Scope) } else { Ok(()) }
+        })
+    }
+
+    fn same_request(&self, other: &Self) -> bool {
+        self.request == other.request
+            && self.pin == other.pin
+            && self.scope == other.scope
+            && self.commands == other.commands
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct MergeReceipt {
+    original: OriginalEvidence,
+    candidate: Member,
+    target: String,
+    base: String,
+    commit: String,
+    attempt: Option<Attempt>,
+}
+
+impl MergeReceipt {
+    fn validate(&self) -> Result<(), Refusal> {
+        valid(&self.original)?;
+        self.candidate.validate()?;
+        if self.original.source.subject.kind != "E201"
+            || !target(&self.target)
+            || !git_oid(&self.base)
+            || !git_oid(&self.commit)
+        {
+            return Err(Refusal::Scope);
+        }
+        if let Some(attempt) = &self.attempt {
+            attempt.validate()?;
+        }
+        Ok(())
+    }
+}
+
+fn target(value: &str) -> bool {
+    value.starts_with("refs/heads/")
+        && value.len() > "refs/heads/".len()
+        && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"/-._".contains(&byte))
+        && !value.contains("..")
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+enum ResourceCustody {
+    Owned(OriginalEvidence),
+    Transferred(OriginalEvidence),
+    Settled(OriginalEvidence),
+}
+
+type Inventory = BTreeMap<QualifiedRef, ResourceCustody>;
+
+fn inventory_matches(expected: &BTreeSet<QualifiedRef>, actual: &Inventory) -> Result<bool, Refusal> {
+    if !actual.keys().eq(expected.iter()) {
+        return Err(Refusal::Unknown("complete owner inventory".into()));
+    }
+    actual.iter().try_for_each(|(id, disposition)| {
+        valid(id)?;
+        match disposition {
+            ResourceCustody::Owned(original)
+            | ResourceCustody::Transferred(original)
+            | ResourceCustody::Settled(original) => valid(original),
+        }
+    })?;
+    Ok(actual.values().all(|record| !matches!(record, ResourceCustody::Owned(_))))
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+enum Effect {
+    Request { operation: String, subject: QualifiedRef },
+    Publish { event: String, subject: QualifiedRef },
+    Invoke { attempt: Attempt },
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+enum State {
+    Batch(batch::State),
+    Landing(landing::State),
+    Merge(merge::State),
+    MergeClock(merge::ClockProjection),
+    Closure(closure::State),
+    Release(release::State),
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Record {
+    input: Input,
+    next: State,
+    phase: String,
+    row: String,
+    evidence: Vec<Original>,
+    effects: Vec<Effect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pend: Option<effect::PendingReceipt>,
+}
+
+impl Record {
+    pub(super) fn input(&self) -> &Input {
+        &self.input
+    }
+
+    pub(super) fn same_subject(&self, input: &Input) -> bool {
+        self.input.scope.machine == input.scope.machine
+            && self.input.scope.subject.subject == input.scope.subject.subject
+    }
+
+    pub(super) fn same_occurrence(&self, input: &Input) -> bool {
+        self.input.occurrence.source == input.occurrence.source
+    }
+
+    fn revision(&self) -> Result<u64, Refusal> {
+        self.input.scope.revision.checked_add(1).ok_or(Refusal::Stale)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum Refusal {
+    Model,
+    Scope,
+    Stale,
+    Conflict,
+    Unknown(String),
+    NoTransition,
+    Reconcile(String),
+    MissingRuntime,
+}
+
+impl From<Refusal> for Hold {
+    fn from(value: Refusal) -> Self {
+        match value {
+            Refusal::Model => Self::Unverified("pinned delivery model"),
+            Refusal::Stale => Self::Stale,
+            Refusal::Conflict => Self::Conflict,
+            Refusal::Scope => Self::Refused("delivery input scope"),
+            Refusal::Unknown(_) => Self::Unverified("delivery owner evidence"),
+            Refusal::Reconcile(_) => Self::Unverified("original delivery reconciliation"),
+            Refusal::MissingRuntime => Self::Unverified("native protected effect boundary"),
+            Refusal::NoTransition => Self::Refused("delivery transition does not apply"),
+        }
+    }
+}
+
+struct Step {
+    next: State,
+    effects: Vec<Effect>,
+}
+
+fn request(operation: &str, subject: &QualifiedRef) -> Effect {
+    Effect::Request { operation: operation.into(), subject: subject.clone() }
+}
+
+fn publish(event: &str, subject: &QualifiedRef) -> Effect {
+    Effect::Publish { event: event.into(), subject: subject.clone() }
+}
+
+/// Match only the pinned trigger, actor, state and qualified semantic guard. Unknown and
+/// contradictory branches select no action.
+#[implements("FR-1688-AC-4", "FR-1689-AC-4", "FR-1690-AC-1", "FR-1691-AC-4", "FR-1692-AC-4")]
+fn transition(
+    prior: Option<&Record>,
+    input: &Input,
+    evidence: Vec<Original>,
+) -> Result<Record, Refusal> {
+    valid(&input.scope.subject)?;
+    valid(&input.occurrence)?;
+    if input.scope.machine != input.data.machine()
+        || input.event.rsplit('/').next() != Some(input.occurrence.source.subject.kind.as_str())
+    {
+        return Err(Refusal::Scope);
+    }
+    let model = model::get(input.scope.machine)?;
+    let (row, phase, step) = match prior {
+        None => {
+            if input.scope.revision != 0 {
+                return Err(Refusal::Stale);
+            }
+            let step = founding(input)?;
+            ("admit".to_owned(), model.initial.clone(), step)
+        }
+        Some(record) => {
+            if !record.same_subject(input) || record.revision()? != input.scope.revision {
+                return Err(Refusal::Stale);
+            }
+            let mut selected = None;
+            let mut unknown = None;
+            for row in model.rows.iter().filter(|row| {
+                row.from == record.phase
+                    && row.binding.event == input.event
+                    && row.binding.actor == input.actor
+            }) {
+                match apply(record, input, &row.binding.operation) {
+                    Ok(Some(step)) if selected.is_none() => selected = Some((row, step)),
+                    Ok(Some(_)) => return Err(Refusal::Conflict),
+                    Ok(None) => {}
+                    Err(Refusal::Unknown(owner)) => {
+                        unknown = Some(match row.unknown {
+                            MachineUnknownDisposition::Reconcile => Refusal::Reconcile(owner),
+                            MachineUnknownDisposition::Refuse => Refusal::Scope,
+                            MachineUnknownDisposition::WaitForEvidence => Refusal::Unknown(owner),
+                        });
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            let (row, step) = selected.ok_or_else(|| unknown.unwrap_or(Refusal::NoTransition))?;
+            (row.binding.id.clone(), row.to.clone(), step)
+        }
+    };
+    Ok(Record {
+        input: input.clone(),
+        next: step.next,
+        phase,
+        row,
+        evidence,
+        effects: step.effects,
+        pend: None,
+    })
+}
+
+fn founding(input: &Input) -> Result<Step, Refusal> {
+    match &input.data {
+        Data::Batch(data) => batch::found(input, data),
+        Data::Landing(data) => landing::found(input, data),
+        Data::Merge(data) => merge::found(input, data),
+        Data::MergeClock(data) => merge::found_clock(input, data),
+        Data::Closure(data) => closure::found(input, data),
+        Data::Release(data) => release::found(input, data),
+    }
+}
+
+fn apply(prior: &Record, input: &Input, operation: &str) -> Result<Option<Step>, Refusal> {
+    match (&prior.next, &input.data) {
+        (State::Batch(state), Data::Batch(data)) => batch::apply(prior, state, input, data, operation),
+        (State::Landing(state), Data::Landing(data)) => landing::apply(state, input, data, operation),
+        (State::Merge(state), Data::Merge(data)) => merge::apply(state, input, data, operation),
+        (State::MergeClock(state), Data::MergeClock(data)) => merge::apply_clock(state, input, data, operation),
+        (State::Closure(state), Data::Closure(data)) => closure::apply(state, input, data, operation),
+        (State::Release(state), Data::Release(data)) => release::apply(state, input, data, operation),
+        _ => Err(Refusal::Scope),
+    }
+}
+
+impl Input {
+    pub(super) fn owners(&self) -> Vec<&'static str> {
+        match &self.data {
+            Data::Batch(data) => batch::owners(data),
+            Data::Landing(data) => landing::owners(data),
+            Data::Merge(data) => merge::owners(data),
+            Data::MergeClock(data) => merge::clock_owners(data),
+            Data::Closure(data) => closure::owners(data),
+            Data::Release(data) => release::owners(data),
+        }
+    }
+}
+
+pub(super) fn prepare(
+    journal: &mut journal::Journal<'_>,
+    operation: &Original,
+    records: &[Record],
+    input: Input,
+) -> Result<Option<Record>, Hold> {
+    if let Some(record) = records.iter().find(|record| record.same_occurrence(&input)) {
+        return if record.input == input {
+            Ok(None)
+        } else {
+            Err(Hold::Conflict)
+        };
+    }
+    if journal.phase != "Active" {
+        return Err(Hold::Refused("active program required for delivery"));
+    }
+    let mut evidence = Vec::new();
+    for owner in input.owners() {
+        evidence.push(super::coordination::ingress::require(journal, owner, &(operation, &input))?);
+    }
+    if evidence.is_empty() {
+        return Err(Hold::Unverified("delivery owner"));
+    }
+    let prior = records.iter().rev().find(|record| record.same_subject(&input));
+    batch::exclusive(records, &input, prior)?;
+    landing::exclusive(records, &input, prior)?;
+    merge::exclusive(records, &input, prior)?;
+    let record = transition(prior, &input, evidence)?;
+    Ok(Some(record))
+}
+
+/// Original Board event emitted in the same compare as its delivery decision.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Publication {
+    event: String,
+    occurrence: String,
+    subject: QualifiedRef,
+    source_operation: Original,
+    source_input: OriginalEvidence,
+    owner_revision: u64,
+}
+
+impl crate::factory::event::Fields for Publication {
+    const FIELDS: &'static [&'static str] = &[
+        "event", "occurrence", "subject", "source_operation", "source_input", "owner_revision",
+    ];
+}
+
+impl Publication {
+    pub(super) fn candidate(mut self, program: &str, revision: u64) -> Result<crate::factory::stream::Candidate, Hold> {
+        use crate::factory::{event::{NewEvent, Payload}, log::candidate, model::{ProgramId, Subject, Timestamp}};
+        self.owner_revision = revision;
+        let now = Timestamp::from_millis(crate::work_scope::now_ms()).map_err(|_| Hold::Stale)?;
+        let subject = ProgramId::new(program).map_err(|_| Hold::Stale)?;
+        let input = NewEvent::exact(&self.occurrence.clone(), now, Subject::Program(subject), Payload::PlanDeliveryRecorded(Box::new(self)))
+            .map_err(|_| Hold::Conflict)?;
+        candidate(&input, now).map_err(|_| Hold::Conflict)
+    }
+}
+
+impl Record {
+    pub(super) fn attach_pend(&mut self, receipt: effect::PendingReceipt) {
+        self.pend = Some(receipt);
+    }
+
+    pub(super) fn publications(&self, operation: &Original) -> Result<Vec<Publication>, Hold> {
+        self.effects.iter().filter_map(|effect| match effect {
+            Effect::Publish { event, subject } => Some((event, subject)),
+            _ => None,
+        }).map(|(event, subject)| {
+            let key = journal::digest(&(operation, event, subject))?;
+            Ok(Publication {
+                event: event.clone(), occurrence: format!("plan:delivery:{key}"), subject: subject.clone(),
+                source_operation: operation.clone(), source_input: self.input.occurrence.clone(), owner_revision: 0,
+            })
+        }).collect()
+    }
+}

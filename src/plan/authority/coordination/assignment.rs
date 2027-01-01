@@ -222,7 +222,7 @@ pub(super) fn change_identity(rows: &[journal::Record], subject: &QualifiedRef) 
 fn moves(rows: &[journal::Record]) -> impl DoubleEndedIterator<Item = &Move> {
     records(rows)
         .flat_map(|(_, r)| match &r.movement {
-            Movement::Assignment(m) => [Some(m.as_ref()), None],
+            Movement::Assignment(m) | Movement::Delivery { assignment: Some(m), .. } => [Some(m.as_ref()), None],
             Movement::Transfer {
                 source, successor, ..
             } => [Some(source.as_ref()), Some(successor.as_ref())],
@@ -6356,4 +6356,23 @@ pub(super) fn approval_already_settled(rows: &[journal::Record], approval: &Qual
                 .is_some_and(|settlement| settlement.approval.subject == *approval)
         })
     })
+}
+
+/// Prepare only this epoch's transition for the joint M49 and M12 owner commit.
+#[implements("FR-1692-AC-2", "FR-1572-AC-3")]
+pub(super) fn prepare_release(journal: &Journal<'_>, cut: &CaseAuthorityCut) -> Result<Move, Hold> {
+    let mut movement = qualify(&journal.rows, cut, true)?.clone();
+    let id = &cut.case.issued_id;
+    if movement.phase != Phase::Active
+        || movement.fenced.contains(id)
+        || !movement.active.contains(id)
+        || protection::busy(&journal.rows, &movement.proposal.id, Some(&[id.clone()].into()))
+    {
+        return Err(Hold::Unverified("M12 member release custody"));
+    }
+    movement.active.remove(id);
+    movement.returned.insert(id.clone());
+    movement.revision = movement.revision.checked_add(1).ok_or(Hold::Stale)?;
+    movement.event = None;
+    Ok(movement)
 }
