@@ -1637,3 +1637,30 @@ fn assignment_checks_delivery_holds_without_named_handoffs() {
     desk.try_as("assign", |e| e.assign("EX-4", Some(LANE)))
         .unwrap();
 }
+
+#[test]
+#[trace("FR-097-CON-1", "FR-097-AC-13")]
+fn dependency_edges_require_reader_confirmation_and_omit_empty_sets() {
+    let mut desk = planned();
+    let document = serde_json::to_value(&desk.plan).unwrap();
+    assert!(document["delivery"].get("dependency_edges").is_none());
+    assert!(
+        crate::program_review::PROGRAM_READER_CAPABILITIES.contains(&"delivery.dependency-edges")
+    );
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("typed.json");
+    let edge = json!({"id":"approval","waiting_task":{"kind":"change","id":"EX-4","revision":2},
+        "source":{"type":"plan"},"why":{"kind":"decision","kind_revision":1,"subject":{"decision":"d","disposition":"approved"}}});
+    std::fs::write(&file, json!({"dependency_edges":[edge]}).to_string()).unwrap();
+    let refused = desk
+        .settled(|editor| {
+            Deliver::Apply {
+                file,
+                allow_incompatible_readers: false,
+            }
+            .apply(editor)
+        })
+        .unwrap_err();
+    assert!(refused.message.contains("delivery.dependency-edges"));
+    assert_eq!(serde_json::to_value(&desk.plan).unwrap(), document);
+}

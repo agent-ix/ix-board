@@ -32,7 +32,7 @@ pub(crate) enum Command {
         /// The document: lists of deliverables, delivers, needs, milestones and targets, and
         /// under remove the keys to take out.
         file: PathBuf,
-        /// Confirm every reader supports delivery.typed-why before recording typed dependencies.
+        /// Confirm every reader supports delivery.typed-why and delivery.dependency-edges before recording typed dependencies.
         #[arg(long)]
         allow_incompatible_readers: bool,
     },
@@ -608,7 +608,7 @@ impl Command {
 fn check_readers(confirmed: bool) -> Result<(), PlanError> {
     if !confirmed {
         return Err(PlanError::refused(
-            "confirm delivery.typed-why on all readers before using --allow-incompatible-readers",
+            "confirm delivery.typed-why and delivery.dependency-edges on all readers before using --allow-incompatible-readers",
         ));
     }
     Ok(())

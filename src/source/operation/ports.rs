@@ -143,7 +143,7 @@ impl Run {
         if remaining.is_zero()
             || self
                 .github_sends
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |sent| {
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |sent| {
                     (sent < ceiling).then(|| sent + 1)
                 })
                 .is_err()

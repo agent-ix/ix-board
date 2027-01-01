@@ -50,7 +50,7 @@ fn history(repo: &str, request: History<'_>) -> Result<serde_json::Value, String
     selection.endpoint(repo, 1)?;
     let deadline = std::time::Instant::now() + GITHUB_COMMAND_TIMEOUT;
     let client = PullRequestReads::live(GITHUB_COMMAND_TIMEOUT);
-    GITHUB_CLI_CALLS.fetch_add(1, Ordering::Relaxed);
+    GITHUB_READS.fetch_add(1, Ordering::Relaxed);
     client.selected(repo, selection, deadline)
 }
 fn department(endpoint: &str, projection: &str) -> Result<String, String> {
