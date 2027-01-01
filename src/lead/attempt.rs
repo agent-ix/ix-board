@@ -553,11 +553,25 @@ mod tests {
             &json!({"program":context.program,"lanes":[{"address":context.lane}]}),
         )
         .unwrap();
-        let relay = test_relay::TestRelay::isolated([program]);
+        let relay = test_relay::TestRelay::isolated([]);
+        relay
+            .connect()
+            .put_program_doc(
+                context.program,
+                None,
+                &program.to_body().unwrap(),
+                "fixture",
+            )
+            .unwrap();
         let client = redis::Client::open(relay.url.as_str()).unwrap();
         let mut native = client.get_connection().unwrap();
         let mut audit = client.get_connection().unwrap();
-        let mut store = relay.store();
+        let mut store = crate::program_store::RelayStore::open(
+            &relay.url,
+            &relay.prefix,
+            Duration::from_secs(1),
+        )
+        .unwrap();
         let p = crate::program_registry::fetch(&mut store, context.program).unwrap();
         let membership =
             divergence::stop_membership_from(&mut store, &p, context.lane, context.session);
@@ -620,6 +634,22 @@ mod tests {
         assert_eq!(
             saved.decision["facts"]["source_evidence"][0]["source_evidence"]["verified"],
             true
+        );
+        halt::record_wait_fixture_on(
+            &mut store,
+            &mut native,
+            &relay.prefix,
+            &context,
+            saved.decision.clone(),
+        )
+        .unwrap();
+        let retained = halt::read_wait_fixture_on(&mut native, &relay.prefix, &context)
+            .unwrap()
+            .unwrap();
+        assert_eq!(retained.decision, saved.decision);
+        assert_ne!(
+            retained.stream_id, saved.stream_id,
+            "the static acceptance fixture must commit its own indexed original"
         );
     }
 

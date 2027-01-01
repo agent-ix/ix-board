@@ -491,15 +491,25 @@ pub(crate) struct StopRecord {
 
 #[cfg(test)]
 pub(crate) fn record_wait_fixture(context: &Context<'_>, event: Value) {
-    let membership = divergence::stop_membership(context.program, context.lane, context.session)
-        .expect("test Stop must have its genuine program decision proof");
-    append_to(
-        "board:halt:events:v1",
-        context,
-        vec![event],
-        Some(&membership),
-    )
-    .expect("test Stop must commit in the protected journal");
+    let mut store = crate::program_registry::connect().expect("test Stop program store");
+    let (prefix, mut connection) = connect().expect("test Stop relay");
+    record_wait_fixture_on(&mut store, &mut connection, &prefix, context, event)
+        .expect("test Stop must commit in the protected journal");
+}
+
+#[cfg(test)]
+pub(crate) fn record_wait_fixture_on(
+    store: &mut dyn crate::program_store::ProgramStore,
+    connection: &mut redis::Connection,
+    prefix: &str,
+    context: &Context<'_>,
+    event: Value,
+) -> Result<(), &'static str> {
+    let p = crate::program_registry::fetch(store, context.program)
+        .map_err(|_| "test Stop program unavailable")?;
+    let membership = divergence::stop_membership_from(store, &p, context.lane, context.session)
+        .map_err(|_| "test Stop decision proof unavailable")?;
+    append_ordinary_stop_fixture_on(connection, prefix, context, vec![event], Some(&membership))
 }
 
 #[cfg(test)]
