@@ -109,6 +109,15 @@ pub struct Record {
     /// Whether the stored receipt is current-applicable.
     pub applicable: bool,
 }
+impl Record {
+    /// Exact joined owner source. Round and local revision cannot alias another round's claims.
+    pub fn source(&self) -> ix_factory_contracts::identity::SubjectRevision {
+        ix_factory_contracts::identity::SubjectRevision {
+            subject: self.scope.review.clone(),
+            revision: format!("{}/{}", self.scope.round, self.revision),
+        }
+    }
+}
 /// One stable finding and its immutable current proposal/verification.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]

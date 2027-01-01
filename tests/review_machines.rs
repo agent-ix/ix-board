@@ -14,7 +14,7 @@ use ix_factory_contracts::{
     scope::OriginalEvidence,
 };
 use ix_trace_rs::trace;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 fn id(s: &str) -> QualifiedRef {
     QualifiedRef {
         issuer: "synthetic-owner".into(),
@@ -153,7 +153,7 @@ fn fixture() -> (Command, Sources) {
         inventory: Some(Inventory {
             complete: true,
             findings: vec![],
-            carried: BTreeMap::new(),
+            carried: vec![],
         }),
         custody: Some(Custody::Absent),
         ..Facts::default()
@@ -234,6 +234,7 @@ fn review_publication_and_independent_nonfix_disposition_complete_without_a_push
         reviewer: id("reviewer"),
         method: "rust-review".into(),
         record: Some(original("attributable-Linear-comment")),
+        dispatch: None,
         findings: vec![f.clone()],
         complete: true,
     });

@@ -10,7 +10,7 @@ use ix_factory_contracts::{
     scope::OriginalEvidence,
 };
 use ix_trace_rs::trace;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 fn id(name: &str) -> QualifiedRef {
     QualifiedRef {
@@ -111,6 +111,7 @@ fn fixture() -> (Record, Command, Qualified) {
         reviewer: a.principal.clone(),
         method: "rust-review".into(),
         record: Some(evidence("linear-comment")),
+        dispatch: Some(evidence("original-E005")),
         findings: vec![],
         complete: true,
     };
@@ -146,10 +147,15 @@ fn fixture() -> (Record, Command, Qualified) {
             inventory: Some(Inventory {
                 complete: true,
                 findings: vec![],
-                carried: BTreeMap::new(),
+                carried: vec![],
             }),
             retirement: Some(evidence("retirement")),
             retirement_kind: Some(RetirementKind::Supersession),
+            supersession_disposition: Some(Supersession::Replaced {
+                head: GitCommit {
+                    hash: s.subject.anchor.clone(),
+                },
+            }),
             proposal: Some(proposal(ProposalKind::Fix, 1)),
             head: Some(f.member.head.clone()),
             tests: Some(vec![evidence("M36")]),
@@ -236,6 +242,11 @@ fn review_case(n: u16, from: &str) -> (Record, Command, Qualified) {
         } else {
             q.facts.subject = Some(moved(&r.scope.subject));
         }
+        q.facts.supersession_disposition = Some(Supersession::Replaced {
+            head: GitCommit {
+                hash: q.facts.subject.as_ref().unwrap().anchor.clone(),
+            },
+        });
     }
     if matches!(c.action, Action::ApplySupersession) {
         r.supersession = q.facts.retirement.clone();
@@ -269,6 +280,9 @@ fn review_case(n: u16, from: &str) -> (Record, Command, Qualified) {
         }
         if matches!(n, 9 | 39) {
             p.custody = Custody::Unresolved;
+        }
+        if matches!(n, 75 | 76) {
+            p.dispatch = None;
         }
     }
     if matches!(n, 6 | 7) {
@@ -311,7 +325,10 @@ fn finding_case(n: u16, from: &str) -> (Record, Command, Qualified) {
     q.facts.inventory = Some(Inventory {
         complete: true,
         findings: vec![(f.original.id.clone(), None)],
-        carried: BTreeMap::from([(f.original.id.clone(), evidence("successor-backlink"))]),
+        carried: vec![FindingCarry {
+            finding: f.original.id.clone(),
+            original: evidence("successor-backlink"),
+        }],
     });
     c.action = if n <= 26 {
         let k = match n {
@@ -439,24 +456,14 @@ fn every_pinned_semantic_row_has_an_independent_exact_state_event_and_refusal_or
             let d = transition::transition(&r, &c, &q)
                 .unwrap_or_else(|e| panic!("{}: {e:?}", binding.id));
             assert_eq!(d.row, binding.id);
-            assert_eq!(
-                format!(
-                    "{:?}",
-                    if machine == "M45" {
-                        d.next.review_state
-                    } else {
-                        r.review_state
-                    }
-                ),
-                if machine == "M45" {
-                    row.to.clone()
-                } else {
-                    format!("{:?}", r.review_state)
-                },
-                "{}",
-                binding.id
-            );
-            if machine == "M46" {
+            if machine == "M45" {
+                assert_eq!(
+                    format!("{:?}", d.next.review_state),
+                    row.to,
+                    "{}",
+                    binding.id
+                );
+            } else {
                 assert_eq!(
                     format!("{:?}", d.next.findings[0].state),
                     row.to,
@@ -478,12 +485,22 @@ fn every_pinned_semantic_row_has_an_independent_exact_state_event_and_refusal_or
             assert!(binding.permitted_effects.is_empty());
             assert_eq!(d.evidence, q.evidence);
             assert_eq!(d.next.revision, r.revision + u64::from(d.refusal.is_none()));
-            let refusal_row = if machine == "M45" {
-                matches!(n, 2 | 74)
+            let expected_refusal = if machine == "M45" {
+                match n {
+                    2 => Some(Refusal::ReviewerNotIndependent),
+                    74 => Some(Refusal::UnsettledCustody),
+                    _ => None,
+                }
             } else {
-                matches!(n, 5 | 10 | 14 | 18 | 22 | 26 | 31 | 37) || n >= 39 && n % 2 == 0
+                match n {
+                    5 | 10 | 14 | 18 | 22 | 26 => Some(Refusal::NoLinkedTicket),
+                    31 => Some(Refusal::NoCorrectionHead),
+                    37 => Some(Refusal::OutcomeMismatch),
+                    n if n >= 39 && n % 2 == 0 => Some(Refusal::MissingCarry),
+                    _ => None,
+                }
             };
-            assert_eq!(d.refusal.is_some(), refusal_row, "{} refusal", binding.id);
+            assert_eq!(d.refusal, expected_refusal, "{} refusal", binding.id);
             let mut stale = c.clone();
             stale.revision = 0;
             assert_eq!(
@@ -732,10 +749,7 @@ fn actual_writer_pends_before_effective_change_and_recovers_lost_native_ack_unde
         participant_epoch: "1".into(),
         domain: rev("review-domain"),
         membership_rule: rev("native-membership"),
-        source: SubjectRevision {
-            subject: admitted.next.scope.review.clone(),
-            revision: "1".into(),
-        },
+        source: admitted.next.source(),
         scope: evidence("scope"),
     });
     let domain = p.domain.clone().unwrap();

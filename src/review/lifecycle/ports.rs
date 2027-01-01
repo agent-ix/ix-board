@@ -75,6 +75,7 @@ impl Owners for Closed {
         Err(unavailable())
     }
 }
+#[implements("FR-1685-AC-2", "FR-1686-AC-2")]
 fn required(f: &Facts) -> BTreeSet<Source> {
     let mut s = BTreeSet::new();
     if f.methods.is_some() {
@@ -98,7 +99,8 @@ fn required(f: &Facts) -> BTreeSet<Source> {
     if f.inventory.is_some() {
         s.insert(Source::Inventory);
     }
-    if f.retirement.is_some() || f.retirement_kind.is_some() {
+    if f.retirement.is_some() || f.retirement_kind.is_some() || f.supersession_disposition.is_some()
+    {
         s.insert(Source::Retirement);
     }
     if f.proposal.is_some() {

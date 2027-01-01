@@ -11,7 +11,7 @@ use crate::{
 };
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 /// Immutable complete reviewed member, including its freeze and test evidence.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -297,6 +297,8 @@ pub struct Posting {
     pub method: String,
     /// Original independently fetched Linear record, when stored.
     pub record: Option<OriginalEvidence>,
+    /// Attributable original dispatch/effect evidence; an allocation alone is not dispatch.
+    pub dispatch: Option<OriginalEvidence>,
     /// Complete original intake inventory, explicitly empty when clean.
     pub findings: Vec<Finding>,
     /// Whether the original provider/intake inventory was read in full.
@@ -311,7 +313,7 @@ pub struct Inventory {
     /// Original IDs and current dispositions; None remains active.
     pub findings: Vec<(QualifiedRef, Option<Disposition>)>,
     /// Each original nonterminal finding's durable successor/discharge.
-    pub carried: BTreeMap<QualifiedRef, OriginalEvidence>,
+    pub carried: Vec<FindingCarry>,
 }
 /// Independent prior-review readback for the protected delta request.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -346,6 +348,8 @@ pub struct Facts {
     pub retirement: Option<OriginalEvidence>,
     /// Closed discriminator prevents an E196 from masquerading as E420 or design evidence.
     pub retirement_kind: Option<RetirementKind>,
+    /// Exact original replacement/withdrawal arm for a new E196 decision.
+    pub supersession_disposition: Option<Supersession>,
     /// Original immutable proposal.
     pub proposal: Option<Proposal>,
     /// Exact verification head independently read from M35/M43.

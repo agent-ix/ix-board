@@ -549,21 +549,12 @@ pub(crate) struct DispositionRecord {
     pub data: DispositionData,
 }
 
-/// A lead record that can extend review coverage or close findings.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum LeadKind {
-    Rebase { exit: i64 },
-    FinalFix { closes: BTreeSet<(u64, String)> },
-}
-
-/// A parsed `lead-record` of kind `rebase` or `final-fix`.
+/// A historical `lead-record` observation, with no coverage or disposition authority.
 #[derive(Clone, Debug)]
 pub(crate) struct LeadRecord {
     pub stamp: Stamp,
     pub pr: String,
-    pub from: String,
     pub head: String,
-    pub kind: LeadKind,
 }
 
 /// A marker comment that could not be read as a complete record.
@@ -784,31 +775,19 @@ pub(crate) fn read(comments: &[MarkerComment]) -> Records {
                 if !is_full_hash(&from) || !is_full_hash(&head) {
                     return Err("lead record from and head must be full commit hashes".into());
                 }
-                let kind = if kind == Some("rebase") {
-                    LeadKind::Rebase {
-                        exit: field(&fields, "exit")?
-                            .parse()
-                            .map_err(|_| "lead record exit is not a number")?,
-                    }
+                if kind == Some("rebase") {
+                    let _: i64 = field(&fields, "exit")?
+                        .parse()
+                        .map_err(|_| "lead record exit is not a number")?;
                 } else {
-                    let mut closes = BTreeSet::new();
                     for item in field(&fields, "fnd")?.split(',') {
-                        let (sr, fnd) = item
-                            .split_once('/')
+                        item.split_once('/')
                             .and_then(|(sr, fnd)| Some((sr_number(sr)?, fnd)))
                             .filter(|(_, fnd)| is_fnd(fnd))
                             .ok_or("lead record fnd is not SR-NNN/FND-NNN")?;
-                        closes.insert((sr, fnd.to_owned()));
                     }
-                    LeadKind::FinalFix { closes }
-                };
-                Ok(LeadRecord {
-                    stamp,
-                    pr,
-                    from,
-                    head,
-                    kind,
-                })
+                }
+                Ok(LeadRecord { stamp, pr, head })
             });
             match parsed {
                 Ok(record) => records.lead.push(record),

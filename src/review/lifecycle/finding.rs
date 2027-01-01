@@ -4,6 +4,7 @@
 use super::{transition::*, *};
 use ix_trace_rs::implements;
 
+#[implements("FR-1686-AC-2")]
 fn proposed(k: ProposalKind) -> FindingState {
     match k {
         ProposalKind::Fix => FindingState::FixProposed,
@@ -12,6 +13,7 @@ fn proposed(k: ProposalKind) -> FindingState {
         ProposalKind::NoChange => FindingState::NoChangeProposed,
     }
 }
+#[implements("FR-1686-AC-2")]
 fn kind(s: FindingState) -> Option<ProposalKind> {
     match s {
         FindingState::FixProposed => Some(ProposalKind::Fix),
@@ -21,6 +23,7 @@ fn kind(s: FindingState) -> Option<ProposalKind> {
         _ => None,
     }
 }
+#[implements("FR-1686-AC-3")]
 fn carry_base(s: FindingState) -> Result<u16, Refusal> {
     match s {
         FindingState::Open => Ok(39),
@@ -33,6 +36,7 @@ fn carry_base(s: FindingState) -> Result<u16, Refusal> {
         _ => Err(Refusal::Closed),
     }
 }
+#[implements("FR-1686-AC-2")]
 fn proposal_row(s: FindingState, k: ProposalKind) -> Result<u16, Refusal> {
     let offset = match k {
         ProposalKind::Fix => 0,
@@ -70,6 +74,7 @@ fn proposal_row(s: FindingState, k: ProposalKind) -> Result<u16, Refusal> {
         _ => Err(Refusal::WrongPhase),
     }
 }
+#[implements("FR-1686-AC-2")]
 fn missing_link_row(s: FindingState) -> Result<u16, Refusal> {
     match s {
         FindingState::Open => Ok(5),
@@ -276,7 +281,7 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
             }
             let base = carry_base(f.state)? + if *withdrawal { 2 } else { 0 };
             let i = inventory(r, q)?;
-            if i.carried.contains_key(id) {
+            if i.carried.iter().any(|carry| &carry.finding == id) {
                 next.findings[index].state = FindingState::Superseded;
                 base
             } else {

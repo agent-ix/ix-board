@@ -190,6 +190,31 @@ impl Store {
                 Err(refusal(Refusal::Conflict))
             };
         }
+        let mut records = self
+            .connection
+            .prepare("SELECT payload FROM review_current")
+            .map_err(db)?;
+        let rows = records
+            .query_map([], |row| row.get::<_, Vec<u8>>(0))
+            .map_err(db)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db)?;
+        let mut matched = false;
+        for payload in rows {
+            let current: Record = decode(&payload)?;
+            if current.source() == r.key.source
+                && current.scope.case == r.key.scope.case
+                && current.scope.assignment == r.key.scope.assignment
+                && current.scope.epoch == r.key.scope.assignment_epoch
+            {
+                matched = true;
+                break;
+            }
+        }
+        if !matched {
+            return Err(refusal(Refusal::WrongScope));
+        }
+        drop(records);
         p.register(r)?;
         let original = p.registration(&ReadOriginalPermissionDisposition {
             operation: r.operation.clone(),
@@ -364,6 +389,9 @@ impl Store {
         let Some(domain) = p.domain(r)? else {
             return Ok(());
         };
+        if domain.source != r.source() {
+            return Err(refusal(Refusal::WrongScope));
+        }
         let request = PendSourcePermissionDomain {
             operation: c.id.clone(),
             domain,
@@ -372,7 +400,7 @@ impl Store {
                 bytes: bytes(c)?,
             },
             causal_input: c.original.clone(),
-            previous_owner_revision: r.revision.to_string(),
+            previous_owner_revision: r.source().revision,
             reason: "review_source_revision_changed".into(),
         };
         request.validate()?;
@@ -720,12 +748,7 @@ fn canonical(
                     .as_ref()
                     .ok_or_else(|| refusal(Refusal::UnknownEvidence))?
                     .carried
-                    .iter()
-                    .map(|(id, original)| FindingCarry {
-                        finding: id.clone(),
-                        original: original.clone(),
-                    })
-                    .collect(),
+                    .clone(),
             },
         },
         _ => return Ok(None),

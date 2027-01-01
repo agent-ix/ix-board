@@ -5,6 +5,7 @@ use super::*;
 use ix_trace_rs::implements;
 use std::collections::BTreeSet;
 
+#[implements("FR-1685-AC-2", "FR-1686-AC-2")]
 pub(super) fn actor<'a>(
     scope: &ReviewScope,
     q: &'a Qualified,
@@ -19,15 +20,18 @@ pub(super) fn actor<'a>(
     }
     Ok(a)
 }
+#[implements("FR-1685-AC-1", "FR-1686-AC-2")]
 pub(super) fn independent(scope: &ReviewScope, a: &Actor) -> Result<(), Refusal> {
     if a.principal == scope.author || a.principal == scope.lead {
         return Err(Refusal::ReviewerNotIndependent);
     }
     Ok(())
 }
+#[implements("FR-1685-AC-1")]
 pub(super) fn subject(q: &Qualified) -> Result<&Subject, Refusal> {
     q.facts.subject.as_ref().ok_or(Refusal::UnknownEvidence)
 }
+#[implements("FR-1685-AC-4")]
 pub(super) fn settled(r: &Record, q: &Qualified) -> Result<(), Refusal> {
     let c = q
         .facts
@@ -42,6 +46,7 @@ pub(super) fn settled(r: &Record, q: &Qualified) -> Result<(), Refusal> {
     }
     Ok(())
 }
+#[implements("FR-1685-AC-3")]
 pub(super) fn inventory<'a>(r: &Record, q: &'a Qualified) -> Result<&'a Inventory, Refusal> {
     let i = q.facts.inventory.as_ref().ok_or(Refusal::UnknownEvidence)?;
     let ids: BTreeSet<_> = i.findings.iter().map(|(id, _)| id).collect();
@@ -59,15 +64,18 @@ pub(super) fn inventory<'a>(r: &Record, q: &'a Qualified) -> Result<&'a Inventor
     }
     Ok(i)
 }
+#[implements("FR-1685-AC-4", "FR-1686-AC-3")]
 pub(super) fn carry(r: &Record, q: &Qualified) -> Result<(), Refusal> {
     let i = inventory(r, q)?;
     if i.findings.iter().any(|(id, d)| {
-        matches!(d, None | Some(Disposition::StillOpen)) && !i.carried.contains_key(id)
+        matches!(d, None | Some(Disposition::StillOpen))
+            && !i.carried.iter().any(|carry| &carry.finding == id)
     }) {
         return Err(Refusal::MissingCarry);
     }
     Ok(())
 }
+#[implements("FR-1685-AC-2", "FR-1686-AC-2")]
 pub(super) fn outcome(
     row: u16,
     prefix: &str,
@@ -133,6 +141,7 @@ pub(super) fn admit(c: &Command, q: &Qualified) -> Result<Decision, Refusal> {
         evidence: q.evidence.clone(),
     })
 }
+#[implements("FR-1685-AC-3")]
 fn posting<'a>(r: &Record, q: &'a Qualified) -> Result<&'a Posting, Refusal> {
     let p = q.facts.posting.as_ref().ok_or(Refusal::UnknownEvidence)?;
     let reviewer = r.reviewer.as_ref().ok_or(Refusal::UnknownEvidence)?;
@@ -156,6 +165,7 @@ fn posting<'a>(r: &Record, q: &'a Qualified) -> Result<&'a Posting, Refusal> {
     }
     Ok(p)
 }
+#[implements("FR-1685-AC-3")]
 fn complete(p: &Posting) -> Result<(), Refusal> {
     let ids: BTreeSet<_> = p.findings.iter().map(|f| &f.id).collect();
     if !p.complete
@@ -168,6 +178,7 @@ fn complete(p: &Posting) -> Result<(), Refusal> {
     }
     Ok(())
 }
+#[implements("FR-1685-AC-2")]
 fn exit_base(s: ReviewState) -> Result<u16, Refusal> {
     match s {
         ReviewState::Requested => Ok(41),
@@ -281,6 +292,9 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
                 (ReviewState::Recording, PostingDisposition::RecordedStale) if !current => 90,
                 _ => return Err(Refusal::WrongPhase),
             };
+            if matches!(row, 4 | 5) && p.dispatch.is_none() {
+                return Err(Refusal::UnknownEvidence);
+            }
             if matches!(row, 8 | 10 | 37 | 90) && p.custody != Custody::Settled {
                 return Err(Refusal::UnsettledCustody);
             }
@@ -290,7 +304,7 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
             if matches!(row, 9 | 39) && p.custody != Custody::Unresolved {
                 return Err(Refusal::WrongScope);
             }
-            if matches!(row, 75 | 76) && p.record.is_none() && p.custody != Custody::Unresolved {
+            if matches!(row, 75 | 76) && p.record.is_none() && p.dispatch.is_none() {
                 return Err(Refusal::UnknownEvidence);
             }
             if matches!(row, 37 | 90) {
@@ -432,23 +446,48 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
             }
             settled(r, q)?;
             carry(r, q)?;
-            let receipt = q.facts.retirement.clone().ok_or(Refusal::UnknownEvidence)?;
+            q.facts
+                .retirement
+                .as_ref()
+                .ok_or(Refusal::UnknownEvidence)?;
             if r.supersession.is_some() {
                 return Err(Refusal::Conflict);
             }
-            next.supersession = Some(receipt.clone());
             next.applicable = false;
-            events.push(Publication::E196 {
-                body: ReviewSuperseded {
-                    occurred_at: c.occurred_at.clone(),
-                    review: r.scope.review.clone(),
-                    disposition: Supersession::Replaced {
-                        head: GitCommit {
-                            hash: subject(q)?.anchor.clone(),
-                        },
+            let disposition = q
+                .facts
+                .supersession_disposition
+                .clone()
+                .ok_or(Refusal::UnknownEvidence)?;
+            match &disposition {
+                Supersession::Replaced { head } if head.hash != subject(q)?.anchor => {
+                    return Err(Refusal::WrongScope);
+                }
+                Supersession::Withdrawn { reason } if !*design || reason.trim().is_empty() => {
+                    return Err(Refusal::WrongScope);
+                }
+                _ => {}
+            }
+            let body = ReviewSuperseded {
+                occurred_at: c.occurred_at.clone(),
+                review: r.scope.review.clone(),
+                disposition,
+            };
+            use sha2::{Digest, Sha256};
+            let identity = serde_json::to_vec(&(&r.scope.review, r.scope.round, "E196"))
+                .map_err(|_| Refusal::Conflict)?;
+            next.supersession = Some(OriginalEvidence {
+                source: ix_factory_contracts::identity::SubjectRevision {
+                    subject: QualifiedRef {
+                        issuer: "Board".into(),
+                        kind: "event".into(),
+                        issued_id: format!("E196/{:x}", Sha256::digest(identity)),
                     },
+                    revision: "1".into(),
                 },
+                bytes: serde_json::to_vec(&body).map_err(|_| Refusal::Conflict)?,
             });
+            events.push(Publication::E196 { body });
             base + u16::from(*design)
         }
         Action::ApplySupersession => {
