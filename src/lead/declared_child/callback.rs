@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::{halt::Context, lead::attempt};
 
-use super::journal::{Observation, Operation, Outcome, Receipt};
+use super::journal::{self, Observation, Operation, Outcome, Receipt};
 use super::{
     Call, Epochs, NativeChildHookCaller, Parent, SpawnInput, call_key, connect, coverage,
     parse_envelope, read_parent_records, returned_agent_id, store, valid_child_id, verified_parent,
@@ -32,6 +32,43 @@ struct Event {
 enum Phase {
     PreToolUse,
     PostToolUse,
+}
+
+enum PreFailure {
+    Refused(&'static str),
+    MissingReceipt,
+    Journal(journal::Error),
+}
+
+impl From<journal::Error> for PreFailure {
+    fn from(error: journal::Error) -> Self {
+        Self::Journal(error)
+    }
+}
+
+impl PreFailure {
+    fn decision(&self) -> (&'static str, String, Option<&'static str>) {
+        match self {
+            Self::Refused(reason) => ("refuse", (*reason).into(), None),
+            Self::MissingReceipt => (
+                "cannot_decide",
+                "native close has no live protected child receipt".into(),
+                Some("protected_child_receipt"),
+            ),
+            Self::Journal(error) => {
+                let reason = error.to_string();
+                match error {
+                    journal::Error::Capacity | journal::Error::Replay => ("refuse", reason, None),
+                    journal::Error::Pending
+                    | journal::Error::Malformed
+                    | journal::Error::Unsupported(_)
+                    | journal::Error::Conflict => {
+                        ("cannot_decide", reason, Some("protected_child_journal"))
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -208,90 +245,34 @@ pub(in crate::lead) fn handle(
         observed.retain_original(&mut conn, &prefix, program, &work.binding, &next, verify)?;
         return Err("unexpected successful native child resume invalidated the inventory".into());
     }
-    let operation = match event.tool_name.as_str() {
-        "spawn_agent" => {
-            let input: SpawnInput = serde_json::from_value(event.tool_input.clone())
-                .map_err(|_| "native spawn input is malformed")?;
-            let original_tickets;
-            let allowed = if let Some(prior) = prior {
-                original_tickets = prior
-                    .parent
-                    .assignment
-                    .tickets
-                    .keys()
-                    .cloned()
-                    .collect::<Vec<_>>();
-                // The assignment orders ticket epochs. Preserve original dispatch ordering
-                // across the authenticated Post of a live operation.
-                if let Operation::Spawn { dispatch, .. } = &prior.operation {
-                    let mut allowed = dispatch.tickets.clone();
-                    allowed.extend(
-                        original_tickets
-                            .into_iter()
-                            .filter(|id| !dispatch.tickets.contains(id)),
-                    );
-                    allowed
-                } else {
-                    return Err("native spawn conflicts with the original operation".into());
-                }
-            } else {
-                current
-                    .as_ref()
-                    .ok_or("native spawn has no protected admission")?
-                    .1
-                    .clone()
-            };
-            let (dispatch, envelope_digest) = match parse_envelope(&input.message, &allowed) {
-                Ok(parsed) => parsed,
-                Err(reason) => {
-                    if event.phase() == Phase::PreToolUse
-                        && prior.is_none()
-                        && let Some((parent, _)) = current.as_ref()
-                        && observed.confirm(&mut conn, &prefix, parent, verify).is_ok()
-                    {
-                        project(
-                            parent,
-                            &call,
-                            attempt::Phase::Admission,
-                            json!({"result":"refuse","resolution":reason}),
-                        );
-                    }
-                    return Err(reason.into());
-                }
-            };
-            Operation::Spawn {
-                dispatch,
-                envelope_digest,
-            }
-        }
-        "multi_agent_v1close_agent" => {
-            let input: CloseInput = serde_json::from_value(event.tool_input.clone())
-                .map_err(|_| "native close input is malformed")?;
-            if !valid_child_id(&input.target) {
-                return Err("native close target is invalid".into());
-            }
-            let spawn_call = if let Some(prior) = prior {
-                let Operation::Close { spawn_call, .. } = &prior.operation else {
-                    return Err("native close conflicts with the original operation".into());
-                };
-                spawn_call.clone()
-            } else {
+    let mut refuse = |failure: PreFailure| {
+        project_pre_failure(
+            &event,
+            prior,
+            current.as_ref().map(|(parent, _)| parent),
+            failure,
+            |parent| {
                 observed
-                    .journal
-                    .occupancy()
-                    .map_err(|error| error.to_string())?
-                    .get(input.target.as_str())
-                    .ok_or("native close has no live protected child receipt")?
-                    .call
-                    .clone()
-            };
-            Operation::Close {
-                child: input.target,
-                spawn_call,
-            }
-        }
-        _ => return Err("native child operation is not authorized".into()),
+                    .confirm(&mut conn, &prefix, parent, &verify)
+                    .is_ok()
+            },
+            |parent, event| {
+                project(
+                    parent,
+                    &call,
+                    "child-refusal",
+                    [(attempt::Phase::Admission, event)],
+                )
+            },
+        )
     };
+    let operation = operation_for(
+        &event,
+        prior,
+        current.as_ref().map(|(_, tickets)| tickets.as_slice()),
+        &observed.journal,
+    )
+    .map_err(&mut refuse)?;
     match event.phase() {
         Phase::PreToolUse => {
             let (parent, _) = current
@@ -306,14 +287,14 @@ pub(in crate::lead) fn handle(
                 Some(prior)
             } else {
                 next.reserve(parent.clone(), call.clone(), operation, now)
-                    .map_err(|error| error.to_string())?;
+                    .map_err(|error| refuse(error.into()))?;
                 next.bind_original_generation(&call, callback.generation())
-                    .map_err(|error| error.to_string())?;
+                    .map_err(|error| refuse(error.into()))?;
                 observed.replace(&mut conn, &prefix, parent, &next, verify)?;
                 next.find(&call)
             };
             if let Some(original) = original {
-                project_admission(original);
+                project_receipt(original);
             }
             Ok(())
         }
@@ -390,52 +371,362 @@ pub(in crate::lead) fn handle(
                 }
                 Ok(())
             })();
-            if let Some(receipt) = next.find(&call)
-                && let Some(outcome) = receipt.original_outcome()
-            {
-                project(
-                    &receipt.parent,
-                    &call,
-                    attempt::Phase::Outcome,
-                    json!({"result":"observed","resolution":outcome}),
-                );
+            if let Some(receipt) = next.find(&call) {
+                project_receipt(receipt);
             }
             result
         }
     }
 }
 
-fn project_admission(receipt: &Receipt) {
+fn operation_for(
+    event: &Event,
+    prior: Option<&Receipt>,
+    assigned: Option<&[String]>,
+    journal: &journal::Journal,
+) -> Result<Operation, PreFailure> {
+    match event.tool_name.as_str() {
+        "spawn_agent" => {
+            let input: SpawnInput = serde_json::from_value(event.tool_input.clone())
+                .map_err(|_| PreFailure::Refused("native spawn input is malformed"))?;
+            let allowed = if let Some(prior) = prior {
+                let Operation::Spawn { dispatch, .. } = &prior.operation else {
+                    return Err(PreFailure::Refused(
+                        "native spawn conflicts with the original operation",
+                    ));
+                };
+                // Preserve dispatch order from the authenticated original operation.
+                let mut allowed = dispatch.tickets.clone();
+                allowed.extend(
+                    prior
+                        .parent
+                        .assignment
+                        .tickets
+                        .keys()
+                        .filter(|id| !dispatch.tickets.contains(id))
+                        .cloned(),
+                );
+                allowed
+            } else {
+                assigned
+                    .ok_or(PreFailure::Refused(
+                        "native spawn has no protected admission",
+                    ))?
+                    .to_vec()
+            };
+            let (dispatch, envelope_digest) =
+                parse_envelope(&input.message, &allowed).map_err(PreFailure::Refused)?;
+            Ok(Operation::Spawn {
+                dispatch,
+                envelope_digest,
+            })
+        }
+        "multi_agent_v1close_agent" => {
+            let input: CloseInput = serde_json::from_value(event.tool_input.clone())
+                .map_err(|_| PreFailure::Refused("native close input is malformed"))?;
+            if !valid_child_id(&input.target) {
+                return Err(PreFailure::Refused("native close target is invalid"));
+            }
+            let spawn_call = if let Some(prior) = prior {
+                let Operation::Close { spawn_call, .. } = &prior.operation else {
+                    return Err(PreFailure::Refused(
+                        "native close conflicts with the original operation",
+                    ));
+                };
+                spawn_call.clone()
+            } else {
+                journal
+                    .occupancy()?
+                    .get(input.target.as_str())
+                    .ok_or(PreFailure::MissingReceipt)?
+                    .call
+                    .clone()
+            };
+            Ok(Operation::Close {
+                child: input.target,
+                spawn_call,
+            })
+        }
+        _ => Err(PreFailure::Refused(
+            "native child operation is not authorized",
+        )),
+    }
+}
+
+#[implements("FR-057-AC-32", "FR-057-AC-33")]
+fn project_pre_failure(
+    event: &Event,
+    prior: Option<&Receipt>,
+    parent: Option<&Parent>,
+    failure: PreFailure,
+    verify: impl FnOnce(&Parent) -> bool,
+    publish: impl FnOnce(&Parent, Value),
+) -> String {
+    let (result, reason, missing_fact) = failure.decision();
+    if event.phase() == Phase::PreToolUse
+        && prior.is_none()
+        && let Some(parent) = parent
+        && verify(parent)
+    {
+        // A decision without a protected reservation never supplies an admission.
+        publish(
+            parent,
+            json!({"result":result, "resolution":reason,
+            "missing_fact":missing_fact, "tool":event.tool_name}),
+        );
+    }
+    reason
+}
+
+#[implements("FR-057-AC-32", "FR-057-AC-36")]
+fn project_receipt(receipt: &Receipt) {
     project(
         &receipt.parent,
         &receipt.call,
-        attempt::Phase::Admission,
-        json!({"result":"allow","resolution":"reserved","operation":receipt.operation,
-            "reserved_ms":receipt.reserved_at_ms}),
+        "child",
+        receipt_phases(receipt),
     );
 }
 
-fn project(parent: &Parent, call: &Call, phase: attempt::Phase, event: Value) {
-    let result = (|| {
-        let id = attempt::Id::parse(&format!("child-{}", call_key(parent, call)?))
-            .ok_or("invalid child attempt ID")?;
-        let context = Context {
-            program: &parent.program,
-            lane: &parent.binding.address,
-            session: &call.session_id,
-            child: None,
-        };
-        let deadline = std::time::Instant::now() + attempt::SUPERVISOR_AUDIT_WINDOW;
-        let (prefix, mut conn) = attempt::connect_bounded(deadline)?;
+fn receipt_phases(receipt: &Receipt) -> impl Iterator<Item = (attempt::Phase, Value)> {
+    let admission = json!({"result":"allow","resolution":"reserved","operation":receipt.operation,
+        "reserved_ms":receipt.reserved_at_ms});
+    std::iter::once((attempt::Phase::Admission, admission)).chain(receipt.original_outcome().map(
+        |outcome| {
+            (
+                attempt::Phase::Outcome,
+                json!({"result":"observed","resolution":outcome}),
+            )
+        },
+    ))
+}
+
+fn project(
+    parent: &Parent,
+    call: &Call,
+    branch: &str,
+    phases: impl IntoIterator<Item = (attempt::Phase, Value)>,
+) {
+    let deadline = std::time::Instant::now() + attempt::SUPERVISOR_AUDIT_WINDOW;
+    let result = attempt::connect_bounded(deadline).and_then(|(prefix, mut conn)| {
+        project_on(&mut conn, &prefix, parent, call, branch, phases)
+    });
+    if let Err(reason) = result {
+        eprintln!("Native child attempt audit unavailable. {reason}");
+    }
+}
+
+fn project_on(
+    conn: &mut redis::Connection,
+    prefix: &str,
+    parent: &Parent,
+    call: &Call,
+    branch: &str,
+    phases: impl IntoIterator<Item = (attempt::Phase, Value)>,
+) -> Result<(), &'static str> {
+    let id = attempt_id(parent, call, branch)?;
+    let context = Context {
+        program: &parent.program,
+        lane: &parent.binding.address,
+        session: &call.session_id,
+        child: None,
+    };
+    for (phase, event) in phases {
         let row = attempt::Record::new(
             &context,
             &id,
             phase,
             json!({"decision_point":"native_child_operation","call":call,"decision":event}),
         );
-        attempt::write(&mut conn, &prefix, &row)
-    })();
-    if let Err(reason) = result {
-        eprintln!("Native child attempt audit unavailable. {reason}");
+        attempt::write(conn, prefix, &row)?;
+    }
+    Ok(())
+}
+
+fn attempt_id(parent: &Parent, call: &Call, branch: &str) -> Result<attempt::Id, &'static str> {
+    attempt::Id::parse(&format!("{branch}-{}", call_key(parent, call)?))
+        .ok_or("invalid child attempt ID")
+}
+
+#[cfg(test)]
+mod tests {
+    use ix_trace_rs::trace;
+
+    use super::*;
+    use crate::lead::declared_child::{journal::tests::fixture, test_relay::TestRelay};
+
+    #[test]
+    #[trace("FR-057-AC-32", "FR-057-AC-36")]
+    fn matched_child_post_repairs_a_failed_pre_audit_from_the_original_receipt() {
+        let relay = TestRelay::with_programs([]);
+        let client = redis::Client::open(relay.url.as_str()).unwrap();
+        let mut conn = client.get_connection().unwrap();
+        let prefix = &relay.prefix;
+        let (mut journal, parent, call, operation) = fixture();
+        journal
+            .reserve(parent.clone(), call.clone(), operation.clone(), 2)
+            .unwrap();
+        journal.bind_original_generation(&call, 7).unwrap();
+        let id = attempt_id(&parent, &call, "child").unwrap();
+        let context = Context {
+            program: &parent.program,
+            lane: &parent.binding.address,
+            session: &call.session_id,
+            child: None,
+        };
+        let admission = attempt::Record::new(&context, &id, attempt::Phase::Admission, json!({}));
+        let key = admission.key(prefix);
+        redis::cmd("SET")
+            .arg(&key)
+            .arg("wrong Redis type")
+            .exec(&mut conn)
+            .unwrap();
+        let protected = journal.find(&call).unwrap();
+        assert!(
+            project_on(
+                &mut conn,
+                prefix,
+                &parent,
+                &call,
+                "child",
+                receipt_phases(protected)
+            )
+            .is_err()
+        );
+        drop(conn);
+        let mut conn = client.get_connection().unwrap();
+        redis::cmd("DEL").arg(&key).exec(&mut conn).unwrap();
+        assert!(
+            attempt::read(&mut conn, prefix, context.program, context.lane, &id)
+                .unwrap()
+                .is_empty()
+        );
+
+        for observed_at_ms in [3, 30] {
+            journal
+                .record_provider_outcome(
+                    &parent,
+                    &call,
+                    &operation,
+                    7,
+                    Observation {
+                        outcome: Outcome::Spawned {
+                            child: "01a2b3c4-d5e6-47f8-9012-3456789abcd0".into(),
+                        },
+                        observed_at_ms,
+                    },
+                )
+                .unwrap();
+            let protected = journal.find(&call).unwrap();
+            project_on(
+                &mut conn,
+                prefix,
+                &parent,
+                &call,
+                "child",
+                receipt_phases(protected),
+            )
+            .unwrap();
+        }
+        let phases = attempt::read(&mut conn, prefix, context.program, context.lane, &id).unwrap();
+        assert_eq!(
+            phases.iter().map(|row| row.phase).collect::<Vec<_>>(),
+            [attempt::Phase::Admission, attempt::Phase::Outcome]
+        );
+        assert_eq!(phases[0].event["decision"]["reserved_ms"], 2);
+        assert_eq!(
+            phases[1].event["decision"]["resolution"]["observed_at_ms"],
+            3
+        );
+        let recent: usize = redis::cmd("XLEN")
+            .arg(admission.stream(prefix))
+            .query(&mut conn)
+            .unwrap();
+        assert_eq!(recent, 2);
+    }
+
+    #[test]
+    #[trace("FR-057-AC-32", "FR-057-AC-33")]
+    fn child_pre_audit_retains_missing_receipts_and_refusals_only_when_verified() {
+        let relay = TestRelay::with_programs([]);
+        let mut conn = redis::Client::open(relay.url.as_str())
+            .unwrap()
+            .get_connection()
+            .unwrap();
+        let prefix = &relay.prefix;
+        let (journal, parent, call, _) = fixture();
+        let mut event = Event {
+            hook_event_name: Phase::PreToolUse,
+            session_id: call.session_id.clone(),
+            turn_id: call.turn_id.clone(),
+            tool_use_id: call.tool_use_id.clone(),
+            tool_name: "multi_agent_v1close_agent".into(),
+            transcript_path: std::path::PathBuf::new(),
+            tool_input: json!({"target":"01a2b3c4-d5e6-47f8-9012-3456789abcd0"}),
+            tool_response: None,
+        };
+        let failure = operation_for(&event, None, Some(&[]), &journal).unwrap_err();
+        let reason = project_pre_failure(
+            &event,
+            None,
+            Some(&parent),
+            failure,
+            |verified| verified == &parent,
+            |parent, value| {
+                project_on(
+                    &mut conn,
+                    prefix,
+                    parent,
+                    &call,
+                    "child-refusal",
+                    [(attempt::Phase::Admission, value)],
+                )
+                .unwrap()
+            },
+        );
+        assert_eq!(reason, "native close has no live protected child receipt");
+        let id = attempt_id(&parent, &call, "child-refusal").unwrap();
+        let phases = attempt::read(
+            &mut conn,
+            prefix,
+            &parent.program,
+            &parent.binding.address,
+            &id,
+        )
+        .unwrap();
+        assert_eq!(phases[0].event["decision"]["result"], "cannot_decide");
+        assert_eq!(
+            phases[0].event["decision"]["missing_fact"],
+            "protected_child_receipt"
+        );
+        assert!(journal.find(&call).is_none());
+
+        let mut published = None;
+        project_pre_failure(
+            &event,
+            None,
+            Some(&parent),
+            journal::Error::Capacity.into(),
+            |_| true,
+            |_, value| published = Some(value),
+        );
+        assert_eq!(published.unwrap()["result"], "refuse");
+        project_pre_failure(
+            &event,
+            None,
+            Some(&parent),
+            PreFailure::MissingReceipt,
+            |_| false,
+            |_, _| panic!("unverified PRE must not publish"),
+        );
+        event.hook_event_name = Phase::PostToolUse;
+        project_pre_failure(
+            &event,
+            None,
+            Some(&parent),
+            PreFailure::MissingReceipt,
+            |_| panic!("unmatched POST must not enter admission verification"),
+            |_, _| panic!("unmatched POST must not publish"),
+        );
     }
 }

@@ -493,6 +493,33 @@ pub(crate) fn record_wait_fixture(context: &Context<'_>, event: Value) {
     append(context, vec![event]).expect("test Stop must commit in the protected journal");
 }
 
+#[cfg(test)]
+pub(crate) fn append_ordinary_stop_fixture_on(
+    connection: &mut redis::Connection,
+    prefix: &str,
+    context: &Context<'_>,
+    events: Vec<Value>,
+) -> Result<(), &'static str> {
+    append_connected(
+        "board:halt:events:v1",
+        context,
+        events,
+        prefix,
+        connection,
+        false,
+    )
+    .map(|_| ())
+}
+
+#[cfg(test)]
+pub(crate) fn read_wait_fixture_on(
+    connection: &mut redis::Connection,
+    prefix: &str,
+    context: &Context<'_>,
+) -> Result<Option<StopRecord>, &'static str> {
+    wait_journal::read(connection, prefix, context)
+}
+
 /// Read the latest main Stop even when the build outlives the audit history window.
 #[implements("FR-057-AC-18", "FR-058-AC-2")]
 pub(crate) fn saved_stop(context: &Context<'_>) -> Result<Option<StopRecord>, &'static str> {

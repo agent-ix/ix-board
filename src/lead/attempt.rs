@@ -112,20 +112,26 @@ impl Stop {
     }
 
     /// Project a verified candidate after the owner makes its decision.
-    pub(super) fn candidate(&self, context: &Context<'_>, mut event: Value) {
+    pub(super) fn candidate(&self, context: &Context<'_>, event: Value) {
+        self.publish(context, event, write_bounded);
+    }
+
+    fn publish(
+        &self,
+        context: &Context<'_>,
+        mut event: Value,
+        write: impl FnOnce(Instant, &Record) -> Result<(), &'static str>,
+    ) {
         let Some(id) = self.id_for(context) else {
             return;
         };
         if let Some(object) = event.as_object_mut() {
             object.insert("decision_point".to_owned(), json!("lead_stop_candidate"));
         }
-        let result = connect_bounded(self.deadline).and_then(|(prefix, mut conn)| {
-            write(
-                &mut conn,
-                &prefix,
-                &Record::new(context, id, Phase::Candidate, event),
-            )
-        });
+        let result = write(
+            self.deadline,
+            &Record::new(context, id, Phase::Candidate, event),
+        );
         if let Err(reason) = result {
             eprintln!("{}", json!({"status":"UNKNOWN","reason":reason}));
         }
@@ -136,19 +142,41 @@ impl Stop {
         &self,
         context: &Context<'_>,
         original: Result<(), &'static str>,
-        mut candidate: Value,
+        candidate: Value,
         policy: Option<&Value>,
     ) -> Result<(), &'static str> {
-        if let Err(reason) = original {
-            candidate = json!({"answer":"cannot_decide","reason":reason});
-        } else if let Some(policy) = policy {
+        self.after_halt_with(context, original, candidate, policy, write_bounded)
+    }
+
+    fn after_halt_with(
+        &self,
+        context: &Context<'_>,
+        original: Result<(), &'static str>,
+        mut candidate: Value,
+        policy: Option<&Value>,
+        write: impl FnOnce(Instant, &Record) -> Result<(), &'static str>,
+    ) -> Result<(), &'static str> {
+        if let Some(policy) = policy {
             candidate["declared_policy"] = json!({
                 "sha256":super::declared_policy::embedded_sha256(), "decision":policy
             });
         }
-        self.candidate(context, candidate);
+        if let Err(reason) = original {
+            candidate["computed_answer"] = candidate["answer"].take();
+            candidate["answer"] = json!("cannot_decide");
+            candidate["action"] = json!("refuse");
+            candidate["outcome"] = json!("blocked");
+            candidate["missing_fact"] = json!("halt_event_journal");
+            candidate["reason"] = json!(reason);
+        }
+        self.publish(context, candidate, write);
         original
     }
+}
+
+fn write_bounded(deadline: Instant, row: &Record) -> Result<(), &'static str> {
+    let (prefix, mut conn) = connect_bounded(deadline)?;
+    write(&mut conn, &prefix, row)
 }
 
 #[implements("FR-057-AC-32", "FR-057-AC-36")]
@@ -510,7 +538,13 @@ mod tests {
 
     #[test]
     #[trace("FR-057-AC-36")]
-    fn attempt_audit_budget_and_overflow_preserve_the_original_result() {
+    fn audit_append_refusal_preserves_the_accepted_ordinary_wait_and_index() {
+        use crate::halt::{self, Facts, Input, TicketFacts};
+
+        let relay = test_relay::TestRelay::with_programs([]);
+        let client = redis::Client::open(relay.url.as_str()).unwrap();
+        let mut native = client.get_connection().unwrap();
+        let mut audit = client.get_connection().unwrap();
         let context = Context {
             program: "FACTORY",
             lane: "titan:factory:tools",
@@ -518,15 +552,96 @@ mod tests {
             child: None,
         };
         let id = Id::stop().unwrap();
-        let stop = Stop::new(id.clone(), Instant::now());
+        let stop = Stop::new(id.clone(), Instant::now() + Duration::from_secs(1));
         stop.verify(context.session);
-        let value = json!({"answer":"allow", "data":"x".repeat(MAX_RECORD_BYTES)});
-        let oversized = Record::new(&context, &id, Phase::Candidate, value.clone());
-        assert_eq!(oversized.encode(), Err("attempt record exceeds its bound"));
-        assert_eq!(stop.after_halt(&context, Ok(()), value, None), Ok(()));
+        let audit_key = key(&relay.prefix, context.program, context.lane, &id);
+        redis::cmd("SET")
+            .arg(&audit_key)
+            .arg("wrong Redis type")
+            .exec(&mut audit)
+            .unwrap();
+        let input: Input = serde_json::from_value(json!({
+            "last_assistant_message":r#"HALT {"ticket":"SWM-1518","state":"waiting","job":"build-1","wake":""}"#
+        })).unwrap();
+        let facts = Facts {
+            tickets: [(
+                "SWM-1518".into(),
+                TicketFacts {
+                    builds_available: true,
+                    builds: ["build-1".into()].into(),
+                    ..Default::default()
+                },
+            )]
+            .into(),
+            ordinary_wait: true,
+            ..Default::default()
+        };
+        let mut audit_failure = None;
+        let refusal = input.check_with_journal(&context, Ok(&facts), None, |events| {
+            assert_eq!(events[0]["outcome"], "accepted");
+            let candidate = events.last().unwrap().clone();
+            let original =
+                halt::append_ordinary_stop_fixture_on(&mut native, &relay.prefix, &context, events);
+            stop.after_halt_with(&context, original, candidate, None, |deadline, row| {
+                assert!(deadline > Instant::now());
+                let result = write(&mut audit, &relay.prefix, row);
+                audit_failure = result.err();
+                result
+            })
+        });
+        assert_eq!(audit_failure, Some("attempt journal unavailable"));
+        assert_eq!(refusal, None);
+        let saved = halt::read_wait_fixture_on(&mut native, &relay.prefix, &context)
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.decision["answer"], "allow");
         assert_eq!(
-            stop.after_halt(&context, Err("protected fence changed"), json!({}), None),
-            Err("protected fence changed")
+            saved.decision["facts"]["source_evidence"][0]["source_evidence"]["verified"],
+            true
         );
+    }
+
+    #[test]
+    #[trace("FR-057-AC-32", "FR-057-AC-36")]
+    fn failed_halt_commit_keeps_the_selected_policy_and_effective_refusal() {
+        let relay = test_relay::TestRelay::with_programs([]);
+        let mut conn = redis::Client::open(relay.url.as_str())
+            .unwrap()
+            .get_connection()
+            .unwrap();
+        let context = Context {
+            program: "FACTORY",
+            lane: "titan:factory:tools",
+            session: "verified-turn",
+            child: None,
+        };
+        let id = Id::stop().unwrap();
+        let stop = Stop::new(id.clone(), Instant::now() + Duration::from_secs(1));
+        stop.verify(context.session);
+        let policy = json!({"rule_id":"LaneWait","resolution":"matched"});
+        let before = json!({"answer":"allow","action":"allow","outcome":"allowed",
+            "decider":{"id":"ix_board_stop","version":"test-version"}});
+        assert_eq!(
+            stop.after_halt_with(
+                &context,
+                Err("halt event journal unavailable"),
+                before,
+                Some(&policy),
+                |_, row| write(&mut conn, &relay.prefix, row)
+            ),
+            Err("halt event journal unavailable")
+        );
+        let rows = read(&mut conn, &relay.prefix, context.program, context.lane, &id).unwrap();
+        let event = &rows[0].event;
+        assert_eq!(event["declared_policy"]["decision"], policy);
+        assert_eq!(
+            event["declared_policy"]["sha256"],
+            json!(super::super::declared_policy::embedded_sha256())
+        );
+        assert_eq!(event["decider"]["version"], "test-version");
+        assert_eq!(event["computed_answer"], "allow");
+        assert_eq!(event["answer"], "cannot_decide");
+        assert_eq!(event["action"], "refuse");
+        assert_eq!(event["missing_fact"], "halt_event_journal");
     }
 }
