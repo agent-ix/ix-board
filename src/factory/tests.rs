@@ -2319,6 +2319,15 @@ fn build_line(request: &str, at_ms: i64) -> String {
 #[trace("FR-088-AC-1", "FR-088-AC-2", "FR-088-AC-3")]
 #[test]
 fn queued_build_memory_may_be_absent_without_losing_the_fact() {
+    // Derived from the pre-change BuildLine projection and Wire field order at 1ec24edd.
+    const LEGACY_NUMERIC_QUEUED: &str = concat!(
+        r#"{"format":"factory-event/1","id":"build:s:numeric:queued","source":"build","kind":"queued","#,
+        r#""subject":{"kind":"build","id":{"store_id":"s","request_id":"numeric"}},"#,
+        r#""related":[{"kind":"change","id":"T-1"}],"event_time":"1970-01-01T00:00:01.000Z","#,
+        r#""time_quality":"exact","observed_time":"1970-01-01T00:00:10.000Z","#,
+        r#""payload":{"subjects":[{"kind":"ticket","id":"T-1","head":"h1"}],"class":null,"#,
+        r#""units":1,"memory_bytes":2,"queue_position":0}}"#,
+    );
     let dir = tempfile::tempdir().unwrap();
     let log = log_in(dir.path());
     let program = ProgramId::new("p").unwrap();
@@ -2345,7 +2354,11 @@ fn queued_build_memory_may_be_absent_without_losing_the_fact() {
     assert_eq!((report.appended, report.duplicates), (0, 3));
 
     let events = log.read().unwrap();
+    let legacy = Event::parse(LEGACY_NUMERIC_QUEUED).unwrap();
+    assert_eq!(legacy.line().unwrap(), LEGACY_NUMERIC_QUEUED);
+    assert_eq!(events[0], legacy);
     let line = events[0].line().unwrap();
+    assert_eq!(line, LEGACY_NUMERIC_QUEUED);
     let omitted_line = events[1].line().unwrap();
     assert_eq!(
         omitted_line.replace("omitted", "numeric").replace(
