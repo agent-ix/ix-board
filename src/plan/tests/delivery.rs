@@ -1722,3 +1722,48 @@ fn ticket_delivery_declares_empty_sets_and_replays_one_ticket_atomically() {
     desk.plan.delivery.ticket_delivery.pop();
     assert!(!desk.queue(LANE).contains(&"EX-6".into()));
 }
+
+#[test]
+#[trace("FR-097-AC-8")]
+fn controller_keeps_terminal_projection_separate_from_original_satisfaction() {
+    let mut desk = Desk::with_jobs(2);
+    desk.rules = cancelling();
+    let held = |desk: &Desk| {
+        let mut editor = Editor::new(
+            desk.plan.clone(),
+            &desk.rules,
+            "controller",
+            "fixture",
+            desk.now_ms,
+        );
+        editor.controller().unwrap();
+        let result = editor
+            .skipped
+            .iter()
+            .find(|s| s.operation == "commit_satisfaction")
+            .map(|s| s.reason.clone());
+        assert!(
+            editor
+                .events()
+                .iter()
+                .all(|e| e.operation.as_deref() != Some("commit_satisfaction"))
+        );
+        result
+    };
+    desk.end("EX-1");
+    assert_eq!(held(&desk), None);
+    desk.give(&json!({"ticket_delivery":[
+        {"ticket":"EX-1","delivers":[],"needs":[]},
+        {"ticket":"EX-2","delivers":[],"needs":[]}
+    ]}))
+    .unwrap();
+    assert_eq!(held(&desk), None);
+    desk.end("EX-2");
+    let reason = held(&desk).unwrap();
+    assert!(reason.contains("E029") && reason.contains("M06") && reason.contains("E326"));
+    assert_eq!(held(&desk), Some(reason));
+    desk.plan.delivery.ticket_delivery.pop();
+    assert!(held(&desk).unwrap().contains("declarations"));
+    desk.plan.delivery.ticket_delivery.clear();
+    assert_eq!(held(&desk), None);
+}

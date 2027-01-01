@@ -123,6 +123,9 @@ impl Editor<'_> {
         if let Some(reason) = super::authority::governing::pending(&self.plan) {
             self.skip("plan", "commit_governing_plan", reason);
         }
+        if let Some(reason) = super::authority::satisfaction::pending(&self.plan) {
+            self.skip("plan", "commit_satisfaction", reason);
+        }
         for (ticket, reason) in super::authority::readiness::reassess(&self.plan) {
             self.skip(&ticket, "readiness", reason);
         }

@@ -4,6 +4,26 @@
 //! M04-T15 requests one protected disposition. T16 projects it without effects.
 
 use super::*;
+use crate::plan::{delivery, document::Plan};
+
+/// A terminal projection is a reason to ask for the original decision.
+/// The ordinary editor has neither the protected E029 nor M06 receipts.
+/// Even complete delivery records cannot supply those originals.
+#[implements("FR-097-AC-8")]
+pub(crate) fn pending(plan: &Plan) -> Option<&'static str> {
+    if plan.delivery.ticket_delivery.is_empty()
+        || plan.changes.is_empty()
+        || !plan.changes.iter().all(|change| change.status.ended)
+    {
+        return None;
+    }
+    if !delivery::anchored(plan) {
+        return Some("M04 requires exact governing ticket delivery declarations");
+    }
+    Some(
+        "M04-CommitSatisfaction requires the governing E029 and each original M06 terminal receipt before E326",
+    )
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Outcome {

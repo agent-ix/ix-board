@@ -18,8 +18,8 @@ pub(crate) mod grant;
 pub(crate) mod intake;
 pub(crate) mod program;
 pub(crate) mod readiness;
-#[allow(dead_code)] // Requires the original M06 cut and owner commit, absent from legacy plans.
-mod satisfaction;
+#[allow(dead_code)] // Only the protected owner can compare the M06 cut and publish E326.
+pub(crate) mod satisfaction;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Terminal {
