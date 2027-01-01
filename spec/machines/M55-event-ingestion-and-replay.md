@@ -2023,6 +2023,7 @@ T3 6.14 says each existing protocol is kept and translated. This is the translat
 |---|---|---|---|
 | plan | `item_added` | E026 `plan.item_added` | |
 | plan | `activity_recorded` | E001 `evidence.observed` | fact key `plan.activity`; it records a fact and moves nothing |
+| plan | `owner_recorded` | Retained M03 program, M04 governing or satisfaction, or M06 terminal original | The typed owner record and its exact ProgramStore reference publish atomically. Only the matching owner can issue it. An observation, ordinary activity, plan document or replay cannot grant authority or synthesize an original. Emission requires compatible program and journal readers. |
 | plan | `handoff_recorded` | E001 | typed before/after is evidence; action/adoption mapping remains unqualified (D079) |
 | plan | `moved` | original E161 `turn.move_recorded` readback only | Require exact original M29 decision/commit/outbox identity. A historic name/target state alone remains inert E001 until its actual owning legacy codec/receipt is qualified; never reconstruct or publish E161/E038–E049 |
 | plan | `assigned` | E039 `change.assigned` | |
