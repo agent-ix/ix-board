@@ -203,6 +203,37 @@ pub struct NativeClaimRead {
     pub claimed_at: Option<u64>,
     pub permission: Option<AuthorityRead>,
 }
+/// Original adapter admission payload. Decoding establishes representation, never authority.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdmissionRead {
+    pub original: OriginalEvidence,
+    pub binding: EffectBinding,
+    pub scope: crate::scope::CaseAuthorityCut,
+    pub reservation: SubjectRevision,
+    pub authorization: SubjectRevision,
+    pub conflict_key: QualifiedRef,
+    pub policy: SubjectRevision,
+    pub clock: QualifiedRef,
+    pub effective_deadline: u64,
+}
+impl Validate for AdmissionRead {
+    #[implements("FR-1592-AC-6")]
+    fn validate(&self) -> Result<(), ContractError> {
+        self.original.validate()?;
+        self.binding.validate()?;
+        self.scope.validate()?;
+        self.reservation.validate()?;
+        self.authorization.validate()?;
+        self.conflict_key.validate()?;
+        self.policy.validate()?;
+        self.clock.validate()?;
+        if self.effective_deadline == 0 {
+            return Err(ContractError::invalid("missing finite admission cutoff"));
+        }
+        Ok(())
+    }
+}
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderRead {
@@ -264,7 +295,7 @@ pub struct EffectFacts {
     pub authority: Option<AuthorityRead>,
     pub current_case: Option<crate::scope::CaseAuthorityCut>,
     pub reservation: Option<SubjectRevision>,
-    pub admission: Option<SubjectRevision>,
+    pub admission: Option<AdmissionRead>,
     pub native_claim: Option<NativeClaimRead>,
     pub provider: Option<ProviderRead>,
     pub reconciliation: Option<ReconciliationRead>,
@@ -284,7 +315,7 @@ pub struct EffectInput {
     pub row_id: String,
     pub clock: QualifiedRef,
     pub now: u64,
-    pub facts: EffectFacts,
+    pub facts: Box<EffectFacts>,
 }
 impl Validate for EffectInput {
     #[implements("FR-1592-AC-6")]
@@ -310,8 +341,11 @@ impl Validate for EffectFacts {
         if let Some(c) = &f.current_case {
             c.validate()?;
         }
-        for r in [&f.reservation, &f.admission].into_iter().flatten() {
+        for r in [&f.reservation].into_iter().flatten() {
             r.validate()?;
+        }
+        if let Some(a) = &f.admission {
+            a.validate()?;
         }
         if let Some(c) = &f.native_claim {
             c.original.validate()?;
@@ -409,7 +443,7 @@ pub struct EffectRecord {
     pub last_clock: u64,
     pub authorization: Option<AuthorityRead>,
     pub reservation: Option<SubjectRevision>,
-    pub admission: Option<SubjectRevision>,
+    pub admission: Option<AdmissionRead>,
     pub claim: Option<NativeClaimRead>,
     pub readback_deadline: Option<u64>,
     pub provider_result: Option<ProviderRead>,
@@ -542,11 +576,41 @@ impl Validate for EffectRecord {
                 ));
             }
         }
+        if let Some(a) = &self.admission {
+            self.identity.validate_binding(&a.binding)?;
+            if a.scope != self.identity.decision.scope
+                || self.reservation.as_ref() != Some(&a.reservation)
+                || self.authorization.as_ref().map(|v| &v.original.source) != Some(&a.authorization)
+                || a.conflict_key != self.identity.conflict_key
+                || a.policy != self.identity.policy
+                || a.clock != self.identity.clock
+                || a.effective_deadline > self.identity.reservation_deadline
+                || self
+                    .authorization
+                    .as_ref()
+                    .is_none_or(|v| a.effective_deadline > v.grant_expires_at)
+            {
+                return Err(ContractError::invalid(
+                    "admission has foreign original scope or cutoff",
+                ));
+            }
+        }
         if let Some(n) = &self.claim {
             self.identity.validate_binding(&n.binding)?;
-            if n.reservation != self.reservation || n.admission != self.admission {
+            if n.reservation != self.reservation
+                || n.admission.as_ref() != self.admission.as_ref().map(|a| &a.original.source)
+            {
                 return Err(ContractError::invalid(
                     "claim has foreign reservation/admission",
+                ));
+            }
+            if n.claimed_at.is_some_and(|at| {
+                self.admission
+                    .as_ref()
+                    .is_none_or(|a| at >= a.effective_deadline)
+            }) {
+                return Err(ContractError::invalid(
+                    "native claim exceeds original admission cutoff",
                 ));
             }
         }
@@ -608,16 +672,16 @@ impl Validate for EffectRecord {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct EffectReadback {
-    pub record: EffectRecord,
+    pub record: Box<EffectRecord>,
     pub original_bytes: Vec<u8>,
 }
 impl Validate for EffectReadback {
     #[implements("FR-1592-AC-6", "FR-1592-AC-7")]
     fn validate(&self) -> Result<(), ContractError> {
         self.record.validate()?;
-        crate::codec::encode(&self.record)?;
+        crate::codec::encode(self.record.as_ref())?;
         let original: EffectRecord = crate::codec::decode(&self.original_bytes)?;
-        if original != self.record {
+        if original != *self.record {
             return Err(ContractError::invalid("M31 original bytes differ"));
         }
         Ok(())

@@ -100,7 +100,7 @@ fn first(i: &EffectIdentity) -> EffectInput {
         row_id: "M31-T01".into(),
         clock: i.clock.clone(),
         now: 10,
-        facts: facts(i),
+        facts: Box::new(facts(i)),
     }
 }
 fn input(m: &OperatingSource, i: &EffectIdentity, row: &str, facts: EffectFacts) -> EffectInput {
@@ -113,7 +113,7 @@ fn input(m: &OperatingSource, i: &EffectIdentity, row: &str, facts: EffectFacts)
         row_id: row.into(),
         clock: i.clock.clone(),
         now: 10,
-        facts,
+        facts: Box::new(facts),
     }
 }
 fn native(r: &EffectRecord, status: ClaimDisposition) -> NativeClaimRead {
@@ -125,11 +125,24 @@ fn native(r: &EffectRecord, status: ClaimDisposition) -> NativeClaimRead {
         }),
         binding: binding(&r.identity),
         reservation: r.reservation.clone(),
-        admission: r.admission.clone(),
+        admission: r.admission.as_ref().map(|a| a.original.source.clone()),
         disposition: status,
         clock: r.identity.clock.clone(),
         claimed_at: (status == ClaimDisposition::Spent).then_some(10),
         permission: (status == ClaimDisposition::Spent).then(|| authority(&r.identity)),
+    }
+}
+fn admission(r: &EffectRecord) -> AdmissionRead {
+    AdmissionRead {
+        original: evidence("admission"),
+        binding: binding(&r.identity),
+        scope: r.identity.decision.scope.clone(),
+        reservation: r.reservation.clone().unwrap(),
+        authorization: r.authorization.as_ref().unwrap().original.source.clone(),
+        conflict_key: r.identity.conflict_key.clone(),
+        policy: r.identity.policy.clone(),
+        clock: r.identity.clock.clone(),
+        effective_deadline: r.identity.reservation_deadline,
     }
 }
 fn provider(r: &EffectRecord, outcome: ProviderOutcome) -> ProviderRead {
@@ -171,7 +184,7 @@ fn step(
     r: &EffectRecord,
     row: &str,
     f: EffectFacts,
-) -> EffectRecord {
+) -> Box<EffectRecord> {
     apply(
         s,
         m,
@@ -183,18 +196,21 @@ fn step(
     .unwrap()
     .record
 }
-fn to_dispatching(s: &mut CaseStore, m: &OperatingSource, i: &EffectIdentity) -> EffectRecord {
+fn to_reserved(s: &mut CaseStore, m: &OperatingSource, i: &EffectIdentity) -> Box<EffectRecord> {
     let r = ingress(s, i, &first(i), None).unwrap().record;
     let r = step(s, m, &r, "m31_t02_proposed_1_1", facts(i));
     let mut f = facts(i);
     f.reservation = Some(revision("E391"));
-    let r = step(s, m, &r, "m31_t04_authorized_1_1", f);
+    step(s, m, &r, "m31_t04_authorized_1_1", f)
+}
+fn to_dispatching(s: &mut CaseStore, m: &OperatingSource, i: &EffectIdentity) -> Box<EffectRecord> {
+    let r = to_reserved(s, m, i);
     let mut f = facts(i);
     f.reservation = r.reservation.clone();
-    f.admission = Some(revision("admission"));
+    f.admission = Some(admission(&r));
     step(s, m, &r, "m31_t07_reserved_1_1", f)
 }
-fn to_submitted(s: &mut CaseStore, m: &OperatingSource, i: &EffectIdentity) -> EffectRecord {
+fn to_submitted(s: &mut CaseStore, m: &OperatingSource, i: &EffectIdentity) -> Box<EffectRecord> {
     let r = to_dispatching(s, m, i);
     let mut f = facts(i);
     f.native_claim = Some(native(&r, ClaimDisposition::Spent));
@@ -204,7 +220,7 @@ fn lookup_request(r: &EffectRecord) -> EffectLookup {
     EffectLookup {
         identity: r.identity.clone(),
         reservation: r.reservation.clone(),
-        admission: r.admission.clone(),
+        admission: r.admission.as_ref().map(|a| a.original.source.clone()),
         claim: r.claim.as_ref().map(|v| v.original.source.clone()),
         business_commit: r.commit.as_ref().map(|v| v.owning_commit.clone()),
         e161: r.commit.as_ref().map(|v| v.e161.clone()),
@@ -249,7 +265,7 @@ fn original_path_commits_business_and_outbox_once_with_exact_graph_lookup_and_re
     assert_eq!(readback.record, committed.record);
     assert_eq!(
         readback.original_bytes,
-        codec::encode(&committed.record).unwrap()
+        codec::encode(committed.record.as_ref()).unwrap()
     );
     assert_eq!(s.connection.total_changes(), before);
     assert_eq!(
@@ -401,7 +417,7 @@ fn row_record(i: &EffectIdentity, state: &str) -> EffectRecord {
         r.reservation = Some(revision("E391"));
     }
     if !matches!(state, "Proposed" | "Authorized" | "Reserved") {
-        r.admission = Some(revision("admission"));
+        r.admission = Some(admission(&r));
     }
     if matches!(
         state,
@@ -463,7 +479,7 @@ fn row_facts(r: &mut EffectRecord, predicate: &str) -> (EffectFacts, u64, bool) 
         }
         "exact_e391_original_e160_e004_active_grant_and_unused_admission" => {
             r.admission = None;
-            f.admission = Some(revision("admission"));
+            f.admission = Some(admission(&r));
         }
         "no_dispatch_claim_for_unverified_actor" => {
             f.authority = None;
@@ -756,7 +772,7 @@ fn missing_vs_recorded_unknown_conflicting_ingress_stale_commit_and_closed_produ
     assert!(lookup(&s, &lookup_request(&refused)).is_ok());
 }
 
-fn to_verified(s: &mut CaseStore, m: &OperatingSource, i: &EffectIdentity) -> EffectRecord {
+fn to_verified(s: &mut CaseStore, m: &OperatingSource, i: &EffectIdentity) -> Box<EffectRecord> {
     let r = to_submitted(s, m, i);
     let mut f = facts(i);
     f.provider = Some(provider(&r, ProviderOutcome::Applied));
@@ -1108,7 +1124,7 @@ fn bounded_original_graph_and_exact_bytes_compose_without_truncation() {
     assert!(original.len() > codec::MAX_REQUEST_BYTES - 8);
     original.resize(codec::MAX_REQUEST_BYTES, b' ');
     let readback = EffectReadback {
-        record: r,
+        record: Box::new(r),
         original_bytes: original.clone(),
     };
     let bytes = codec::encode(&readback).unwrap();
@@ -1230,6 +1246,165 @@ fn direct_reconciliation_requires_prior_durable_m14_acceptance_and_exact_e009_cl
     }
 }
 
+#[test]
+#[trace("FR-1592-AC-1", "FR-1592-AC-2", "FR-1592-AC-4")]
+fn admission_requires_original_payload_joins_and_preserves_its_stricter_claim_cutoff() {
+    let (_d, mut s, case) = fixture_store();
+    let i = identity(&case);
+    let m = model(&i);
+    let r = to_reserved(&mut s, &m, &i);
+    let mut original = admission(&r);
+    original.effective_deadline = 20;
+    assert_admission_refusals(&mut s, &m, &r, &original);
+    let mut f = facts(&i);
+    f.reservation = r.reservation.clone();
+    f.admission = Some(original.clone());
+    let request = input(&m, &i, "m31_t07_reserved_1_1", f);
+    let accepted = apply(&mut s, &m, &i, r.revision, &request, None)
+        .unwrap()
+        .record;
+    assert_eq!(accepted.admission.as_ref(), Some(&original));
+    let changes = s.connection.total_changes();
+    assert_eq!(
+        apply(&mut s, &m, &i, r.revision, &request, None)
+            .unwrap()
+            .record,
+        accepted
+    );
+    assert_eq!(s.connection.total_changes(), changes);
+    let mut changed = request.clone();
+    changed
+        .facts
+        .admission
+        .as_mut()
+        .unwrap()
+        .original
+        .bytes
+        .push(99);
+    assert_eq!(
+        apply(&mut s, &m, &i, r.revision, &changed, None)
+            .unwrap_err()
+            .code,
+        ErrorCode::ConflictingOriginals
+    );
+    assert_admission_claim_cutoff(&mut s, &m, &accepted);
+}
+
+fn assert_admission_refusals(
+    s: &mut CaseStore,
+    m: &OperatingSource,
+    r: &EffectRecord,
+    original: &AdmissionRead,
+) {
+    let i = &r.identity;
+    let mutations: &[(&str, fn(&mut AdmissionRead))] = &[
+        ("reservation", |a| a.reservation = revision("foreign-E391")),
+        ("authorization", |a| {
+            a.authorization = revision("foreign-E004")
+        }),
+        ("first event", |a| {
+            a.binding.first_e160 = reference("foreign-E160")
+        }),
+        ("intent", |a| a.binding.intent = revision("foreign-intent")),
+        ("attempt", |a| {
+            a.binding.attempt = reference("foreign-attempt")
+        }),
+        ("arguments", |a| a.binding.arguments.bytes.push(99)),
+        ("case", |a| a.binding.case = reference("foreign-case")),
+        ("cut", |a| a.binding.evidence_cut = revision("foreign-cut")),
+        ("holder", |a| a.scope.holder = reference("foreign-holder")),
+        ("role", |a| {
+            a.scope.role_assignment = reference("foreign-role")
+        }),
+        ("grant", |a| a.scope.grant = revision("foreign-grant")),
+        ("epoch", |a| {
+            a.scope.assignment_epoch = "foreign-epoch".into()
+        }),
+        ("key", |a| a.conflict_key = reference("foreign-key")),
+        ("policy", |a| a.policy = revision("foreign-policy")),
+        ("clock", |a| a.clock = reference("foreign-clock")),
+        ("expired", |a| a.effective_deadline = 10),
+        ("extension", |a| a.effective_deadline = 91),
+    ];
+    let changes = s.connection.total_changes();
+    for (name, mutate) in mutations {
+        let mut a = original.clone();
+        mutate(&mut a);
+        let mut f = facts(i);
+        f.reservation = r.reservation.clone();
+        f.admission = Some(a);
+        assert!(
+            apply(
+                s,
+                m,
+                i,
+                r.revision,
+                &input(m, i, "m31_t07_reserved_1_1", f),
+                None
+            )
+            .is_err(),
+            "{name}"
+        );
+    }
+    for missing in [
+        "admission",
+        "authority",
+        "case",
+        "reservation",
+        "original authority",
+    ] {
+        let mut f = facts(i);
+        f.reservation = r.reservation.clone();
+        f.admission = Some(original.clone());
+        match missing {
+            "admission" => f.admission = None,
+            "authority" => f.authority = None,
+            "case" => f.current_case = None,
+            "reservation" => f.reservation = None,
+            _ => f.authority.as_mut().unwrap().original = evidence("different-E004"),
+        }
+        assert!(
+            apply(
+                s,
+                m,
+                i,
+                r.revision,
+                &input(m, i, "m31_t07_reserved_1_1", f),
+                None
+            )
+            .is_err(),
+            "{missing}"
+        );
+    }
+    assert_eq!(s.connection.total_changes(), changes);
+}
+
+fn assert_admission_claim_cutoff(s: &mut CaseStore, m: &OperatingSource, accepted: &EffectRecord) {
+    let i = &accepted.identity;
+    let mut f = facts(i);
+    let mut n = native(accepted, ClaimDisposition::Spent);
+    n.claimed_at = Some(20);
+    f.native_claim = Some(n);
+    let mut at_cutoff = input(m, i, "m31_t10_dispatching_1_1", f);
+    at_cutoff.now = 80;
+    assert!(apply(s, m, i, accepted.revision, &at_cutoff, None).is_err());
+    at_cutoff.facts.native_claim.as_mut().unwrap().claimed_at = Some(19);
+    let submitted = apply(s, m, i, accepted.revision, &at_cutoff, None)
+        .unwrap()
+        .record;
+    assert_eq!(submitted.state, "Submitted");
+    assert_eq!(submitted.admission, accepted.admission);
+    assert_eq!(
+        submitted.readback_deadline,
+        Some(69),
+        "original claim time starts K3 despite late delivery"
+    );
+    assert_eq!(
+        lookup(s, &lookup_request(&submitted)).unwrap().record,
+        submitted
+    );
+}
+
 fn reject_premature_m14_result(
     s: &mut CaseStore,
     m: &OperatingSource,
@@ -1263,7 +1438,7 @@ fn accept_original_m14(
     s: &mut CaseStore,
     reconciling: &EffectRecord,
     source: &ReconciliationRead,
-) -> (EffectRecord, SubjectRevision) {
+) -> (Box<EffectRecord>, SubjectRevision) {
     let i = &reconciling.identity;
     let receipt = accept_m14_custody(s, i, reconciling.revision, source, &i.clock, 10).unwrap();
     let accepted = lookup(s, &lookup_request(reconciling)).unwrap().record;

@@ -65,7 +65,7 @@ pub(super) fn initialize(tx: &Transaction<'_>) -> Result<(), rusqlite::Error> {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Reduction {
-    pub record: EffectRecord,
+    pub record: Box<EffectRecord>,
     pub permitted_effects: Vec<String>,
     pub emitted_events: Vec<String>,
 }
@@ -117,9 +117,25 @@ fn current_committed_matches(
 fn native_matches(r: &EffectRecord, n: &NativeClaimRead) -> bool {
     binding_matches(&r.identity, &n.binding)
         && r.reservation == n.reservation
-        && r.admission == n.admission
+        && r.admission.as_ref().map(|a| &a.original.source) == n.admission.as_ref()
         && n.original.source.subject.issuer == r.identity.native_authority.issuer
         && n.clock == r.identity.clock
+}
+#[implements("FR-1592-AC-1", "FR-1592-AC-2", "FR-1592-AC-4")]
+fn admission_matches(r: &EffectRecord, a: &AdmissionRead, now: u64) -> bool {
+    let i = &r.identity;
+    binding_matches(i, &a.binding)
+        && a.scope == i.decision.scope
+        && r.reservation.as_ref() == Some(&a.reservation)
+        && r.authorization.as_ref().is_some_and(|v| {
+            v.original.source == a.authorization && a.effective_deadline <= v.grant_expires_at
+        })
+        && a.conflict_key == i.conflict_key
+        && a.policy == i.policy
+        && a.clock == i.clock
+        && a.effective_deadline <= i.reservation_deadline
+        && a.effective_deadline <= i.authorization_deadline
+        && now < a.effective_deadline
 }
 fn provider_matches(r: &EffectRecord, p: &ProviderRead) -> bool {
     binding_matches(&r.identity, &p.binding)
@@ -273,7 +289,12 @@ fn guard(r: &EffectRecord, input: &EffectInput, name: &str, competing: bool) -> 
                 && r.reservation.is_some()
                 && r.reservation == f.reservation
                 && r.admission.is_none()
-                && f.admission.is_some()
+                && f.admission.as_ref().is_some_and(|a| {
+                    admission_matches(r, a, input.now)
+                        && f.authority
+                            .as_ref()
+                            .is_some_and(|v| v.original.source == a.authorization)
+                })
                 && !competing
         }
         "no_dispatch_claim_for_unverified_actor" => !authorized && !spent(r) && absence(r, f),
@@ -292,6 +313,9 @@ fn guard(r: &EffectRecord, input: &EffectInput, name: &str, competing: bool) -> 
                                 && at <= input.now
                                 && at < i.reservation_deadline
                                 && at < i.authorization_deadline
+                                && r.admission
+                                    .as_ref()
+                                    .is_some_and(|a| at < a.effective_deadline)
                                 && n.permission.as_ref().is_some_and(|a| {
                                     policy_matches_at(
                                         i,
@@ -496,7 +520,7 @@ fn reduce(
     // Original reservation/admission/claim and deadlines never disappear, including terminal states.
     next.validate()?;
     Ok(Reduction {
-        record: next,
+        record: Box::new(next),
         permitted_effects: binding.permitted_effects.clone(),
         emitted_events: binding.emitted_events.clone(),
     })
@@ -505,7 +529,7 @@ fn reduce(
 fn current_on(
     connection: &Connection,
     intent: &SubjectRevision,
-) -> Result<EffectRecord, ContractError> {
+) -> Result<Box<EffectRecord>, ContractError> {
     let bytes: Option<(Vec<u8>,Option<Vec<u8>>)> = connection
         .query_row(
             "SELECT c.payload,h.payload FROM m31_current c LEFT JOIN m31_history h ON c.intent=h.intent AND c.revision=h.revision WHERE c.intent=?1",
@@ -519,7 +543,7 @@ fn current_on(
     if original.as_ref() != Some(&current) {
         return Err(unreadable());
     }
-    codec::decode(&current)
+    codec::decode(&current).map(Box::new)
 }
 fn competing_on(connection: &Connection, i: &EffectIdentity) -> Result<bool, ContractError> {
     let held: Option<String> = connection
@@ -564,7 +588,10 @@ fn persist_record(
     let bytes = codec::encode(r)?;
     for (kind, reference) in [
         ("reservation", r.reservation.as_ref()),
-        ("admission", r.admission.as_ref()),
+        (
+            "admission",
+            r.admission.as_ref().map(|a| &a.original.source),
+        ),
         ("claim", r.claim.as_ref().map(|v| &v.original.source)),
         ("m14_claim", r.reconciliation.as_ref().map(|v| &v.claim)),
     ] {
@@ -699,7 +726,7 @@ fn accept_m14_custody(
         revision: next.revision.to_string(),
     };
     next.reconciliation_acceptance = Some(acceptance.clone());
-    codec::encode(&next)?;
+    codec::encode(next.as_ref())?;
     persist_record(&tx, Some(current.revision), &next)?;
     tx.commit().map_err(|_| unavailable())?;
     Ok(acceptance)
@@ -789,11 +816,11 @@ fn ingress(
         inputs: vec![input.clone()],
     };
     let result = Reduction {
-        record,
+        record: Box::new(record),
         permitted_effects: vec![],
         emitted_events: vec![],
     };
-    codec::encode(&result.record)?;
+    codec::encode(result.record.as_ref())?;
     codec::encode(&result)?;
     persist(&tx, None, input, &result, &canonical)?;
     tx.commit().map_err(|_| unavailable())?;
@@ -837,7 +864,7 @@ fn apply(
     }
     let competing = competing_on(&tx, identity)?;
     let result = reduce(model, &current, input, competing)?;
-    codec::encode(&result.record)?;
+    codec::encode(result.record.as_ref())?;
     codec::encode(&result)?;
     let next = &result.record;
     if current.reservation.is_none() && next.reservation.is_some() {
@@ -970,7 +997,7 @@ fn lookup(store: &CaseStore, request: &EffectLookup) -> Result<EffectReadback, C
         || request
             .admission
             .as_ref()
-            .is_some_and(|v| record.admission.as_ref() != Some(v))
+            .is_some_and(|v| record.admission.as_ref().map(|a| &a.original.source) != Some(v))
         || request.claim.as_ref().is_some_and(|v| {
             !record
                 .claim
