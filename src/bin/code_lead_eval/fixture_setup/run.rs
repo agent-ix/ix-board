@@ -1364,7 +1364,12 @@ fn start_launch(
     }
     let artifacts = root.join("artifacts");
     let staged_repo = artifacts.join("dev-team");
-    let board = artifacts.join("ix-board");
+    let board = board_stage_path(&root, fake.is_some());
+    if fake.is_some() {
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(board.parent().ok_or("fake Board path has no parent")?)?;
+    }
     let launcher = staged_repo.join("scripts/codex-role-lane");
     let relay = artifacts.join("agent-msg");
     let relay_watcher = artifacts.join("relay-watcher");
@@ -1590,6 +1595,15 @@ fn start_launch(
         _ => Ok(()),
     };
     runtime::combine(result, provider_result)
+}
+
+#[implements("FR-057-AC-38")]
+fn board_stage_path(root: &Path, fake: bool) -> PathBuf {
+    if fake {
+        root.join("h/.role-bin/ix-board")
+    } else {
+        root.join("artifacts/ix-board")
+    }
 }
 
 fn stock_codex_version() -> Result<String> {
@@ -3428,4 +3442,29 @@ pub(super) fn admit_before_launch(
         return Ok(());
     }
     launch()
+}
+
+#[cfg(test)]
+mod fake_board_stage_tests {
+    use std::path::Path;
+
+    use ix_trace_rs::trace;
+
+    use super::board_stage_path;
+
+    #[test]
+    #[trace("FR-057-AC-38")]
+    fn fake_board_is_staged_in_worker_home_and_ordinary_layout_is_unchanged() {
+        let root = Path::new("/private/run");
+        let fake_home = root.join("h");
+
+        let fake_board = board_stage_path(root, true);
+        assert_eq!(fake_board, fake_home.join(".role-bin/ix-board"));
+        assert!(fake_board.starts_with(&fake_home));
+
+        assert_eq!(
+            board_stage_path(root, false),
+            root.join("artifacts/ix-board")
+        );
+    }
 }
