@@ -272,8 +272,15 @@ operating_contract:
       actor: board
       permitted_effects: []
       emitted_events: [ix://agent-ix/ix-board/E075]
-    - id: M12-T15Refused
-      operation: m12_t15_refused
+    - id: M12-T15RRefused
+      operation: m12_t15r_refused
+      guard_mode: clause
+      event: ix://agent-ix/ix-board/M12-AdoptionRequested
+      actor: board
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/M12-AdoptionCompareRefused]
+    - id: M12-T15NRefused
+      operation: m12_t15n_refused
       guard_mode: clause
       event: ix://agent-ix/ix-board/M12-AdoptionRequested
       actor: board
@@ -1558,9 +1565,15 @@ Read back the issued non-Relay binding and independently prove the exact bound E
 
 Pre: AdoptionNativeCurrent
 
-### m12_t15_refused
+### m12_t15r_refused
 
 Qualify the exact offered successor and all applicable adoption evidence before comparing the attempted case revision to the current read from the case owner. A qualified mismatch under the Board commit fence records M12-AdoptionCompareRefused once. Committed and Delivered retain their state and custody. A stale write rereads and classifies the current evidence.
+
+Pre: AdoptionCaseMismatch
+
+### m12_t15n_refused
+
+Compare the offered native binding under the same case-owner rule. Commit the original refusal with Committed unchanged.
 
 Pre: AdoptionCaseMismatch
 
@@ -1932,8 +1945,8 @@ The authoritative assignment record retains the exact eligibility readback for e
 | Delivered | Delivered | m12_t14d | ExactNativeAcknowledgement | |
 | Delivered | Adopted | m12_t15r | AdoptionRelayCurrent | |
 | Committed | Adopted | m12_t15n | AdoptionNativeCurrent | |
-| Delivered | Delivered | m12_t15_refused | AdoptionCaseMismatch | |
-| Committed | Committed | m12_t15_refused | AdoptionCaseMismatch | |
+| Delivered | Delivered | m12_t15r_refused | AdoptionCaseMismatch | |
+| Committed | Committed | m12_t15n_refused | AdoptionCaseMismatch | |
 | Adopted | Active | m12_t17 | MemberActivationCurrent | |
 | Active | Active | m12_t21 | MemberActivationCurrent | |
 | Active | Active | m12_t22 | ReturnedMemberClose | |
