@@ -1271,8 +1271,8 @@ fn start_launch(
         .map_err(|error| setup_error(Precondition::ExecutablePins, error))?;
     let ((checkout, executable, auth_home), codex) = initialize_private_run(
         &root,
-        supervisor,
         || {
+            runtime::record_supervised_run(&root, supervisor)?;
             for directory in [
                 "t",
                 "t/cc-socks",
@@ -1599,13 +1599,11 @@ fn start_launch(
 #[implements("FR-057-AC-28", "FR-057-AC-38")]
 fn initialize_private_run<T>(
     root: &Path,
-    supervisor: &runtime::RunnerIdentity,
     prepare: impl FnOnce() -> Result<T>,
     probe_codex: impl FnOnce() -> Result<String>,
 ) -> Result<(T, String)> {
     // Even a Codex version probe initializes files under HOME.
     fs::DirBuilder::new().mode(0o700).create(root)?;
-    runtime::record_supervised_run(root, supervisor)?;
     let prepared = prepare()?;
     Ok((prepared, probe_codex()?))
 }
@@ -1634,7 +1632,7 @@ mod startup_tests {
 
     use ix_trace_rs::trace;
 
-    use super::{DirBuilderExt, fs, initialize_private_run, runtime};
+    use super::{DirBuilderExt, fs, initialize_private_run};
 
     #[trace("FR-057-AC-28", "FR-057-AC-38")]
     #[test]
@@ -1642,10 +1640,8 @@ mod startup_tests {
         let parent = tempfile::tempdir().unwrap();
         let root = parent.path().join("fresh-run");
         let home = root.join("h");
-        let supervisor = runtime::RunnerIdentity::active(std::process::id()).unwrap();
         let ((), version) = initialize_private_run(
             &root,
-            &supervisor,
             || {
                 fs::DirBuilder::new().mode(0o700).create(&home)?;
                 Ok(())
@@ -1654,7 +1650,6 @@ mod startup_tests {
                 // Stock Codex creates its HOME parents if they have not been initialized.
                 fs::create_dir_all(home.join(".codex/tmp"))?;
                 assert_eq!(fs::metadata(&home)?.mode() & 0o777, 0o700);
-                assert!(root.join("run-identity.json").is_file());
                 Ok("codex-cli 0.180.0".into())
             },
         )
