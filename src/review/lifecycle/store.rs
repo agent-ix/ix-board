@@ -344,7 +344,7 @@ impl Store {
         tx.commit().map_err(db)
     }
     /// Canonical E192 intake may precede E191. Only a matching complete inventory exposes Open.
-    #[implements("FR-1686-AC-1")]
+    #[implements("FR-1686-AC-1", "FR-1686-AC-4")]
     pub fn stage_finding(
         &mut self,
         c: &Command,
