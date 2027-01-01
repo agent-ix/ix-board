@@ -1259,20 +1259,6 @@ fn start_launch(
     let relay_sha256 = relay_pins.agent_msg_sha256.as_str();
     let watcher_source = resolve_pin(&relay_pins.relay_watcher)?;
     let watcher_sha256 = relay_pins.relay_watcher_sha256.as_str();
-    let codex = evidence::stdout(
-        "read stock Codex version",
-        Command::new("codex")
-            .arg("--version")
-            .output()
-            .map_err(|error| setup_error(Precondition::ExecutablePins, error))?,
-    )
-    .map_err(|error| setup_error(Precondition::ExecutablePins, error))?;
-    if codex.trim() != "codex-cli 0.180.0" {
-        return Err(setup_error(
-            Precondition::ExecutablePins,
-            "approval is pinned to stock Codex 0.180.0",
-        ));
-    }
     let helper_dir = match &fake {
         Some(providers) => providers.bundle.clone(),
         None => user_home
@@ -1283,30 +1269,36 @@ fn start_launch(
     let helper_source = resolve_pin(&helper_dir.join("herdr-agent-state.sh"))?;
     let helper_sha256 = evidence::file_digest(&helper_source)
         .map_err(|error| setup_error(Precondition::ExecutablePins, error))?;
-    fs::DirBuilder::new().mode(0o700).create(&root)?;
-    runtime::record_supervised_run(&root, supervisor)?;
-    for directory in [
-        "t",
-        "t/cc-socks",
-        "x",
-        "artifacts",
-        "artifacts/dev-team",
-        "artifacts/dev-team/scripts",
-    ] {
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(root.join(directory))?;
-    }
-    let checkout = if launch.wait.is_some() {
-        wait_measure::private_wait_checkout(&root, &checkout, &launch.checkout_revision)?
-    } else {
-        checkout
-    };
-    let executable = runtime::stage(Path::new("/proc/self/exe"), &root)?;
-    let auth_home = match &fake {
-        Some(providers) => providers.prepare(&root, &executable)?,
-        None => helper_dir,
-    };
+    let ((checkout, executable, auth_home), codex) = initialize_private_run(
+        &root,
+        supervisor,
+        || {
+            for directory in [
+                "t",
+                "t/cc-socks",
+                "x",
+                "artifacts",
+                "artifacts/dev-team",
+                "artifacts/dev-team/scripts",
+            ] {
+                fs::DirBuilder::new()
+                    .mode(0o700)
+                    .create(root.join(directory))?;
+            }
+            let checkout = if launch.wait.is_some() {
+                wait_measure::private_wait_checkout(&root, &checkout, &launch.checkout_revision)?
+            } else {
+                checkout
+            };
+            let executable = runtime::stage(Path::new("/proc/self/exe"), &root)?;
+            let auth_home = match &fake {
+                Some(providers) => providers.prepare(&root, &executable)?,
+                None => helper_dir,
+            };
+            Ok((checkout, executable, auth_home))
+        },
+        stock_codex_version,
+    )?;
     let mut lead_grants = ["board_stop", "herdr_session", "relay", "child_dispatch"]
         .map(str::to_owned)
         .to_vec();
@@ -1602,6 +1594,74 @@ fn start_launch(
         _ => Ok(()),
     };
     runtime::combine(result, provider_result)
+}
+
+#[implements("FR-057-AC-28", "FR-057-AC-38")]
+fn initialize_private_run<T>(
+    root: &Path,
+    supervisor: &runtime::RunnerIdentity,
+    prepare: impl FnOnce() -> Result<T>,
+    probe_codex: impl FnOnce() -> Result<String>,
+) -> Result<(T, String)> {
+    // Even a Codex version probe initializes files under HOME.
+    fs::DirBuilder::new().mode(0o700).create(root)?;
+    runtime::record_supervised_run(root, supervisor)?;
+    let prepared = prepare()?;
+    Ok((prepared, probe_codex()?))
+}
+
+fn stock_codex_version() -> Result<String> {
+    let codex = evidence::stdout(
+        "read stock Codex version",
+        Command::new("codex")
+            .arg("--version")
+            .output()
+            .map_err(|error| setup_error(Precondition::ExecutablePins, error))?,
+    )
+    .map_err(|error| setup_error(Precondition::ExecutablePins, error))?;
+    if codex.trim() != "codex-cli 0.180.0" {
+        return Err(setup_error(
+            Precondition::ExecutablePins,
+            "approval is pinned to stock Codex 0.180.0",
+        ));
+    }
+    Ok(codex)
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use std::os::unix::fs::MetadataExt as _;
+
+    use ix_trace_rs::trace;
+
+    use super::{DirBuilderExt, fs, initialize_private_run, runtime};
+
+    #[trace("FR-057-AC-28", "FR-057-AC-38")]
+    #[test]
+    fn stock_codex_probe_runs_after_private_root_and_home() {
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("fresh-run");
+        let home = root.join("h");
+        let supervisor = runtime::RunnerIdentity::active(std::process::id()).unwrap();
+        let ((), version) = initialize_private_run(
+            &root,
+            &supervisor,
+            || {
+                fs::DirBuilder::new().mode(0o700).create(&home)?;
+                Ok(())
+            },
+            || {
+                // Stock Codex creates its HOME parents if they have not been initialized.
+                fs::create_dir_all(home.join(".codex/tmp"))?;
+                assert_eq!(fs::metadata(&home)?.mode() & 0o777, 0o700);
+                assert!(root.join("run-identity.json").is_file());
+                Ok("codex-cli 0.180.0".into())
+            },
+        )
+        .unwrap();
+        assert_eq!(fs::metadata(&root).unwrap().mode() & 0o777, 0o700);
+        assert_eq!(version, "codex-cli 0.180.0");
+    }
 }
 
 fn fixture_identity(

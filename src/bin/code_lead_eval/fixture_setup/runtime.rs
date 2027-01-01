@@ -37,7 +37,7 @@ impl RunnerIdentity {
         self.pid == 1
     }
 
-    fn active(pid: u32) -> Result<Self> {
+    pub(super) fn active(pid: u32) -> Result<Self> {
         let start_ticks = start_ticks(pid)?.ok_or("exact fixture runner PID vanished")?;
         Ok(Self {
             pid,
