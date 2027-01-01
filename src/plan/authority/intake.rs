@@ -82,18 +82,48 @@ mod protected {
         membership: Original,
         delivered: Original,
     }
+    /// Only M17's verified dispatch opens this exact question's clock.
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    struct Question {
+        intake: Intake,
+        question: Original,
+        dispatch: Original,
+        deadline: Original,
+        dispatched_at: u64,
+    }
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    struct Expiry {
+        question: Question,
+        clock: Original,
+        elapsed_at: u64,
+        // D-016 has no default.
+        clarification_due_time: Option<u64>,
+    }
     #[derive(Clone, Debug, Eq, PartialEq)]
     enum Step {
         Declined(String),
         Duplicate(Original),
         Reserve(Filing),
-        Reconcile(Original),
+        Reconcile(Filing),
+        Clarifying(Question),
+        Obligation(Expiry),
+        Answered(Question, Original),
         CreateCase(Filed),
         Planned(Uptake),
     }
     #[derive(Clone, Debug, Eq, PartialEq)]
     enum Input {
-        Decline { by: Original, reason: String },
+        Ask(Question),
+        Expire(Expiry),
+        Answer {
+            question: Question,
+            requester: Original,
+            answer: Original,
+        },
+        Decline {
+            by: Original,
+            reason: String,
+        },
         Accept(Acceptance),
         Readback(Option<Filed>),
         Plan(Uptake),
@@ -109,13 +139,71 @@ mod protected {
         {
             return Err(Hold::Unverified("M01 requester, subject and planner"));
         }
+        let outstanding = match step {
+            Some(
+                Step::Clarifying(q)
+                | Step::Obligation(Expiry { question: q, .. })
+                | Step::Answered(q, _),
+            ) => Some(q),
+            _ => None,
+        };
+        if outstanding.is_some_and(|q| q.intake != *current) {
+            return Err(Hold::Stale);
+        }
         match (step, input) {
-            (None, Input::Decline { by, reason })
-                if *by == current.planner && !reason.trim().is_empty() =>
+            (
+                None | Some(Step::Clarifying(_) | Step::Obligation(_) | Step::Answered(_, _)),
+                Input::Ask(question),
+            ) if question.intake == *current
+                && outstanding.is_none_or(|old| {
+                    old.question != question.question
+                        && old.dispatch != question.dispatch
+                        && old.deadline != question.deadline
+                })
+                && question.question.valid()
+                && question.dispatch.valid()
+                && question.deadline.valid() =>
             {
+                Ok(Step::Clarifying(question.clone()))
+            }
+            (Some(Step::Clarifying(question)), Input::Expire(expiry))
+                if expiry.question == *question
+                    && question.intake == *current
+                    && expiry.clock.valid() =>
+            {
+                let due = expiry
+                    .clarification_due_time
+                    .filter(|duration| *duration > 0)
+                    .and_then(|duration| question.dispatched_at.checked_add(duration))
+                    .ok_or(Hold::Unverified("M01 D-016 clarification_due_time"))?;
+                if expiry.elapsed_at < due {
+                    return Err(Hold::Stale);
+                }
+                Ok(Step::Obligation(expiry.clone()))
+            }
+            (
+                Some(Step::Clarifying(question) | Step::Obligation(Expiry { question, .. })),
+                Input::Answer {
+                    question: named,
+                    requester,
+                    answer,
+                },
+            ) if question == named
+                && question.intake == *current
+                && *requester == current.requester
+                && answer.valid() =>
+            {
+                Ok(Step::Answered(question.clone(), answer.clone()))
+            }
+            (
+                None | Some(Step::Clarifying(_) | Step::Obligation(_) | Step::Answered(_, _)),
+                Input::Decline { by, reason },
+            ) if *by == current.planner && !reason.trim().is_empty() => {
                 Ok(Step::Declined(reason.clone()))
             }
-            (None, Input::Accept(accept)) if accept.intake == *current => {
+            (None | Some(Step::Answered(_, _)), Input::Accept(accept))
+                if accept.intake == *current =>
+            {
                 if let Existing::Matched(original) = &accept.existing
                     && original.valid()
                 {
@@ -141,7 +229,7 @@ mod protected {
                     operation: current.request.clone(),
                 }))
             }
-            (Some(Step::Reserve(filing)), Input::Readback(record))
+            (Some(Step::Reserve(filing) | Step::Reconcile(filing)), Input::Readback(record))
                 if filing.accepted.intake == *current =>
             {
                 match record {
@@ -153,7 +241,7 @@ mod protected {
                         Ok(Step::CreateCase(readback.clone()))
                     }
                     Some(_) => Err(Hold::Conflict),
-                    None => Ok(Step::Reconcile(filing.operation.clone())),
+                    None => Ok(Step::Reconcile(filing.clone())),
                 }
             }
             (Some(Step::CreateCase(case)), Input::Plan(uptake))
@@ -171,6 +259,60 @@ mod protected {
     mod tests {
         use super::*;
         use ix_trace_rs::trace;
+        #[test]
+        #[trace("FR-068-AC-2")]
+        fn clarification_starts_at_verified_dispatch_and_only_creates_an_obligation() {
+            let id = |v: &str| Original {
+                issuer: "fixture".into(),
+                id: v.into(),
+            };
+            let current = Intake {
+                requester: id("r"),
+                request: id("request"),
+                program: "p".into(),
+                revision: 2,
+                planner: id("planner"),
+                payload: "report".into(),
+            };
+            let question = Question {
+                intake: current.clone(),
+                question: id("question"),
+                dispatch: id("M17"),
+                deadline: id("deadline"),
+                dispatched_at: 100,
+            };
+            let asked = decide(&current, None, &Input::Ask(question.clone())).unwrap();
+            let mut expiry = Expiry {
+                question: question.clone(),
+                clock: id("clock"),
+                elapsed_at: 109,
+                clarification_due_time: None,
+            };
+            let expire =
+                |step: &Step, e: &Expiry| decide(&current, Some(step), &Input::Expire(e.clone()));
+            assert!(matches!(expire(&asked, &expiry), Err(Hold::Unverified(_))));
+            expiry.clarification_due_time = Some(10);
+            assert_eq!(expire(&asked, &expiry), Err(Hold::Stale));
+            expiry.elapsed_at = 110;
+            let due = expire(&asked, &expiry).unwrap();
+            assert_eq!(due, Step::Obligation(expiry.clone()));
+            let answer = Input::Answer {
+                question: question.clone(),
+                requester: id("r"),
+                answer: id("reply"),
+            };
+            let answered = decide(&current, Some(&due), &answer).unwrap();
+            assert_eq!(expire(&answered, &expiry), Err(Hold::Stale));
+            let other = Question {
+                question: id("new"),
+                dispatch: id("new dispatch"),
+                deadline: id("new deadline"),
+                ..question
+            };
+            let renewed = decide(&current, Some(&asked), &Input::Ask(other)).unwrap();
+            assert_eq!(expire(&renewed, &expiry), Err(Hold::Stale));
+            assert_eq!(decide(&current, Some(&renewed), &answer), Err(Hold::Stale));
+        }
         #[test]
         #[trace("FR-068-AC-2", "FR-068-AC-3")]
         fn intake_needs_original_filing_before_case_and_delivered_membership_before_plan() {
@@ -201,13 +343,12 @@ mod protected {
             assert!(ask(&acceptance).is_err());
             acceptance.evidence = id("m69");
             let reserved = ask(&acceptance).unwrap();
-            assert_eq!(
-                decide(&current, Some(&reserved), &Input::Readback(None)),
-                Ok(Step::Reconcile(id("request")))
-            );
+            let pending = decide(&current, Some(&reserved), &Input::Readback(None)).unwrap();
             let Step::Reserve(filing) = reserved.clone() else {
                 panic!()
             };
+            assert_eq!(pending, Step::Reconcile(filing.clone()));
+            assert!(decide(&current, Some(&pending), &Input::Accept(acceptance)).is_err());
             let filed = Filed {
                 filing,
                 ticket: "EX-1".into(),
@@ -215,7 +356,7 @@ mod protected {
             };
             let created = decide(
                 &current,
-                Some(&reserved),
+                Some(&pending),
                 &Input::Readback(Some(filed.clone())),
             )
             .unwrap();
