@@ -1057,8 +1057,8 @@ fn an_artifact_with_findings_needs_a_dispositions_record() {
 }
 
 #[test]
-#[trace("FR-067-AC-3")]
-fn findings_are_judged_by_their_latest_round_and_final_fix_records() {
+#[trace("FR-1685-AC-7")]
+fn historical_latest_round_retains_findings_despite_a_lead_final_fix_record() {
     let fake = Fake::default();
     posted(
         &fake,
@@ -1102,14 +1102,20 @@ fn findings_are_judged_by_their_latest_round_and_final_fix_records() {
     lead(&fake, "final-fix", 'c', 'd', "fnd=SR-001/FND-003");
     let diff = Lines(BTreeMap::from([((head('c'), head('d')), Ok((1, 1)))]));
     let result = judge(&fake, &ready_request('d', &[]), &diff);
-    assert!(result.ready, "{:?}", result.reasons);
+    assert!(!result.ready, "{:?}", result.reasons);
+    assert!(
+        result
+            .reasons
+            .iter()
+            .any(|r| matches!(r,Reason::FindingOpen{fnd,..} if fnd=="FND-003"))
+    );
     assert_eq!(result.reviewed_head.as_deref(), Some(head('c').as_str()));
     assert_eq!(result.artifacts[0].rounds, [1, 2]);
 }
 
 #[test]
-#[trace("FR-067-AC-4")]
-fn the_head_is_covered_only_through_passing_rebases_and_one_line_fixes() {
+#[trace("FR-1685-AC-7")]
+fn historical_rebases_and_one_line_fixes_cannot_authorize_another_head() {
     let fake = Fake::default();
     posted(&fake, &review_request("code-review", 'a'), &clean("SR-001"));
     let diff = Lines(BTreeMap::from([
@@ -1122,12 +1128,12 @@ fn the_head_is_covered_only_through_passing_rebases_and_one_line_fixes() {
     lead(&fake, "rebase", 'a', 'd', "exit=1");
     lead(&fake, "final-fix", 'a', 'e', "fnd=SR-001/FND-001");
     lead(&fake, "final-fix", 'a', 'f', "fnd=SR-001/FND-001");
-    assert!(judge(&fake, &ready_request('c', &[]), &diff).ready);
+    assert!(!judge(&fake, &ready_request('c', &[]), &diff).ready);
     for (at, detail) in [
-        ('d', "exit=1"),
-        ('e', "adds 2"),
-        ('f', "unknown commits"),
-        ('9', ""),
+        ('d', "owner readback"),
+        ('e', "owner readback"),
+        ('f', "owner readback"),
+        ('9', "owner readback"),
     ] {
         let result = judge(&fake, &ready_request(at, &[]), &diff);
         let [
@@ -1542,8 +1548,8 @@ fn option_shaped_commit_values_never_reach_git() {
 }
 
 #[test]
-#[trace("FR-067-AC-3")]
-fn a_final_fix_closes_findings_only_on_the_chain_to_the_head() {
+#[trace("FR-1685-AC-7")]
+fn a_lead_final_fix_never_closes_a_finding() {
     let fake = Fake::default();
     posted(
         &fake,
@@ -1575,7 +1581,14 @@ fn a_final_fix_closes_findings_only_on_the_chain_to_the_head() {
             latest: Some(Outcome::StillOpen)
         }]
     );
-    assert!(judge(&fake, &ready_request('c', &[]), &diff).ready);
+    let moved = judge(&fake, &ready_request('c', &[]), &diff);
+    assert!(!moved.ready);
+    assert!(
+        moved
+            .reasons
+            .iter()
+            .any(|r| matches!(r, Reason::FindingOpen { .. }))
+    );
 }
 
 /// A tracker handle the run tests lend to `run_with`.
@@ -2486,12 +2499,11 @@ fn a_declared_method_needs_a_record_for_the_head() {
             "reviewed_head": head('a'),
         }])
     );
-    // As a flag alone it is judged by the pull request, as before.
-    assert_eq!(ready_run(&fake, 'b', &["--method", "code-review"]).0, 0);
+    assert_eq!(ready_run(&fake, 'b', &["--method", "code-review"]).0, 1);
 
-    // A passing rebase record carries the older review to the head.
+    // A lead's rebase record supplies no current owner applicability.
     lead(&fake, "rebase", 'a', 'b', "exit=0");
-    assert_eq!(ready_run(&fake, 'b', &pack).0, 0);
+    assert_eq!(ready_run(&fake, 'b', &pack).0, 1);
 
     // A disposition round checks the whole pull request, so it stands for the clean review too.
     let fake = Fake::default();

@@ -100,11 +100,51 @@ impl store::Store {
             || read.deadline == 0
             || read.source_command != c.id
             || read.scope != c.scope
-            || read.finding != c.finding
+            || c.finding
+                .as_ref()
+                .is_some_and(|id| read.finding.as_ref() != Some(id))
             || read.kind != kind
             || read.action != action
         {
             return Err(reject());
+        }
+        let key = serde_json::to_vec(&(&read.owner, &read.domain, &read.instance, kind, action))
+            .map_err(|_| reject())?;
+        let request = serde_json::to_vec(&read).map_err(|_| reject())?;
+        let prior = self
+            .connection
+            .query_row(
+                "SELECT request,receipt FROM review_clock WHERE id=?1",
+                [&key],
+                |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?)),
+            )
+            .optional()
+            .map_err(db)?;
+        if let Some((original, receipt)) = prior {
+            if original != request {
+                return Err(ContractError::new(
+                    ErrorCode::ConflictingOriginals,
+                    "clock key has another original source",
+                ));
+            }
+            return serde_json::from_slice(&receipt)
+                .map(Some)
+                .map_err(|_| reject());
+        }
+        let current = self.read(c)?.ok_or_else(reject)?;
+        if kind == ClockKind::ReviewDue {
+            if action == ClockAction::Arm && current.review_state.terminal() {
+                return Err(reject());
+            }
+            if action == ClockAction::Settle
+                && !current.applicable
+                && !matches!(
+                    current.review_state,
+                    ReviewState::Superseded | ReviewState::Withdrawn
+                )
+            {
+                return Err(reject());
+            }
         }
         let original = self
             .connection
@@ -120,75 +160,161 @@ impl store::Store {
         if decision.refusal.is_some() || read.source_revision != decision.next.revision {
             return Err(reject());
         }
-        let (row, event) =
-            match (kind, action) {
-                (ClockKind::ReviewDue, ClockAction::Arm) if decision.row == "M45-Admission" => {
-                    ("M45-ReviewDueOpened", "M45-ReviewDueOpened")
+        if let Some(id) = &read.finding {
+            let now = current
+                .findings
+                .iter()
+                .find(|f| &f.original.id == id)
+                .ok_or_else(reject)?;
+            let before = decision
+                .next
+                .findings
+                .iter()
+                .find(|f| &f.original.id == id)
+                .ok_or_else(reject)?;
+            match action {
+                ClockAction::Arm
+                    if now.state.terminal()
+                        || (kind == ClockKind::Verification
+                            && (now.state != FindingState::AwaitingVerification
+                                || now.verification != before.verification)) =>
+                {
+                    return Err(reject());
                 }
-                (ClockKind::ReviewDue, ClockAction::Settle)
-                    if matches!(
+                ClockAction::Settle if now.state != before.state || !now.state.terminal() => {
+                    return Err(reject());
+                }
+                _ => {}
+            }
+        } else if kind != ClockKind::ReviewDue {
+            return Err(reject());
+        }
+        let finding_terminal = matches!(
+            decision.row.as_str(),
+            "M46-T032"
+                | "M46-T033"
+                | "M46-T034"
+                | "M46-T035"
+                | "M46-T039"
+                | "M46-T041"
+                | "M46-T043"
+                | "M46-T045"
+                | "M46-T047"
+                | "M46-T049"
+                | "M46-T051"
+                | "M46-T053"
+                | "M46-T055"
+                | "M46-T057"
+                | "M46-T059"
+                | "M46-T061"
+                | "M46-T063"
+                | "M46-T065"
+        );
+        let review_terminal = matches!(
+            decision.row.as_str(),
+            "M45-T006"
+                | "M45-T007"
+                | "M45-T037"
+                | "M45-T043"
+                | "M45-T044"
+                | "M45-T047"
+                | "M45-T048"
+                | "M45-T051"
+                | "M45-T052"
+                | "M45-T055"
+                | "M45-T056"
+                | "M45-T059"
+                | "M45-T060"
+                | "M45-T063"
+                | "M45-T064"
+        );
+        let (row, event) = match (kind, action) {
+            (ClockKind::ReviewDue, ClockAction::Arm) if decision.row == "M45-Admission" => {
+                ("M45-ReviewDueOpened", "M45-ReviewDueOpened")
+            }
+            (ClockKind::ReviewDue, ClockAction::Settle)
+                if review_terminal
+                    && matches!(
                         decision.next.review_state,
                         ReviewState::FindingsOpen
                             | ReviewState::Resolved
                             | ReviewState::Superseded
                             | ReviewState::Withdrawn
-                    ) && (decision.next.applicable
+                    )
+                    && (decision.next.applicable
                         || matches!(
                             decision.next.review_state,
                             ReviewState::Superseded | ReviewState::Withdrawn
                         )) =>
-                {
-                    ("M45-ReviewDueClosed", "M45-ReviewDueClosed")
-                }
-                (ClockKind::Unanswered, ClockAction::Arm)
-                    if decision.next.findings.iter().any(|f| {
-                        Some(&f.original.id) == c.finding.as_ref()
-                            && f.exposed
-                            && f.state == FindingState::Open
+            {
+                ("M45-ReviewDueClosed", "M45-ReviewDueClosed")
+            }
+            (ClockKind::Unanswered, ClockAction::Arm)
+                if matches!(
+                    decision.row.as_str(),
+                    "M46-Admission" | "M45-T037" | "M45-T090"
+                ) && decision.next.findings.iter().any(|f| {
+                    Some(&f.original.id) == read.finding.as_ref()
+                        && f.exposed
+                        && f.state == FindingState::Open
+                }) =>
+            {
+                (
+                    "M46-FindingClockProjection-T01",
+                    "M46-FindingUnansweredArmed",
+                )
+            }
+            (ClockKind::Verification, ClockAction::Arm)
+                if matches!(
+                    decision.row.as_str(),
+                    "M46-T027" | "M46-T028" | "M46-T029" | "M46-T030"
+                ) && decision.next.findings.iter().any(|f| {
+                    Some(&f.original.id) == read.finding.as_ref()
+                        && f.state == FindingState::AwaitingVerification
+                        && f.verification.as_ref().map(|v| v.0) == read.proposal
+                }) =>
+            {
+                (
+                    "M46-FindingClockProjection-T02",
+                    "M46-FindingVerificationArmed",
+                )
+            }
+            (ClockKind::Unanswered, ClockAction::Settle)
+                if finding_terminal
+                    && decision.next.findings.iter().any(|f| {
+                        Some(&f.original.id) == read.finding.as_ref() && f.state.terminal()
                     }) =>
-                {
-                    (
-                        "M46-FindingClockProjection-T01",
-                        "M46-FindingUnansweredArmed",
-                    )
-                }
-                (ClockKind::Verification, ClockAction::Arm)
-                    if decision.next.findings.iter().any(|f| {
-                        Some(&f.original.id) == c.finding.as_ref()
-                            && f.state == FindingState::AwaitingVerification
-                            && f.verification.as_ref().map(|v| v.0) == read.proposal
-                    }) =>
-                {
-                    (
-                        "M46-FindingClockProjection-T02",
-                        "M46-FindingVerificationArmed",
-                    )
-                }
-                (ClockKind::Unanswered, ClockAction::Settle)
-                    if decision.next.findings.iter().any(|f| {
-                        Some(&f.original.id) == c.finding.as_ref() && f.state.terminal()
-                    }) =>
-                {
-                    ("M46-FindingClockProjection-T03", "M46-FindingSettled")
-                }
-                (ClockKind::Verification, ClockAction::Settle)
-                    if decision.next.findings.iter().any(|f| {
-                        Some(&f.original.id) == c.finding.as_ref()
+            {
+                ("M46-FindingClockProjection-T03", "M46-FindingSettled")
+            }
+            (ClockKind::Verification, ClockAction::Settle)
+                if finding_terminal
+                    && decision.next.findings.iter().any(|f| {
+                        Some(&f.original.id) == read.finding.as_ref()
                             && f.state.terminal()
                             && f.verification.as_ref().map(|v| v.0) == read.proposal
                     }) =>
-                {
-                    ("M46-FindingClockProjection-T04", "M46-FindingSettled")
-                }
-                _ => return Err(reject()),
-            };
-        let key = serde_json::to_vec(&(&read.owner, &read.domain, &read.instance, kind, action))
-            .map_err(|_| reject())?;
-        let request = serde_json::to_vec(&read).map_err(|_| reject())?;
+            {
+                ("M46-FindingClockProjection-T04", "M46-FindingSettled")
+            }
+            _ => return Err(reject()),
+        };
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db)?;
+        let current_key =
+            serde_json::to_vec(&(&c.scope.review, c.scope.round)).map_err(|_| reject())?;
+        let revision = tx
+            .query_row(
+                "SELECT revision FROM review_current WHERE id=?1",
+                [current_key],
+                |r| r.get::<_, u64>(0),
+            )
+            .map_err(db)?;
+        if revision != current.revision {
+            return Err(reject());
+        }
         let old = tx
             .query_row(
                 "SELECT request,receipt FROM review_clock WHERE id=?1",

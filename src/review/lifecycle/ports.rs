@@ -83,7 +83,7 @@ fn required(f: &Facts) -> BTreeSet<Source> {
     if f.subject.is_some() {
         s.insert(Source::Subject);
     }
-    if f.design.is_some() || f.rule_unchanged.is_some() || f.prior_resolved.is_some() {
+    if f.design.is_some() || f.rule_unchanged.is_some() {
         s.insert(Source::Design);
     }
     if f.native.is_some() {
@@ -95,7 +95,7 @@ fn required(f: &Facts) -> BTreeSet<Source> {
     if f.inventory.is_some() {
         s.insert(Source::Inventory);
     }
-    if f.retirement.is_some() {
+    if f.retirement.is_some() || f.retirement_kind.is_some() {
         s.insert(Source::Retirement);
     }
     if f.proposal.is_some() {
@@ -104,17 +104,23 @@ fn required(f: &Facts) -> BTreeSet<Source> {
     if f.head.is_some() || f.correction.is_some() {
         s.insert(Source::Candidate);
     }
-    if f.tests.is_some() {
+    if f.tests.is_some() || f.test_head.is_some() {
         s.insert(Source::Tests);
     }
-    if f.proposal.as_ref().is_some_and(|p| p.linked_work.is_some()) {
+    if f.linked_work.is_some() {
         s.insert(Source::LinkedWork);
+    }
+    if f.prior.is_some() {
+        s.insert(Source::PriorReview);
     }
     s
 }
 #[implements("FR-1685-AC-2", "FR-1686-AC-2")]
 pub(super) fn qualify(c: &Command, p: &mut impl Owners) -> Result<Qualified, ContractError> {
     c.validate()?;
+    chrono::DateTime::parse_from_rfc3339(&c.occurred_at).map_err(|_| {
+        ContractError::new(ErrorCode::InvalidInput, "invalid original occurrence time")
+    })?;
     let r = p.read(c)?;
     if r.scope != c.scope || r.revision != c.revision {
         return Err(ContractError::new(

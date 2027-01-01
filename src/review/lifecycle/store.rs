@@ -62,16 +62,67 @@ impl Store {
     }
     /// Use an already admitted owner connection, including a per-test temporary database.
     pub fn from_connection(connection: Connection) -> Result<Self, ContractError> {
+        let tables: Vec<String> = {
+            let mut q=connection.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").map_err(db)?;
+            q.query_map([], |r| r.get(0))
+                .map_err(db)?
+                .collect::<Result<_, _>>()
+                .map_err(db)?
+        };
+        if !tables.is_empty() && !tables.iter().any(|name| name == "review_owner_meta") {
+            return Err(failure(
+                ErrorCode::UnsupportedVersion,
+                "database is not a review owner store",
+            ));
+        }
+        if tables.iter().any(|name| name == "review_owner_meta") {
+            let version = connection
+                .query_row("SELECT version FROM review_owner_meta", [], |r| {
+                    r.get::<_, u64>(0)
+                })
+                .map_err(db)?;
+            if version != 1 {
+                return Err(failure(
+                    ErrorCode::UnsupportedVersion,
+                    "review owner schema version differs",
+                ));
+            }
+        }
         connection.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;
+        CREATE TABLE IF NOT EXISTS review_owner_meta (version INTEGER PRIMARY KEY CHECK(version=1));
+        INSERT OR IGNORE INTO review_owner_meta VALUES (1);
+        CREATE TABLE IF NOT EXISTS review_input_keys (id BLOB PRIMARY KEY, request BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS review_current (id BLOB PRIMARY KEY, revision INTEGER NOT NULL, payload BLOB NOT NULL, live BLOB UNIQUE);
         CREATE TABLE IF NOT EXISTS review_commands (id BLOB PRIMARY KEY, request BLOB NOT NULL, result BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS review_outbox (id BLOB PRIMARY KEY, payload BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS review_pending (id BLOB PRIMARY KEY, request BLOB NOT NULL, receipt BLOB);
         CREATE TABLE IF NOT EXISTS review_enrollment (id BLOB PRIMARY KEY, request BLOB NOT NULL, receipt BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS review_intake (id BLOB PRIMARY KEY, review_id BLOB NOT NULL, payload BLOB NOT NULL);
+        CREATE TABLE IF NOT EXISTS review_intake_original (id BLOB PRIMARY KEY, request BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS review_history (command BLOB PRIMARY KEY, payload BLOB NOT NULL);
-        CREATE TABLE IF NOT EXISTS review_clock (id BLOB PRIMARY KEY, request BLOB NOT NULL, receipt BLOB NOT NULL);").map_err(db)?;
+        CREATE TABLE IF NOT EXISTS review_clock (id BLOB PRIMARY KEY, request BLOB NOT NULL, receipt BLOB NOT NULL);
+        CREATE TABLE IF NOT EXISTS review_rejections (id BLOB PRIMARY KEY, request BLOB NOT NULL, result BLOB NOT NULL);").map_err(db)?;
         Ok(Self { connection })
+    }
+    fn claim_input(&self, c: &Command) -> Result<(), ContractError> {
+        self.connection
+            .execute(
+                "INSERT OR IGNORE INTO review_input_keys VALUES (?1,?2)",
+                params![bytes(&c.id)?, bytes(c)?],
+            )
+            .map_err(db)?;
+        let original = self
+            .connection
+            .query_row(
+                "SELECT request FROM review_input_keys WHERE id=?1",
+                [bytes(&c.id)?],
+                |r| r.get::<_, Vec<u8>>(0),
+            )
+            .map_err(db)?;
+        if original != bytes(c)? {
+            return Err(refusal(Refusal::Conflict));
+        }
+        Ok(())
     }
     /// Read only the durable original owner record, never provider applicability inferred from comments.
     pub fn read(&self, c: &Command) -> Result<Option<Record>, ContractError> {
@@ -168,7 +219,15 @@ impl Store {
         f: &Finding,
         p: &mut impl Owners,
     ) -> Result<(), ContractError> {
+        c.validate()?;
+        if !matches!(&c.action,Action::OpenFinding{assertion} if assertion==f) {
+            return Err(refusal(Refusal::WrongScope));
+        }
+        if self.replay(c)?.is_some() {
+            return Ok(());
+        }
         let q = qualify(c, p)?;
+        self.claim_input(c)?;
         let a = transition::actor(&c.scope, &q, "review").map_err(refusal)?;
         transition::independent(&c.scope, a).map_err(refusal)?;
         if f.author != a.principal
@@ -177,9 +236,38 @@ impl Store {
         {
             return Err(refusal(Refusal::WrongScope));
         }
-        if let Some(r) = self.read(c)? {
+        let current = self.read(c)?;
+        let mut admission = None;
+        if let Some(r) = &current {
+            if r.revision != c.revision {
+                return Err(refusal(Refusal::StaleRevision));
+            }
             if r.recorded && !r.findings.iter().any(|old| old.original == *f) {
                 return Err(refusal(Refusal::IncompleteInventory));
+            }
+            if r.recorded {
+                let mut next = r.clone();
+                let target = next
+                    .findings
+                    .iter_mut()
+                    .find(|old| old.original == *f)
+                    .ok_or_else(|| refusal(Refusal::WrongScope))?;
+                if !target.exposed {
+                    target.exposed = true;
+                    next.revision = next
+                        .revision
+                        .checked_add(1)
+                        .ok_or_else(|| refusal(Refusal::Conflict))?;
+                    self.pend(c, r, p)?;
+                    admission = Some(Decision {
+                        row: "M46-Admission".into(),
+                        next,
+                        refusal: None,
+                        events: vec![],
+                        effects: vec![],
+                        evidence: q.evidence.clone(),
+                    });
+                }
             }
         }
         let id = bytes(&f.id)?;
@@ -188,6 +276,18 @@ impl Store {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db)?;
+        if let Some(r) = &current {
+            let actual = tx
+                .query_row(
+                    "SELECT revision FROM review_current WHERE id=?1",
+                    [key(c)?],
+                    |row| row.get::<_, u64>(0),
+                )
+                .map_err(db)?;
+            if actual != r.revision {
+                return Err(refusal(Refusal::StaleRevision));
+            }
+        }
         let old = tx
             .query_row(
                 "SELECT review_id,payload FROM review_intake WHERE id=?1",
@@ -200,7 +300,22 @@ impl Store {
             if old != (key(c)?, payload) {
                 return Err(refusal(Refusal::Conflict));
             }
+            let prior = tx
+                .query_row(
+                    "SELECT request FROM review_intake_original WHERE id=?1",
+                    [&id],
+                    |row| row.get::<_, Vec<u8>>(0),
+                )
+                .map_err(db)?;
+            if prior != bytes(c)? {
+                return Err(refusal(Refusal::Conflict));
+            }
         } else {
+            tx.execute(
+                "INSERT INTO review_intake_original VALUES (?1,?2)",
+                params![&id, bytes(c)?],
+            )
+            .map_err(db)?;
             tx.execute(
                 "INSERT INTO review_intake VALUES (?1,?2,?3)",
                 params![id, key(c)?, payload],
@@ -208,7 +323,37 @@ impl Store {
             .map_err(db)?;
             tx.execute(
                 "INSERT INTO review_outbox VALUES (?1,?2)",
-                params![bytes(&("E192", &f.id))?, bytes(&c.original)?],
+                params![
+                    bytes(&("E192", &f.id))?,
+                    bytes(&Publication::E192 {
+                        body: FindingOpened {
+                            occurred_at: c.occurred_at.clone(),
+                            review: c.scope.review.clone(),
+                            finding: f.clone(),
+                            evidence: f.evidence.clone(),
+                            severity: FindingSeverity {
+                                level: f.severity.clone()
+                            }
+                        }
+                    })?
+                ],
+            )
+            .map_err(db)?;
+        }
+        if let Some(d) = admission {
+            tx.execute(
+                "UPDATE review_current SET revision=?2,payload=?3 WHERE id=?1",
+                params![key(c)?, d.next.revision, bytes(&d.next)?],
+            )
+            .map_err(db)?;
+            tx.execute(
+                "INSERT INTO review_commands VALUES (?1,?2,?3)",
+                params![bytes(&c.id)?, bytes(c)?, bytes(&d)?],
+            )
+            .map_err(db)?;
+            tx.execute(
+                "INSERT INTO review_history VALUES (?1,?2)",
+                params![bytes(&c.id)?, bytes(&d.next)?],
             )
             .map_err(db)?;
         }
@@ -267,7 +412,7 @@ impl Store {
             Ok(r) => r,
             Err(e) if e.code == ErrorCode::NoRecord => {
                 p.pend(&request)?;
-                p.original_pend(&query)?;
+                p.original_pend(&query)?
             }
             Err(e) => return Err(e),
         };
@@ -296,12 +441,61 @@ impl Store {
     )]
     pub fn execute(&mut self, c: &Command, p: &mut impl Owners) -> Result<Decision, ContractError> {
         c.validate()?;
+        codec::encode(c)?;
         if let Some(d) = self.replay(c)? {
             return Ok(d);
         }
+        let pending = self
+            .connection
+            .query_row(
+                "SELECT request FROM review_pending WHERE id=?1",
+                [bytes(&c.id)?],
+                |r| r.get::<_, Vec<u8>>(0),
+            )
+            .optional()
+            .map_err(db)?;
+        if let Some(pending) = pending {
+            let original: PendSourcePermissionDomain = codec::decode(&pending)?;
+            if original.invalidation.bytes != bytes(c)? {
+                return Err(refusal(Refusal::Conflict));
+            }
+        }
+        let rejected = self
+            .connection
+            .query_row(
+                "SELECT request,result FROM review_rejections WHERE id=?1",
+                [bytes(&c.id)?],
+                |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?)),
+            )
+            .optional()
+            .map_err(db)?;
+        if let Some((original, result)) = rejected {
+            return if original == bytes(c)? {
+                Err(decode(&result)?)
+            } else {
+                Err(refusal(Refusal::Conflict))
+            };
+        }
+        let result = self.execute_new(c, p);
+        if let Err(e) = &result {
+            // Owner-qualified refusal observations are durable; transport/pend uncertainty is
+            // recoverable under the original pending operation and is never sealed as a refusal.
+            if e.context.contains_key("reason") {
+                self.connection
+                    .execute(
+                        "INSERT OR IGNORE INTO review_rejections VALUES (?1,?2,?3)",
+                        params![bytes(&c.id)?, bytes(c)?, bytes(e)?],
+                    )
+                    .map_err(db)?;
+            }
+        }
+        result
+    }
+    fn execute_new(&mut self, c: &Command, p: &mut impl Owners) -> Result<Decision, ContractError> {
         let current = self.read(c)?;
         let q = qualify(c, p)?;
-        let decision = match &current {
+        self.claim_input(c)?;
+        let mut decision = match &current {
             None => transition::admit(c, &q),
             Some(r) => transition::transition(r, c, &q),
         }
@@ -367,6 +561,17 @@ impl Store {
                     }
                 }
             }
+            for f in &mut decision.next.findings {
+                let staged = tx
+                    .query_row(
+                        "SELECT payload FROM review_intake WHERE id=?1 AND review_id=?2",
+                        params![bytes(&f.original.id)?, &id],
+                        |row| row.get::<_, Vec<u8>>(0),
+                    )
+                    .optional()
+                    .map_err(db)?;
+                f.exposed = staged == Some(bytes(&f.original)?);
+            }
         }
         if decision.row == "M45-T007" {
             for f in &decision.next.findings {
@@ -423,18 +628,107 @@ impl Store {
             .map_err(db)?;
         }
         // E193/E194/E195 canonical intake is retained once; projection never issues a second event.
-        if matches!(
-            c.action,
-            Action::Propose { .. } | Action::RequestVerification | Action::Dispose { .. }
-        ) && decision.refusal.is_none()
-        {
+        if let Some(event) = canonical(c, &decision, &q)? {
             tx.execute(
                 "INSERT INTO review_outbox VALUES (?1,?2)",
-                params![&command_id, bytes(&c.original)?],
+                params![&command_id, bytes(&event)?],
             )
             .map_err(db)?;
         }
         tx.commit().map_err(db)?;
         Ok(decision)
     }
+}
+
+fn canonical(
+    c: &Command,
+    d: &Decision,
+    q: &Qualified,
+) -> Result<Option<Publication>, ContractError> {
+    if d.refusal.is_some() {
+        return Ok(None);
+    }
+    let finding = || {
+        d.next
+            .findings
+            .iter()
+            .find(|f| Some(&f.original.id) == c.finding.as_ref())
+            .map(|f| f.original.clone())
+            .ok_or_else(|| refusal(Refusal::WrongScope))
+    };
+    let event = match &c.action {
+        Action::Propose { proposal } => Publication::E193 {
+            body: DispositionProposed {
+                occurred_at: c.occurred_at.clone(),
+                finding: finding()?,
+                proposed_result: proposal.clone(),
+                supporting_evidence: proposal.evidence.clone(),
+            },
+        },
+        Action::RequestVerification => Publication::E194 {
+            body: VerificationRequested {
+                occurred_at: c.occurred_at.clone(),
+                finding: finding()?,
+                correction_head: GitCommit {
+                    hash: q
+                        .facts
+                        .head
+                        .clone()
+                        .ok_or_else(|| refusal(Refusal::UnknownEvidence))?,
+                },
+                targeted_tests: q
+                    .facts
+                    .tests
+                    .clone()
+                    .ok_or_else(|| refusal(Refusal::UnknownEvidence))?,
+            },
+        },
+        Action::Dispose { outcome } => Publication::E195 {
+            body: FindingDisposed {
+                occurred_at: c.occurred_at.clone(),
+                finding: finding()?,
+                outcome: FindingDisposition { result: *outcome },
+                evidence: q.evidence.clone(),
+                applicable_head: GitCommit {
+                    hash: q
+                        .facts
+                        .head
+                        .clone()
+                        .ok_or_else(|| refusal(Refusal::UnknownEvidence))?,
+                },
+            },
+        },
+        Action::Withdraw => Publication::E420 {
+            body: ReviewWithdrawn {
+                occurred_at: c.occurred_at.clone(),
+                review: c.scope.review.clone(),
+                cause: q
+                    .facts
+                    .retirement
+                    .clone()
+                    .ok_or_else(|| refusal(Refusal::UnknownEvidence))?,
+                open_findings: d
+                    .next
+                    .findings
+                    .iter()
+                    .filter(|f| !f.state.terminal())
+                    .map(|f| f.original.clone())
+                    .collect(),
+                carry_forward: q
+                    .facts
+                    .inventory
+                    .as_ref()
+                    .ok_or_else(|| refusal(Refusal::UnknownEvidence))?
+                    .carried
+                    .iter()
+                    .map(|(id, original)| FindingCarry {
+                        finding: id.clone(),
+                        original: original.clone(),
+                    })
+                    .collect(),
+            },
+        },
+        _ => return Ok(None),
+    };
+    Ok(Some(event))
 }

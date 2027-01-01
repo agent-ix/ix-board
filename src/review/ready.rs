@@ -517,11 +517,9 @@ pub(crate) fn evaluate(
     if reviews.is_empty() {
         reasons.insert(0, Reason::NoReviewRecord);
     }
-    for Required { method, from } in &request.requirements.methods {
+    for Required { method, .. } in &request.requirements.methods {
         let older = if !reviews.iter().any(|r| &r.method == method) {
             None
-        } else if *from == RequiredBy::Flag {
-            continue;
         } else {
             let reaches = |from: &str| covers(from, &request.head, &pr, records, diff).is_ok();
             let Some(older) = unreached(method, &reviews, records, &reaches) else {

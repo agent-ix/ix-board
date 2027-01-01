@@ -1,0 +1,313 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2027 Agent-IX
+//! Complete public owner routes with synthetic source originals and no provider credentials.
+use ix_board::review::lifecycle::{
+    Record,
+    ports::{Closed, Owners},
+    store::Store,
+};
+use ix_factory_contracts::{
+    error::{ContractError, ErrorCode},
+    identity::{QualifiedRef, SubjectRevision},
+    permission::*,
+    review::*,
+    scope::OriginalEvidence,
+};
+use ix_trace_rs::trace;
+use std::collections::{BTreeMap, BTreeSet};
+fn id(s: &str) -> QualifiedRef {
+    QualifiedRef {
+        issuer: "synthetic-owner".into(),
+        kind: "reference".into(),
+        issued_id: s.into(),
+    }
+}
+fn rev(s: &str) -> SubjectRevision {
+    SubjectRevision {
+        subject: id(s),
+        revision: "1".into(),
+    }
+}
+fn original(s: &str) -> OriginalEvidence {
+    OriginalEvidence {
+        source: rev(s),
+        bytes: s.as_bytes().to_vec(),
+    }
+}
+fn absent() -> ContractError {
+    ContractError::new(ErrorCode::UnsupportedBoundary, "synthetic not enrolled")
+}
+struct Sources {
+    facts: Facts,
+}
+impl Owners for Sources {
+    fn read(&mut self, c: &Command) -> Result<Readback, ContractError> {
+        let mut r = Readback {
+            scope: c.scope.clone(),
+            revision: c.revision,
+            facts: self.facts.clone(),
+            sources: vec![],
+        };
+        for owner in [
+            Source::Assignment,
+            Source::Subject,
+            Source::Design,
+            Source::Native,
+            Source::Posting,
+            Source::Inventory,
+            Source::Retirement,
+            Source::Proposal,
+            Source::Candidate,
+            Source::Tests,
+            Source::LinkedWork,
+        ] {
+            r.sources.push(SourceFact {
+                owner,
+                original: OriginalEvidence {
+                    source: rev(&format!("{owner:?}")),
+                    bytes: serde_json::to_vec(&(&r.scope, r.revision, owner, &r.facts)).unwrap(),
+                },
+            });
+        }
+        Ok(r)
+    }
+    fn authenticate(&mut self, s: &SourceFact, r: &Readback) -> Result<(), ContractError> {
+        if s.original.bytes
+            == serde_json::to_vec(&(&r.scope, r.revision, s.owner, &r.facts)).unwrap()
+        {
+            Ok(())
+        } else {
+            Err(absent())
+        }
+    }
+    fn domain(&mut self, _: &Record) -> Result<Option<SourcePermissionDomain>, ContractError> {
+        Ok(None)
+    }
+    fn register(&mut self, _: &SourcePermissionRegistration) -> Result<(), ContractError> {
+        Err(absent())
+    }
+    fn registration(
+        &mut self,
+        _: &ReadOriginalPermissionDisposition,
+    ) -> Result<OriginalPermissionDisposition, ContractError> {
+        Err(absent())
+    }
+    fn pend(&mut self, _: &PendSourcePermissionDomain) -> Result<(), ContractError> {
+        Err(absent())
+    }
+    fn original_pend(
+        &mut self,
+        _: &ReadOriginalGroupPermissionDisposition,
+    ) -> Result<OriginalGroupPermissionDisposition, ContractError> {
+        Err(absent())
+    }
+}
+fn fixture() -> (Command, Sources) {
+    let m = Member {
+        candidate: rev("candidate"),
+        head: "a".repeat(40),
+        freeze: original("M06-freeze"),
+        tests: vec![original("M36-tests")],
+    };
+    let scope = ReviewScope {
+        review: id("review"),
+        round: 1,
+        case: rev("case"),
+        assignment: rev("assignment"),
+        epoch: "1".into(),
+        subject: Subject {
+            revision: rev("subject"),
+            anchor: m.head.clone(),
+            members: vec![m],
+        },
+        design: rev("M02"),
+        author: id("work-author"),
+        lead: id("case-lead"),
+        methods: BTreeSet::from(["rust-review".into()]),
+        prior: None,
+    };
+    let actor = Actor {
+        principal: id("reviewer"),
+        assignment: scope.assignment.clone(),
+        epoch: scope.epoch.clone(),
+        generation: id("generation"),
+        capabilities: [
+            "request_review",
+            "review",
+            "propose_nonfix",
+            "request_verification",
+            "verify_finding",
+            "read_finding",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect(),
+    };
+    let facts = Facts {
+        actor: Some(actor),
+        subject: Some(scope.subject.clone()),
+        design: Some(scope.design.clone()),
+        native: Some(NativePhase::Reserved),
+        inventory: Some(Inventory {
+            complete: true,
+            findings: vec![],
+            carried: BTreeMap::new(),
+        }),
+        custody: Some(Custody::Absent),
+        ..Facts::default()
+    };
+    (
+        Command {
+            id: id("admission"),
+            scope,
+            revision: 0,
+            finding: None,
+            action: Action::Admit { delta: false },
+            original: original("E189"),
+            occurred_at: "2027-01-01T00:00:00Z".into(),
+        },
+        Sources { facts },
+    )
+}
+fn next(r: &Record, label: &str, action: Action) -> Command {
+    Command {
+        id: id(label),
+        scope: r.scope.clone(),
+        revision: r.revision,
+        finding: None,
+        action,
+        original: original(label),
+        occurred_at: "2027-01-01T00:00:00Z".into(),
+    }
+}
+#[test]
+#[trace(
+    "FR-1685-AC-1",
+    "FR-1685-AC-3",
+    "FR-1685-AC-4",
+    "FR-1686-AC-1",
+    "FR-1686-AC-2",
+    "FR-1686-AC-3",
+    "FR-1686-AC-4"
+)]
+fn review_publication_and_independent_nonfix_disposition_complete_without_a_push() {
+    let (admission, mut p) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("reviews.sqlite3");
+    let mut s = Store::open(&path).unwrap();
+    let d = s.execute(&admission, &mut p).unwrap();
+    let c = next(&d.next, "assign", Action::Assign);
+    let d = s.execute(&c, &mut p).unwrap();
+    p.facts.native = Some(NativePhase::Started);
+    let c = next(&d.next, "start", Action::Start);
+    let d = s.execute(&c, &mut p).unwrap();
+    let f = Finding {
+        id: id("FND-001"),
+        member: d.next.scope.subject.members[0].clone(),
+        author: id("reviewer"),
+        severity: "low".into(),
+        evidence: vec![original("supporting-original")],
+    };
+    s.stage_finding(
+        &next(
+            &d.next,
+            "finding-opened",
+            Action::OpenFinding {
+                assertion: f.clone(),
+            },
+        ),
+        &f,
+        &mut p,
+    )
+    .unwrap();
+    p.facts.posting = Some(Posting {
+        scope: d.next.scope.clone(),
+        generation: id("generation"),
+        intent: rev("M31-intent"),
+        key: id("stable-key"),
+        attempt: id("original-attempt"),
+        disposition: PostingDisposition::AttemptRecovered,
+        custody: Custody::Settled,
+        reviewer: id("reviewer"),
+        method: "rust-review".into(),
+        record: Some(original("attributable-Linear-comment")),
+        findings: vec![f.clone()],
+        complete: true,
+    });
+    p.facts.custody = Some(Custody::Settled);
+    let c = next(&d.next, "recover-without-E005", Action::ObservePosting);
+    let d = s.execute(&c, &mut p).unwrap();
+    p.facts.posting.as_mut().unwrap().disposition = PostingDisposition::RecordedCurrent;
+    let record = next(&d.next, "record-original", Action::ObservePosting);
+    let d = s.execute(&record, &mut p).unwrap();
+    assert_eq!(d.events.len(), 1);
+    p.facts.inventory.as_mut().unwrap().findings = vec![(f.id.clone(), None)];
+    let c = next(&d.next, "accept", Action::AcceptReview);
+    let d = s.execute(&c, &mut p).unwrap();
+    assert_eq!(d.next.review_state, ReviewState::FindingsOpen);
+    let proposal = Proposal {
+        revision: 1,
+        kind: ProposalKind::Reject,
+        proposer: id("coder"),
+        reason: "independently inspect the exact unchanged subject".into(),
+        evidence: vec![original("nonfix-evidence")],
+        linked_work: None,
+    };
+    p.facts.actor.as_mut().unwrap().principal = proposal.proposer.clone();
+    p.facts.proposal = Some(proposal.clone());
+    let mut c = next(&d.next, "propose", Action::Propose { proposal });
+    c.finding = Some(f.id.clone());
+    let d = s.execute(&c, &mut p).unwrap();
+    p.facts.head = Some(f.member.head.clone());
+    p.facts.test_head = p.facts.head.clone();
+    p.facts.tests = Some(vec![]);
+    let mut c = next(
+        &d.next,
+        "request-independent-verification",
+        Action::RequestVerification,
+    );
+    c.finding = Some(f.id.clone());
+    let d = s.execute(&c, &mut p).unwrap();
+    assert_eq!(d.next.findings[0].state, FindingState::AwaitingVerification);
+    p.facts.actor.as_mut().unwrap().principal = id("reviewer");
+    let mut c = next(
+        &d.next,
+        "independent-disposition",
+        Action::Dispose {
+            outcome: Disposition::Rejected,
+        },
+    );
+    c.finding = Some(f.id.clone());
+    let d = s.execute(&c, &mut p).unwrap();
+    assert_eq!(d.next.findings[0].state, FindingState::Rejected);
+    assert_eq!(
+        d.next.scope.subject.members[0].head, f.member.head,
+        "non-fix route does not require or invent a push"
+    );
+    p.facts.inventory.as_mut().unwrap().findings = vec![(f.id, Some(Disposition::Rejected))];
+    let c = next(&d.next, "complete-inventory", Action::Findings);
+    let done = s.execute(&c, &mut p).unwrap();
+    assert_eq!(done.next.review_state, ReviewState::Resolved);
+    let outbox = s.outbox().unwrap();
+    assert_eq!(
+        outbox.len(),
+        5,
+        "one E192, E191, E193, E194 and E195 original"
+    );
+    drop(s);
+    let mut s = Store::open(&path).unwrap();
+    assert_eq!(s.execute(&c, &mut Closed).unwrap(), done);
+    assert_eq!(s.outbox().unwrap(), outbox);
+}
+#[test]
+#[trace("FR-1685-AC-7", "FR-1686-AC-4")]
+fn unsupported_owner_ports_cannot_create_operating_state_or_outbox() {
+    let (c, _) = fixture();
+    let mut s = Store::from_connection(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+    assert_eq!(
+        s.execute(&c, &mut Closed).unwrap_err().code,
+        ErrorCode::UnsupportedBoundary
+    );
+    assert!(s.read(&c).unwrap().is_none());
+    assert!(s.outbox().unwrap().is_empty());
+}

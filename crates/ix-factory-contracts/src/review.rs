@@ -11,7 +11,7 @@ use crate::{
 };
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Immutable complete reviewed member, including its freeze and test evidence.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -96,6 +96,8 @@ pub struct ReviewScope {
     pub lead: QualifiedRef,
     /// Required approved M70 methods.
     pub methods: BTreeSet<String>,
+    /// Approved prior review reference in the immutable protected request for a delta.
+    pub prior: Option<SubjectRevision>,
 }
 impl Validate for ReviewScope {
     #[implements("FR-1685-AC-1")]
@@ -113,6 +115,9 @@ impl Validate for ReviewScope {
         }
         for m in &self.methods {
             text(m)?;
+        }
+        if let Some(prior) = &self.prior {
+            prior.validate()?;
         }
         Ok(())
     }
@@ -211,6 +216,14 @@ pub enum Custody {
     Settled,
     Unresolved,
 }
+/// Exact independently authenticated retirement source class.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum RetirementKind {
+    SubjectInvalidation,
+    DesignInvalidation,
+    Supersession,
+    Withdrawal,
+}
 /// Capability resolved by the actual current assignment authority.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -296,7 +309,18 @@ pub struct Inventory {
     /// Original IDs and current dispositions; None remains active.
     pub findings: Vec<(QualifiedRef, Option<Disposition>)>,
     /// Each original nonterminal finding's durable successor/discharge.
-    pub carried: BTreeSet<QualifiedRef>,
+    pub carried: BTreeMap<QualifiedRef, OriginalEvidence>,
+}
+/// Independent prior-review readback for the protected delta request.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PriorReview {
+    /// Exact approved original review revision.
+    pub review: SubjectRevision,
+    /// Immutable prior terminal phase.
+    pub state: ReviewState,
+    /// Governing revision actually reviewed.
+    pub design: SubjectRevision,
 }
 /// Current owner facts, each authenticated independently by the consuming adapter.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -316,20 +340,26 @@ pub struct Facts {
     pub inventory: Option<Inventory>,
     /// Original authorized supersession/withdrawal or design retirement.
     pub retirement: Option<OriginalEvidence>,
+    /// Closed discriminator prevents an E196 from masquerading as E420 or design evidence.
+    pub retirement_kind: Option<RetirementKind>,
     /// Original immutable proposal.
     pub proposal: Option<Proposal>,
     /// Exact verification head independently read from M35/M43.
     pub head: Option<String>,
     /// M36 test evidence, explicit empty is valid only for non-fix.
     pub tests: Option<Vec<OriginalEvidence>>,
+    /// Exact head against which the independent M36/policy test readback was issued.
+    pub test_head: Option<String>,
     /// Reviewer attests governing rule unchanged.
     pub rule_unchanged: Option<bool>,
     /// Exact prior review is durably Resolved.
-    pub prior_resolved: Option<bool>,
+    pub prior: Option<PriorReview>,
     /// Exact original E194 covers correction's affected findings.
     pub correction: Option<OriginalEvidence>,
     /// Positively settled or absent original posting custody.
     pub custody: Option<Custody>,
+    /// Unknown versus positively absent versus independently read linked-work intake.
+    pub linked_work: Option<Option<OriginalEvidence>>,
 }
 /// Owner whose authentication is required for a factual cut.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -346,6 +376,7 @@ pub enum Source {
     Tests,
     LinkedWork,
     Duty,
+    PriorReview,
 }
 /// One attributed original fact, not a grant from its decoder.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -373,6 +404,7 @@ pub struct Readback {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    OpenFinding { assertion: Finding },
     Admit { delta: bool },
     Assign,
     Start,
@@ -406,6 +438,8 @@ pub struct Command {
     pub action: Action,
     /// Original source input retained through replay.
     pub original: OriginalEvidence,
+    /// Original producer occurrence time; preserved through recovery and replay.
+    pub occurred_at: String,
 }
 impl Validate for Command {
     #[implements("FR-1685-AC-2", "FR-1686-AC-4")]
@@ -413,11 +447,158 @@ impl Validate for Command {
         self.id.validate()?;
         self.scope.validate()?;
         self.original.validate()?;
+        text(&self.occurred_at)?;
         if let Some(id) = &self.finding {
             id.validate()?;
         }
+        match &self.action {
+            Action::OpenFinding { assertion } => assertion.validate()?,
+            Action::Propose { proposal } => proposal.validate()?,
+            _ => {}
+        }
         Ok(())
     }
+}
+impl Validate for Finding {
+    fn validate(&self) -> Result<(), ContractError> {
+        self.id.validate()?;
+        self.author.validate()?;
+        self.member.candidate.validate()?;
+        self.member.freeze.validate()?;
+        text(&self.severity)?;
+        if !head(&self.member.head) || self.evidence.is_empty() {
+            return Err(ContractError::invalid(
+                "finding lacks exact head or evidence",
+            ));
+        }
+        for original in self.evidence.iter().chain(&self.member.tests) {
+            original.validate()?;
+        }
+        Ok(())
+    }
+}
+impl Validate for Proposal {
+    fn validate(&self) -> Result<(), ContractError> {
+        self.proposer.validate()?;
+        if self.revision == 0
+            || self.evidence.is_empty()
+            || (self.kind != ProposalKind::Fix && self.reason.trim().is_empty())
+        {
+            return Err(ContractError::invalid(
+                "proposal lacks revision, reason or supporting evidence",
+            ));
+        }
+        for original in self.evidence.iter().chain(&self.linked_work) {
+            original.validate()?;
+        }
+        Ok(())
+    }
+}
+
+/// Normalized catalogue GitCommit value.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct GitCommit {
+    pub hash: String,
+}
+/// Normalized catalogue ReviewMethod value.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewMethod {
+    pub name: String,
+}
+/// Closed E196 disposition; source evidence stays on the owner decision.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Supersession {
+    Replaced { head: GitCommit },
+    Withdrawn { reason: String },
+}
+/// Canonical E191 v1 body, shared by the writer and strict reader.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewRecorded {
+    pub occurred_at: String,
+    pub review: QualifiedRef,
+    pub exact_head: GitCommit,
+    pub method: ReviewMethod,
+    pub author: QualifiedRef,
+    pub record_id: OriginalEvidence,
+}
+/// Canonical E196 v1 body, shared by the writer and strict reader.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewSuperseded {
+    pub occurred_at: String,
+    pub review: QualifiedRef,
+    pub disposition: Supersession,
+}
+/// Canonical E192 v1 body.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FindingOpened {
+    pub occurred_at: String,
+    pub review: QualifiedRef,
+    pub finding: Finding,
+    pub evidence: Vec<OriginalEvidence>,
+    pub severity: FindingSeverity,
+}
+/// Attributable original severity value; no severity grants verification permission.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FindingSeverity {
+    pub level: String,
+}
+/// Canonical E193 v1 body.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DispositionProposed {
+    pub occurred_at: String,
+    pub finding: Finding,
+    pub proposed_result: Proposal,
+    pub supporting_evidence: Vec<OriginalEvidence>,
+}
+/// Canonical E194 v1 body.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct VerificationRequested {
+    pub occurred_at: String,
+    pub finding: Finding,
+    pub correction_head: GitCommit,
+    pub targeted_tests: Vec<OriginalEvidence>,
+}
+/// Normalized catalogue disposition value.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FindingDisposition {
+    pub result: Disposition,
+}
+/// Canonical E195 v1 body.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FindingDisposed {
+    pub occurred_at: String,
+    pub finding: Finding,
+    pub outcome: FindingDisposition,
+    pub evidence: Vec<OriginalEvidence>,
+    pub applicable_head: GitCommit,
+}
+/// Exact original carry evidence for one stable finding.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FindingCarry {
+    pub finding: QualifiedRef,
+    pub original: OriginalEvidence,
+}
+/// Canonical E420 v1 body.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewWithdrawn {
+    pub occurred_at: String,
+    pub review: QualifiedRef,
+    pub cause: OriginalEvidence,
+    pub open_findings: Vec<Finding>,
+    pub carry_forward: Vec<FindingCarry>,
 }
 
 #[cfg(test)]

@@ -120,6 +120,16 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
             {
                 return Err(Refusal::UnknownEvidence);
             }
+            if p.kind == ProposalKind::Defer {
+                let linked = q
+                    .facts
+                    .linked_work
+                    .as_ref()
+                    .ok_or(Refusal::UnknownEvidence)?;
+                if linked != &p.linked_work {
+                    return Err(Refusal::WrongScope);
+                }
+            }
             if p.kind == ProposalKind::Defer && p.linked_work.is_none() {
                 refusal = Some(Refusal::NoLinkedTicket);
                 missing_link_row(f.state)?
@@ -154,6 +164,14 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
                 }
             } else {
                 let tests = q.facts.tests.as_ref().ok_or(Refusal::UnknownEvidence)?;
+                if q.facts.test_head.as_ref() != Some(head) {
+                    return Err(Refusal::WrongScope);
+                }
+                if p.kind == ProposalKind::Defer
+                    && q.facts.linked_work.as_ref() != Some(&p.linked_work)
+                {
+                    return Err(Refusal::UnknownEvidence);
+                }
                 if p.kind == ProposalKind::Fix && (tests.is_empty() || q.facts.correction.is_none())
                 {
                     return Err(Refusal::UnknownEvidence);
@@ -198,6 +216,13 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
             {
                 return Err(Refusal::UnknownEvidence);
             }
+            if q.facts.test_head.as_ref() != Some(&verification.1) {
+                return Err(Refusal::WrongScope);
+            }
+            if p.kind == ProposalKind::Defer && q.facts.linked_work.as_ref() != Some(&p.linked_work)
+            {
+                return Err(Refusal::UnknownEvidence);
+            }
             let matching = matches!(
                 (p.kind, d),
                 (ProposalKind::Fix, Disposition::Fixed)
@@ -236,12 +261,20 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
             38
         }
         Action::Carry { withdrawal } => {
+            let kind = if *withdrawal {
+                RetirementKind::Withdrawal
+            } else {
+                RetirementKind::Supersession
+            };
+            if q.facts.retirement_kind != Some(kind) {
+                return Err(Refusal::WrongScope);
+            }
             if q.facts.retirement.is_none() {
                 return Err(Refusal::UnknownEvidence);
             }
             let base = carry_base(f.state)? + if *withdrawal { 2 } else { 0 };
             let i = inventory(r, q)?;
-            if i.carried.contains(id) {
+            if i.carried.contains_key(id) {
                 next.findings[index].state = FindingState::Superseded;
                 base
             } else {

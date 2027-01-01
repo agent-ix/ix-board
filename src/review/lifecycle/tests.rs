@@ -10,7 +10,7 @@ use ix_factory_contracts::{
     scope::OriginalEvidence,
 };
 use ix_trace_rs::trace;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn id(name: &str) -> QualifiedRef {
     QualifiedRef {
@@ -53,6 +53,7 @@ fn scope() -> ReviewScope {
         author: id("author"),
         lead: id("lead"),
         methods: BTreeSet::from(["rust-review".into()]),
+        prior: Some(rev("prior-review")),
     }
 }
 fn actor(s: &ReviewScope) -> Actor {
@@ -131,6 +132,7 @@ fn fixture() -> (Record, Command, Qualified) {
         finding: None,
         action: Action::Assign,
         original: evidence("canonical-input"),
+        occurred_at: "2027-01-01T00:00:00Z".into(),
     };
     let q = Qualified {
         facts: Facts {
@@ -142,16 +144,23 @@ fn fixture() -> (Record, Command, Qualified) {
             inventory: Some(Inventory {
                 complete: true,
                 findings: vec![],
-                carried: BTreeSet::new(),
+                carried: BTreeMap::new(),
             }),
             retirement: Some(evidence("retirement")),
+            retirement_kind: Some(RetirementKind::Supersession),
             proposal: Some(proposal(ProposalKind::Fix, 1)),
             head: Some(f.member.head.clone()),
             tests: Some(vec![evidence("M36")]),
+            test_head: Some(f.member.head.clone()),
             rule_unchanged: Some(true),
-            prior_resolved: Some(true),
+            prior: Some(PriorReview {
+                review: rev("prior-review"),
+                state: ReviewState::Resolved,
+                design: s.design.clone(),
+            }),
             correction: Some(evidence("E194")),
             custody: Some(Custody::Settled),
+            linked_work: Some(Some(evidence("M01-Linear"))),
         },
         evidence: vec![evidence("cut")],
     };
@@ -211,6 +220,11 @@ fn review_case(n: u16, from: &str) -> (Record, Command, Qualified) {
         q.facts.subject = Some(moved(&r.scope.subject));
     }
     if let Action::Retire { design } = c.action {
+        q.facts.retirement_kind = Some(if design {
+            RetirementKind::DesignInvalidation
+        } else {
+            RetirementKind::SubjectInvalidation
+        });
         if design {
             q.facts.design.as_mut().unwrap().revision = "2".into();
         } else {
@@ -219,6 +233,9 @@ fn review_case(n: u16, from: &str) -> (Record, Command, Qualified) {
     }
     if matches!(c.action, Action::ApplySupersession) {
         r.supersession = q.facts.retirement.clone();
+    }
+    if matches!(c.action, Action::Withdraw) {
+        q.facts.retirement_kind = Some(RetirementKind::Withdrawal);
     }
     if n >= 65 && n <= 72 {
         q.facts.native = Some(if n % 2 == 0 {
@@ -277,7 +294,7 @@ fn finding_case(n: u16, from: &str) -> (Record, Command, Qualified) {
     q.facts.inventory = Some(Inventory {
         complete: true,
         findings: vec![(f.original.id.clone(), None)],
-        carried: BTreeSet::from([f.original.id.clone()]),
+        carried: BTreeMap::from([(f.original.id.clone(), evidence("successor-backlink"))]),
     });
     c.action = if n <= 26 {
         let k = match n {
@@ -291,6 +308,7 @@ fn finding_case(n: u16, from: &str) -> (Record, Command, Qualified) {
             p.linked_work = None;
         }
         q.facts.actor.as_mut().unwrap().principal = p.proposer.clone();
+        q.facts.linked_work = Some(p.linked_work.clone());
         q.facts.proposal = Some(p.clone());
         Action::Propose { proposal: p }
     } else if n <= 31 {
@@ -331,6 +349,13 @@ fn finding_case(n: u16, from: &str) -> (Record, Command, Qualified) {
         }
     };
     r.findings = vec![f];
+    if let Action::Carry { withdrawal } = c.action {
+        q.facts.retirement_kind = Some(if withdrawal {
+            RetirementKind::Withdrawal
+        } else {
+            RetirementKind::Supersession
+        });
+    }
     (r, c, q)
 }
 fn oracle(
@@ -341,6 +366,16 @@ fn oracle(
     use crate::lead::declared_policy::operating_source::{OperatingSource, test_machine_context};
     use quire_rs::semantic::RequiredSections;
     use sha2::{Digest, Sha256};
+    let expected = match machine {
+        "M45" => "9e9f89137f93c4a0a42125eba7c250ea259e67c5a40ac6172ad7f39796f1bbd0",
+        "M46" => "b6d345e3858a5fe44116fb717eb5cb0bdd09f0141ca36f6cf29d9574cb3c74fa",
+        _ => panic!("unapproved machine"),
+    };
+    assert_eq!(
+        format!("{:x}", Sha256::digest(raw)),
+        expected,
+        "accepted #447 source content pin"
+    );
     let source = SubjectRevision {
         subject: QualifiedRef {
             issuer: "agent-ix/ix-board".into(),
@@ -418,13 +453,14 @@ fn every_pinned_semantic_row_has_an_independent_exact_state_event_and_refusal_or
                 .map(|e| match e {
                     Publication::E191 { .. } => "ix://agent-ix/ix-board/E191",
                     Publication::E196 { .. } => "ix://agent-ix/ix-board/E196",
+                    _ => panic!("core reducer reissued a canonical intake event"),
                 })
                 .collect();
             assert_eq!(events, binding.emitted_events, "{} events", binding.id);
             assert!(d.effects.is_empty());
             assert!(binding.permitted_effects.is_empty());
             assert_eq!(d.evidence, q.evidence);
-            assert_eq!(d.next.revision, r.revision + 1);
+            assert_eq!(d.next.revision, r.revision + u64::from(d.refusal.is_none()));
             let refusal_row = if machine == "M45" {
                 matches!(n, 2 | 74)
             } else {
@@ -449,6 +485,7 @@ struct Synthetic {
     pending: Option<OriginalGroupPermissionDisposition>,
     lose_reply: bool,
     calls: Vec<&'static str>,
+    registered: Option<OriginalPermissionDisposition>,
 }
 impl Synthetic {
     fn new(q: Qualified) -> Self {
@@ -458,6 +495,7 @@ impl Synthetic {
             pending: None,
             lose_reply: false,
             calls: vec![],
+            registered: None,
         }
     }
 }
@@ -481,6 +519,7 @@ impl ports::Owners for Synthetic {
             Source::Candidate,
             Source::Tests,
             Source::LinkedWork,
+            Source::PriorReview,
         ] {
             r.sources.push(SourceFact {
                 owner,
@@ -506,17 +545,25 @@ impl ports::Owners for Synthetic {
     fn domain(&mut self, _: &Record) -> Result<Option<SourcePermissionDomain>, ContractError> {
         Ok(self.domain.clone())
     }
-    fn register(&mut self, _: &SourcePermissionRegistration) -> Result<(), ContractError> {
-        Err(ContractError::new(
-            ErrorCode::UnsupportedBoundary,
-            "not enrolled",
-        ))
+    fn register(&mut self, r: &SourcePermissionRegistration) -> Result<(), ContractError> {
+        self.registered = Some(OriginalPermissionDisposition {
+            operation: r.operation.clone(),
+            request_bytes: codec::encode(r)?,
+            native_commit: rev("native-registration-cas"),
+            audit: evidence("native-registration-audit"),
+            status: PermissionStatus::Valid,
+            key: r.key.clone(),
+        });
+        Ok(())
     }
     fn registration(
         &mut self,
-        _: &ReadOriginalPermissionDisposition,
+        q: &ReadOriginalPermissionDisposition,
     ) -> Result<OriginalPermissionDisposition, ContractError> {
-        Err(ContractError::new(ErrorCode::NoRecord, "absent"))
+        self.registered
+            .clone()
+            .filter(|r| r.operation == q.operation && r.key == q.key)
+            .ok_or_else(|| ContractError::new(ErrorCode::NoRecord, "absent"))
     }
     fn pend(&mut self, r: &PendSourcePermissionDomain) -> Result<(), ContractError> {
         self.calls.push("pend");
@@ -524,7 +571,11 @@ impl ports::Owners for Synthetic {
             operation: r.operation.clone(),
             request_bytes: codec::encode(r)?,
             domain: r.domain.clone(),
-            members: vec![],
+            members: self
+                .registered
+                .as_ref()
+                .map(|r| vec![r.key.clone()])
+                .unwrap_or_default(),
             fence: evidence("native-fence"),
             native_commit: rev("native-cas"),
             audit: evidence("native-audit"),
@@ -557,6 +608,7 @@ fn command(r: &Record, n: &str, action: Action) -> Command {
         finding: None,
         action,
         original: evidence(n),
+        occurred_at: "2027-01-01T00:00:00Z".into(),
     }
 }
 #[test]
@@ -579,8 +631,18 @@ fn durable_route_recovers_original_receipt_without_dispatch_notification_and_pro
         let a = s.execute(&c, &mut p).unwrap();
         let f = finding(&a.next.scope);
         if early {
-            s.stage_finding(&command(&a.next, "E192", Action::ReadReceipt), &f, &mut p)
-                .unwrap();
+            s.stage_finding(
+                &command(
+                    &a.next,
+                    "E192",
+                    Action::OpenFinding {
+                        assertion: f.clone(),
+                    },
+                ),
+                &f,
+                &mut p,
+            )
+            .unwrap();
         }
         p.facts.posting.as_mut().unwrap().disposition = PostingDisposition::AttemptRecovered;
         let c = command(&a.next, "recover", Action::ObservePosting);
@@ -591,10 +653,20 @@ fn durable_route_recovers_original_receipt_without_dispatch_notification_and_pro
         let c = command(&a.next, "record", Action::ObservePosting);
         let a = s.execute(&c, &mut p).unwrap();
         assert_eq!(a.events.len(), 1);
-        assert!(!a.next.findings[0].exposed);
+        assert_eq!(a.next.findings[0].exposed, early);
         if !early {
-            s.stage_finding(&command(&a.next, "E192", Action::ReadReceipt), &f, &mut p)
-                .unwrap();
+            s.stage_finding(
+                &command(
+                    &a.next,
+                    "E192",
+                    Action::OpenFinding {
+                        assertion: f.clone(),
+                    },
+                ),
+                &f,
+                &mut p,
+            )
+            .unwrap();
         }
         drop(s);
         let mut s = store::Store::open(&path).unwrap();
@@ -607,7 +679,8 @@ fn durable_route_recovers_original_receipt_without_dispatch_notification_and_pro
             ErrorCode::ConflictingOriginals
         );
         p.facts.inventory.as_mut().unwrap().findings = vec![(f.id.clone(), None)];
-        let accept = command(&a.next, "accept", Action::AcceptReview);
+        let current = s.read(&c).unwrap().unwrap();
+        let accept = command(&current, "accept", Action::AcceptReview);
         let accepted = s.execute(&accept, &mut p).unwrap();
         assert_eq!(accepted.next.review_state, ReviewState::FindingsOpen);
         assert!(accepted.next.findings[0].exposed);
@@ -637,6 +710,35 @@ fn actual_writer_pends_before_effective_change_and_recovers_lost_native_ack_unde
         },
         scope: evidence("scope"),
     });
+    let domain = p.domain.clone().unwrap();
+    let registration = SourcePermissionRegistration {
+        operation: id("register-original"),
+        key: SourcePermissionKey {
+            participant: domain.participant.clone(),
+            participant_epoch: domain.participant_epoch.clone(),
+            source: domain.source.clone(),
+            guard: rev("review-source-guard"),
+            scope: PermissionScope {
+                native_authority: domain.native_authority.clone(),
+                tenant: domain.tenant.clone(),
+                case: admitted.next.scope.case.clone(),
+                assignment: admitted.next.scope.assignment.clone(),
+                assignment_epoch: admitted.next.scope.epoch.clone(),
+                native_generation: id("generation"),
+                first_e160: id("first-E160"),
+                intent: id("M31-intent"),
+                admission: id("M31-admission"),
+                transition: rev("M31-transition"),
+            },
+        },
+        authority: domain.source_authority.clone(),
+        adapter: rev("M45-writer"),
+        endpoint: rev("synthetic-protected-endpoint"),
+        decoder: rev("shared-codec"),
+        adoption: evidence("ordering-contract"),
+    };
+    s.enroll(&registration, &mut p).unwrap();
+    s.enroll(&registration, &mut ports::Closed).unwrap();
     p.lose_reply = true;
     let assign = command(&admitted.next, "assign", Action::Assign);
     assert_eq!(
@@ -647,6 +749,7 @@ fn actual_writer_pends_before_effective_change_and_recovers_lost_native_ack_unde
     let result = s.execute(&assign, &mut p).unwrap();
     assert_eq!(result.next.review_state, ReviewState::Assigned);
     assert_eq!(p.calls, vec!["read", "pend", "read"]);
+    assert_eq!(p.pending.as_ref().unwrap().members, vec![registration.key]);
     assert_eq!(s.execute(&assign, &mut ports::Closed).unwrap(), result);
 }
 #[test]
@@ -682,4 +785,198 @@ fn batch_anchor_independence_proposal_and_closed_state_adversaries_cannot_author
             Err(Refusal::Closed)
         );
     }
+}
+
+fn seeded(r: &Record) -> store::Store {
+    let s = store::Store::from_connection(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+    s.connection
+        .execute(
+            "INSERT INTO review_current VALUES (?1,?2,?3,?4)",
+            rusqlite::params![
+                serde_json::to_vec(&(&r.scope.review, r.scope.round)).unwrap(),
+                r.revision,
+                serde_json::to_vec(r).unwrap(),
+                serde_json::to_vec(&r.scope.subject).unwrap()
+            ],
+        )
+        .unwrap();
+    s
+}
+struct Clock(Option<clocks::ClockRead>);
+impl clocks::ClockOwner for Clock {
+    fn read(
+        &mut self,
+        _: &Command,
+        _: clocks::ClockKind,
+        _: clocks::ClockAction,
+    ) -> Result<Option<clocks::ClockRead>, ContractError> {
+        Ok(self.0.clone())
+    }
+}
+fn clock_read(
+    c: &Command,
+    d: &Decision,
+    kind: clocks::ClockKind,
+    action: clocks::ClockAction,
+    finding: Option<QualifiedRef>,
+) -> clocks::ClockRead {
+    clocks::ClockRead {
+        owner: QualifiedRef {
+            issuer: "Board".into(),
+            kind: "clock-owner".into(),
+            issued_id: "M14".into(),
+        },
+        domain: "original-M14-domain".into(),
+        instance: rev(&format!("{kind:?}")),
+        deadline: 100,
+        kind,
+        action,
+        source_command: c.id.clone(),
+        source_revision: d.next.revision,
+        scope: c.scope.clone(),
+        finding,
+        proposal: Some(1),
+        original: evidence("original-M14-applied-disposition"),
+    }
+}
+#[test]
+#[trace("FR-1685-AC-6", "FR-1686-AC-5")]
+fn four_clock_rows_require_original_commits_preserve_deadlines_and_replay_once() {
+    use clocks::{ClockAction as A, ClockKind as K};
+    for (n, from, kind, action, expected) in [
+        (
+            28,
+            "RejectionProposed",
+            K::Verification,
+            A::Arm,
+            "M46-FindingClockProjection-T02",
+        ),
+        (
+            32,
+            "AwaitingVerification",
+            K::Unanswered,
+            A::Settle,
+            "M46-FindingClockProjection-T03",
+        ),
+        (
+            32,
+            "AwaitingVerification",
+            K::Verification,
+            A::Settle,
+            "M46-FindingClockProjection-T04",
+        ),
+    ] {
+        let (r, c, q) = finding_case(n, from);
+        let mut s = seeded(&r);
+        let mut p = Synthetic::new(q);
+        let d = s.execute(&c, &mut p).unwrap();
+        let read = clock_read(&c, &d, kind, action, c.finding.clone());
+        let mut owner = Clock(Some(read.clone()));
+        let count = s.outbox().unwrap().len();
+        let receipt = s
+            .project_clock(&c, kind, action, &mut owner)
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt.row, expected);
+        assert_eq!(receipt.original.deadline, 100);
+        assert_eq!(
+            s.project_clock(&c, kind, action, &mut owner).unwrap(),
+            Some(receipt)
+        );
+        assert_eq!(s.outbox().unwrap().len(), count + 1);
+        owner.0.as_mut().unwrap().source_revision += 1;
+        assert_eq!(
+            s.project_clock(&c, kind, action, &mut owner)
+                .unwrap_err()
+                .code,
+            ErrorCode::ConflictingOriginals
+        );
+    }
+    let (mut r, _, q) = fixture();
+    r.recorded = true;
+    r.applicable = true;
+    r.findings = vec![f_record(&r.scope)];
+    r.findings[0].exposed = false;
+    let f = r.findings[0].original.clone();
+    let mut c = command(
+        &r,
+        "original-E192",
+        Action::OpenFinding {
+            assertion: f.clone(),
+        },
+    );
+    let mut p = Synthetic::new(q);
+    let mut s = seeded(&r);
+    s.stage_finding(&c, &f, &mut p).unwrap();
+    let d = s.execute(&c, &mut ports::Closed).unwrap();
+    let mut owner = Clock(Some(clock_read(
+        &c,
+        &d,
+        K::Unanswered,
+        A::Arm,
+        Some(f.id.clone()),
+    )));
+    let receipt = s
+        .project_clock(&c, K::Unanswered, A::Arm, &mut owner)
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt.row, "M46-FindingClockProjection-T01");
+    c.id = id("lead-read");
+    c.revision = d.next.revision;
+    c.finding = Some(f.id);
+    c.action = Action::ReadReceipt;
+    let read = s.execute(&c, &mut p).unwrap();
+    assert_eq!(read.next.findings[0].state, FindingState::Open);
+    assert_eq!(read.next.revision, d.next.revision);
+    let mut unrelated = Clock(Some(clock_read(
+        &c,
+        &read,
+        K::Unanswered,
+        A::Arm,
+        c.finding.clone(),
+    )));
+    unrelated.0.as_mut().unwrap().instance = rev("another-clock");
+    assert!(
+        s.project_clock(&c, K::Unanswered, A::Arm, &mut unrelated)
+            .is_err()
+    );
+}
+#[test]
+#[trace("FR-1685-AC-6", "FR-1686-AC-5")]
+fn unset_or_foreign_clock_readback_cannot_create_or_reset_an_instance() {
+    use clocks::{ClockAction as A, ClockKind as K};
+    let (_, mut c, q) = fixture();
+    c.revision = 0;
+    c.action = Action::Admit { delta: false };
+    let mut p = Synthetic::new(q);
+    let mut s =
+        store::Store::from_connection(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+    let d = s.execute(&c, &mut p).unwrap();
+    assert_eq!(
+        s.project_clock(&c, K::ReviewDue, A::Arm, &mut Clock(None))
+            .unwrap(),
+        None
+    );
+    assert!(s.outbox().unwrap().is_empty());
+    let mut wrong = clock_read(&c, &d, K::ReviewDue, A::Arm, None);
+    wrong.scope.round += 1;
+    assert!(
+        s.project_clock(&c, K::ReviewDue, A::Arm, &mut Clock(Some(wrong)))
+            .is_err()
+    );
+    let read = clock_read(&c, &d, K::ReviewDue, A::Arm, None);
+    let armed = s
+        .project_clock(&c, K::ReviewDue, A::Arm, &mut Clock(Some(read)))
+        .unwrap()
+        .unwrap();
+    assert_eq!(armed.row, "M45-ReviewDueOpened");
+    let (r, c, q) = finding_case(36, "AwaitingVerification");
+    let mut s = seeded(&r);
+    let mut p = Synthetic::new(q);
+    let d = s.execute(&c, &mut p).unwrap();
+    let read = clock_read(&c, &d, K::Verification, A::Settle, c.finding.clone());
+    assert!(
+        s.project_clock(&c, K::Verification, A::Settle, &mut Clock(Some(read)))
+            .is_err()
+    );
 }

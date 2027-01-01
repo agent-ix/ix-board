@@ -135,18 +135,19 @@ pub struct FindingRecord {
 #[serde(tag = "event", deny_unknown_fields)]
 pub enum Publication {
     /// Original independent review after provider readback.
-    E191 {
-        review: QualifiedRef,
-        exact_head: String,
-        method: String,
-        author: QualifiedRef,
-        record_id: OriginalEvidence,
-    },
+    E191 { body: ReviewRecorded },
     /// Original review supersession decision.
-    E196 {
-        review: QualifiedRef,
-        evidence: OriginalEvidence,
-    },
+    E196 { body: ReviewSuperseded },
+    /// Original stable finding intake.
+    E192 { body: FindingOpened },
+    /// Original attributed proposal intake.
+    E193 { body: DispositionProposed },
+    /// Original exact proposal/candidate verification request.
+    E194 { body: VerificationRequested },
+    /// Original independent reviewer disposition.
+    E195 { body: FindingDisposed },
+    /// Original authorized withdrawal after complete custody and carry checks.
+    E420 { body: ReviewWithdrawn },
 }
 /// Selected operation, exact resulting owner state and original outbox.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

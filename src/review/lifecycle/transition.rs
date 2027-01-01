@@ -53,10 +53,9 @@ pub(super) fn inventory<'a>(r: &Record, q: &'a Qualified) -> Result<&'a Inventor
 }
 pub(super) fn carry(r: &Record, q: &Qualified) -> Result<(), Refusal> {
     let i = inventory(r, q)?;
-    if i.findings
-        .iter()
-        .any(|(id, d)| matches!(d, None | Some(Disposition::StillOpen)) && !i.carried.contains(id))
-    {
+    if i.findings.iter().any(|(id, d)| {
+        matches!(d, None | Some(Disposition::StillOpen)) && !i.carried.contains_key(id)
+    }) {
         return Err(Refusal::MissingCarry);
     }
     Ok(())
@@ -69,7 +68,9 @@ pub(super) fn outcome(
     refusal: Option<Refusal>,
     events: Vec<Publication>,
 ) -> Result<Decision, Refusal> {
-    next.revision = next.revision.checked_add(1).ok_or(Refusal::Conflict)?;
+    if refusal.is_none() {
+        next.revision = next.revision.checked_add(1).ok_or(Refusal::Conflict)?;
+    }
     Ok(Decision {
         row: format!("{prefix}-T{row:03}"),
         next,
@@ -92,7 +93,12 @@ pub(super) fn admit(c: &Command, q: &Qualified) -> Result<Decision, Refusal> {
         return Err(Refusal::InvalidDelta);
     }
     if delta {
-        if q.facts.prior_resolved != Some(true) || q.facts.rule_unchanged != Some(true) {
+        let prior = q.facts.prior.as_ref().ok_or(Refusal::UnknownEvidence)?;
+        if c.scope.prior.as_ref() != Some(&prior.review)
+            || prior.state != ReviewState::Resolved
+            || prior.design != c.scope.design
+            || q.facts.rule_unchanged != Some(true)
+        {
             return Err(Refusal::InvalidDelta);
         }
     }
@@ -291,11 +297,18 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
                 next.recorded = true;
                 next.applicable = current;
                 events.push(Publication::E191 {
-                    review: r.scope.review.clone(),
-                    exact_head: r.scope.subject.anchor.clone(),
-                    method: p.method.clone(),
-                    author: p.reviewer.clone(),
-                    record_id: record,
+                    body: ReviewRecorded {
+                        occurred_at: c.occurred_at.clone(),
+                        review: r.scope.review.clone(),
+                        exact_head: GitCommit {
+                            hash: r.scope.subject.anchor.clone(),
+                        },
+                        method: ReviewMethod {
+                            name: p.method.clone(),
+                        },
+                        author: p.reviewer.clone(),
+                        record_id: record,
+                    },
                 });
             }
             next.posting = Some(p.clone());
@@ -366,6 +379,14 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
         }
         Action::Retire { design } => {
             let base = exit_base(r.review_state)?;
+            let kind = if *design {
+                RetirementKind::DesignInvalidation
+            } else {
+                RetirementKind::SubjectInvalidation
+            };
+            if q.facts.retirement_kind != Some(kind) {
+                return Err(Refusal::WrongScope);
+            }
             if *design {
                 if q.facts.design.as_ref().ok_or(Refusal::UnknownEvidence)? == &r.scope.design {
                     return Err(Refusal::WrongScope);
@@ -382,13 +403,23 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
             next.supersession = Some(receipt.clone());
             next.applicable = false;
             events.push(Publication::E196 {
-                review: r.scope.review.clone(),
-                evidence: receipt,
+                body: ReviewSuperseded {
+                    occurred_at: c.occurred_at.clone(),
+                    review: r.scope.review.clone(),
+                    disposition: Supersession::Replaced {
+                        head: GitCommit {
+                            hash: subject(q)?.anchor.clone(),
+                        },
+                    },
+                },
             });
             base + u16::from(*design)
         }
         Action::ApplySupersession => {
             let base = exit_base(r.review_state)?;
+            if q.facts.retirement_kind != Some(RetirementKind::Supersession) {
+                return Err(Refusal::WrongScope);
+            }
             settled(r, q)?;
             carry(r, q)?;
             if r.supersession.as_ref() != q.facts.retirement.as_ref() || r.supersession.is_none() {
@@ -405,6 +436,9 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
                 return outcome(74, "M45", next, q, Some(Refusal::UnsettledCustody), events);
             }
             let base = exit_base(r.review_state)?;
+            if q.facts.retirement_kind != Some(RetirementKind::Withdrawal) {
+                return Err(Refusal::WrongScope);
+            }
             settled(r, q)?;
             carry(r, q)?;
             if q.facts.retirement.is_none() {
