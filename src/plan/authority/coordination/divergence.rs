@@ -1056,9 +1056,10 @@ fn prepare(
     if matches!(&request.evidence, Evidence::Read(_) | Evidence::Route(_)) {
         ingress::require(j, "Seat", &(op, request))?;
     }
-    if matches!(request.evidence, Evidence::Contain { .. }) {
+    if matches!(request.evidence, Evidence::Contain { .. } | Evidence::Read(_)) {
         ingress::require(j, "Runtime", &(op, request))?;
     }
+    if matches!(request.evidence, Evidence::Read(_)) { ingress::require(j, "Declaration", &(op, request))?; }
     let mut prior = current(&j.rows, &request.occurrence).cloned();
     if let Some(state) = &mut prior {
         state.investigation =
@@ -1294,13 +1295,20 @@ fn qualify_cut(j: &Journal<'_>, cut: &StopCut) -> Result<(), Hold> {
 }
 
 #[implements("FR-1593-AC-3")]
-fn scope_selected(j: &Journal<'_>, original: &intervention::InvestigationScope, cut: &StopCut) -> bool {
+fn scope_selected(
+    j: &Journal<'_>,
+    original: &intervention::InvestigationScope,
+    cut: &StopCut,
+) -> bool {
     use intervention::InvestigationScope::{Assigned, Change, Source};
     cut.scopes.iter().any(|current| match (original, current) {
         (Source(a), Source(b)) => a.subject == b.subject,
         (Assigned(a), Assigned(b)) => a.program.subject == b.program.subject && a.case == b.case,
         (Change(a), Change(b)) => a.program == b.program && a.ticket == b.ticket,
-        (Assigned(a), Change(b)) | (Change(b), Assigned(a)) => assignment::change_identity(&j.rows, &a.case).is_some_and(|bound| bound.program == b.program && bound.ticket == b.ticket),
+        (Assigned(a), Change(b)) | (Change(b), Assigned(a)) => {
+            assignment::change_identity(&j.rows, &a.case)
+                .is_some_and(|bound| bound.program == b.program && bound.ticket == b.ticket)
+        }
         _ => false,
     })
 }
@@ -1311,8 +1319,11 @@ fn membership_on(j: &Journal<'_>, cut: &StopCut) -> Result<ProtectedMembership, 
     for (_, record) in records(&j.rows) {
         if let Movement::ChangeRevision(change) = &record.movement {
             let (occurrence, obligation, case) = change.custody();
-            if !scope_selected(j, &intervention::InvestigationScope::Change(case.clone()), cut)
-            {
+            if !scope_selected(
+                j,
+                &intervention::InvestigationScope::Change(case.clone()),
+                cut,
+            ) {
                 continue;
             }
             let state = current(&j.rows, occurrence)
