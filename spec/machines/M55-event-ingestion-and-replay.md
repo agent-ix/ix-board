@@ -2067,6 +2067,7 @@ T3 6.14 says each existing protocol is kept and translated. This is the translat
 | factory | `intervention_outcome` | E270 or E269/E001 | helped -> E270 helped; did_not -> E270 did_not_help; not_yet_measurable -> E269 if complete measurement evidence, else inert E001; never terminal before declared window |
 | factory | `round_recorded` | E269 or E001 | E269 only per identified measured intervention with complete evidence; otherwise inert E001; never an M07 pass receipt (D081) |
 | log | `source_gap` | E238 | |
+| log | `repo_disposition` | Protected operator record | Read back its exact authority and original marker. No E239 or freshness effect. FR-088-AC-32 gates the optional prospective section on the single aggregate Repo resume. |
 | log | `source_resumed` | Projection of recovery | The aggregate Repo marker alone cannot establish scoped E239 authority. |
 | log | `source_conflict` | E003 | |
 

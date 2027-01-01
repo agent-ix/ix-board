@@ -57,7 +57,7 @@ An event with a field the format does not name, a kind it does not know, a paylo
 | `lane` | `assigned`, `turn_ended`, `went_quiet` |
 | `controller` | `merge_observed`, `close_observed` |
 | `factory` | `forecast_issued`, `operation_forecast_issued` (version 2), `forecast_voided`, `intervention_applied`, `intervention_outcome` (verdict), `round_recorded` |
-| `log` | `source_gap`, `source_resumed`, `source_conflict` |
+| `log` | `source_gap`, `source_resumed`, `source_conflict`, `repo_disposition` |
 
 ### Ingest
 
@@ -90,6 +90,8 @@ Publish one program-wide Repo `source_resumed` marker in replay order after all 
 Only for a legacy Repo gap lacking both original scope and repair receipt, an authorized operator may record a prospective disposition in the protected owner record. Bind the exact original marker ID and program incarnation to the authenticated actor, action time and nonempty reason. Verify the original authority and durable record on replay. No automatic action, inferred scope, CLI assertion or unknown evidence qualifies. Never edit, retire or resume the original marker. Its historical interval remains incomplete forever.
 
 The disposition grants no freshness. Require a new independently sealed M54 cut begun and observed strictly after the disposition, with M55 admission and owner checks. Atomically compare every exact disposition, its referenced marker, the new cut and all concurrent gaps under the publication gate above. Project current freshness only from the new proven coverage boundary. Retain that boundary and the disposition references for replay. Any missing, stale or ambiguous input withholds freshness. Historical queries overlapping the unproved interval always report incomplete.
+
+Record one append-only `log.repo_disposition` per legacy marker and program incarnation. Record the protected grant reference with the action. An exact retry returns the original record. A conflicting retry is refused. Ordinary ingestion must refuse this kind and any attempt to publish Repo recovery. Carry prospective evidence only on the single aggregate Repo `source_resumed` as an optional section with the exact disposition IDs, incarnation, new cut identity, start, observed coverage bound and seal reference. Omit it on older records. Preserve all scoped receipt references. Apply the boundary only when publication is visible at both the event and knowledge cuts.
 
 ### Replay
 
