@@ -1531,7 +1531,7 @@ fn a_late_event_changes_the_replay_and_is_listed_with_its_delay() {
     assert_eq!(state(&without, FoldKind::Change, "T-1"), "Planned");
 }
 
-#[trace("FR-088-AC-6")]
+#[trace("FR-088-AC-6", "FR-088-AC-27")]
 #[test]
 fn a_review_marker_without_run_leaves_one_gap_and_keeps_other_reviews() {
     use super::ingest::ReviewRecords;
@@ -1547,6 +1547,11 @@ fn a_review_marker_without_run_leaves_one_gap_and_keeps_other_reviews() {
             {
                 comments[1].body = comments[1].body.replacen(field, "", 1);
             }
+            comments.push(crate::MarkerComment {
+                id: None,
+                created_at: Some("1970-01-01T00:00:01Z".into()),
+                body: "<!-- reviewer repo=example-org/example-repo id=SR-099 method=design-note pr=none head=none model=test run=design-1 -->\n\nDesign notes are prose.".into(),
+            });
             let nodes = comments
                 .into_iter()
                 .enumerate()
@@ -1582,10 +1587,21 @@ fn a_review_marker_without_run_leaves_one_gap_and_keeps_other_reviews() {
         resumed.appended, 2,
         "the repaired disposition and one resume"
     );
-    let malformed = read(Some(" round=1")).read(None).unwrap();
-    assert_eq!(malformed.refused.len(), 1);
-    assert_eq!(malformed.refused[0].error, FactoryErrorCode::Payload);
+    let malformed = read(Some(" round=1"));
+    for now in [130, 140] {
+        let mixed = ingest(&mut log, &program, &[&malformed], Some(secs(2)), secs(now)).unwrap();
+        assert!(mixed.unread.is_empty());
+        assert_eq!(mixed.refused.len(), 1);
+        assert_eq!(mixed.refused[0].error, FactoryErrorCode::Payload);
+        assert!(mixed.refused[0].message.contains("SWM-1180-1"));
+        assert_eq!((mixed.appended, mixed.duplicates), (0, 3));
+    }
     let events = log.read().unwrap();
+    assert!(
+        events
+            .iter()
+            .all(|event| !event.id.as_str().ends_with("-2"))
+    );
     assert_eq!(
         events
             .iter()

@@ -644,7 +644,13 @@ pub(crate) fn data_block<T: serde::de::DeserializeOwned>(body: &str) -> Result<T
 }
 
 /// Read every review and lead record from a ticket's comments.
-#[implements("FR-066-AC-2", "FR-066-AC-4", "FR-066-AC-9", "FR-067-AC-1")]
+#[implements(
+    "FR-066-AC-2",
+    "FR-066-AC-4",
+    "FR-066-AC-9",
+    "FR-067-AC-1",
+    "FR-088-AC-27"
+)]
 pub(crate) fn read(comments: &[MarkerComment]) -> Records {
     let stamped: Vec<(Stamp, &MarkerComment)> = comments
         .iter()
@@ -699,6 +705,24 @@ pub(crate) fn read(comments: &[MarkerComment]) -> Records {
                 field(&fields, "run").inspect_err(|_| missing_run = true)?;
                 if kind == "reviewer" {
                     let method = field(&fields, "method")?.to_owned();
+                    if method == "design-note"
+                        && fields.get("pr") == Some(&"none")
+                        && head == "none"
+                        // The shared map collapses repeated keys. A design note
+                        // may bypass PR validation only when every field is unambiguous.
+                        && line.trim().strip_prefix("<!--").and_then(|marker| marker.strip_suffix("-->"))
+                            .is_some_and(|marker| marker.split_whitespace().skip(1).count() == fields.len())
+                        && repo.split_once('/').is_some_and(|(owner, name)| {
+                            [owner, name].into_iter().all(|part| {
+                                !part.is_empty()
+                                    && part.bytes().all(|byte| {
+                                        byte.is_ascii_alphanumeric() || b"-_.".contains(&byte)
+                                    })
+                            })
+                        })
+                    {
+                        return Ok(Parsed::DesignNote);
+                    }
                     let pr = pr.clone().ok_or("marker pr is not <repo>#<n>")?;
                     let data: ReviewData = data_block(&comment.body)?;
                     Ok(Parsed::Review(ReviewRecord {
@@ -736,6 +760,7 @@ pub(crate) fn read(comments: &[MarkerComment]) -> Records {
                 }
             });
             match parsed {
+                Ok(Parsed::DesignNote) => {}
                 Ok(Parsed::Review(review)) => records.reviews.push(review),
                 Ok(Parsed::Dispositions(d)) => records.dispositions.push(d),
                 Err(reason) => records.invalid.push(Invalid {
@@ -802,6 +827,7 @@ pub(crate) fn read(comments: &[MarkerComment]) -> Records {
 }
 
 enum Parsed {
+    DesignNote,
     Review(ReviewRecord),
     Dispositions(DispositionRecord),
 }
