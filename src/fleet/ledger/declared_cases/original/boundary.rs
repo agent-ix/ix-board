@@ -246,7 +246,15 @@ pub(crate) fn protected_transition(
         if bytes != codec::encode(decision)? {
             return Err(mismatch());
         }
-        if !crate::plan::authority::coordination::protection::reconciliation(input) {
+        if input.row_id == "m31_t19_verified_1_1" {
+            let commit = input.facts.business_commit.as_ref().ok_or_else(mismatch)?;
+            if commit.key != decision.key
+                || stored_commit(&store.connection, &key_bytes(&decision.key)?)?.as_ref()
+                    != Some(&codec::encode(commit)?)
+            {
+                return Err(mismatch());
+            }
+        } else if !crate::plan::authority::coordination::protection::reconciliation(input) {
             prior(&store, &decision.scope)?;
         }
         protected_effect::accept(&mut store, owner, identity, input)

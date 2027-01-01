@@ -197,6 +197,7 @@ impl Proposal {
             return Err(Hold::Stale);
         }
         let mut sample = self.capacity.clone();
+        j.valid_until = Some(j.valid_until.unwrap_or(i64::MAX).min(sample.expires));
         let now = crate::work_scope::now_ms();
         let kind = digest(&(
             &self.role,
@@ -332,6 +333,27 @@ impl Move {
             || prior.is_some_and(|m| m.phase.terminal())
         {
             return Err(Hold::Stale);
+        }
+        if self.phase != Phase::Proposed && !self.phase.terminal() {
+            for member in &self.proposal.members {
+                if prior.is_some_and(|m| {
+                    m.phase != Phase::Proposed
+                        && m.proposal
+                            .members
+                            .iter()
+                            .any(|old| old.case.subject == member.case.subject)
+                }) {
+                    continue;
+                }
+                let epoch = digest(&("epoch", &member.case.subject))?;
+                if index
+                    .epochs
+                    .insert(epoch, member.epoch)
+                    .is_some_and(|prior| prior >= member.epoch)
+                {
+                    return Err(Hold::Conflict);
+                }
+            }
         }
         let old = prior.map(Self::claims).transpose()?.unwrap_or_default();
         let next = self.claims()?;
@@ -502,7 +524,8 @@ impl Move {
         self.message = None;
         self.delivery = None;
         self.consumption = None;
-        self.phase = Phase::Committed;
+        // T19 preserves the owner phase. A delivery or native proof from
+        // the previous revision cannot attest the enlarged member set.
         self.appends.push(additions);
         self.proposal.members.extend(delta.members);
         self.proposal.slots.extend(delta.slots);
@@ -539,6 +562,12 @@ impl Move {
         }
         let op = receipt.proof.clone();
         match (self.phase, op.issuer.as_str()) {
+            (
+                Phase::DispatchPending | Phase::Delivered | Phase::Active | Phase::Adopted,
+                "E094",
+            ) if self.order > 1 && self.message.is_none() => {
+                self.message = Some(receipt);
+            }
             (Phase::Committed, "E094") => {
                 self.phase = Phase::DispatchPending;
                 self.message = Some(receipt);
@@ -555,18 +584,20 @@ impl Move {
                 self.consumption = None;
                 self.uptake = None;
             }
-            (Phase::DispatchPending | Phase::Delivered, kind)
+            (Phase::DispatchPending | Phase::Delivered | Phase::Adopted | Phase::Active, kind)
                 if self.message.as_ref().is_some_and(|r| {
                     r.message == receipt.message && r.generation == receipt.generation
                 }) =>
             {
                 match kind {
-                    "E098" if self.phase == Phase::DispatchPending => {
-                        self.phase = Phase::Delivered;
+                    "E098" if self.delivery.is_none() => {
+                        if self.phase == Phase::DispatchPending {
+                            self.phase = Phase::Delivered;
+                        }
                         self.delivery = Some(receipt);
                     }
                     "E101" if self.consumption.is_none() => self.consumption = Some(receipt),
-                    "E342" => {
+                    "E342" if matches!(self.phase, Phase::DispatchPending | Phase::Delivered) => {
                         self.phase = Phase::Committed;
                         self.message = None;
                         self.delivery = None;
@@ -589,7 +620,8 @@ impl Move {
         if !matches!(
             self.phase,
             Phase::Committed | Phase::DispatchPending | Phase::Delivered
-        ) || native.order != self.proposal.id
+        ) && !(self.order > 1 && matches!(self.phase, Phase::Adopted | Phase::Active))
+            || native.order != self.proposal.id
             || native.revision != self.order
             || native.epochs != self.proposal.epochs()
             || native.holder.issued_id != self.proposal.lane
@@ -631,8 +663,8 @@ impl Move {
             return Err(Hold::Stale);
         }
         match (&self.proposal.route, self.phase) {
-            (Route::Native, Phase::Committed) => {}
-            (Route::Relay, Phase::Delivered)
+            (Route::Native, Phase::Committed | Phase::Active | Phase::Adopted) => {}
+            (Route::Relay, Phase::Delivered | Phase::Active | Phase::Adopted)
                 if self
                     .delivery
                     .as_ref()
@@ -680,7 +712,9 @@ impl Move {
             receipt,
             successors,
         });
-        self.phase = Phase::Adopted;
+        if self.phase != Phase::Active {
+            self.phase = Phase::Adopted;
+        }
         self.save(j, &op, Some(op.clone()))
     }
 }
@@ -766,6 +800,7 @@ fn authorize(j: &mut Journal<'_>, p: &Proposal) -> Result<(), Hold> {
             .clone()
             .ok_or(Hold::Unverified("M05 planner"))?;
         ingress::require(j, "Planner", &(planner, &p.plan, &p.members, &p.lane))?;
+        approved(&j.rows, p)?;
     }
     Ok(())
 }
@@ -840,6 +875,7 @@ pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Re
             ] {
                 ingress::require(j, authority, &subject)?;
             }
+            approved(&j.rows, successor)?;
             if capacity::latest(&j.rows, &successor.lane) != Some(&successor.capacity) {
                 return Err(Hold::Stale);
             }
@@ -908,6 +944,7 @@ pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Re
                     ] {
                         ingress::require(j, authority, &subject)?;
                     }
+                    approved(&j.rows, successor)?;
                     if capacity::latest(&j.rows, &successor.lane) != Some(&successor.capacity)
                         || successor.program.subject.issued_id != j.program.name()
                     {
@@ -1276,7 +1313,20 @@ pub(super) fn qualify<'a>(
         issuer: "M12".into(),
         id: scope.assignment.subject.issued_id.clone(),
     };
-    let m = current(rows, &id).ok_or(Hold::Unverified("M12 assignment"))?;
+    let head = current(rows, &id).ok_or(Hold::Unverified("M12 assignment"))?;
+    let m = if fresh {
+        head
+    } else {
+        moves(rows)
+            .rev()
+            .find(|m| {
+                m.proposal.id == id
+                    && m.adopted
+                        .as_ref()
+                        .is_some_and(|a| a.receipt == scope.adoption)
+            })
+            .ok_or(Hold::Stale)?
+    };
     let issue = m
         .issue
         .iter()
@@ -2050,6 +2100,47 @@ pub(crate) mod tests {
         assert!(verify_opening(&mut j, &other).is_err());
     }
 
+    #[test]
+    #[trace("FR-1572-AC-1", "FR-061-AC-2", "FR-1572-AC-5")]
+    fn planner_approval_is_a_separate_pinned_original_and_claims_are_per_member() {
+        let (mut db, p) = governing::Record::ready_fixture();
+        enroll(&mut db, &p);
+        let mut j = Journal::open(&mut db, &p).unwrap();
+        let mut proposal = setup(&mut j, Route::Native);
+        assert!(approved(&j.rows, &proposal).is_err());
+        let grants: Vec<_> = proposal
+            .members
+            .iter()
+            .map(|m| m.change.as_ref().unwrap().1.grant.clone())
+            .collect();
+        let op = grants[0].approval.clone();
+        let p = j.program.clone();
+        let planner = p.scope().planner.clone().unwrap();
+        let name = p.name();
+        ingress::stage(&mut db, &op, ingress::Command::Approve(grants.clone()));
+        ingress::witness(&mut db, name, &["Planner"], &(&planner, &op, &grants));
+        ingress::apply(&mut Journal::open(&mut db, &p).unwrap(), &op.id).unwrap();
+        let p = crate::program_registry::fetch(&mut db, name).unwrap();
+        let mut j = Journal::open(&mut db, &p).unwrap();
+        approved(&j.rows, &proposal).unwrap();
+        let shared = proposal.members[0]
+            .change
+            .as_ref()
+            .unwrap()
+            .1
+            .reservation
+            .clone();
+        proposal.members[1].change.as_mut().unwrap().1.reservation = shared;
+        assert!(proposal.validate(&mut j).is_err());
+        proposal.members[1]
+            .change
+            .as_mut()
+            .unwrap()
+            .1
+            .grant
+            .revision += 1;
+        assert!(approved(&j.rows, &proposal).is_err());
+    }
     pub(crate) fn release_fixture(
         db: &mut crate::program_store::MemoryStore,
         cut: &CaseAuthorityCut,
@@ -2078,4 +2169,37 @@ pub(crate) mod tests {
         }
         m.update(&mut j, &key("M49"), Disposition::Release).unwrap();
     }
+}
+#[implements("FR-1572-AC-1", "FR-061-AC-2")]
+pub(super) fn approve(
+    j: &mut Journal<'_>,
+    op: &Original,
+    grants: Vec<grant::Grant>,
+) -> Result<(), Hold> {
+    let planner = j
+        .program
+        .scope()
+        .planner
+        .clone()
+        .ok_or(Hold::Unverified("M05 named planner"))?;
+    if op.issuer!="M05" || grants.is_empty() || grants.iter().any(|grant|{
+        grant.approval!=*op || grant.revision!=j.program.revision() || grant.program!=j.program.name() || grant.plan.issuer!="M04" || grant.predecessor.issuer!="M04" || !grant.predecessor.valid()
+        || grant.members.is_empty() || grant.lanes.is_empty() || grant.lanes.iter().any(|lane|!j.program.scope().lanes.iter().any(|l|l.address==*lane))
+        || j.program.scope().originals.as_ref().is_none_or(|v|v.finished() || v.governing_id()!=grant.plan.id)
+        || !grant.members.iter().all(|ticket|j.program.scope().plan.change(ticket).is_some_and(|c|!c.status.ended))
+        || !grant.members.iter().any(|ticket|j.rows.iter().any(|r|matches!(&r.fact,Fact::Plan(record) if r.stage=="E029" && record.member(&grant.plan,ticket).is_some_and(|(_,v)|v==&grant.predecessor))))
+    }){return Err(Hold::Stale)}
+    ingress::require(j, "Planner", &(&planner, op, &grants))?;
+    commit(j, op, Movement::Approval(grants))
+}
+fn approved(rows: &[journal::Record], p: &Proposal) -> Result<(), Hold> {
+    for (_, claim) in p.members.iter().filter_map(|m| m.change.as_ref()) {
+        if !records(rows).any(|(op, r)| {
+            op == &claim.grant.approval
+                && matches!(&r.movement,Movement::Approval(grants) if grants.contains(&claim.grant))
+        }) {
+            return Err(Hold::Unverified("M05 original member approval"));
+        }
+    }
+    Ok(())
 }

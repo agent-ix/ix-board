@@ -94,6 +94,7 @@ enum Action {
         now: i64,
     },
     Settle {
+        obligations_cut: Original,
         dispositions: BTreeMap<String, Original>,
         staffing: Original,
         no_resume: Original,
@@ -244,12 +245,15 @@ fn advance(p: &mut Pass, request: &Request) -> Result<Option<&'static str>, Hold
         (
             Phase::Working,
             Action::Settle {
+                obligations_cut,
                 dispositions,
                 staffing,
                 no_resume,
                 retirement,
             },
-        ) if dispositions.keys().eq(p.obligations.iter())
+        ) if obligations_cut.valid()
+            && obligations_cut.issuer == "M08"
+            && dispositions.keys().eq(p.obligations.iter())
             && dispositions.values().all(Original::valid)
             && staffing.valid()
             && staffing.issuer == "M12"
@@ -416,13 +420,20 @@ pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: &Request) -> R
                 return Err(Hold::Stale);
             }
         }
-        Action::Settle { .. } => {
+        Action::Settle {
+            obligations_cut, ..
+        } => {
             ingress::require(j, "Runtime", &subject)?;
             ingress::require(j, "Custody", &subject)?;
             assignment::settled(&j.rows)?;
             let report = crate::coordinator::cli::published(j.program.name())
                 .ok_or(Hold::Unverified("M08 settlement coverage"))?;
-            if !report.evidence_complete
+            if *obligations_cut != obligation_cut(&report)?
+                || report
+                    .binding
+                    .as_ref()
+                    .is_none_or(|b| b.session_id != request.holder.session)
+                || !report.evidence_complete
                 || !report.inventory.evidence_complete
                 || !report.findings.is_empty()
                 || !matches!(
@@ -515,6 +526,31 @@ pub(super) fn working(j: &Journal<'_>, actor: &str) -> Result<(Original, u64, Or
     Ok((p.id, p.revision, p.holder.authority))
 }
 
+// The cache generation and collection timestamp change on every refresh.
+// Compare the exact obligations, membership, assignments and native binding
+// on that new cut, then independently requalify the current holder generation.
+fn obligation_cut(report: &crate::coordinator::Report) -> Result<Original, Hold> {
+    let bindings = report
+        .lanes
+        .iter()
+        .map(|lane| (&lane.lane, &lane.scope, &lane.pause, lane.class))
+        .collect::<Vec<_>>();
+    journal::key(
+        "M08",
+        &(
+            &report.program,
+            &report.coordinator,
+            &report.scope_revision,
+            &report.binding.as_ref().map(|b| (&b.session_id, &b.pane)),
+            bindings,
+            &report.inventory.ready,
+            &report.inventory.member_tickets,
+            &report.inventory.actionable_tickets,
+            &report.inventory.open_tickets,
+            &report.findings,
+        ),
+    )
+}
 #[implements("FR-054-AC-28")]
 pub(crate) fn stop_permitted(
     store: &mut dyn ProgramStore,
@@ -524,7 +560,12 @@ pub(crate) fn stop_permitted(
 ) -> Result<bool, Hold> {
     let mut j = Journal::recover(store, p)?;
     let pass = recover(&j)?.ok_or(Hold::Stale)?;
-    if pass.phase != Phase::Settled
+    let fresh = obligation_cut(report)?;
+    let same_cut=records(&j.rows).rev().find_map(|(_,r)|match &r.movement{
+        Movement::Pass(m)=>Some(matches!(&m.request.action,Action::Settle{obligations_cut,..} if *obligations_cut==fresh)),_=>None
+    })==Some(true);
+    if !same_cut
+        || pass.phase != Phase::Settled
         || pass.holder.session != session
         || pass.holder.coordinator != report.coordinator
         || report
@@ -814,6 +855,7 @@ mod tests {
                 staffing: key("M12"),
                 no_resume: key("M24"),
                 retirement: None,
+                obligations_cut: key("M08"),
             },
             ..req.clone()
         };

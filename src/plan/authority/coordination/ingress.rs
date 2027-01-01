@@ -26,6 +26,7 @@ pub(super) enum Command {
     Case(Box<crate::fleet::ledger::declared_cases::original::boundary::Operation>),
     Pass(Box<pass::Request>),
     Control(control::Request),
+    Approve(Vec<super::super::grant::Grant>),
     Assess(capacity::Assessment),
     Assignment(Box<assignment::Request>),
     Intervention(Box<intervention::Request>),
@@ -116,6 +117,7 @@ pub(super) fn apply(j: &mut Journal<'_>, id: &str) -> Result<(), Hold> {
             .execute(j.program.name())
             .map_err(|_| Hold::Unverified("M29/M31 protected original")),
         Command::Pass(request) => pass::accept(j, op, &request),
+        Command::Approve(grants) => assignment::approve(j, op, grants),
         Command::Assess(a) => capacity::assess(j, op, a),
         Command::Control(request) => control::accept(j, op, request),
         Command::Assignment(request) => assignment::accept(j, op, *request),
@@ -258,6 +260,16 @@ pub(crate) fn publish(name: &str, input: &str) -> Result<(), Hold> {
         || owner == "Planner" && p.scope().planner.as_ref() != Some(&caller)
     {
         return Err(Hold::Stale);
+    }
+    if owner == "Operator"
+        && publication
+            .subject
+            .get(1)
+            .and_then(|value| value.get("owner"))
+            .and_then(|value| value.as_str())
+            .is_some_and(|v| v != caller)
+    {
+        return Err(Hold::Refused("named program owner"));
     }
     let raw = if owner == "Controller" {
         let envelope: Envelope =

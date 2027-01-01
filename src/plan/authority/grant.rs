@@ -264,7 +264,6 @@ mod custody {
         }
     }
 }
-#[cfg(test)]
 pub(super) use custody::Grant;
 #[cfg(test)]
 pub(crate) use custody::assigned;

@@ -41,6 +41,7 @@ pub(crate) fn first_index() -> String {
         revision: 1,
         heads: BTreeMap::new(),
         claims: BTreeMap::new(),
+        epochs: BTreeMap::new(),
     })
     .expect("empty index")
 }
@@ -109,6 +110,7 @@ struct Index {
     revision: u64,
     heads: BTreeMap<String, String>,
     claims: BTreeMap<String, Original>,
+    epochs: BTreeMap<String, u64>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -127,6 +129,7 @@ enum Movement {
     Pass(Box<pass::Move>),
     Protection(protection::Protection),
     Control(control::Move),
+    Approval(Vec<super::grant::Grant>),
     Campaign(capacity::Campaign),
     Assessment(Box<capacity::Assessment>),
     Intervention(Box<intervention::Ledger>),
@@ -433,6 +436,7 @@ fn enroll(db: &mut crate::program_store::MemoryStore, p: &ProgramDefinition) {
             revision: 1,
             heads: BTreeMap::new(),
             claims: BTreeMap::new(),
+            epochs: BTreeMap::new(),
         })
         .unwrap(),
     );
