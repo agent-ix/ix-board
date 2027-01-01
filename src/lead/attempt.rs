@@ -353,7 +353,7 @@ pub(crate) fn recent(
 
 #[cfg(test)]
 #[path = "../../tests/support/relay.rs"]
-mod test_relay;
+pub(super) mod test_relay;
 
 #[cfg(all(test, unix))]
 mod tests {
