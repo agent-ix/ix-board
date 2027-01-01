@@ -1831,7 +1831,7 @@ impl LinearGraphQlSource {
             &self.cache_namespace,
             &body,
             self.source_scope,
-            caller.admission_class(),
+            crate::source::operation::admit(RequestLabel::of(query, self.acting).operation)?,
         )?;
         let budget = self.observation_budget();
         if let Some(budget) = &budget {

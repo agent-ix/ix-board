@@ -35,21 +35,13 @@ pub struct RequestCaller {
     pub lane: Option<String>,
 }
 
+/// Pin the already parsed CLI leaf for all worker threads before dispatch.
+#[doc(hidden)]
+pub fn install_command(matches: &clap::ArgMatches) {
+    crate::source::operation::install(matches);
+}
+
 impl RequestCaller {
-    /// An attribution label can only lower the authority of the command.
-    pub(crate) fn admission_class(&self) -> RequestClass {
-        let args = std::env::args().skip(1).collect::<Vec<_>>();
-        self.class_for_command(&command_label(&args))
-    }
-
-    fn class_for_command(&self, command: &str) -> RequestClass {
-        if command == self.command && command != UNATTRIBUTED {
-            RequestClass::of(command)
-        } else {
-            RequestClass::Background
-        }
-    }
-
     /// Builds a conservative caller identity from the command line and, for what it leaves out,
     /// the environment.
     pub fn from_process() -> Self {
@@ -1955,24 +1947,6 @@ mod tests {
 
     #[test]
     #[trace("FR-076-AC-29", "FR-032-AC-14")]
-    fn caller_attribution_cannot_promote_a_background_run() {
-        let caller =
-            RequestCaller::from_args(&["cadence".into(), "run".into(), "job".into()], |name| {
-                (name == "IX_BOARD_REQUEST_CALLER").then(|| "plan.show".into())
-            });
-        assert_eq!(caller.command, "plan.show");
-        assert_eq!(
-            caller.class_for_command("cadence.run.job"),
-            RequestClass::Background
-        );
-        assert_eq!(
-            caller.class_for_command("plan.show"),
-            RequestClass::Operator
-        );
-    }
-
-    #[test]
-    #[trace("FR-076-AC-29", "FR-032-AC-14")]
     fn request_caller_identity_is_command_program_and_lane_only() {
         for (root, subcommand) in [
             ("lead", "case-adopt"),
@@ -2202,4 +2176,11 @@ mod tests {
             100
         );
     }
+}
+
+/// Whether a parsed command declares this Linear operation. This projection
+/// does not certify scope, caller authority or available capacity.
+#[doc(hidden)]
+pub fn declares_linear(matches: &clap::ArgMatches, operation: &str) -> bool {
+    crate::source::operation::declared(matches, operation)
 }

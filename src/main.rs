@@ -6,7 +6,7 @@
 mod scope_cli;
 mod tick_supervisor;
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use ix_board::agents::{AgentsReport, ReadyTicket, parse_duration, render_text};
 use ix_board::chain::{ChainReport, evaluate_chain, open_scope_issues, resolve_issue};
 use ix_board::orphans::{OrphansReport, find_orphans};
@@ -909,7 +909,11 @@ fn parse_positive_size(value: &str) -> Result<NonZeroUsize, String> {
 
 #[implements("FR-018-AC-20", "FR-054-AC-1", "FR-054-AC-7", "FR-057-AC-3")]
 fn main() -> std::process::ExitCode {
-    let mut cli = match Cli::try_parse() {
+    let mut cli = match Cli::command().try_get_matches().and_then(|matches| {
+        let parsed = Cli::from_arg_matches(&matches)?;
+        ix_board::quota::install_command(&matches);
+        Ok(parsed)
+    }) {
         Ok(cli) => cli,
         Err(error) => {
             let args: Vec<_> = std::env::args_os().collect();
@@ -8162,5 +8166,56 @@ mod no_program_outcome {
             message: "none".into(),
         };
         assert_eq!(super::error_outcome(&none).code(), 2);
+    }
+}
+
+#[cfg(test)]
+mod source_command_tests {
+    use super::*;
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-031-AC-8", "FR-032-AC-14")]
+    fn source_registry_uses_parsed_nested_modes_before_early_dispatch() {
+        let allows = |command: &str, op: &str| {
+            let matches = Cli::command()
+                .try_get_matches_from(command.split_ascii_whitespace())
+                .unwrap();
+            ix_board::quota::declares_linear(&matches, op)
+        };
+        assert!(allows("ix-board --json host check", "HostCheck"));
+        assert!(!allows("ix-board auth status", "HostCheck"));
+        assert!(!allows(
+            "ix-board coordinator hook --program ABC",
+            "WorkspaceIssues"
+        ));
+        assert!(allows(
+            "ix-board coordinator hook --program ABC --refresh",
+            "WorkspaceIssues"
+        ));
+        assert!(!allows(
+            "ix-board plan delivery show --program ABC",
+            "IssueHistory"
+        ));
+        assert!(allows(
+            "ix-board plan controller --program ABC",
+            "FlowReviewConfirm"
+        ));
+        assert!(!allows(
+            "ix-board plan controller --program ABC",
+            "WorkspaceIssues"
+        ));
+        assert!(!allows(
+            "ix-board factory ingest --program ABC --source build",
+            "WorkspaceIssues"
+        ));
+        assert!(allows(
+            "ix-board factory ingest --program ABC --source tracker",
+            "WorkspaceIssues"
+        ));
+        assert!(!allows(
+            "ix-board factory replay --program ABC",
+            "WorkspaceIssues"
+        ));
     }
 }
