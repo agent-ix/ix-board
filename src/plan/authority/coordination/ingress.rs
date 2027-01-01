@@ -96,14 +96,23 @@ pub(super) fn apply(j: &mut Journal<'_>, id: &str) -> Result<(), Hold> {
         .filter_map(|(_, r)| r.command.as_ref())
         .find(|(id, _)| id == op)
     {
-        return if previous == &fingerprint {
-            Ok(())
-        } else {
-            Err(Hold::Conflict)
+        if previous != &fingerprint {
+            return Err(Hold::Conflict);
+        }
+        return match &envelope.command {
+            Command::Assignment(request) => assignment::recover_delivery(j, op, request),
+            _ => Ok(()),
         };
     }
     j.command = Some((op.clone(), fingerprint));
+    let disposition = matches!(j.phase, "Paused" | "Completing")
+        && match &envelope.command {
+            Command::Assignment(request) => assignment::settlement(request),
+            Command::Intervention(request) => intervention::settlement(request),
+            _ => false,
+        };
     if j.phase != "Active"
+        && !disposition
         && !matches!(
             &envelope.command,
             Command::Program(_) | Command::Pass(_) | Command::Case(_)
@@ -123,6 +132,15 @@ pub(super) fn apply(j: &mut Journal<'_>, id: &str) -> Result<(), Hold> {
         Command::Assignment(request) => assignment::accept(j, op, *request),
         Command::Intervention(request) => intervention::accept(j, op, *request),
     }
+}
+
+#[cfg(test)]
+pub(super) fn fingerprint(original: &Original, command: Command) -> String {
+    digest(&Envelope {
+        original: original.clone(),
+        command,
+    })
+    .unwrap()
 }
 
 #[cfg(test)]
@@ -167,6 +185,57 @@ pub(crate) fn witness(
 mod tests {
     use super::*;
     use ix_trace_rs::trace;
+    #[test]
+    #[trace("FR-055-AC-19", "FR-054-AC-28", "FR-041-AC-28")]
+    fn retirement_confirms_every_open_change_before_consuming_the_original() {
+        let (mut db, p) = crate::plan::authority::governing::Record::ready_fixture();
+        enroll(&mut db, &p);
+        let name = p.name();
+        let mut request = ProgramControl {
+            revision: p.revision(),
+            owner: "operator".into(),
+            reason: "retire".into(),
+            source: "Active".into(),
+            action: "retire".into(),
+            dispositions: BTreeMap::new(),
+            custody: Some(journal::key("M49", &name).unwrap()),
+        };
+        let missing = request.event().unwrap();
+        stage(&mut db, &missing, Command::Program(request.clone()));
+        witness(&mut db, name, &["Operator"], &(&missing, &request));
+        assert_eq!(
+            apply(&mut Journal::recover(&mut db, &p).unwrap(), &missing.id),
+            Err(Hold::Refused("missing M06 disposition"))
+        );
+        request.dispositions = p
+            .scope()
+            .plan
+            .changes
+            .iter()
+            .filter(|c| !c.status.ended)
+            .map(|c| (c.ticket.clone(), journal::key("E048", &c.ticket).unwrap()))
+            .collect();
+        assert!(!request.dispositions.is_empty());
+        let op = request.event().unwrap();
+        stage(&mut db, &op, Command::Program(request.clone()));
+        witness(&mut db, name, &["Operator", "Case"], &(&op, &request));
+        assert_eq!(
+            apply(&mut Journal::recover(&mut db, &p).unwrap(), &op.id),
+            Err(Hold::Unverified("Custody"))
+        );
+        assert_eq!(
+            program_registry::fetch(&mut db, name).unwrap().revision(),
+            p.revision()
+        );
+        witness(&mut db, name, &["Custody"], &(&op, &request));
+        apply(&mut Journal::recover(&mut db, &p).unwrap(), &op.id).unwrap();
+        let retired = program_registry::fetch(&mut db, name).unwrap();
+        let mut j = Journal::recover(&mut db, &retired).unwrap();
+        assert_eq!(j.phase, "Retired");
+        apply(&mut j, &op.id).unwrap();
+        assert_eq!(records(&j.rows).filter(|(id, _)| *id == &op).count(), 1);
+    }
+
     #[test]
     #[trace("FR-055-AC-19", "FR-054-AC-28", "FR-041-AC-28", "FR-055-AC-29")]
     fn operating_program_commands_compare_authority_and_replay_terminal_originals() {

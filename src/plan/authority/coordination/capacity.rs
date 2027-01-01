@@ -63,7 +63,7 @@ impl Capacity {
                 }
                 return;
             }
-            Status::Full | Status::Available if overload == Some(true) => {
+            Status::Unmeasured | Status::Full | Status::Available if overload == Some(true) => {
                 self.status = Status::Overloaded;
                 return;
             }
@@ -454,17 +454,45 @@ pub(super) struct Assessment {
 }
 #[implements("FR-1573-AC-1", "FR-1573-AC-2")]
 pub(super) fn latest<'a>(rows: &'a [journal::Record], lane: &str) -> Option<&'a Capacity> {
-    records(rows).rev().find_map(|(_, r)| match &r.movement {
+    let mut samples = records(rows).rev().filter_map(|(_, r)| match &r.movement {
         Movement::Assessment(a) if a.sample.lane == lane => Some(&a.sample),
         _ => None,
+    });
+    let sample = samples.next()?;
+    if samples.any(|other| !same_resource(sample, other)) {
+        return None;
+    }
+    Some(sample)
+}
+fn same_resource(a: &Capacity, b: &Capacity) -> bool {
+    a.lane == b.lane && a.kind == b.kind && a.policy == b.policy
+}
+pub(super) fn exact<'a>(rows: &'a [journal::Record], sample: &Capacity) -> Option<&'a Capacity> {
+    records(rows).rev().find_map(|(_, r)| match &r.movement {
+        Movement::Assessment(a) if same_resource(&a.sample, sample) => Some(&a.sample),
+        _ => None,
     })
+}
+fn classify_history(
+    s: &Capacity,
+    prior: Option<Status>,
+    overlay: Option<Status>,
+    now: i64,
+) -> Status {
+    if let Some(status) = overlay {
+        return status;
+    }
+    let mut next = s.clone();
+    next.status = prior.unwrap_or(Status::Unmeasured);
+    next.classify(&s.kind, now, s.complete, s.overload, s.recovered);
+    next.status
 }
 #[implements("FR-1573-AC-1", "FR-1573-AC-2")]
 pub(super) fn assess(j: &mut Journal<'_>, op: &Original, a: Assessment) -> Result<(), Hold> {
     let s = &a.sample;
     let now = crate::work_scope::now_ms();
     let old = records(&j.rows).rev().find_map(|(_, r)| match &r.movement {
-        Movement::Assessment(a) if a.sample.lane == s.lane => Some(a.clone()),
+        Movement::Assessment(a) if same_resource(&a.sample, s) => Some(a.clone()),
         _ => None,
     });
     if old.as_ref().map_or(0, |a| a.revision).checked_add(1) != Some(a.revision)
@@ -486,14 +514,25 @@ pub(super) fn assess(j: &mut Journal<'_>, op: &Original, a: Assessment) -> Resul
     if s.control != revision {
         return Err(Hold::Stale);
     }
-    let mut next = s.clone();
-    next.status = old.as_ref().map_or(Status::Unmeasured, |v| v.sample.status);
-    match (next.status, overlay) {
-        (_, Some(status)) => next.status = status,
-        (Status::Draining | Status::Unavailable, None) => next.status = Status::Unmeasured,
-        _ => next.classify(&s.kind, now, s.complete, s.overload, s.recovered),
-    }
-    if next.status != s.status || s.retired != (overlay == Some(Status::Unavailable)) {
+    // A control overlay suppresses admission without erasing the last
+    // resource assessment. Only that resource's own clearance can lift it.
+    let underlying = records(&j.rows).rev().find_map(|(_, r)| match &r.movement {
+        Movement::Assessment(a)
+            if same_resource(&a.sample, s) && a.sample.overload == Some(true) =>
+        {
+            Some(Status::Overloaded)
+        }
+        Movement::Assessment(a)
+            if same_resource(&a.sample, s)
+                && !matches!(a.sample.status, Status::Unavailable | Status::Draining) =>
+        {
+            Some(a.sample.status)
+        }
+        _ => None,
+    });
+    if classify_history(s, underlying, overlay, now) != s.status
+        || s.retired != control::retired(j, &s.lane)?
+    {
         return Err(Hold::Conflict);
     }
     j.valid_until = Some(j.valid_until.unwrap_or(i64::MAX).min(s.expires));

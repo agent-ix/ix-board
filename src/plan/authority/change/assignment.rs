@@ -22,6 +22,9 @@ pub(in crate::plan::authority) struct Request {
     binding: Member,
 }
 impl Request {
+    pub(in crate::plan::authority) fn ticket(&self) -> &str {
+        &self.predecessor.ticket
+    }
     #[implements("FR-1572-AC-2", "FR-1572-AC-5")]
     pub(in crate::plan::authority) fn new(
         case: &Case,
@@ -70,8 +73,9 @@ pub(in crate::plan::authority) fn apply(j: &mut Journal<'_>, req: &Request) -> R
     let spend = &req.spend;
     let grant = &spend.claim.grant;
     let plan = &j.program.scope().plan;
+    let transfer = assignment::transfer_predecessor(j, req, case)?;
     if !assignment::issued_change(&j.rows, req)
-        || !governing::includes(&j.rows, &grant.plan, case)
+        || (!transfer && !governing::includes(&j.rows, &grant.plan, case))
         || !governing::covers_edges(&j.rows, &grant.plan, plan)?
         || !grant::spent(
             &j.rows,
@@ -93,10 +97,10 @@ pub(in crate::plan::authority) fn apply(j: &mut Journal<'_>, req: &Request) -> R
     }
     spend.claim.qualify(&j.program, &j.rows)?;
     let mut status = plan.change(&case.ticket).ok_or(Hold::Stale)?.status.clone();
-    if status.state != "Ready" || status.ended {
+    if status.state != (if transfer { "Assigned" } else { "Ready" }) || status.ended {
         return Err(Hold::Stale);
     }
-    let allowed = status.lane.as_ref().is_none_or(|l| l == &req.lane)
+    let allowed = (transfer || status.lane.as_ref().is_none_or(|l| l == &req.lane))
         && status.wait.is_none()
         && !coordination::change_outcomes(&j.rows)
             .any(|o| o.request.predecessor == *case && o.successor.is_some());
@@ -139,13 +143,21 @@ pub(in crate::plan::authority) fn apply(j: &mut Journal<'_>, req: &Request) -> R
 
 #[implements("FR-1572-AC-2", "FR-1572-AC-5")]
 pub(in crate::plan::authority) fn successor(j: &Journal<'_>, req: &Request) -> Result<Case, Hold> {
+    if !assignment::issued_change(&j.rows, req) {
+        return Err(Hold::Stale);
+    }
+    retained(j, req)
+}
+
+/// A transfer fences the old epoch before the owner installs its successor.
+/// Only a known prior issue can use this read without current dispatch authority.
+pub(in crate::plan::authority) fn retained(j: &Journal<'_>, req: &Request) -> Result<Case, Hold> {
     let outcome = original(j, req)?.ok_or(Hold::Unverified("M06 original E039"))?;
     let case = outcome.successor.as_ref().ok_or(Hold::Refused("M06-T06"))?;
     if case.revision != req.predecessor.revision.checked_add(1).ok_or(Hold::Stale)?
         || case.epoch != req.binding.epoch
         || outcome.status.state != "Assigned"
         || outcome.status.lane.as_deref() != Some(&req.lane)
-        || !assignment::issued_change(&j.rows, req)
         || j.program
             .scope()
             .plan

@@ -1117,3 +1117,7 @@ fn admission(j: &mut Journal<'_>) -> Result<String, Hold> {
         snap.sources.get("Custody"),
     ))
 }
+
+pub(super) fn settlement(request: &Request) -> bool {
+    matches!(request,Request::Advance{input,..} if matches!(input.as_ref(),Input::Sent(_)|Input::Refused(_)|Input::Received(_)|Input::Uncertain(_)|Input::Returned(_)|Input::Uptake(..)|Input::Terminal(..)|Input::Reconciled(..)))
+}

@@ -532,3 +532,32 @@ pub(super) fn capacity_state(
     };
     Ok((m.revision, status))
 }
+
+pub(super) fn retired(j: &Journal<'_>, lane: &str) -> Result<bool, Hold> {
+    Ok(current(j, lane)?.is_some_and(|m| m.state == State::Retired))
+}
+
+#[cfg(test)]
+pub(super) fn pause_fixture(
+    db: &mut crate::program_store::MemoryStore,
+    name: &str,
+    lane: &str,
+    revision: u64,
+    pause: bool,
+) {
+    let request = Request {
+        lane: lane.into(),
+        revision,
+        action: if pause {
+            Action::Pause(None)
+        } else {
+            Action::Resume
+        },
+        at: crate::work_scope::now_ms(),
+    };
+    let op = journal::key("Operator", &request).unwrap();
+    ingress::stage(db, &op, ingress::Command::Control(request.clone()));
+    ingress::witness(db, name, &["Operator"], &(&op, &request));
+    let p = crate::program_registry::fetch(db, name).unwrap();
+    ingress::apply(&mut Journal::recover(db, &p).unwrap(), &op.id).unwrap();
+}
