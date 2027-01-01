@@ -18,7 +18,41 @@ use super::super::model::{
 use super::{Adapter, Facts, ReadGap, Unreadable};
 use crate::factory::source_cursor::{Claim, ClaimOutcome, Facet, WorkCut, WorkRotation, WorkStore};
 
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+
+/// Only the controller can interpret its opaque partition, continuation and detail records.
+pub(in crate::factory) trait GitHubOwner {
+    fn resolve(&self, claim: &Claim) -> Option<Partition>;
+    fn verified_result(&self, work: &Partition, receipt: &Readback<'_>) -> Option<VerifiedResult>;
+}
+
+/// Pinned original work, fetched by pull number without mutable list pagination.
+pub(in crate::factory) struct Partition {
+    pub claim: Claim,
+    pub pulls: BTreeMap<u64, DetailKey>,
+    pub completed: BTreeMap<String, DetailKey>,
+}
+
+/// Exact readback following the protected prefix compare. Existing duplicates
+/// retain their original physical positions and observation bytes.
+pub(in crate::factory) struct Readback<'a> {
+    pub program: &'a str,
+    pub positions: BTreeMap<usize, &'a str>,
+}
+
+pub(in crate::factory) struct VerifiedResult {
+    pub claim: Claim,
+    pub positions: BTreeMap<usize, String>,
+    pub reference: String,
+}
+
+pub(in crate::factory) type Completion = Box<dyn FnOnce(&Readback<'_>) -> bool>;
+
 struct Assignment {
+    owner: Option<Rc<dyn GitHubOwner>>,
+    observed: Rc<OnceCell<Partition>>,
     cut: WorkCut,
     outcome: std::cell::RefCell<Option<ClaimOutcome>>,
 }
@@ -33,12 +67,12 @@ struct RepoWork {
     completed: std::collections::BTreeSet<DetailKey>,
 }
 
-#[derive(Eq, Ord, PartialEq, PartialOrd)]
-struct DetailKey {
-    repository_id: String,
-    pull_id: String,
-    head: String,
-    base: String,
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(in crate::factory) struct DetailKey {
+    pub repository_id: String,
+    pub pull_id: String,
+    pub head: String,
+    pub base: String,
 }
 
 /// Reads pull request facts from the configured GitHub repositories.
@@ -108,12 +142,40 @@ impl RepoEvents {
             Ok(outcome) => {
                 self.assignment = Some(Assignment {
                     cut,
+                    owner: None,
+                    observed: Rc::default(),
                     outcome: std::cell::RefCell::new(Some(outcome)),
                 })
             }
             Err(hold) => self.unavailable = Some(hold.to_string()),
         }
         self.assignment.is_some()
+    }
+
+    #[implements("FR-088-AC-29", "FR-088-AC-30")]
+    pub(in crate::factory) fn completion<S: WorkStore + 'static>(
+        &mut self,
+        mut rotation: WorkRotation<S>,
+        owner: Rc<dyn GitHubOwner>,
+    ) -> Option<Completion> {
+        let assignment = self.assignment.as_mut()?;
+        assignment.owner = Some(owner.clone());
+        let observed = assignment.observed.clone();
+        Some(Box::new(move |receipt| {
+            let Some(work) = observed.get() else {
+                return true;
+            };
+            if work.claim.cut.request.program.as_str() != receipt.program {
+                return false;
+            }
+            let Some(result) = owner.verified_result(work, receipt) else {
+                return false;
+            };
+            if !result.matches(&work.claim, receipt) {
+                return false;
+            }
+            rotation.record(&work.claim, &result.reference).is_ok()
+        }))
     }
 
     /// Records a ticket-scope lookup failure as an unread repo source during ingestion.
@@ -180,7 +242,22 @@ impl Adapter for RepoEvents {
                 .take()
                 .unwrap_or(ClaimOutcome::NoWork);
             return run_assigned(outcome, &assignment.cut, |claim| {
-                self.scan(claim.cut.request.since, Some(claim))
+                let work = assignment
+                    .owner
+                    .as_ref()
+                    .and_then(|owner| owner.resolve(claim))
+                    .filter(|work| work.matches(claim))
+                    .ok_or_else(|| Unreadable("unqualified GitHub work partition".into()))?;
+                let facts = self.scan(claim.cut.request.since, Some(&work))?;
+                if facts.refused.is_empty()
+                    && (!facts.facts.is_empty() || matches!(facts.gap, Some(ReadGap::Snapshot(_))))
+                {
+                    assignment
+                        .observed
+                        .set(work)
+                        .map_err(|_| Unreadable("duplicate permit use".into()))?;
+                }
+                Ok(facts)
             });
         }
         if self.repositories.is_empty() {
@@ -213,8 +290,6 @@ fn run_assigned(
                 || !cut.request.repositories.contains(&claim.item.repository)
                 || claim.item.immutable_repository.trim().is_empty()
                 || claim.item.partition.trim().is_empty()
-                || claim.continuation.is_some()
-                || !claim.details.is_empty()
             {
                 return Err(Unreadable(
                     "unsupported or stale GitHub work partition".into(),
@@ -231,7 +306,11 @@ fn run_assigned(
 
 impl RepoEvents {
     #[implements("FR-088-AC-28", "FR-088-AC-29")]
-    fn scan(&self, since: Option<Timestamp>, claim: Option<&Claim>) -> Result<Facts, Unreadable> {
+    fn scan(
+        &self,
+        since: Option<Timestamp>,
+        work: Option<&Partition>,
+    ) -> Result<Facts, Unreadable> {
         #[cfg(test)]
         if let Some(command) = &self.command {
             return Ok(self.observe_partition(
@@ -241,7 +320,7 @@ impl RepoEvents {
                     deadline: Instant::now() + Duration::from_secs(10),
                     pushes: &|_, _| panic!("fixture has no head repository"),
                 },
-                claim,
+                work,
             ));
         }
         let github = PullRequestReads::live(Duration::from_secs(10));
@@ -252,7 +331,7 @@ impl RepoEvents {
                 command: &crate::reconcile::github_command_until,
                 pushes: &|repo, branch| github.pushes(repo, branch),
             },
-            claim,
+            work,
         ))
     }
 }
@@ -268,105 +347,111 @@ impl RepoEvents {
         &self,
         since: Option<Timestamp>,
         scan: &Scan<'_>,
-        claim: Option<&Claim>,
+        work: Option<&Partition>,
     ) -> Facts {
         let mut facts = Facts::default();
         let pending = self
             .work
             .as_ref()
             .map_or(&self.repositories, |work| &work.pending);
+        let claim = work.map(|p| &p.claim);
         let permitted = |facet: Facet| claim.is_none_or(|c| c.item.facet == facet);
         for repository in pending {
             if claim.is_some_and(|c| &c.item.repository != repository) {
                 continue;
             }
-            let result = visit_recent_pulls(
-                repository,
-                since,
-                |repo, endpoint| read_pull_page(scan, repo, endpoint),
-                |pull, scope| {
-                    if let Some(claim) = claim {
-                        let key = pull.detail_key().ok_or_else(|| {
-                            Unreadable("unknown immutable GitHub pull identity".into())
-                        })?;
-                        if key.repository_id != claim.item.immutable_repository {
-                            return Err(Unreadable("GitHub repository identity changed".into()));
+            let mut visit = |pull: GitHubPull, scope: PullScope| {
+                if let Some(claim) = claim {
+                    let key = pull.detail_key().ok_or_else(|| {
+                        Unreadable("unknown immutable GitHub pull identity".into())
+                    })?;
+                    if key.repository_id != claim.item.immutable_repository {
+                        return Err(Unreadable("GitHub repository identity changed".into()));
+                    }
+                    if let Some(pin) = &claim.item.pull {
+                        if pin.provider_id != key.pull_id {
+                            return Ok(());
                         }
-                        if let Some(pin) = &claim.item.pull {
-                            if pin.provider_id != key.pull_id {
-                                return Ok(());
-                            }
-                            if pin.revisions.as_ref().is_none_or(|(head, base)| {
-                                head.as_str() != key.head || base.as_str() != key.base
-                            }) {
-                                return Err(Unreadable("GitHub pull revision changed".into()));
-                            }
+                        if pin.revisions.as_ref().is_none_or(|(head, base)| {
+                            head.as_str() != key.head || base.as_str() != key.base
+                        }) {
+                            return Err(Unreadable("GitHub pull revision changed".into()));
                         }
                     }
-                    if let Some(work) = &self.work
-                        && let Some(key) = pull.detail_key()
-                        && work.completed.contains(&key)
-                    {
-                        return Ok(());
-                    }
-                    let pushes = if permitted(Facet::Push)
-                        && let Some(repo) = &pull.head.repo
-                    {
-                        (scan.pushes)(&repo.full_name, &pull.head.r#ref).map_err(|error| {
-                            Unreadable(format!(
-                                "GitHub pushes for {} pull {}: {error}",
-                                repo.full_name, pull.number
-                            ))
-                        })?
-                    } else {
-                        Vec::new()
-                    };
-                    let events = if permitted(Facet::Timeline) && scope == PullScope::History {
-                        read_pull_events(scan, repository, pull.number)?
-                    } else {
-                        Vec::new()
-                    };
-                    let head = CommitId::new(pull.head.sha.clone())
-                        .map_err(|error| Unreadable(error.to_string()))?;
-                    let checks = if permitted(Facet::Status) {
-                        read_checks(scan, repository, pull.number, &head)?
-                    } else {
-                        None
-                    };
-                    let mergeability = if permitted(Facet::Mergeability) {
-                        read_mergeability(scan, repository, pull.number)?
-                    } else {
-                        None
-                    };
-                    let observed_at = Timestamp::from_millis(crate::work_scope::now_ms())
-                        .map_err(|error| Unreadable(error.to_string()))?;
-                    facts.facts.extend(
-                        pull.into_events(
-                            repository,
-                            &self.issues,
-                            pushes,
-                            events,
-                            PullEventContext {
-                                checks,
-                                mergeability,
-                                since,
-                                observed_at,
-                            },
-                        )
-                        .map_err(|error| Unreadable(error.to_string()))?
-                        .into_iter()
-                        .filter(|fact| {
-                            claim.is_none_or(|c| match &fact.payload {
-                                Payload::RepoPullOpened(_)
-                                | Payload::RepoPullMerged(_)
-                                | Payload::RepoPullClosed(_) => c.item.facet == Facet::Membership,
-                                _ => true,
-                            })
-                        }),
-                    );
-                    Ok(())
-                },
-            );
+                }
+                if let Some(work) = &self.work
+                    && let Some(key) = pull.detail_key()
+                    && work.completed.contains(&key)
+                {
+                    return Ok(());
+                }
+                let pushes = if permitted(Facet::Push)
+                    && let Some(repo) = &pull.head.repo
+                {
+                    (scan.pushes)(&repo.full_name, &pull.head.r#ref).map_err(|error| {
+                        Unreadable(format!(
+                            "GitHub pushes for {} pull {}: {error}",
+                            repo.full_name, pull.number
+                        ))
+                    })?
+                } else {
+                    Vec::new()
+                };
+                let events = if permitted(Facet::Timeline) && scope == PullScope::History {
+                    read_pull_events(scan, repository, pull.number)?
+                } else {
+                    Vec::new()
+                };
+                let head = CommitId::new(pull.head.sha.clone())
+                    .map_err(|error| Unreadable(error.to_string()))?;
+                let checks = if permitted(Facet::Status) {
+                    read_checks(scan, repository, pull.number, &head)?
+                } else {
+                    None
+                };
+                let mergeability = if permitted(Facet::Mergeability) {
+                    read_mergeability(scan, repository, pull.number)?
+                } else {
+                    None
+                };
+                let observed_at = Timestamp::from_millis(crate::work_scope::now_ms())
+                    .map_err(|error| Unreadable(error.to_string()))?;
+                facts.facts.extend(
+                    pull.into_events(
+                        repository,
+                        &self.issues,
+                        pushes,
+                        events,
+                        PullEventContext {
+                            checks,
+                            mergeability,
+                            since,
+                            observed_at,
+                        },
+                    )
+                    .map_err(|error| Unreadable(error.to_string()))?
+                    .into_iter()
+                    .filter(|fact| {
+                        claim.is_none_or(|c| match &fact.payload {
+                            Payload::RepoPullOpened(_)
+                            | Payload::RepoPullMerged(_)
+                            | Payload::RepoPullClosed(_) => c.item.facet == Facet::Membership,
+                            _ => true,
+                        })
+                    }),
+                );
+                Ok(())
+            };
+            let result = if let Some(partition) = work {
+                partition.visit(scan, &mut visit)
+            } else {
+                visit_recent_pulls(
+                    repository,
+                    since,
+                    |repo, endpoint| read_pull_page(scan, repo, endpoint),
+                    visit,
+                )
+            };
             if let Err(error) = result {
                 facts.gap = Some(ReadGap::Interrupted(format!(
                     "{repository} since {since:?}: {}",
@@ -404,13 +489,88 @@ struct GitHubPull {
 
 const PULL_PAGE_SIZE: usize = 100;
 
+impl VerifiedResult {
+    fn matches(&self, claim: &Claim, receipt: &Readback<'_>) -> bool {
+        self.claim == *claim
+            && !self.reference.trim().is_empty()
+            && self
+                .positions
+                .iter()
+                .map(|(pos, line)| (*pos, line.as_str()))
+                .eq(receipt.positions.iter().map(|(pos, line)| (*pos, *line)))
+    }
+}
+
+impl Partition {
+    fn matches(&self, claim: &Claim) -> bool {
+        self.claim == *claim
+            && self.completed.keys().eq(claim.details.iter())
+            && !self.pulls.is_empty()
+            && self.pulls.len() <= PULL_PAGE_SIZE
+            && self.pulls.keys().all(|n| *n != 0)
+            && self.pulls.values().collect::<BTreeSet<_>>().len() == self.pulls.len()
+            && self
+                .pulls
+                .values()
+                .chain(self.completed.values())
+                .all(|key| {
+                    key.repository_id == claim.item.immutable_repository
+                        && !key.pull_id.trim().is_empty()
+                        && !key.head.trim().is_empty()
+                        && !key.base.trim().is_empty()
+                })
+            && claim.item.pull.as_ref().is_none_or(|pin| {
+                self.pulls.values().all(|p| {
+                    p.pull_id == pin.provider_id
+                        && pin
+                            .revisions
+                            .as_ref()
+                            .is_some_and(|(h, b)| h.as_str() == p.head && b.as_str() == p.base)
+                })
+            })
+    }
+
+    fn visit(
+        &self,
+        scan: &Scan<'_>,
+        visit: &mut impl FnMut(GitHubPull, PullScope) -> Result<(), Unreadable>,
+    ) -> Result<(), Unreadable> {
+        let repository = &self.claim.item.repository;
+        let done: BTreeSet<_> = self.completed.values().collect();
+        for (number, pin) in &self.pulls {
+            if done.contains(pin) {
+                continue;
+            }
+            let endpoint = format!("repos/{repository}/pulls/{number}");
+            let mut rows = read_pulls(scan, repository, &endpoint, false)?;
+            let pull = rows
+                .pop()
+                .filter(|p| {
+                    rows.is_empty() && p.number == *number && p.detail_key().as_ref() == Some(pin)
+                })
+                .ok_or_else(|| Unreadable("changed GitHub pull partition identity".into()))?;
+            visit(pull, PullScope::History)?;
+        }
+        Ok(())
+    }
+}
+
 #[implements("FR-088-AC-28")]
 fn read_pull_page(
     scan: &Scan<'_>,
     repository: &Repository,
     endpoint: &str,
 ) -> Result<Vec<GitHubPull>, Unreadable> {
-    const FIELDS: &str = ".[] | {
+    read_pulls(scan, repository, endpoint, true)
+}
+
+fn read_pulls(
+    scan: &Scan<'_>,
+    repository: &Repository,
+    endpoint: &str,
+    list: bool,
+) -> Result<Vec<GitHubPull>, Unreadable> {
+    const FIELDS: &str = "{
         number,state,draft,created_at,updated_at,title,closed_at,merged_at,merge_commit_sha,
         repository_id:.base.repo.node_id,pull_id:.node_id,base_sha:.base.sha,
         head:{sha:.head.sha,ref:.head.ref,repo:(
@@ -418,7 +578,16 @@ fn read_pull_page(
         )}
     }";
     let output = scan
-        .run(&["api", "--jq", FIELDS, endpoint])
+        .run(&[
+            "api",
+            "--jq",
+            &if list {
+                format!(".[] | {FIELDS}")
+            } else {
+                FIELDS.to_owned()
+            },
+            endpoint,
+        ])
         .map_err(|error| Unreadable(format!("gh pull requests for {repository}: {error}")))?;
     let text = String::from_utf8(output)
         .map_err(|error| Unreadable(format!("gh pull requests for {repository}: {error}")))?;
@@ -971,6 +1140,8 @@ mod tests {
         };
         repo.assignment = Some(Assignment {
             cut: cut.clone(),
+            observed: Rc::default(),
+            owner: None,
             outcome: std::cell::RefCell::new(Some(ClaimOutcome::Recorded(claim))),
         });
         assert_eq!(
@@ -987,6 +1158,93 @@ mod tests {
         assert!(!repo.assign(&mut WorkRotation::default(), cut, "next", &mut permits));
         assert!(repo.read(None).is_err());
         assert_eq!(permits, 1);
+    }
+
+    #[test]
+    #[trace("FR-088-AC-29", "FR-088-AC-30")]
+    fn qualified_partition_visits_only_unfinished_pins_and_rejects_stale_readback() {
+        use crate::factory::source_cursor::{RepoRequest, WorkItem};
+        let repository = Repository::new("o/r").unwrap();
+        let claim = Claim {
+            operation: "op".into(),
+            revision: 3,
+            details: BTreeSet::from(["opaque-detail".into()]),
+            continuation: Some("opaque-continuation".into()),
+            cut: WorkCut {
+                request: RepoRequest {
+                    program: crate::factory::model::ProgramId::new("p").unwrap(),
+                    scope_revision: 1,
+                    repositories: vec![repository.clone()],
+                    since: None,
+                    through: Timestamp::from_millis(200).unwrap(),
+                },
+                program_instance: "instance".into(),
+                stream: "stream".into(),
+                generation: 1,
+                account: "account".into(),
+                credential_namespace: "namespace".into(),
+                model_revision: "model".into(),
+                original_cut: "cut".into(),
+            },
+            item: WorkItem {
+                repository: repository.clone(),
+                immutable_repository: "node".into(),
+                facet: Facet::Membership,
+                partition: "opaque-partition".into(),
+                pull: None,
+            },
+        };
+        let pin = |number| DetailKey {
+            repository_id: "node".into(),
+            pull_id: format!("pull-{number}"),
+            head: "head".into(),
+            base: "base".into(),
+        };
+        let mut partition = Partition {
+            claim: claim.clone(),
+            pulls: BTreeMap::from([(7, pin(7)), (237, pin(237))]),
+            completed: BTreeMap::from([("opaque-detail".into(), pin(7))]),
+        };
+        assert!(partition.matches(&claim));
+        let mut other = claim.clone();
+        other.continuation = None;
+        assert!(!partition.matches(&other));
+        let source = RepoEvents::new(vec![repository], vec![]);
+        let scan = Scan {
+            deadline: Instant::now() + Duration::from_secs(10),
+            pushes: &|_, _| panic!("wrong facet"),
+            command: &|args, _| {
+                assert_eq!(args.last().unwrap(), "repos/o/r/pulls/237");
+                assert!(!args[2].starts_with(".[]"));
+                Ok(br#"{"repository_id":"node","pull_id":"pull-237","base_sha":"base","number":237,"state":"closed","draft":false,"created_at":"2025-12-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","closed_at":"2026-01-01T00:00:00Z","title":"work","head":{"sha":"head","ref":"branch","repo":null}}"#.to_vec())
+            },
+        };
+        let read = source.observe_partition(None, &scan, Some(&partition));
+        assert!(
+            read.facts
+                .iter()
+                .any(|f| matches!(f.payload, Payload::RepoPullClosed(_)))
+        );
+        partition.pulls.get_mut(&237).unwrap().head.push('x');
+        assert!(matches!(
+            source.observe_partition(None, &scan, Some(&partition)).gap,
+            Some(ReadGap::Interrupted(_))
+        ));
+        let receipt = Readback {
+            program: "p",
+            positions: BTreeMap::from([(12, "line")]),
+        };
+        let mut result = VerifiedResult {
+            claim: claim.clone(),
+            positions: BTreeMap::from([(12, "line".into())]),
+            reference: "fixture".into(),
+        };
+        assert!(result.matches(&claim, &receipt));
+        assert!(!result.matches(&other, &receipt));
+        result.positions.insert(12, "changed".into());
+        assert!(!result.matches(&claim, &receipt));
+        result.positions = BTreeMap::from([(11, "line".into())]);
+        assert!(!result.matches(&claim, &receipt));
     }
 
     struct Observed(Facts);

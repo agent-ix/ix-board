@@ -449,28 +449,32 @@ impl FactoryLog<'_> {
         self.bind_repo(
             repo,
             binding,
-            &mut WorkRotation::default(),
+            WorkRotation::default(),
+            None,
             &JournalReadback::<crate::factory::journal_readback::Unenrolled>::default(),
         )
     }
 
-    fn bind_repo<W: WorkStore, J: OriginalSources>(
+    fn bind_repo<W: WorkStore + 'static, J: OriginalSources>(
         &mut self,
         repo: &mut RepoEvents,
         mut binding: RepoEnrollment,
-        rotation: &mut WorkRotation<W>,
+        mut rotation: WorkRotation<W>,
+        owner: Option<std::rc::Rc<dyn crate::factory::ingest::repo::GitHubOwner>>,
         journal: &JournalReadback<J>,
     ) -> Result<(), FactoryError> {
         if binding.cut.request.program != self.program || binding.relay_domain.trim().is_empty() {
             return Err(FactoryError::store("invalid Repo enrollment"));
         }
         self.repo_recovery = None;
+        self.repo_completion = None;
         if repo.assign(
-            rotation,
+            &mut rotation,
             binding.cut.clone(),
             &binding.operation,
             &mut binding.permits,
         ) {
+            self.repo_completion = owner.and_then(|owner| repo.completion(rotation, owner));
             let prefix = self
                 .store
                 .event_lines(self.program.as_str())

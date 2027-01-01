@@ -46,6 +46,7 @@ pub struct FactoryLog<'a> {
     store: &'a mut dyn ProgramStore,
     program: ProgramId,
     repo_recovery: Option<repo_recovery::QualifiedRecovery>,
+    repo_completion: Option<super::ingest::repo::Completion>,
 }
 
 /// Facts as the writer gave them and the lines refused before them.
@@ -175,6 +176,7 @@ impl<'a> FactoryLog<'a> {
             store,
             program: program.clone(),
             repo_recovery: None,
+            repo_completion: None,
         }
     }
 
@@ -334,6 +336,42 @@ impl<'a> FactoryLog<'a> {
                 }
                 Err(error) => return Err(error),
             }
+            // The prior compare and readback proved the original physical bytes.
+            // Only the owner can join this append to an immutable source result.
+            if let Some(complete) = self.repo_completion.take() {
+                let disputed = expected.repeated_conflicts.iter().any(|id| {
+                    id.as_str().starts_with("repo:") || id.as_str().starts_with("log:repo:")
+                }) || batch.iter().zip(&expected.answers).any(|(c, a)| {
+                    (c.id.starts_with("repo:") || c.id.starts_with("log:repo:"))
+                        && matches!(a, Answer::Conflict { .. })
+                });
+                let selected = |id: &str| id.starts_with("repo:") || id.starts_with("log:repo:");
+                let ids: BTreeSet<_> = batch
+                    .iter()
+                    .map(|c| c.id.as_str())
+                    .filter(|id| selected(id))
+                    .collect();
+                let mut positions = BTreeMap::new();
+                for (i, event) in held.iter().enumerate() {
+                    if ids.contains(event.id.as_str()) {
+                        positions.insert(i, prefix[i].as_str());
+                    }
+                }
+                for (offset, line) in expected.lines.iter().enumerate() {
+                    let event =
+                        Event::parse(line).map_err(|error| StoreError::Relay(error.to_string()))?;
+                    if ids.contains(event.id.as_str()) {
+                        positions.insert(prefix.len() + offset, line.as_str());
+                    }
+                }
+                if disputed
+                    || positions.len() != ids.len()
+                    || !report.refused.is_empty()
+                    || !complete(&super::ingest::repo::Readback { program, positions })
+                {
+                    self.repo_recovery = None;
+                }
+            }
             report.conflicts.extend(expected.repeated_conflicts);
             expected.answers
         } else {
@@ -448,6 +486,39 @@ mod receipt_tests {
             }),
         )
         .unwrap()
+    }
+
+    #[test]
+    #[trace("FR-088-AC-29", "FR-088-AC-30")]
+    fn owner_sees_committed_positions_after_lost_reply_and_no_conflict_progress() {
+        let mut store = MemoryStore::default();
+        let program = ProgramId::new("p").unwrap();
+        let early = Timestamp::from_millis(2000).unwrap();
+        let late = Timestamp::from_millis(3000).unwrap();
+        let a = push("a", "first");
+        let b = push("b", "second");
+        FactoryLog::new(&mut store, &program)
+            .append(vec![a.clone()], early)
+            .unwrap();
+        store.lose_next_append_reply();
+        let mut log = FactoryLog::new(&mut store, &program);
+        let old = candidate(&a, early).unwrap().line;
+        let new = candidate(&b, late).unwrap().line;
+        let called = std::rc::Rc::new(std::cell::Cell::new(false));
+        let signal = called.clone();
+        log.repo_completion = Some(Box::new(move |read| {
+            assert_eq!(
+                read.positions,
+                BTreeMap::from([(0, old.as_str()), (1, new.as_str())])
+            );
+            signal.set(true);
+            true
+        }));
+        log.append_derived(&[a, b], late, |_| Ok(vec![])).unwrap();
+        assert!(called.get());
+        log.repo_completion = Some(Box::new(|_| panic!("conflict is not progress")));
+        log.append_derived(&[push("a", "changed")], late, |_| Ok(vec![]))
+            .unwrap();
     }
 
     #[trace("FR-088-AC-30", "FR-088-AC-2")]
