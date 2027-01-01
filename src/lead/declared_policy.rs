@@ -5,6 +5,7 @@
 
 #[cfg_attr(not(feature = "declared-lead-policy"), allow(dead_code))]
 mod engine;
+pub(crate) mod operating_source;
 
 #[allow(unused_imports)]
 pub(crate) use engine::{
