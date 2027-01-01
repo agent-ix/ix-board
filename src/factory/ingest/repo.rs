@@ -178,6 +178,15 @@ impl RepoEvents {
         }))
     }
 
+    #[cfg(test)]
+    pub(in crate::factory) fn with_fixture(
+        mut self,
+        command: impl Fn(&[String], Instant) -> Result<Vec<u8>, String> + 'static,
+    ) -> Self {
+        self.command = Some(Box::new(command));
+        self
+    }
+
     /// Records a ticket-scope lookup failure as an unread repo source during ingestion.
     #[must_use]
     pub fn with_unavailable(mut self, reason: String) -> Self {

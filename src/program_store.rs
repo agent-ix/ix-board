@@ -867,6 +867,11 @@ pub struct SharedMemoryStore(std::sync::Arc<std::sync::Mutex<MemoryStore>>);
 
 #[cfg(any(test, feature = "test-support"))]
 impl SharedMemoryStore {
+    #[cfg(test)]
+    pub(crate) fn lose_next_append_reply(&self) {
+        self.with(MemoryStore::lose_next_append_reply);
+    }
+
     fn with<T>(&self, run: impl FnOnce(&mut MemoryStore) -> T) -> T {
         run(&mut self
             .0

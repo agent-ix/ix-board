@@ -66,12 +66,52 @@ struct Disposition {
     checkpoint: String,
 }
 
+/// Read-only projection of an original M54-T09 E237 and its independent
+/// journal admission and disposition. No production issuer or reader is
+/// enrolled. A scoped E239 must never populate this input.
+struct OriginalCommit {
+    program: ProgramId,
+    revision: u64,
+    streams: BTreeMap<Repository, Stream>,
+    boundary: RepoBaseline,
+    canonical: StoredValue,
+    admitted: StoredValue,
+    checkpoint: StoredValue,
+    // Exact original marker and disposition bytes that the owner bound.
+    originals: BTreeMap<EventId, String>,
+}
+
+impl OriginalCommit {
+    fn matches(&self, proof: &QualifiedRecovery, boundary: &RepoBaseline) -> bool {
+        self.program == proof.program
+            && self.revision == proof.revision
+            && self.streams == proof.current
+            && &self.boundary == boundary
+            && self.canonical.identity == boundary.seal
+            && self.canonical.bytes == self.admitted.bytes
+            && [&self.canonical, &self.admitted, &self.checkpoint]
+                .iter()
+                .all(|v| {
+                    !v.identity.trim().is_empty()
+                        && !v.bytes.is_empty()
+                        && proof.owner_values.contains(v)
+                })
+            && [&self.canonical, &self.admitted, &self.checkpoint]
+                .iter()
+                .map(|v| &v.identity)
+                .collect::<BTreeSet<_>>()
+                .len()
+                == 3
+    }
+}
+
 /// Only qualified M54 and M55 producer output may populate this join. Never
 /// construct it from a successful GitHub request, a role name or a log marker.
 pub(super) struct QualifiedRecovery {
     publication: Option<PublicationFence>,
     // Only a separately enrolled prospective M54/M55 proof may populate this.
     prospective: Option<RepoBaseline>,
+    committed: Option<OriginalCommit>,
     relay_domain: String,
     instance: String,
     owner_values: Vec<StoredValue>,
@@ -110,16 +150,10 @@ impl QualifiedRecovery {
         };
         let fence = journal.publication_fence(&request, domain).ok()?;
         let tail = fence.admitted_tail();
-        // The sealed API exposes projected positions separately. Require the
-        // same authoritative tail and immutable owner bytes on both sides.
-        let durable = journal.durable_prefix(&request).ok()?;
-        let after = journal.publication_fence(&request, domain).ok()?;
-        if after.admitted_tail() != tail || after.owner_values().ne(fence.owner_values()) {
-            return None;
-        }
         let mut proof = Self {
             publication: None,
             prospective: None,
+            committed: None,
             program: stream.program.clone(),
             relay_domain: fence.relay_domain().into(),
             instance: stream.program_instance.clone(),
@@ -138,7 +172,7 @@ impl QualifiedRecovery {
             .map(|value| value.identity.as_str())
             .collect();
         let mut sequence = tail.prior.sequence;
-        for checkpoint in durable.checkpoints() {
+        for checkpoint in fence.checkpoints() {
             let fact = checkpoint.disposition().original();
             let position = usize::try_from(fact.position).ok()?;
             sequence = sequence.checked_add(1)?;
@@ -302,7 +336,10 @@ impl QualifiedRecovery {
             }
         }
         if let Some(boundary) = &self.prospective {
-            if legacy.is_empty()
+            let commit = self.committed.as_ref()?;
+            if !commit.matches(self, boundary)
+                || commit.originals.len() != legacy.len() * 2
+                || legacy.is_empty()
                 || actions.len() != legacy.len()
                 || boundary.instance != self.instance
                 || boundary.cut != self.cut
@@ -321,7 +358,9 @@ impl QualifiedRecovery {
             let mut expected = BTreeSet::new();
             for (id, marker) in legacy {
                 let record = actions.get(&id)?;
-                if marker.event_time? >= record.event_time?
+                if commit.originals.get(&marker.id)? != &marker.line().ok()?
+                    || commit.originals.get(&record.id)? != &record.line().ok()?
+                    || marker.event_time? >= record.event_time?
                     || marker.observed_time >= record.event_time?
                     || record.observed_time >= boundary.taken
                     || !expected.insert(record.id.clone())
@@ -693,6 +732,7 @@ mod tests {
         let mut proof = QualifiedRecovery {
             publication: None,
             prospective: None,
+            committed: None,
             instance: "incarnation".into(),
             relay_domain: "relay".into(),
             owner_values: vec![StoredValue {
@@ -1093,6 +1133,46 @@ mod tests {
         assert!(crate::factory::ingest::gap_open(&events, Source::Repo));
     }
 
+    fn projected_commit(proof: &mut QualifiedRecovery) {
+        let boundary = proof.prospective.clone().unwrap();
+        let canonical = proof
+            .owner_values
+            .iter()
+            .find(|v| v.identity == boundary.seal)
+            .unwrap()
+            .clone();
+        let admitted = StoredValue {
+            identity: "journal-admission".into(),
+            bytes: canonical.bytes.clone(),
+        };
+        let checkpoint = StoredValue {
+            identity: "journal-checkpoint".into(),
+            bytes: vec![6],
+        };
+        let originals = parse_log("p", &proof.prefix)
+            .unwrap()
+            .into_iter()
+            .filter(|event| {
+                matches!(&event.payload,Payload::LogSourceGap(g) if g.repo.is_none())
+                    || matches!(event.payload, Payload::LogRepoDisposition(_))
+            })
+            .map(|event| (event.id.clone(), event.line().unwrap()))
+            .collect();
+        proof
+            .owner_values
+            .extend([admitted.clone(), checkpoint.clone()]);
+        proof.committed = Some(OriginalCommit {
+            program: proof.program.clone(),
+            revision: proof.revision,
+            streams: proof.current.clone(),
+            boundary,
+            canonical,
+            admitted,
+            checkpoint,
+            originals,
+        });
+    }
+
     #[test]
     #[trace("FR-088-AC-32")]
     fn prospective_cut_postdates_exact_action_and_keeps_scoped_debt() {
@@ -1122,6 +1202,8 @@ mod tests {
         };
         proof.cut = boundary.cut.clone();
         proof.prospective = Some(boundary.clone());
+        assert!(proof.receipts(&p, &read.0, time(9)).is_none());
+        projected_commit(&mut proof);
         assert!(proof.receipts(&p, &read.0, time(9)).is_some());
         let held = proof.repairs.pop_first().unwrap();
         assert!(proof.receipts(&p, &read.0, time(9)).is_none());
@@ -1202,6 +1284,11 @@ mod tests {
             identity: "seal".into(),
             bytes: vec![5],
         });
+        assert!(proof.receipts(&p, &request, time(8)).is_none());
+        projected_commit(&mut proof);
+        proof.committed.as_mut().unwrap().admitted.bytes.push(0);
+        assert!(proof.receipts(&p, &request, time(8)).is_none());
+        proof.committed.as_mut().unwrap().admitted.bytes.pop();
         let mut fence = template.repo_fence.unwrap();
         for (position, record) in &mut proof.dispositions {
             record.line.clone_from(&proof.prefix[*position]);
@@ -1263,5 +1350,154 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    #[trace("FR-088-AC-29", "FR-088-AC-30")]
+    fn sealed_rotation_resumes_pinned_work_after_lost_reply_without_redispatch() {
+        use crate::factory::ingest::repo::{
+            DetailKey, GitHubOwner, Partition, Readback, VerifiedResult,
+        };
+        use crate::factory::source_cursor::{
+            Claim, RepoRequest, WorkItem, WorkProgress, rotation_fixture::Fixture,
+        };
+        use crate::program_store::SharedMemoryStore;
+        use std::{cell::RefCell, rc::Rc};
+        struct Owner {
+            plan: Fixture,
+            store: SharedMemoryStore,
+        }
+        impl GitHubOwner for Owner {
+            fn resolve(&self, claim: &Claim) -> Option<Partition> {
+                let pin = |n| DetailKey {
+                    repository_id: "R".into(),
+                    pull_id: format!("P{n}"),
+                    head: "head".into(),
+                    base: "base".into(),
+                };
+                let (pulls, completed) = match claim.continuation.as_deref() {
+                    None if claim.details.is_empty() => {
+                        (BTreeMap::from([(7, pin(7))]), BTreeMap::new())
+                    }
+                    Some("next") if claim.details == BTreeSet::from(["done".into()]) => (
+                        BTreeMap::from([(7, pin(7)), (237, pin(237))]),
+                        BTreeMap::from([("done".into(), pin(7))]),
+                    ),
+                    _ => return None,
+                };
+                Some(Partition {
+                    claim: claim.clone(),
+                    pulls,
+                    completed,
+                })
+            }
+            fn verified_result(
+                &self,
+                work: &Partition,
+                receipt: &Readback<'_>,
+            ) -> Option<VerifiedResult> {
+                let claim = &work.claim;
+                let lines = self.store.clone().event_lines("p").unwrap();
+                let (reference, range) = match claim.operation.as_str() {
+                    "first" => ("original-result-a", 0..2),
+                    "second" => ("original-result-b", 2..3),
+                    _ => return None,
+                };
+                let positions: BTreeMap<_, _> = range.map(|n| (n, lines[n].clone())).collect();
+                assert_eq!(
+                    receipt.positions,
+                    positions.iter().map(|(n, s)| (*n, s.as_str())).collect()
+                );
+                self.plan.admit(
+                    reference.into(),
+                    WorkProgress {
+                        claim: claim.clone(),
+                        details: BTreeSet::from(["done".into()]),
+                        continuation: Some("next".into()),
+                        seal: None,
+                    },
+                );
+                Some(VerifiedResult {
+                    claim: claim.clone(),
+                    positions,
+                    reference: reference.into(),
+                })
+            }
+        }
+        let mut store = SharedMemoryStore::default();
+        let repo = Repository::new("o/r").unwrap();
+        let program = ProgramId::new("p").unwrap();
+        let cut = WorkCut {
+            request: RepoRequest {
+                program: program.clone(),
+                scope_revision: 1,
+                repositories: vec![repo.clone()],
+                since: None,
+                through: Timestamp::parse("2026-02-01T00:00:00Z").unwrap(),
+            },
+            program_instance: "instance".into(),
+            stream: "stream".into(),
+            generation: 1,
+            account: "account".into(),
+            credential_namespace: "namespace".into(),
+            model_revision: "model".into(),
+            original_cut: "cut".into(),
+        };
+        let plan = Fixture::new(
+            cut.clone(),
+            WorkItem {
+                repository: repo.clone(),
+                immutable_repository: "R".into(),
+                facet: Facet::Membership,
+                partition: "owner".into(),
+                pull: None,
+            },
+        );
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        store.lose_next_append_reply();
+        for (operation, count) in [("first", 1), ("first", 1), ("second", 2), ("second", 2)] {
+            let seen = calls.clone();
+            let mut adapter=RepoEvents::new(vec![repo.clone()],vec![]).at_revision(1).with_fixture(move |args,_|{
+                let endpoint=args.last().unwrap();
+                seen.borrow_mut().push(endpoint.clone());
+                let n=match endpoint.as_str() {"repos/o/r/pulls/7"=>7,"repos/o/r/pulls/237"=>237,_=>panic!("unexpected request {endpoint}")};
+                Ok(serde_json::json!({
+                    "repository_id":"R","pull_id":format!("P{n}"),"number":n,"base_sha":"base",
+                    "state":"closed","draft":false,"title":"work","head":{"sha":"head","ref":"branch","repo":null},
+                    "created_at":"2025-12-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","closed_at":"2026-01-01T00:00:00Z"
+                }).to_string().into_bytes())
+            });
+            let owner = Rc::new(Owner {
+                store: store.clone(),
+                plan: plan.clone(),
+            });
+            let mut log = FactoryLog::new(&mut store, &program);
+            let journal: JournalReadback = JournalReadback::default();
+            log.bind_repo(
+                &mut adapter,
+                RepoEnrollment {
+                    cut: cut.clone(),
+                    operation: operation.into(),
+                    permits: 1,
+                    relay_domain: "fixture".into(),
+                },
+                plan.restart(),
+                Some(owner),
+                &journal,
+            )
+            .unwrap();
+            let report =
+                ingest(&mut log, &program, &[&adapter], None, cut.request.through).unwrap();
+            assert_eq!(report.unread, [Source::Repo]);
+            assert_eq!(calls.borrow().len(), count);
+        }
+        assert_eq!(
+            calls.borrow().as_slice(),
+            ["repos/o/r/pulls/7", "repos/o/r/pulls/237"]
+        );
+        let next = plan.restart().original(&cut, 3).unwrap();
+        assert_eq!(next.continuation.as_deref(), Some("next"));
+        assert!(next.details.contains("done"));
+        assert_eq!(store.event_lines("p").unwrap().len(), 3);
     }
 }
