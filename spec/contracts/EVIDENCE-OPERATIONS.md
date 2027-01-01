@@ -142,8 +142,8 @@ Operator/background below is the existing explicit manual caller class for the r
 | program list | PLAN | operator | src/scope_cli.rs::ProgramCommand | all supported platforms |
 | program show | PLAN | operator | src/scope_cli.rs::ProgramCommand | all supported platforms |
 | program create | PLAN | operator | src/scope_cli.rs::ProgramCommand | all supported platforms |
-| program validate | PLAN | operator | src/scope_cli.rs::ProgramCommand | all supported platforms |
-| program activate | PLAN | operator | src/scope_cli.rs::ProgramCommand | all supported platforms |
+| program validate | W | operator | src/scope_cli.rs::ProgramCommand | all supported platforms |
+| program activate | W | operator | src/scope_cli.rs::ProgramCommand | all supported platforms |
 | program delete | PLAN | operator | src/scope_cli.rs::ProgramCommand | all supported platforms |
 | program check | S | operator | src/scope_cli.rs::ProgramCommand | all supported platforms |
 | program set | PLAN | operator | src/scope_cli.rs::ProgramCommand | all supported platforms |
@@ -288,6 +288,7 @@ For scope blocks the W profile additionally admits OpenPullRequests for the exac
 - factory forecast --issue requests archive/journal commit; --order/--scenario/--compare are mutually constrained simulation inputs and add no live provider sampling. operation-model/scenario requires declared model version. view gantt-details uses cached tracker only; planning-details permits selected plan::analysis live evidence and is incompatible with historical cuts.
 - flow replay/snapshot/extract-traces are LOCAL input evaluation/extraction; reports/round/metrics admit only explicitly named SourceArgs. --record adds exact local/journal storage, not a new provider read.
 - retro delta/cost-local read retained evidence (delta may persist local defect bookkeeping); snapshot optional --timeout caps its finite source allowance; eval is240s/200Linear requests. Configuration resolution may read the selected program from Relay, one exact registry operation.
+- program validate and program activate resolve the pinned selectors against a verified complete workspace snapshot before the original program write. Require live Relay roster readback including the configured assignment role. Unavailable scope or roster evidence holds publication.
 - program lane/repo and ordinary program edits use exact Relay records only; program check is S. approve-queue/revoke-queue/approve-start/revoke-start are flattened program leaves; start approvals admit exact15s bounded snapshot and protected project version/readback. They are not generic project mutation grants.
 - review native protected-provider and plan handoff protected-provider exist only on Linux and require exact authenticated configuration/peer/intents. lead Linux case-close/case-start-build similarly bind provider/case/epoch/head; resume/child/halt modes bind exact native identity and registered authority, never another lane.
 - hygiene check/clean are HOST; only clean --apply may request verified-idle resource deletion. scope hygiene is W. skills check/failures cluster/schedule reviews/obligations/record/cache status/requests have no external data permission merely because their labels resemble other families.
