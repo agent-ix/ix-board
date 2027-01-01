@@ -430,6 +430,8 @@ pub struct MemoryStore {
     pub conflicts: u32,
     #[cfg(test)]
     fail_next_append_events: bool,
+    #[cfg(test)]
+    lose_next_append_reply: bool,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -437,6 +439,11 @@ impl MemoryStore {
     /// Stores a record that does not decode, as a corrupted relay record.
     pub fn insert_broken(&mut self, name: &str, error: &str) {
         self.broken.insert(name.to_owned(), error.to_owned());
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lose_next_append_reply(&mut self) {
+        self.lose_next_append_reply = true;
     }
 
     #[cfg(test)]
@@ -606,6 +613,10 @@ impl ProgramStore for MemoryStore {
         }
         staged.append(program, &conflicts);
         self.stream = staged;
+        #[cfg(test)]
+        if std::mem::take(&mut self.lose_next_append_reply) {
+            return Err(StoreError::Relay("reply lost after commit".to_owned()));
+        }
         Ok(answers)
     }
 
