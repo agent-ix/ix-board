@@ -283,9 +283,8 @@ pub(super) fn jobs(
     history: &History<'_>,
     pool: &mut Resources,
     order: &[ItemId],
-    as_of: i64,
+    evidence: &Evidence,
 ) -> Result<Vec<Job>, FactoryError> {
-    let evidence = Evidence::default().at(as_of);
     let mut priority = BTreeMap::new();
     for (rank, id) in order.iter().enumerate() {
         if plan.status(id.as_str()).is_none_or(|s| s.ended)
@@ -337,7 +336,7 @@ pub(super) fn jobs(
         // A batch reserves its own remaining stages after its open members.
         let measures = history.builds.measures(batch);
         let mut needs = BTreeMap::<String, Arc<Choices>>::new();
-        let (mut after, paths) = match predecessors_with(plan, &id, &evidence) {
+        let (mut after, paths) = match predecessors_with(plan, &id, evidence) {
             Ok(required) => {
                 let paths = history.samples(&id, status).map(|draws| {
                     draws

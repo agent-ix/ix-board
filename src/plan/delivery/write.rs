@@ -591,7 +591,8 @@ fn mark(
             let piece = Piece::new(&deliverable, part.as_ref());
             // What another host saw is not undone by a clock that is behind that host's.
             let seen = editor.plan.handoffs.observations.iter().map(|o| o.at_ms);
-            let state = State::new(&editor.plan, seen.chain([event.at_ms]).max());
+            let state = State::new(&editor.plan, seen.chain([event.at_ms]).max())
+                .with_rules(editor.rules().of(Kind::Change).ok());
             if !state.reached(piece, Level::InPlace) {
                 return Err(PlanError::refused(format!(
                     "{name} is not in place, so it cannot be proven yet"
@@ -634,11 +635,15 @@ fn mark(
 
 /// Whether a ticket in this final state was cancelled; `None` where the lifecycle reaches the state
 /// by cancelling and by other moves or not at all, so that the state alone does not say.
+#[implements("FR-097-AC-8")]
 pub(super) fn cancelled(rules: &KindRules, status: &Status) -> Option<bool> {
     if !status.ended {
         return Some(false);
     }
-    if rules.lifecycle.id != status.lifecycle || untold_endings(rules).is_some() {
+    if rules.lifecycle.id != status.lifecycle
+        || !rules.lifecycle.is_final(&status.state)
+        || untold_endings(rules).is_some()
+    {
         return None;
     }
     let cancels: BTreeSet<_> = rules

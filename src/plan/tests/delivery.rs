@@ -68,7 +68,14 @@ impl Desk {
     }
 
     fn gates(&self) -> std::collections::BTreeMap<String, Vec<Gate>> {
-        explain(&self.plan, &Default::default(), &FoldRules::new())
+        explain(
+            &self.plan,
+            &Default::default(),
+            &FoldRules::new().with(
+                crate::factory::fold::FoldKind::Change,
+                self.rules.of(Kind::Change).unwrap().clone(),
+            ),
+        )
     }
 
     fn report(&self) -> crate::plan::delivery::Report {
@@ -84,7 +91,7 @@ impl Desk {
 
     fn reached(&self, name: &str) -> Option<Level> {
         let (deliverable, part) = name.split_once('/').unwrap_or((name, ""));
-        let report = report(&self.plan, None, None);
+        let report = self.report();
         let row = report
             .deliverables
             .iter()
@@ -491,7 +498,7 @@ fn a_cancelled_ticket_no_longer_delivers() {
     desk.settled(|e| e.move_item("EX-3", "drop", None)).unwrap();
     assert!(desk.plan.status("EX-3").unwrap().ended);
     assert_eq!(desk.reached("guide"), None);
-    let report = report(&desk.plan, None, None);
+    let report = desk.report();
     assert!(!report.milestones[0].reached);
     let [gap] = report.gaps.as_slice() else {
         panic!("{:?}", report.gaps);
@@ -928,11 +935,11 @@ fn a_plan_that_is_not_software_follows_the_same_rules() {
     desk.moves("EX-2", &["take", "complete"]);
     desk.moves("EX-3", &["take", "complete"]);
     assert!(
-        !report(&desk.plan, None, None).milestones[0].reached,
+        !desk.report().milestones[0].reached,
         "the room is not proven"
     );
     desk.mark("room", Level::Proven).unwrap();
-    assert!(report(&desk.plan, None, None).milestones[0].reached);
+    assert!(desk.report().milestones[0].reached);
 }
 
 #[test]
@@ -1444,4 +1451,26 @@ fn an_existing_record_cannot_qualify_an_ambiguous_terminal_outcome() {
         .unwrap_err();
     assert!(error.message.contains("EX-3"));
     assert_eq!(desk.plan, before);
+}
+
+#[test]
+#[trace("FR-097-AC-8", "FR-098-AC-8")]
+fn a_terminal_bit_without_known_disposition_cannot_release_delivery() {
+    let mut desk = planned();
+    desk.need("EX-4", "guide", Level::InPlace).unwrap();
+    desk.end("EX-3");
+    let unqualified = report(&desk.plan, None, None);
+    let guide = unqualified
+        .deliverables
+        .iter()
+        .find(|row| row.name == "guide")
+        .unwrap();
+    assert!(!guide.done);
+    assert!(
+        matches!(guide.missing.first().map(|gap| &gap.cause), Some(Cause::OutcomeUnknown { ticket }) if ticket=="EX-3")
+    );
+    assert!(!desk.gates().contains_key("EX-4"));
+    desk.plan.status_mut("EX-3").unwrap().state = "unrecognised".into();
+    assert!(desk.gates().contains_key("EX-4"));
+    assert!(queue::next(&desk.plan, &desk.rules, LANE).is_err());
 }

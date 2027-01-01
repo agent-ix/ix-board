@@ -650,6 +650,7 @@ impl<'a> Editor<'a> {
         }
         let evidence =
             crate::factory::view::dispatch_evidence(&self.plan, &self.factory_events, u64::MAX)
+                .with_change_rules(self.rules.of(Kind::Change).ok())
                 .at(self.base.at_ms);
         let busy = super::queue::in_progress(&self.plan, self.rules)?;
         for subject in std::iter::once(id).chain(

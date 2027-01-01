@@ -77,6 +77,7 @@ pub type Holds = BTreeMap<String, Vec<Hold>>;
 /// Input shared by dispatch and the read model.
 #[derive(Clone, Default)]
 pub(crate) struct Evidence {
+    change_rules: Option<std::sync::Arc<crate::plan::rules::KindRules>>,
     pub(super) holds: Holds,
     pub(super) pulls: BTreeMap<String, BTreeSet<PullRequestRef>>,
     /// The moment the read is for, when it is known.
@@ -84,6 +85,15 @@ pub(crate) struct Evidence {
 }
 
 impl Evidence {
+    #[implements("FR-097-AC-8")]
+    pub(crate) fn with_change_rules(
+        mut self,
+        rules: Option<&crate::plan::rules::KindRules>,
+    ) -> Self {
+        self.change_rules = rules.cloned().map(std::sync::Arc::new);
+        self
+    }
+
     #[implements("FR-090-AC-15")]
     pub(crate) fn include_handoffs(&mut self, projection: &crate::plan::handoff::Projection) {
         for row in &projection.operations {
@@ -106,7 +116,7 @@ impl Evidence {
     pub(crate) fn partial_batch(&self, plan: &Plan, id: &str) -> bool {
         plan.batch(id).is_some_and(|b| {
             (!plan.delivery.is_empty() && {
-                let state = State::new(plan, self.at);
+                let state = State::new(plan, self.at).with_rules(self.change_rules.as_deref());
                 b.members.iter().any(|t| {
                     plan.status(t).is_some_and(|s| !s.ended)
                         && state.holds(t).iter().any(|held| !within(held, &b.members))
@@ -188,7 +198,8 @@ pub(crate) fn eligibility(
     };
     let footprint = Footprint::of(plan, id);
     let mut holds = Vec::new();
-    let delivery = (!plan.delivery.is_empty()).then(|| State::new(plan, evidence.at));
+    let delivery = (!plan.delivery.is_empty())
+        .then(|| State::new(plan, evidence.at).with_rules(evidence.change_rules.as_deref()));
     for ticket in &footprint.tickets {
         let open = plan.status(ticket).is_some_and(|s| !s.ended);
         if let Some(delivery) = delivery.as_ref().filter(|_| open) {
@@ -538,6 +549,9 @@ pub(crate) fn explain(
     rules: &crate::factory::fold::FoldRules,
 ) -> Holds {
     use crate::factory::fold::FoldKind;
+    let evidence = &evidence
+        .clone()
+        .with_change_rules(rules.of(FoldKind::Change));
     let lifecycle = |id: &str| {
         let kind = match plan.kind(id)? {
             Kind::Batch => FoldKind::Batch,

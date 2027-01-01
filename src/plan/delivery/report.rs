@@ -672,7 +672,7 @@ pub(crate) fn about(
 fn whole(plan: &Plan, rules: Option<&KindRules>, at: Option<i64>, all: bool) -> Report {
     let reader = Reader {
         plan,
-        state: State::new(plan, at),
+        state: State::new(plan, at).with_rules(rules),
         rules,
     };
     let milestones: Vec<_> = plan

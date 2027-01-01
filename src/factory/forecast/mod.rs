@@ -535,8 +535,11 @@ impl<'a> Base<'a> {
         };
         let unlimited = added.is_some_and(|added| added.unlimited);
         let correction = self.correction(operation_model, history.pace());
-        let jobs = schedule::jobs(remaining, &history, &mut resources, order, as_of.millis())?;
         let change = input.rules.of(FoldKind::Change);
+        let evidence = super::view::dispatch_evidence(remaining, events, input.plan_revision)
+            .at(as_of.millis())
+            .with_change_rules(change);
+        let jobs = schedule::jobs(remaining, &history, &mut resources, order, &evidence)?;
         let projection = Graph::new(
             remaining,
             &remaining.handoffs,
@@ -565,8 +568,6 @@ impl<'a> Base<'a> {
             );
             (simulated, Vec::new(), order)
         } else {
-            let evidence = super::view::dispatch_evidence(remaining, events, input.plan_revision)
-                .at(as_of.millis());
             let mut planned = operations::jobs(
                 remaining,
                 &projection,

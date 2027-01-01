@@ -65,6 +65,11 @@ pub enum Cause {
         /// The output.
         output: String,
     },
+    /// Terminal status without a qualified non-cancelling transition.
+    OutcomeUnknown {
+        /// The member lacking an authoritative outcome.
+        ticket: String,
+    },
     /// Nobody has recorded that it is at the level, and no ticket brings it there.
     MarkAwaited,
 }
@@ -89,6 +94,9 @@ impl std::fmt::Display for Gap {
             }
             Cause::Unobserved { output } => {
                 write!(f, "output {output} of {piece} has no current observation")
+            }
+            Cause::OutcomeUnknown { ticket } => {
+                write!(f, "{ticket} has no verified closure for {piece}")
             }
             Cause::MarkAwaited => write!(f, "nobody has recorded the level of {piece}"),
         }
@@ -201,6 +209,7 @@ pub(crate) struct State<'a> {
     plan: &'a Plan,
     /// Present only when a ticket's delivery is shown by a named output.
     outputs: Option<Graph<'a>>,
+    rules: Option<&'a crate::plan::rules::KindRules>,
 }
 
 impl<'a> State<'a> {
@@ -219,7 +228,17 @@ impl<'a> State<'a> {
             });
             Graph::new(plan, &plan.handoffs, None, at)
         });
-        Self { plan, outputs }
+        Self {
+            plan,
+            outputs,
+            rules: None,
+        }
+    }
+
+    #[implements("FR-097-AC-8")]
+    pub(crate) fn with_rules(mut self, rules: Option<&'a crate::plan::rules::KindRules>) -> Self {
+        self.rules = rules;
+        self
     }
 
     fn observed(&self, id: &OutputId) -> Option<i64> {
@@ -236,7 +255,8 @@ impl<'a> State<'a> {
             return self.observed(output);
         }
         let status = &self.plan.change(&entry.ticket)?.status;
-        status.ended.then_some(status.since_ms)
+        (status.ended && super::write::cancelled(self.rules?, status) == Some(false))
+            .then_some(status.since_ms)
     }
 
     fn entries(&self, piece: Piece<'_>, level: Level) -> Vec<&'a Delivers> {
@@ -398,10 +418,15 @@ impl<'a> State<'a> {
                         ticket: entry.ticket.clone(),
                     }));
                 } else if ended {
-                    let output = entry.output.as_ref().map(ToString::to_string);
-                    unmet.missing.insert(gap(Cause::Unobserved {
-                        output: output.unwrap_or_default(),
-                    }));
+                    let cause = match &entry.output {
+                        Some(id) => Cause::Unobserved {
+                            output: id.to_string(),
+                        },
+                        None => Cause::OutcomeUnknown {
+                            ticket: entry.ticket.clone(),
+                        },
+                    };
+                    unmet.missing.insert(gap(cause));
                 } else {
                     unmet.tickets.insert(entry.ticket.clone());
                     if certain {
