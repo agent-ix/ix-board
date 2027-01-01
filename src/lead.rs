@@ -262,6 +262,8 @@ pub(crate) struct Report {
     #[serde(skip)]
     child_journal_fence: Option<declared_child::JournalFence>,
     pub(crate) native_complete: bool,
+    #[serde(skip)]
+    native_role_policy: Option<NativeRolePolicy>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) builds: Option<Vec<sources::Build>>,
     pub(crate) program: String,
@@ -315,6 +317,64 @@ pub(crate) struct Report {
     candidates: Vec<recovery::CandidateDuty>,
     #[serde(skip)]
     pending: std::collections::VecDeque<duty::Task>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum NativeRolePolicy {
+    Unsupported,
+}
+
+#[derive(Serialize)]
+struct NativeRoleObservation<'a> {
+    program: &'a str,
+    lane: &'a str,
+    role: &'static str,
+    status: &'static str,
+    native_role_policy: NativeRolePolicy,
+    native_complete: bool,
+    program_revision: u64,
+    scope_set_at_ms: Option<i64>,
+    observed_at_ms: i64,
+    assigned: &'a [String],
+    occupied: Option<usize>,
+    slots: u32,
+    completed: Option<usize>,
+    canceled: Option<usize>,
+    remaining: Option<usize>,
+    next: Option<&'static str>,
+    action: Option<&'static str>,
+    subject: Option<&'static str>,
+    gaps: &'a [String],
+    worker_reconciliation: &'a [workers::Reconciliation],
+}
+
+impl<'a> NativeRoleObservation<'a> {
+    #[implements("FR-057-AC-40")]
+    fn from_report(report: &'a Report, native_role_policy: NativeRolePolicy) -> Self {
+        Self {
+            program: &report.program,
+            lane: &report.lane,
+            role: report.role,
+            status: report.status,
+            native_role_policy,
+            native_complete: report.native_complete,
+            program_revision: report.program_revision,
+            scope_set_at_ms: (!report.assigned.is_empty()).then_some(report.scope_set_at_ms),
+            observed_at_ms: report.observed_at_ms,
+            assigned: &report.assigned,
+            occupied: report.native_complete.then_some(report.occupied),
+            slots: report.slots,
+            completed: None,
+            canceled: None,
+            remaining: None,
+            next: None,
+            action: None,
+            subject: None,
+            gaps: &report.gaps,
+            worker_reconciliation: &report.worker_reconciliation,
+        }
+    }
 }
 
 /// Read governed occupancy from the protected journal for an exact Fleet pane.
@@ -540,6 +600,7 @@ fn decide_with_workers_mode(
     "FR-1571-AC-2",
     "FR-1571-AC-4",
     "FR-057-AC-16",
+    "FR-057-AC-40",
     "FR-058-AC-2"
 )]
 fn decide_with_source(
@@ -552,20 +613,8 @@ fn decide_with_source(
     native: Option<&native::Evidence>,
     mode: EvaluationMode,
 ) -> Result<Report, &'static str> {
-    let mut roster = program
-        .lanes
-        .iter()
-        .filter(|entry| entry.address.eq_ignore_ascii_case(lane));
-    let entry = roster.next().ok_or("unregistered lane")?;
-    if roster.next().is_some()
-        || work.version != 3
-        || !work.binding.address.eq_ignore_ascii_case(lane)
-        || work.binding.session.trim().is_empty()
-        || work.binding.process_id == 0
-    {
-        return Err("ambiguous or conflicting session");
-    }
-    let tracker_duties = matches!(mode, EvaluationMode::Fresh | EvaluationMode::CachedObserver);
+    let entry = verified_lane_binding(lane, program, work)?;
+    let tracker_duties = mode.is_fresh() || mode == EvaluationMode::CachedObserver;
     if !fresh_ms(now, work.observed_at_ms, 10_000)
         || (tracker_duties && snapshot.is_none())
         || snapshot.is_some_and(|snapshot| {
@@ -581,33 +630,39 @@ fn decide_with_source(
     {
         return Err("build-wait evaluation requires a verified Codex session");
     }
-    let scope = work.scope.as_ref().ok_or(if work.paused.is_some() {
-        "lane paused"
-    } else {
-        "missing assignment"
-    })?;
-    if scope.set_at_ms <= 0 || scope.set_at_ms > work.observed_at_ms {
-        return Err("invalid assignment timestamp");
-    }
-    if scope.refs.is_empty()
-        || scope.refs.iter().any(|item| {
-            item.kind != ScopeRefKind::Ticket || !crate::work_scope::is_ticket_identifier(&item.id)
-        })
-    {
-        return Err("explicit delivery tickets required");
-    }
-    let assigned: Vec<_> = scope
-        .refs
-        .iter()
-        .map(|item| item.id.to_ascii_uppercase())
-        .collect();
+    let (assigned, scope_set_at_ms) = match &work.scope {
+        Some(scope) => {
+            if scope.set_at_ms <= 0 || scope.set_at_ms > work.observed_at_ms {
+                return Err("invalid assignment timestamp");
+            }
+            if scope.refs.is_empty()
+                || scope.refs.iter().any(|item| {
+                    item.kind != ScopeRefKind::Ticket
+                        || !crate::work_scope::is_ticket_identifier(&item.id)
+                })
+            {
+                return Err("explicit delivery tickets required");
+            }
+            let assigned = scope
+                .refs
+                .iter()
+                .map(|item| item.id.to_ascii_uppercase())
+                .collect::<Vec<_>>();
+            (assigned, Some(scope.set_at_ms))
+        }
+        None if mode == EvaluationMode::RoleObservation => (Vec::new(), None),
+        None if work.paused.is_some() => return Err("lane paused"),
+        None => return Err("missing assignment"),
+    };
     let ids: BTreeSet<_> = assigned.iter().cloned().collect();
-    let program_scope = program.scope.as_ref().ok_or("missing program scope")?;
     let tracker = snapshot.filter(|_| tracker_duties);
-    if ids.len() != assigned.len()
-        || tracker.is_some_and(|data| !ids.is_subset(&program_scope.members(data)))
-    {
-        return Err("duplicate, missing or foreign tickets");
+    if scope_set_at_ms.is_some() {
+        let program_scope = program.scope.as_ref().ok_or("missing program scope")?;
+        if ids.len() != assigned.len()
+            || tracker.is_some_and(|data| !ids.is_subset(&program_scope.members(data)))
+        {
+            return Err("duplicate, missing or foreign tickets");
+        }
     }
     let mut completed = BTreeSet::new();
     let mut canceled = 0;
@@ -638,14 +693,7 @@ fn decide_with_source(
             return Err("missing tracker ticket");
         }
     }
-    let reconciled = workers::reconcile_with_scope(work, native, now, &ids, tracker);
-    let occupied = reconciled.occupied();
-    let work = &reconciled.work;
-    let mut executing = reconciled.executing;
-    active.extend(executing.iter().cloned());
-    if let Some(sample) = native {
-        active.extend(sample.guarded.iter().cloned());
-    }
+    let native = native.filter(|_| scope_set_at_ms.is_some());
     let slots = entry.slots.unwrap_or(1);
     let mut report = Report {
         declared_evaluation: None,
@@ -664,12 +712,13 @@ fn decide_with_source(
         builds: None,
         native_complete: native.is_some_and(|n| n.unavailable().is_none() && n.matches(work, now))
             && work.paused.is_none(),
+        native_role_policy: None,
         program: program.program.clone(),
         lane: entry.address.clone(),
         remaining: assigned.len() - completed.len() - canceled,
         blockers: BTreeSet::new(),
         dependency_held_request: None,
-        scope_set_at_ms: scope.set_at_ms,
+        scope_set_at_ms: scope_set_at_ms.unwrap_or_default(),
         epochs: native.map(|n| n.epochs.clone()).unwrap_or_default(),
         executing: BTreeSet::new(),
         wake_tickets: BTreeSet::new(),
@@ -680,13 +729,7 @@ fn decide_with_source(
         completed_tickets: completed,
         cleanup_deferrals: Vec::new(),
         canceled,
-        // Tracker progress prevents duplicate starts but consumes no worker
-        // capacity. Retain unresolved relay rows until a safe disposition.
-        occupied: if native.is_some() {
-            occupied
-        } else {
-            active.len()
-        },
+        occupied: 0,
         slots,
         next: None,
         status: "NO_START",
@@ -700,13 +743,39 @@ fn decide_with_source(
             .map_or("code-lead", |b| b.role.name()),
         action: None,
         subject: None,
-        gaps: reconciled.gaps,
-        worker_reconciliation: reconciled.diagnostics,
+        gaps: Vec::new(),
+        worker_reconciliation: Vec::new(),
         evidence_observed_ms: None,
         missing_pr_records: 0,
         candidates: Vec::new(),
         pending: Default::default(),
     };
+    let Some(scope_set_at_ms) = scope_set_at_ms else {
+        report.gaps.push("no lane assignment to observe".into());
+        report.with_unverified_role_policy(work.paused.is_some());
+        return Ok(report);
+    };
+    let reconciled = workers::reconcile_with_scope(work, native, now, &ids, tracker);
+    let occupied = reconciled.occupied();
+    let work = &reconciled.work;
+    let mut executing = reconciled.executing;
+    active.extend(executing.iter().cloned());
+    if let Some(sample) = native {
+        active.extend(sample.guarded.iter().cloned());
+    }
+    // Tracker progress prevents duplicate starts but consumes no worker
+    // capacity. Retain unresolved relay rows until a safe disposition.
+    report.occupied = if native.is_some() {
+        occupied
+    } else {
+        active.len()
+    };
+    report.gaps = reconciled.gaps;
+    report.worker_reconciliation = reconciled.diagnostics;
+    if mode == EvaluationMode::RoleObservation {
+        report.with_unverified_role_policy(work.paused.is_some());
+        return Ok(report);
+    }
     if work.paused.is_some() {
         report.status = crate::plan::authority::coordination::obligation::Label::Paused.as_str();
         return Ok(report);
@@ -775,7 +844,7 @@ fn decide_with_source(
             {
                 if work.assignments.iter().any(|w| {
                     w.ticket.eq_ignore_ascii_case(id)
-                        && w.reported_at_ms >= report.epochs.since(id, scope.set_at_ms)
+                        && w.reported_at_ms >= report.epochs.since(id, scope_set_at_ms)
                 }) {
                     report
                         .gaps
@@ -805,7 +874,39 @@ fn decide_with_source(
     Ok(report)
 }
 
+#[implements("FR-057-AC-2", "FR-057-AC-40")]
+fn verified_lane_binding<'a>(
+    lane: &str,
+    program: &'a ProgramScope,
+    work: &Snapshot,
+) -> Result<&'a crate::program_review::LaneRef, &'static str> {
+    let mut roster = program
+        .lanes
+        .iter()
+        .filter(|entry| entry.address.eq_ignore_ascii_case(lane));
+    let entry = roster.next().ok_or("unregistered lane")?;
+    if roster.next().is_some()
+        || work.version != relay_work_wire::SNAPSHOT_VERSION
+        || !work.binding.address.eq_ignore_ascii_case(lane)
+        || work.binding.session.trim().is_empty()
+        || work.binding.process_id == 0
+    {
+        return Err("ambiguous or conflicting session");
+    }
+    Ok(entry)
+}
+
 impl Report {
+    #[implements("FR-057-AC-40")]
+    fn with_unverified_role_policy(&mut self, paused: bool) {
+        self.native_role_policy = Some(NativeRolePolicy::Unsupported);
+        self.status = if paused { "PAUSED" } else { "UNKNOWN" };
+        self.gaps
+            .push("native role policy cannot be verified on this host".into());
+        self.gaps
+            .push("tracker ticket counts were not read for this observation".into());
+    }
+
     fn without_duty(&mut self, bound: bool, has_native: bool, snapshot: &WorkspaceSnapshot) {
         let mut verified_blocked = false;
         if has_native
@@ -1034,11 +1135,89 @@ pub(super) fn inspect_with_native(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum EvaluationMode {
     Fresh,
+    /// Direct `lead check`, without an explicit build wake or another operation's authority.
+    ExplicitCheck,
     /// Scheduled observer sample: cached tracker and PR/review records only.
     /// Missing or stale evidence cannot authorize a decision.
     CachedObserver,
+    /// Local explicit check on a host that can observe the lane but not its role policy.
+    RoleObservation,
     BuildWait,
     BuildWake,
+}
+
+impl EvaluationMode {
+    fn is_fresh(self) -> bool {
+        matches!(self, Self::Fresh | Self::ExplicitCheck)
+    }
+}
+
+#[implements("FR-057-AC-40")]
+fn can_observe_without_role_policy(
+    binding: &relay_work_wire::Binding,
+    explicit_check: bool,
+) -> bool {
+    explicit_check
+        && cfg!(target_os = "macos")
+        && !cfg!(feature = "declared-lead-policy")
+        && binding.kind == "codex"
+        && relay_core::machine_name()
+            .is_ok_and(|machine| machine.as_str().eq_ignore_ascii_case(&binding.machine))
+}
+
+#[implements("FR-057-AC-40")]
+fn inspect_role_observation(
+    target: &Target,
+    program: &crate::program_registry::ProgramDefinition,
+    work: &Snapshot,
+) -> Result<Report, &'static str> {
+    verified_lane_binding(&target.lane, program.scope(), work)?;
+    let native = if native::needs_observation(work) {
+        native::observe(work, false, false, None).map(|sample| sample.with_epochs(work))
+    } else {
+        None
+    };
+    let current = read_work_with_timeout(target, None, Duration::from_secs(2))?;
+    let mut report = project_role_observation(
+        &target.lane,
+        program.scope(),
+        work,
+        &current,
+        native.as_ref(),
+        crate::work_scope::now_ms(),
+    )?;
+    report.program_revision = program.revision();
+    Ok(report)
+}
+
+#[implements("FR-057-AC-2", "FR-057-AC-40")]
+fn project_role_observation(
+    lane: &str,
+    program: &ProgramScope,
+    work: &Snapshot,
+    current: &Snapshot,
+    native: Option<&native::Evidence>,
+    now: i64,
+) -> Result<Report, &'static str> {
+    if current.version != work.version
+        || current.observed_at_ms < work.observed_at_ms
+        || current.binding != work.binding
+        || current.scope != work.scope
+        || current.paused != work.paused
+        || current.assignments != work.assignments
+    {
+        return Err("assignment or native binding changed during lead observation");
+    }
+    decide_with_source(
+        lane,
+        program,
+        current,
+        None,
+        now,
+        (&evidence::Pulls::new(), &reviews::Records::default()),
+        native,
+        EvaluationMode::RoleObservation,
+    )
 }
 
 pub(super) fn inspect_with_native_mode(
@@ -1099,7 +1278,8 @@ pub(super) fn inspect_with_native_mode(
                 })
         })
         .and_then(|mode| mode.stop_attempt);
-    let check_receipt = evaluation_mode == EvaluationMode::Fresh && !stop && row.is_none();
+    let check_receipt = evaluation_mode.is_fresh() && !stop && row.is_none();
+    let explicit_check = check_receipt && evaluation_mode == EvaluationMode::ExplicitCheck;
     let initial_work = (build_only || check_receipt)
         .then(|| read_work(target, event.as_ref()))
         .transpose()?;
@@ -1115,6 +1295,11 @@ pub(super) fn inspect_with_native_mode(
     };
     if let Some(work) = initial_work.as_ref() {
         verify_attempt(work, event.as_ref());
+    }
+    if let Some(work) = initial_work.as_ref()
+        && can_observe_without_role_policy(&work.binding, explicit_check)
+    {
+        return inspect_role_observation(target, &program, work);
     }
     let declared = if let Some(work) = &initial_work {
         crate::agents::lead_eval::child_dispatch_enabled(&target.program, &work.binding)
@@ -1193,10 +1378,8 @@ pub(super) fn inspect_with_native_mode(
             )?
         }
         .ok_or("empty tracker cache");
-        let no_request = stop
-            || row.is_some()
-            || legacy_receipt_check
-            || evaluation_mode != EvaluationMode::Fresh;
+        let no_request =
+            stop || row.is_some() || legacy_receipt_check || !evaluation_mode.is_fresh();
         refreshed_before_probe = !no_request
             && !snapshot
                 .as_ref()
@@ -1410,7 +1593,7 @@ pub(super) fn inspect_with_native_mode(
         report
     };
     report.program_revision = program.revision();
-    if evaluation_mode == EvaluationMode::Fresh {
+    if evaluation_mode.is_fresh() {
         cleanup::apply(
             &mut report,
             program.scope(),
@@ -2953,10 +3136,18 @@ pub fn run(command: Command) -> ExitCode {
         let result = if let Some(wake) = build_wake {
             inspect_build_wake(&target, &wake)
         } else {
-            inspect_with_native(&target, stop, None, None, &mut age, None, &mut event)
+            let mode = if stop {
+                EvaluationMode::Fresh
+            } else {
+                EvaluationMode::ExplicitCheck
+            };
+            inspect_with_native_mode(&target, stop, None, None, &mut age, None, &mut event, mode)
         };
         let _ = age_sender.send(age);
         let result = result.map(|mut report| {
+            if report.native_role_policy.is_some() {
+                return (Some(report), json!({}));
+            }
             if !enforce {
                 recovery::annotate(&mut report);
                 if !stop {
@@ -2994,7 +3185,16 @@ pub fn run(command: Command) -> ExitCode {
     } else {
         match result {
             Ok((report, _)) => {
-                println!("{}", json!(report));
+                if let Some(report) = report.as_ref()
+                    && let Some(policy) = report.native_role_policy
+                {
+                    println!(
+                        "{}",
+                        json!(NativeRoleObservation::from_report(report, policy))
+                    );
+                } else {
+                    println!("{}", json!(report));
+                }
                 ExitCode::SUCCESS
             }
             Err(reason) => {
