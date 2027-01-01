@@ -209,7 +209,7 @@ pub(super) struct Kept<'a> {
     /// The time of the tracker's last answer. Before the first one, the time of this host.
     now: i64,
     connection: Connection,
-    claim: Claim<'a>,
+    claim: Claim,
 }
 
 impl Drop for Kept<'_> {

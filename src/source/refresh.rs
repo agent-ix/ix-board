@@ -12,8 +12,8 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS source_refresh (
     pid INTEGER, incarnation TEXT, PRIMARY KEY(namespace, projection))";
 
 #[derive(Debug)]
-pub(crate) struct Claim<'a> {
-    namespace: &'a str,
+pub(crate) struct Claim {
+    namespace: String,
     projection: &'static str,
     generation: i64,
     pid: u32,
@@ -65,13 +65,22 @@ fn error(error: rusqlite::Error) -> String {
     format!("refresh claim: {error}")
 }
 
-impl<'a> Claim<'a> {
+impl Claim {
     #[implements("FR-071-AC-15")]
     pub(crate) fn acquire(
         database: &mut Connection,
-        namespace: &'a str,
+        namespace: &str,
         projection: &'static str,
     ) -> Result<Self, String> {
+        Self::try_acquire(database, namespace, projection)?
+            .ok_or_else(|| format!("{projection} refresh is already claimed"))
+    }
+
+    pub(crate) fn try_acquire(
+        database: &mut Connection,
+        namespace: &str,
+        projection: &'static str,
+    ) -> Result<Option<Self>, String> {
         if namespace.trim().is_empty() || projection.trim().is_empty() {
             return Err("refresh has no namespace or projection".into());
         }
@@ -88,7 +97,7 @@ impl<'a> Claim<'a> {
         ).optional().map_err(error)?;
         let generation = match existing {
             Some((_, Some(owner), ref birth)) if !retired(owner, birth.as_deref()) => {
-                return Err(format!("{projection} refresh is already claimed"));
+                return Ok(None);
             }
             Some((generation, _, _)) => generation
                 .checked_add(1)
@@ -101,13 +110,17 @@ impl<'a> Claim<'a> {
         )
         .map_err(error)?;
         tx.commit().map_err(error)?;
-        Ok(Self {
-            namespace,
+        Ok(Some(Self {
+            namespace: namespace.to_owned(),
             projection,
             generation,
             pid,
             incarnation,
-        })
+        }))
+    }
+
+    pub(crate) fn matches(&self, namespace: &str, projection: &str) -> bool {
+        self.namespace == namespace && self.projection == projection
     }
 
     pub(crate) fn verify(&self, database: &Connection) -> Result<(), String> {
