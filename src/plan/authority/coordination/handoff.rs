@@ -560,6 +560,7 @@ pub(super) fn send_link(origin: &Origin) -> Result<SendLink, Hold> {
     })
 }
 
+#[implements("FR-1584-AC-4", "FR-1584-AC-7")]
 fn send_envelope(
     program: &ProgramDefinition,
     origin: &Origin,

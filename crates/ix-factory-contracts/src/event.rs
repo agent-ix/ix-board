@@ -5,6 +5,7 @@
 //! The timestamp type supplies an RFC 3339 codec. Decoding checks the representation
 //! and coordinates. The consuming owner still has to qualify original authority.
 
+use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 
@@ -160,6 +161,7 @@ pub enum MessageIntent {
 }
 
 impl<T: Eq> Validate for MessageRequestedEnvelope<T> {
+    #[implements("FR-1584-AC-7")]
     fn validate(&self) -> Result<(), ContractError> {
         for reference in [
             &self.event_id,
@@ -221,6 +223,7 @@ impl<T: Eq> Validate for MessageRequestedEnvelope<T> {
 
 impl<T: DeserializeOwned + Eq> MessageRequestedEnvelope<T> {
     /// Decode the shared E093 wire. This does not confer authority to send.
+    #[implements("FR-1584-AC-7")]
     pub fn decode(bytes: &[u8]) -> Result<Self, ContractError> {
         if bytes.len() > crate::codec::MAX_REQUEST_BYTES {
             return Err(ContractError::new(

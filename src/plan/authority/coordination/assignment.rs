@@ -1520,7 +1520,7 @@ impl Move {
         Ok(())
     }
 
-    #[implements("FR-1584-AC-4")]
+    #[implements("FR-1572-AC-3", "FR-1584-AC-4")]
     fn withdraw_offer(
         mut self,
         j: &mut Journal<'_>,
@@ -5606,7 +5606,8 @@ pub(crate) mod tests {
         "FR-1572-AC-2",
         "FR-1572-AC-3",
         "FR-1572-AC-4",
-        "FR-1572-AC-5"
+        "FR-1572-AC-5",
+        "FR-1584-AC-4"
     )]
     fn every_accepted_state_is_reachable_and_has_an_exit_or_is_terminal() {
         const MACHINE: &str = include_str!(concat!(
@@ -6216,6 +6217,7 @@ pub(super) fn adoption_recipient(
 
 /// Only an actual M12 withdrawal of the exact predecessor or issued
 /// successor may retire this offer.
+#[implements("FR-1572-AC-3", "FR-1584-AC-4")]
 pub(super) fn withdrew(
     rows: &[journal::Record],
     original: &Original,
