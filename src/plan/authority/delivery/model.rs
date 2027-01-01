@@ -54,7 +54,9 @@ impl Model {
             .into_iter()
             .map(|binding| (binding.operation.clone(), binding))
             .collect();
-        let (_, table) = body.split_once("\n## Transitions\n").ok_or(Refusal::Model)?;
+        let (_, table) = body
+            .split_once("\n## Transitions\n")
+            .ok_or(Refusal::Model)?;
         let table = table.split("\n## ").next().ok_or(Refusal::Model)?;
         let mut rows = Vec::new();
         for line in table.lines().filter(|line| line.starts_with("| ")) {
@@ -101,5 +103,8 @@ pub(super) fn get(machine: Machine) -> Result<&'static Model, Refusal> {
         Machine::Closure => (&CLOSURE_MODEL, CLOSURE),
         Machine::Release => (&RELEASE_MODEL, RELEASE),
     };
-    cache.get_or_init(|| Model::parse(text)).as_ref().map_err(Clone::clone)
+    cache
+        .get_or_init(|| Model::parse(text))
+        .as_ref()
+        .map_err(Clone::clone)
 }

@@ -17,7 +17,9 @@ impl Ticket {
         valid(&self.workspace)?;
         valid(&self.issue)?;
         valid(&self.case)?;
-        if self.identifier.trim().is_empty() || !crate::tracker::valid_linear_issue_id(&self.issue.issued_id) {
+        if self.identifier.trim().is_empty()
+            || !crate::tracker::valid_linear_issue_id(&self.issue.issued_id)
+        {
             return Err(Refusal::Scope);
         }
         Ok(())
@@ -36,8 +38,15 @@ pub(super) struct Part {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 enum PartProof {
-    Merge { receipt: MergeReceipt, ancestry: OriginalEvidence },
-    Exception { approval: OriginalEvidence, part: QualifiedRef, ticket: QualifiedRef },
+    Merge {
+        receipt: MergeReceipt,
+        ancestry: OriginalEvidence,
+    },
+    Exception {
+        approval: OriginalEvidence,
+        part: QualifiedRef,
+        ticket: QualifiedRef,
+    },
     Missing(OriginalEvidence),
 }
 
@@ -54,7 +63,8 @@ impl CloseReceipt {
     fn validate(&self, ticket: &Ticket) -> Result<(), Refusal> {
         valid(&self.original)?;
         valid(&self.tracker_revision)?;
-        if self.ticket != *ticket || self.tracker_revision.subject != ticket.issue
+        if self.ticket != *ticket
+            || self.tracker_revision.subject != ticket.issue
             || self.original.source.subject.kind != "E205"
         {
             return Err(Refusal::Scope);
@@ -77,8 +87,8 @@ struct CloseAuthorization {
 #[serde(deny_unknown_fields)]
 pub(super) struct State {
     ticket: Ticket,
-    parts: BTreeMap<QualifiedRef, Part>,
-    proofs: BTreeMap<QualifiedRef, PartProof>,
+    parts: QualifiedMap<Part>,
+    proofs: QualifiedMap<PartProof>,
     delivered: Option<OriginalEvidence>,
     authorization: Option<CloseAuthorization>,
     dispatched: Option<OriginalEvidence>,
@@ -91,29 +101,67 @@ pub(super) struct State {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "snake_case")]
 pub(super) enum Input {
-    Open { ticket: Ticket, parts: BTreeMap<QualifiedRef, Part>, announcement: OriginalEvidence },
-    ObservePart { part: QualifiedRef, proof: PartProof },
+    Open {
+        ticket: Ticket,
+        parts: QualifiedMap<Part>,
+        announcement: OriginalEvidence,
+    },
+    ObservePart {
+        part: QualifiedRef,
+        proof: PartProof,
+    },
     Superseded(OriginalEvidence),
     Cancelled(OriginalEvidence),
-    Evaluate { proofs: BTreeMap<QualifiedRef, PartProof>, arm: Option<merge::Clock> },
+    Evaluate {
+        proofs: QualifiedMap<PartProof>,
+        arm: Option<merge::Clock>,
+    },
     PrematureRequest(QualifiedRef),
     Authorize(CloseAuthorization),
     RemainingDuty(SubjectRevision),
-    Request { authorization: CloseAuthorization, observed_at: u64 },
+    Request {
+        authorization: CloseAuthorization,
+        observed_at: u64,
+    },
     Dispatched(Attempt),
     ProviderClosed(CloseReceipt),
-    Uncertain { attempt: Attempt, arm: Option<merge::Clock> },
-    NoEffect { attempt: Attempt, original: OriginalEvidence },
-    Recovered { attempt: Attempt, closed: Option<CloseReceipt>, final_no_effect: Option<OriginalEvidence> },
+    Uncertain {
+        attempt: Attempt,
+        arm: Option<merge::Clock>,
+    },
+    NoEffect {
+        attempt: Attempt,
+        original: OriginalEvidence,
+    },
+    Recovered {
+        attempt: Attempt,
+        closed: Option<CloseReceipt>,
+        final_no_effect: Option<OriginalEvidence>,
+    },
     EarlyClosed(CloseReceipt),
-    Reopened { prior: CloseReceipt, revision: SubjectRevision },
+    Reopened {
+        prior: CloseReceipt,
+        revision: SubjectRevision,
+    },
     AcceptEarly(CloseReceipt),
-    Rebind { attempt: Attempt, original: OriginalEvidence },
-    Deadline { clock: merge::Clock, observed_at: u64, unused: Option<OriginalEvidence> },
+    Rebind {
+        attempt: Attempt,
+        original: OriginalEvidence,
+    },
+    Deadline {
+        clock: merge::Clock,
+        observed_at: u64,
+        unused: Option<OriginalEvidence>,
+    },
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum Delivery { Complete, Mixed, Missing, Unknown }
+enum Delivery {
+    Complete,
+    Mixed,
+    Missing,
+    Unknown,
+}
 
 impl State {
     fn proof(&self, id: &QualifiedRef, proof: &PartProof) -> Result<(), Refusal> {
@@ -122,13 +170,18 @@ impl State {
             PartProof::Merge { receipt, ancestry } => {
                 receipt.validate()?;
                 valid(ancestry)?;
-                if receipt.candidate != part.member || receipt.target != part.target
+                if receipt.candidate != part.member
+                    || receipt.target != part.target
                     || !part.tickets.contains(&self.ticket.issue)
                 {
                     return Err(Refusal::Scope);
                 }
             }
-            PartProof::Exception { approval, part, ticket } => {
+            PartProof::Exception {
+                approval,
+                part,
+                ticket,
+            } => {
                 valid(approval)?;
                 if part != id || ticket != &self.ticket.issue {
                     return Err(Refusal::Scope);
@@ -140,7 +193,7 @@ impl State {
     }
 
     #[implements("FR-1691-AC-1")]
-    fn evaluate(&mut self, proofs: &BTreeMap<QualifiedRef, PartProof>) -> Result<Delivery, Refusal> {
+    fn evaluate(&mut self, proofs: &QualifiedMap<PartProof>) -> Result<Delivery, Refusal> {
         for (id, proof) in proofs {
             self.proof(id, proof)?;
             if let Some(retained) = self.proofs.get(id)
@@ -154,7 +207,11 @@ impl State {
         if !self.proofs.keys().eq(self.parts.keys()) {
             return Ok(Delivery::Unknown);
         }
-        let qualified = self.proofs.values().filter(|proof| !matches!(proof, PartProof::Missing(_))).count();
+        let qualified = self
+            .proofs
+            .values()
+            .filter(|proof| !matches!(proof, PartProof::Missing(_)))
+            .count();
         Ok(if qualified == self.parts.len() {
             Delivery::Complete
         } else if qualified == 0 {
@@ -165,12 +222,19 @@ impl State {
     }
 
     fn attempt(&self, attempt: &Attempt) -> bool {
-        self.authorization.as_ref().is_some_and(|authorization| &authorization.attempt == attempt)
+        self.authorization
+            .as_ref()
+            .is_some_and(|authorization| &authorization.attempt == attempt)
     }
 
     fn closed(&self, receipt: &CloseReceipt) -> Result<(), Refusal> {
         receipt.validate(&self.ticket)?;
-        if self.delivered.is_none() || !receipt.attempt.as_ref().is_some_and(|attempt| self.attempt(attempt)) {
+        if self.delivered.is_none()
+            || !receipt
+                .attempt
+                .as_ref()
+                .is_some_and(|attempt| self.attempt(attempt))
+        {
             return Err(Refusal::Scope);
         }
         Ok(())
@@ -178,11 +242,20 @@ impl State {
 }
 
 pub(super) fn found(command: &super::Input, input: &Input) -> Result<Step, Refusal> {
-    let Input::Open { ticket, parts, announcement } = input else { return Err(Refusal::NoTransition); };
+    let Input::Open {
+        ticket,
+        parts,
+        announcement,
+    } = input
+    else {
+        return Err(Refusal::NoTransition);
+    };
     ticket.validate()?;
     valid(announcement)?;
-    if parts.is_empty() || parts.len() > 256
-        || command.scope.subject != ticket.case || command.actor != "board"
+    if parts.is_empty()
+        || parts.len() > 256
+        || command.scope.subject != ticket.case
+        || command.actor != "board"
         || !matches!(announcement.source.subject.kind.as_str(), "E198" | "E201")
         || command.occurrence != *announcement
     {
@@ -193,7 +266,8 @@ pub(super) fn found(command: &super::Input, input: &Input) -> Result<Step, Refus
         part.member.validate()?;
         valid(&part.frozen_binding)?;
         if !part.tickets.contains(&ticket.issue)
-            || part.member.pull != *id || !target(&part.target)
+            || part.member.pull != *id
+            || !target(&part.target)
             || part.frozen_binding.source.subject.kind != "E041"
         {
             return Err(Refusal::Scope);
@@ -203,7 +277,7 @@ pub(super) fn found(command: &super::Input, input: &Input) -> Result<Step, Refus
         next: super::State::Closure(State {
             ticket: ticket.clone(),
             parts: parts.clone(),
-            proofs: BTreeMap::new(),
+            proofs: QualifiedMap::default(),
             delivered: None,
             authorization: None,
             dispatched: None,
@@ -219,13 +293,21 @@ pub(super) fn found(command: &super::Input, input: &Input) -> Result<Step, Refus
 pub(super) fn owners(input: &Input) -> Vec<&'static str> {
     match input {
         Input::Open { .. } => vec!["Case", "Merge", "Repository"],
-        Input::ObservePart { .. } | Input::Evaluate { .. } => vec!["Case", "Repository", "Delivery"],
+        Input::ObservePart { .. } | Input::Evaluate { .. } => {
+            vec!["Case", "Repository", "Delivery"]
+        }
         Input::Superseded(_) | Input::Cancelled(_) => vec!["Case", "Custody"],
         Input::PrematureRequest(_) | Input::RemainingDuty(_) => vec!["Case", "Custody"],
-        Input::Authorize(_) | Input::Request { .. } => vec!["Case", "Seat", "Custody", "Tracker", "Delivery"],
+        Input::Authorize(_) | Input::Request { .. } => {
+            vec!["Case", "Seat", "Custody", "Tracker", "Delivery"]
+        }
         Input::Dispatched(_) | Input::Uncertain { .. } => vec!["Reconciliation", "Custody"],
-        Input::ProviderClosed(_) | Input::NoEffect { .. } | Input::Recovered { .. } => vec!["Tracker", "Custody"],
-        Input::EarlyClosed(_) | Input::Reopened { .. } | Input::AcceptEarly(_) => vec!["Case", "Tracker", "Delivery"],
+        Input::ProviderClosed(_) | Input::NoEffect { .. } | Input::Recovered { .. } => {
+            vec!["Tracker", "Custody"]
+        }
+        Input::EarlyClosed(_) | Input::Reopened { .. } | Input::AcceptEarly(_) => {
+            vec!["Case", "Tracker", "Delivery"]
+        }
         Input::Rebind { .. } => vec!["Seat", "Custody"],
         Input::Deadline { .. } => vec!["Clock", "Custody"],
     }
@@ -242,23 +324,43 @@ pub(super) fn apply(
     let mut next = state.clone();
     let mut effects = Vec::new();
     match (operation, data) {
-        ("m48_t03" | "m48_t09_merge" | "m48_t23_latermerge", Input::ObservePart { part, proof }) => {
-            let PartProof::Merge { receipt, .. } = proof else { return Ok(None); };
-            if receipt.original != command.occurrence || (operation == "m48_t23_latermerge" && state.premature.is_none()) {
+        (
+            "m48_t03" | "m48_t09_merge" | "m48_t23_latermerge",
+            Input::ObservePart { part, proof },
+        ) => {
+            let PartProof::Merge { receipt, .. } = proof else {
+                return Ok(None);
+            };
+            if receipt.original != command.occurrence
+                || (operation == "m48_t23_latermerge" && state.premature.is_none())
+            {
                 return Err(Refusal::Scope);
             }
             next.evaluate(&[(part.clone(), proof.clone())].into())?;
         }
         ("m48_t04", Input::Superseded(proof)) => valid(proof)?,
-        ("m48_t05", Input::Cancelled(proof)) if state.authorization.is_none() && state.delivered.is_none() => {
+        ("m48_t05", Input::Cancelled(proof))
+            if state.authorization.is_none() && state.delivered.is_none() =>
+        {
             valid(proof)?;
-            if proof.source.subject.kind != "E048" { return Err(Refusal::Scope); }
+            if proof.source.subject.kind != "E048" {
+                return Err(Refusal::Scope);
+            }
         }
-        ("m48_t06" | "m48_t07" | "m48_t08" | "m48_t09_evidence" | "m48_t10" | "m48_t23_provedelivery", Input::Evaluate { proofs, arm }) => {
+        (
+            "m48_t06"
+            | "m48_t07"
+            | "m48_t08"
+            | "m48_t09_evidence"
+            | "m48_t10"
+            | "m48_t23_provedelivery",
+            Input::Evaluate { proofs, arm },
+        ) => {
             let delivery = next.evaluate(proofs)?;
             match operation {
                 "m48_t06" | "m48_t10" | "m48_t23_provedelivery"
-                    if delivery == Delivery::Complete && state.delivered.is_none()
+                    if delivery == Delivery::Complete
+                        && state.delivered.is_none()
                         && (operation != "m48_t23_provedelivery" || state.premature.is_some()) =>
                 {
                     next.delivered = Some(command.occurrence.clone());
@@ -272,12 +374,19 @@ pub(super) fn apply(
                 "m48_t08" if matches!(delivery, Delivery::Unknown | Delivery::Missing) => {
                     effects.push(request("read_missing_delivery", subject));
                 }
-                "m48_t09_evidence" if delivery != Delivery::Complete && !proofs.is_empty() && next.proofs != state.proofs => {}
+                "m48_t09_evidence"
+                    if delivery != Delivery::Complete
+                        && !proofs.is_empty()
+                        && next.proofs != state.proofs => {}
                 _ => return Ok(None),
             }
         }
-        ("m48_t11", Input::PrematureRequest(part)) if state.parts.contains_key(part)
-            && state.proofs.get(part).is_none_or(|proof| matches!(proof, PartProof::Missing(_))) =>
+        ("m48_t11", Input::PrematureRequest(part))
+            if state.parts.contains_key(part)
+                && state
+                    .proofs
+                    .get(part)
+                    .is_none_or(|proof| matches!(proof, PartProof::Missing(_))) =>
         {
             effects.push(request("read_missing_delivery", part));
         }
@@ -288,8 +397,11 @@ pub(super) fn apply(
             valid(&authorization.revision)?;
             valid(&authorization.authority)?;
             if authorization.revision.subject != state.ticket.issue
-                || !authorization.deadline.before(authorization.deadline.armed_at)
-                || (operation == "m48_t21" && (state.final_no_effect.is_none() || state.attempt(&authorization.attempt)))
+                || !authorization
+                    .deadline
+                    .before(authorization.deadline.armed_at)
+                || (operation == "m48_t21"
+                    && (state.final_no_effect.is_none() || state.attempt(&authorization.attempt)))
                 || (operation == "m48_t12" && state.authorization.is_some())
             {
                 return Err(Refusal::Scope);
@@ -302,18 +414,28 @@ pub(super) fn apply(
             valid(duty)?;
             effects.push(request("complete_closure", &duty.subject));
         }
-        ("m48_t14", Input::Request { authorization, observed_at })
-            if state.authorization.as_ref() == Some(authorization)
-                && authorization.deadline.before(*observed_at) && state.dispatched.is_none() =>
+        (
+            "m48_t14",
+            Input::Request {
+                authorization,
+                observed_at,
+            },
+        ) if state.authorization.as_ref() == Some(authorization)
+            && authorization.deadline.before(*observed_at)
+            && state.dispatched.is_none() =>
         {
-            effects.push(Effect::Invoke { attempt: authorization.attempt.clone() });
+            effects.push(Effect::Invoke {
+                attempt: authorization.attempt.clone(),
+            });
         }
         ("m48_t14_dispatch", Input::Dispatched(attempt)) if state.attempt(attempt) => {
             next.dispatched = Some(command.occurrence.clone());
         }
         ("m48_t15" | "m48_t18_linear", Input::ProviderClosed(receipt)) => {
             state.closed(receipt)?;
-            if receipt.original != command.occurrence { return Err(Refusal::Scope); }
+            if receipt.original != command.occurrence {
+                return Err(Refusal::Scope);
+            }
             next.closed = Some(receipt.clone());
             next.clock = None;
             effects.push(publish("M48-ClosureFinalized", subject));
@@ -327,73 +449,278 @@ pub(super) fn apply(
             no_effect(original)?;
             next.final_no_effect = Some(original.clone());
         }
-        ("m48_t18_reconcile" | "m48_t22", Input::Recovered { attempt, closed: Some(receipt), final_no_effect: None })
-            if state.attempt(attempt) =>
-        {
+        (
+            "m48_t18_reconcile" | "m48_t22",
+            Input::Recovered {
+                attempt,
+                closed: Some(receipt),
+                final_no_effect: None,
+            },
+        ) if state.attempt(attempt) => {
             state.closed(receipt)?;
             next.closed = Some(receipt.clone());
             next.clock = None;
-            if operation == "m48_t18_reconcile" { effects.push(publish("M48-UnconfirmedResolved", subject)); }
+            if operation == "m48_t18_reconcile" {
+                effects.push(publish("M48-UnconfirmedResolved", subject));
+            }
             effects.push(publish("M48-ClosureFinalized", subject));
         }
-        ("m48_t19", Input::Recovered { attempt, closed: None, final_no_effect: Some(original) })
-            if state.attempt(attempt) =>
-        {
+        (
+            "m48_t19",
+            Input::Recovered {
+                attempt,
+                closed: None,
+                final_no_effect: Some(original),
+            },
+        ) if state.attempt(attempt) => {
             no_effect(original)?;
             next.final_no_effect = Some(original.clone());
             next.clock = None;
             effects.push(publish("M48-UnconfirmedResolved", subject));
             effects.push(request("complete_closure", subject));
         }
-        ("m48_t20", Input::Recovered { attempt, closed: None, final_no_effect: None }) if state.attempt(attempt) => {
+        (
+            "m48_t20",
+            Input::Recovered {
+                attempt,
+                closed: None,
+                final_no_effect: None,
+            },
+        ) if state.attempt(attempt) => {
             effects.push(request("reconcile_original_close", &attempt.lookup));
         }
-        ("m48_t23_1" | "m48_t23_2" | "m48_t23_3" | "m48_t23_4" | "m48_t23_5", Input::EarlyClosed(receipt)) => {
+        (
+            "m48_t23_1" | "m48_t23_2" | "m48_t23_3" | "m48_t23_4" | "m48_t23_5",
+            Input::EarlyClosed(receipt),
+        ) => {
             receipt.validate(&state.ticket)?;
-            if receipt.attempt.is_some() || receipt.original != command.occurrence || state.dispatched.is_some() {
+            if receipt.attempt.is_some()
+                || receipt.original != command.occurrence
+                || state.dispatched.is_some()
+            {
                 return Err(Refusal::Scope);
             }
             next.premature = Some(receipt.clone());
             effects.push(request("record_premature_tracker_close", subject));
         }
-        ("m48_t24", Input::Reopened { prior, revision }) if state.premature.as_ref() == Some(prior) => {
+        ("m48_t24", Input::Reopened { prior, revision })
+            if state.premature.as_ref() == Some(prior) =>
+        {
             valid(revision)?;
-            if revision.subject != state.ticket.issue || revision == &prior.tracker_revision { return Err(Refusal::Scope); }
+            if revision.subject != state.ticket.issue || revision == &prior.tracker_revision {
+                return Err(Refusal::Scope);
+            }
         }
-        ("m48_t25", Input::AcceptEarly(receipt)) if state.premature.as_ref() == Some(receipt) && state.delivered.is_some() => {
+        ("m48_t25", Input::AcceptEarly(receipt))
+            if state.premature.as_ref() == Some(receipt) && state.delivered.is_some() =>
+        {
             receipt.validate(&state.ticket)?;
             next.closed = Some(receipt.clone());
             next.clock = None;
             effects.push(publish("M48-ClosureFinalized", subject));
         }
-        ("m48_t26", Input::Rebind { attempt, original }) if state.attempt(attempt) && state.dispatched.is_none() => {
+        ("m48_t26", Input::Rebind { attempt, original })
+            if state.attempt(attempt) && state.dispatched.is_none() =>
+        {
             no_effect(original)?;
             next.authorization = None;
         }
-        ("m48_t28", Input::Deadline { clock, observed_at, unused: Some(proof) }) => {
-            if !state.authorization.as_ref().is_some_and(|auth| &auth.deadline == clock)
-                || clock.before(*observed_at) || *observed_at < clock.armed_at || state.dispatched.is_some()
+        (
+            "m48_t28",
+            Input::Deadline {
+                clock,
+                observed_at,
+                unused: Some(proof),
+            },
+        ) => {
+            if !state
+                .authorization
+                .as_ref()
+                .is_some_and(|auth| &auth.deadline == clock)
+                || clock.before(*observed_at)
+                || *observed_at < clock.armed_at
+                || state.dispatched.is_some()
             {
                 return Ok(None);
             }
             no_effect(proof)?;
             next.authorization = None;
         }
-        ("m48_t31_clock_1" | "m48_t31_clock_2" | "m48_t31_clock_3" | "m48_t31_clock_4",
-            Input::Deadline { clock, observed_at, unused: None })
-            if state.clock.as_ref() == Some(clock) && *observed_at >= clock.expires =>
-        {
+        (
+            "m48_t31_clock_1" | "m48_t31_clock_2" | "m48_t31_clock_3" | "m48_t31_clock_4",
+            Input::Deadline {
+                clock,
+                observed_at,
+                unused: None,
+            },
+        ) if state.clock.as_ref() == Some(clock) && *observed_at >= clock.expires => {
             effects.push(request("closure_due", subject));
         }
         _ => return Ok(None),
     }
-    Ok(Some(Step { next: super::State::Closure(next), effects }))
+    Ok(Some(Step {
+        next: super::State::Closure(next),
+        effects,
+    }))
 }
 
 fn no_effect(original: &OriginalEvidence) -> Result<(), Refusal> {
     valid(original)?;
-    if !matches!(original.source.subject.kind.as_str(), "E009" | "tracker_close_not_dispatched") {
+    if !matches!(
+        original.source.subject.kind.as_str(),
+        "E009" | "tracker_close_not_dispatched"
+    ) {
         return Err(Refusal::Reconcile("original Linear attempt".into()));
     }
     Ok(())
+}
+
+pub(super) fn ticket(input: &Input, wanted: &str) -> bool {
+    match input {
+        Input::Open { ticket, .. } => ticket.identifier == wanted,
+        Input::ProviderClosed(receipt)
+        | Input::EarlyClosed(receipt)
+        | Input::AcceptEarly(receipt) => receipt.ticket.identifier == wanted,
+        _ => false,
+    }
+}
+
+pub(super) fn state_ticket(state: &State, wanted: &str) -> bool {
+    state.ticket.identifier == wanted
+}
+
+#[cfg(test)]
+pub(super) fn premature_fixture() {
+    use super::tests::{member, original, reference, revision};
+    let candidate = member();
+    let ticket = Ticket {
+        workspace: reference("workspace", "linear"),
+        issue: reference("issue", "01000000-0000-0000-0000-000000000001"),
+        identifier: "SWM-1".into(),
+        case: candidate.case.clone(),
+    };
+    let target = "refs/heads/main".to_owned();
+    let parts = [(
+        candidate.pull.clone(),
+        Part {
+            member: candidate.clone(),
+            target: target.clone(),
+            frozen_binding: original("E041", "freeze"),
+            tickets: [ticket.issue.clone()].into(),
+        },
+    )]
+    .into();
+    let announcement = original("E198", "intent");
+    let mut command = super::Input {
+        scope: Scope {
+            machine: Machine::Closure,
+            subject: ticket.case.clone(),
+            revision: 0,
+        },
+        event: "ix://agent-ix/ix-board/E198".into(),
+        actor: "board".into(),
+        occurrence: announcement.clone(),
+        data: Data::Closure(Box::new(Input::Open {
+            ticket: ticket.clone(),
+            parts,
+            announcement,
+        })),
+    };
+    let super::State::Closure(state) = transition(None, &command, vec![]).unwrap().next else {
+        panic!("closure state");
+    };
+    let premature = CloseReceipt {
+        original: original("E205", "early"),
+        tracker_revision: SubjectRevision {
+            subject: ticket.issue.clone(),
+            revision: "completed".into(),
+        },
+        ticket: ticket.clone(),
+        attempt: None,
+    };
+    assert!(
+        apply(
+            &state,
+            &command,
+            &Input::AcceptEarly(premature.clone()),
+            "m48_t25"
+        )
+        .unwrap()
+        .is_none()
+    );
+    command.occurrence = premature.original.clone();
+    let Some(Step {
+        next: super::State::Closure(early),
+        effects,
+    }) = apply(
+        &state,
+        &command,
+        &Input::EarlyClosed(premature.clone()),
+        "m48_t23_1",
+    )
+    .unwrap()
+    else {
+        panic!("retain early close");
+    };
+    assert!(
+        effects
+            .iter()
+            .all(|effect| !matches!(effect, Effect::Invoke { .. }))
+    );
+    let mut receipt = MergeReceipt {
+        original: original("E201", "merge"),
+        candidate: candidate.clone(),
+        target: "refs/heads/elsewhere".into(),
+        base: "1".repeat(40),
+        commit: "2".repeat(40),
+        attempt: None,
+    };
+    let wrapped = |receipt| PartProof::Merge {
+        receipt,
+        ancestry: original("ancestry", "main"),
+    };
+    assert!(matches!(
+        early.proof(&candidate.pull, &wrapped(receipt.clone())),
+        Err(Refusal::Scope)
+    ));
+    receipt.target = target;
+    command.occurrence = original("M48-EvaluateDelivery", "evaluation");
+    let Some(Step {
+        next: super::State::Closure(delivered),
+        ..
+    }) = apply(
+        &early,
+        &command,
+        &Input::Evaluate {
+            proofs: [(candidate.pull, wrapped(receipt))].into(),
+            arm: None,
+        },
+        "m48_t23_provedelivery",
+    )
+    .unwrap()
+    else {
+        panic!("qualified delivery");
+    };
+    let Some(Step {
+        next: super::State::Closure(closed),
+        effects,
+    }) = apply(
+        &delivered,
+        &command,
+        &Input::AcceptEarly(premature.clone()),
+        "m48_t25",
+    )
+    .unwrap()
+    else {
+        panic!("settle retained early close");
+    };
+    assert_eq!(closed.premature, Some(premature.clone()));
+    assert_eq!(closed.closed, Some(premature));
+    assert_eq!(
+        effects,
+        [publish(
+            "M48-ClosureFinalized",
+            &revision("change", "SWM-1").subject
+        )]
+    );
 }

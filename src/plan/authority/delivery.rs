@@ -24,13 +24,13 @@ pub(in crate::plan::authority) mod merge;
 mod model;
 pub(in crate::plan::authority) mod release;
 #[cfg(test)]
-mod tests;
+pub(in crate::plan::authority) mod tests;
 
 pub(super) const CODEC: &str = "board.coordination.delivery.v1";
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Machine {
+pub(crate) enum Machine {
     Batch,
     Landing,
     Merge,
@@ -104,7 +104,9 @@ impl Member {
 
 fn git_oid(value: &str) -> bool {
     matches!(value.len(), 40 | 64)
-        && value.bytes().all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
 }
 
 fn valid(value: &impl Validate) -> Result<(), Refusal> {
@@ -158,7 +160,7 @@ struct Verification {
     request: QualifiedRef,
     pin: SubjectRevision,
     scope: String,
-    commands: BTreeMap<QualifiedRef, String>,
+    commands: QualifiedMap<String>,
     verdict: Verdict,
 }
 
@@ -170,7 +172,11 @@ impl Verification {
         }
         self.commands.iter().try_for_each(|(id, revision)| {
             valid(id)?;
-            if revision.trim().is_empty() { Err(Refusal::Scope) } else { Ok(()) }
+            if revision.trim().is_empty() {
+                Err(Refusal::Scope)
+            } else {
+                Ok(())
+            }
         })
     }
 
@@ -214,7 +220,9 @@ impl MergeReceipt {
 fn target(value: &str) -> bool {
     value.starts_with("refs/heads/")
         && value.len() > "refs/heads/".len()
-        && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"/-._".contains(&byte))
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"/-._".contains(&byte))
         && !value.contains("..")
 }
 
@@ -226,9 +234,12 @@ enum ResourceCustody {
     Settled(OriginalEvidence),
 }
 
-type Inventory = BTreeMap<QualifiedRef, ResourceCustody>;
+type Inventory = QualifiedMap<ResourceCustody>;
 
-fn inventory_matches(expected: &BTreeSet<QualifiedRef>, actual: &Inventory) -> Result<bool, Refusal> {
+fn inventory_matches(
+    expected: &BTreeSet<QualifiedRef>,
+    actual: &Inventory,
+) -> Result<bool, Refusal> {
     if !actual.keys().eq(expected.iter()) {
         return Err(Refusal::Unknown("complete owner inventory".into()));
     }
@@ -240,14 +251,24 @@ fn inventory_matches(expected: &BTreeSet<QualifiedRef>, actual: &Inventory) -> R
             | ResourceCustody::Settled(original) => valid(original),
         }
     })?;
-    Ok(actual.values().all(|record| !matches!(record, ResourceCustody::Owned(_))))
+    Ok(actual
+        .values()
+        .all(|record| !matches!(record, ResourceCustody::Owned(_))))
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 enum Effect {
-    Request { operation: String, subject: QualifiedRef },
-    Publish { event: String, subject: QualifiedRef },
-    Invoke { attempt: Attempt },
+    Request {
+        operation: String,
+        subject: QualifiedRef,
+    },
+    Publish {
+        event: String,
+        subject: QualifiedRef,
+    },
+    Invoke {
+        attempt: Attempt,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -289,7 +310,11 @@ impl Record {
     }
 
     fn revision(&self) -> Result<u64, Refusal> {
-        self.input.scope.revision.checked_add(1).ok_or(Refusal::Stale)
+        self.input
+            .scope
+            .revision
+            .checked_add(1)
+            .ok_or(Refusal::Stale)
     }
 }
 
@@ -326,16 +351,28 @@ struct Step {
 }
 
 fn request(operation: &str, subject: &QualifiedRef) -> Effect {
-    Effect::Request { operation: operation.into(), subject: subject.clone() }
+    Effect::Request {
+        operation: operation.into(),
+        subject: subject.clone(),
+    }
 }
 
 fn publish(event: &str, subject: &QualifiedRef) -> Effect {
-    Effect::Publish { event: event.into(), subject: subject.clone() }
+    Effect::Publish {
+        event: event.into(),
+        subject: subject.clone(),
+    }
 }
 
 /// Match only the pinned trigger, actor, state and qualified semantic guard. Unknown and
 /// contradictory branches select no action.
-#[implements("FR-1688-AC-4", "FR-1689-AC-4", "FR-1690-AC-1", "FR-1691-AC-4", "FR-1692-AC-4")]
+#[implements(
+    "FR-1688-AC-4",
+    "FR-1689-AC-4",
+    "FR-1690-AC-1",
+    "FR-1691-AC-4",
+    "FR-1692-AC-4"
+)]
 fn transition(
     prior: Option<&Record>,
     input: &Input,
@@ -410,17 +447,38 @@ fn founding(input: &Input) -> Result<Step, Refusal> {
 
 fn apply(prior: &Record, input: &Input, operation: &str) -> Result<Option<Step>, Refusal> {
     match (&prior.next, &input.data) {
-        (State::Batch(state), Data::Batch(data)) => batch::apply(prior, state, input, data, operation),
-        (State::Landing(state), Data::Landing(data)) => landing::apply(state, input, data, operation),
+        (State::Batch(state), Data::Batch(data)) => {
+            batch::apply(prior, state, input, data, operation)
+        }
+        (State::Landing(state), Data::Landing(data)) => {
+            landing::apply(state, input, data, operation)
+        }
         (State::Merge(state), Data::Merge(data)) => merge::apply(state, input, data, operation),
-        (State::MergeClock(state), Data::MergeClock(data)) => merge::apply_clock(state, input, data, operation),
-        (State::Closure(state), Data::Closure(data)) => closure::apply(state, input, data, operation),
-        (State::Release(state), Data::Release(data)) => release::apply(state, input, data, operation),
+        (State::MergeClock(state), Data::MergeClock(data)) => {
+            merge::apply_clock(state, input, data, operation)
+        }
+        (State::Closure(state), Data::Closure(data)) => {
+            closure::apply(state, input, data, operation)
+        }
+        (State::Release(state), Data::Release(data)) => {
+            release::apply(state, input, data, operation)
+        }
         _ => Err(Refusal::Scope),
     }
 }
 
 impl Input {
+    pub(in crate::plan::authority) fn scope_machine(&self) -> Machine {
+        self.scope.machine
+    }
+
+    pub(in crate::plan::authority) fn case_matches(&self, case: &str, ticket: &str) -> bool {
+        self.scope.subject.subject.issued_id == case
+            && match &self.data {
+                Data::Closure(data) => closure::ticket(data, ticket),
+                _ => false,
+            }
+    }
     pub(super) fn owners(&self) -> Vec<&'static str> {
         match &self.data {
             Data::Batch(data) => batch::owners(data),
@@ -451,12 +509,19 @@ pub(super) fn prepare(
     }
     let mut evidence = Vec::new();
     for owner in input.owners() {
-        evidence.push(super::coordination::ingress::require(journal, owner, &(operation, &input))?);
+        evidence.push(super::coordination::ingress::require(
+            journal,
+            owner,
+            &(operation, &input),
+        )?);
     }
     if evidence.is_empty() {
         return Err(Hold::Unverified("delivery owner"));
     }
-    let prior = records.iter().rev().find(|record| record.same_subject(&input));
+    let prior = records
+        .iter()
+        .rev()
+        .find(|record| record.same_subject(&input));
     batch::exclusive(records, &input, prior)?;
     landing::exclusive(records, &input, prior)?;
     merge::exclusive(records, &input, prior)?;
@@ -478,18 +543,37 @@ pub struct Publication {
 
 impl crate::factory::event::Fields for Publication {
     const FIELDS: &'static [&'static str] = &[
-        "event", "occurrence", "subject", "source_operation", "source_input", "owner_revision",
+        "event",
+        "occurrence",
+        "subject",
+        "source_operation",
+        "source_input",
+        "owner_revision",
     ];
 }
 
 impl Publication {
-    pub(super) fn candidate(mut self, program: &str, revision: u64) -> Result<crate::factory::stream::Candidate, Hold> {
-        use crate::factory::{event::{NewEvent, Payload}, log::candidate, model::{ProgramId, Subject, Timestamp}};
+    pub(super) fn candidate(
+        mut self,
+        program: &str,
+        revision: u64,
+    ) -> Result<crate::factory::stream::Candidate, Hold> {
+        use crate::factory::{
+            event::{NewEvent, Payload},
+            log::candidate,
+            model::{ProgramId, Subject, Timestamp},
+        };
         self.owner_revision = revision;
         let now = Timestamp::from_millis(crate::work_scope::now_ms()).map_err(|_| Hold::Stale)?;
         let subject = ProgramId::new(program).map_err(|_| Hold::Stale)?;
-        let input = NewEvent::exact(&self.occurrence.clone(), now, Subject::Program(subject), Payload::PlanDeliveryRecorded(Box::new(self)))
-            .map_err(|_| Hold::Conflict)?;
+        let occurrence = self.occurrence.clone();
+        let input = NewEvent::exact(
+            &occurrence,
+            now,
+            Subject::Program(subject),
+            Payload::PlanDeliveryRecorded(Box::new(self)),
+        )
+        .map_err(|_| Hold::Conflict)?;
         candidate(&input, now).map_err(|_| Hold::Conflict)
     }
 }
@@ -500,15 +584,110 @@ impl Record {
     }
 
     pub(super) fn publications(&self, operation: &Original) -> Result<Vec<Publication>, Hold> {
-        self.effects.iter().filter_map(|effect| match effect {
-            Effect::Publish { event, subject } => Some((event, subject)),
-            _ => None,
-        }).map(|(event, subject)| {
-            let key = journal::digest(&(operation, event, subject))?;
-            Ok(Publication {
-                event: event.clone(), occurrence: format!("plan:delivery:{key}"), subject: subject.clone(),
-                source_operation: operation.clone(), source_input: self.input.occurrence.clone(), owner_revision: 0,
+        self.effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Publish { event, subject } => Some((event, subject)),
+                _ => None,
             })
-        }).collect()
+            .map(|(event, subject)| {
+                let key = journal::digest(&(operation, event, subject))?;
+                Ok(Publication {
+                    event: event.clone(),
+                    occurrence: format!("plan:delivery:{key}"),
+                    subject: subject.clone(),
+                    source_operation: operation.clone(),
+                    source_input: self.input.occurrence.clone(),
+                    owner_revision: 0,
+                })
+            })
+            .collect()
+    }
+}
+
+impl Record {
+    pub(super) fn matches_tracker_case(&self, case: &str, ticket: &str) -> bool {
+        self.input.scope.subject.subject.issued_id == case
+            && matches!(&self.next, State::Closure(state) if closure::state_ticket(state, ticket))
+    }
+}
+
+#[implements(
+    "FR-1688-AC-4",
+    "FR-1689-AC-4",
+    "FR-1690-AC-2",
+    "FR-1691-AC-2",
+    "FR-1692-AC-2"
+)]
+pub(crate) fn advance(
+    store: &mut dyn crate::program_store::ProgramStore,
+    program: &crate::program_registry::ProgramDefinition,
+    revision: Option<u64>,
+    original: &str,
+    machines: &[Machine],
+    tracker_case: Option<(&str, &str)>,
+) -> Result<u64, Hold> {
+    if revision.is_some_and(|expected| expected != program.revision()) {
+        return Err(Hold::Stale);
+    }
+    let mut journal = journal::Journal::recover(store, program)?;
+    super::coordination::ingress::delivery(&mut journal, original, machines, tracker_case)?;
+    Ok(journal.program.revision())
+}
+
+/// An ordered map with issuer-qualified keys. Encode pairs so JSON never flattens authority
+/// coordinates into an unchecked string key.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct QualifiedMap<V>(BTreeMap<QualifiedRef, V>);
+
+impl<V> Default for QualifiedMap<V> {
+    fn default() -> Self {
+        Self(BTreeMap::new())
+    }
+}
+
+impl<V> std::ops::Deref for QualifiedMap<V> {
+    type Target = BTreeMap<QualifiedRef, V>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<V> std::ops::DerefMut for QualifiedMap<V> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl<'a, V> IntoIterator for &'a QualifiedMap<V> {
+    type Item = (&'a QualifiedRef, &'a V);
+    type IntoIter = std::collections::btree_map::Iter<'a, QualifiedRef, V>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl<V, const N: usize> From<[(QualifiedRef, V); N]> for QualifiedMap<V> {
+    fn from(items: [(QualifiedRef, V); N]) -> Self {
+        Self(items.into())
+    }
+}
+
+impl<V: Serialize> Serialize for QualifiedMap<V> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(&self.0)
+    }
+}
+
+impl<'de, V: Deserialize<'de>> Deserialize<'de> for QualifiedMap<V> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let pairs = Vec::<(QualifiedRef, V)>::deserialize(deserializer)?;
+        let mut entries = BTreeMap::new();
+        for (key, value) in pairs {
+            if entries.insert(key, value).is_some() {
+                return Err(serde::de::Error::custom("duplicate qualified coordinate"));
+            }
+        }
+        Ok(Self(entries))
     }
 }

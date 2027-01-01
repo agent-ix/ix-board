@@ -101,8 +101,8 @@ fn verify_enrollment(
 pub(crate) mod assignment;
 pub(crate) mod capacity;
 pub(crate) mod control;
-pub(crate) mod divergence;
 mod delivery_route;
+pub(crate) mod divergence;
 pub(crate) mod handoff;
 pub(crate) mod ingress;
 pub(crate) mod intervention;
@@ -460,7 +460,8 @@ impl Record {
             "board.coordination.v1",
         ];
         let handoff_codec = self.movement.handoff_codec() || requires_handoff_codec(rows);
-        let delivery_codec = self.movement.delivery_codec() || records(rows).any(|(_, record)| record.movement.delivery_codec());
+        let delivery_codec = self.movement.delivery_codec()
+            || records(rows).any(|(_, record)| record.movement.delivery_codec());
         let divergence_codec = matches!(
             self.movement,
             Movement::Divergence(_)
@@ -494,7 +495,10 @@ impl Record {
         }
         verify_head(p, rows, raw)?;
         if let Movement::Assignment(move_record)
-            | Movement::Delivery { assignment: Some(move_record), .. } = &self.movement
+        | Movement::Delivery {
+            assignment: Some(move_record),
+            ..
+        } = &self.movement
         {
             move_record.fence(&mut index, rows)?;
         }
@@ -547,6 +551,7 @@ fn enroll(db: &mut crate::program_store::MemoryStore, p: &ProgramDefinition) {
             "plan.owner-recorded.board",
             "board.coordination.v1",
             divergence::CODEC,
+            super::delivery::CODEC,
         ]
         .map(String::from)
         .into(),

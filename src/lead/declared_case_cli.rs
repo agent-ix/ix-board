@@ -46,6 +46,9 @@ pub struct CloseArgs {
     case_id: String,
     #[arg(long)]
     ticket: String,
+    /// Exact authenticated M48 original selected for this case.
+    #[arg(long)]
+    original: Option<String>,
 }
 
 #[implements("FR-057-AC-23")]
@@ -224,6 +227,23 @@ fn close(args: CloseArgs) -> Result<Value, String> {
         }
         super::codex_wake::verify_case_resumes_settled(case)
     };
+    if let Some(original) = args.original.as_deref() {
+        check_authority()?;
+        let mut relay = connect_within(timeout).map_err(|_| "program registry unavailable")?;
+        let revision = crate::plan::authority::delivery::advance(
+            &mut relay,
+            &program,
+            Some(program.revision()),
+            original,
+            &[crate::plan::authority::delivery::Machine::Closure],
+            Some((&case.case_id, &ticket)),
+        )
+        .map_err(|reason| format!("M48 held: {reason:?}"))?;
+        return Ok(json!({"status":"RECORDED","original":original,"revision":revision}));
+    }
+    if program.scope().lifecycle.is_some() {
+        return Err("M48 requires the authenticated original for this case".into());
+    }
     let planned = governed_plan_close(&program, case, timeout)?;
     let closed = store.close_exact_case(
         policy,

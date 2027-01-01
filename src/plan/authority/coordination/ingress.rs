@@ -491,3 +491,24 @@ pub(crate) fn publish(name: &str, input: &str) -> Result<(), Hold> {
     )
     .map_err(|_| Hold::Unverified("current delegated owner and original"))
 }
+
+/// Select only the authenticated delivery command on the requested normal route.
+pub(in crate::plan::authority) fn delivery(
+    journal: &mut Journal<'_>,
+    id: &str,
+    machines: &[super::super::delivery::Machine],
+    tracker_case: Option<(&str, &str)>,
+) -> Result<(), Hold> {
+    let envelope = controller(journal)?;
+    if envelope.original.id != id
+        && format!("{}:{}", envelope.original.issuer, envelope.original.id) != id
+    {
+        return Err(Hold::Conflict);
+    }
+    if !delivery_route::matches(journal, &envelope.command, machines, tracker_case) {
+        return Err(Hold::Refused(
+            "delivery original is outside the requested route",
+        ));
+    }
+    apply_selected(journal, id, Some(&envelope.original), |_| None)
+}

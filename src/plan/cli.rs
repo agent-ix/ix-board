@@ -209,10 +209,17 @@ pub(super) enum Action {
     /// Make every move the rule pack declares due, on landing groups that are not waiting, and
     /// report those it could not make.
     Controller {
+        /// Apply this authenticated delivery original.
+        #[arg(long)]
+        delivery_original: Option<String>,
         /// Read pull requests merged within this long, such as 168h.
         #[arg(long, default_value = "168h", value_parser = crate::agents::parse_duration)]
         merged_within: u64,
     },
+    /// Apply one authenticated protected merge input.
+    Merge { original: String },
+    /// Apply one authenticated assignment settlement input.
+    AssignmentRelease { original: String },
     /// Take a member that is not ready out of its batch or landing group; the rest go on.
     Eject {
         /// A ticket in a batch, or a batch in a landing group.
@@ -395,6 +402,8 @@ fn once_each<T: Copy>(
 
 #[derive(Debug, Subcommand)]
 pub(super) enum BatchAction {
+    /// Apply one authenticated original batch input.
+    Apply { original: String },
     /// Record what a planning pass found, including a hold or incomplete work.
     Analysis(super::analysis::AnalysisArgs),
     /// Record the number of lanes requested, independently of assignments.
@@ -527,6 +536,8 @@ pub(super) enum BatchAction {
 
 #[derive(Debug, Subcommand)]
 pub(super) enum LandingAction {
+    /// Apply one authenticated original landing input.
+    Apply { original: String },
     /// Create an empty landing group.
     Create {
         /// Its name.
@@ -779,6 +790,7 @@ impl Action {
             Self::Delivery { action } => action.name(),
             Self::Add { .. } => "add",
             Self::Batch { action } => match action {
+                BatchAction::Apply { .. } => "batch apply",
                 BatchAction::Analysis(_) => "batch analysis",
                 BatchAction::Demand { .. } => "batch demand",
                 BatchAction::Create { .. } => "batch create",
@@ -792,6 +804,7 @@ impl Action {
                 BatchAction::Verify { .. } => "batch verify",
             },
             Self::Landing { action } => match action {
+                LandingAction::Apply { .. } => "landing apply",
                 LandingAction::Create { .. } => "landing create",
                 LandingAction::Add { .. } => "landing add",
                 LandingAction::Order { .. } => "landing order",
@@ -806,6 +819,8 @@ impl Action {
             Self::Release { .. } => "release",
             Self::Eject { .. } => "eject",
             Self::Controller { .. } => "controller",
+            Self::Merge { .. } => "merge",
+            Self::AssignmentRelease { .. } => "assignment-release",
             Self::Radius { action } => match action {
                 RadiusAction::Set(_) => RADIUS_SET,
                 RadiusAction::Show { .. } => "radius show",
@@ -835,6 +850,9 @@ impl Action {
                 repository,
             } => editor.add(&ids(tickets), repository),
             Self::Batch { action } => match action {
+                BatchAction::Apply { .. } => {
+                    Err(PlanError::refused("authenticated batch route required"))
+                }
                 BatchAction::Analysis(input) => editor.batch_analysis(input),
                 BatchAction::Demand {
                     name,
@@ -913,6 +931,9 @@ impl Action {
                 ),
             },
             Self::Landing { action } => match action {
+                LandingAction::Apply { .. } => {
+                    Err(PlanError::refused("authenticated landing route required"))
+                }
                 LandingAction::Create {
                     name,
                     repository,
@@ -978,6 +999,9 @@ impl Action {
             }
             Self::Eject { item, reason } => editor.eject(&id(item), reason),
             Self::Controller { .. } => editor.controller(),
+            Self::Merge { .. } | Self::AssignmentRelease { .. } => {
+                Err(PlanError::refused("authenticated delivery route required"))
+            }
         }
     }
 }
@@ -1692,6 +1716,30 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
         Some(name) => program_registry::fetch(&mut store, name)?,
         None => program_registry::select_configured(None)?,
     };
+    if let Some((original, machines)) = owner_delivery_route(&command.action) {
+        let revision = super::authority::delivery::advance(
+            &mut store,
+            &program,
+            command.target.revision,
+            original,
+            machines,
+            None,
+        )
+        .map_err(|reason| PlanError::refused(format!("delivery owner held: {reason:?}")))?;
+        print(
+            &serde_json::json!({"original": original, "revision": revision}),
+            original,
+            json,
+        );
+        return Ok(());
+    }
+    if program.scope().lifecycle.is_some()
+        && legacy_delivery_write(&command.action, &program.scope().plan)
+    {
+        return Err(PlanError::refused(
+            "delivery transition requires an authenticated original",
+        ));
+    }
     if let Action::Handoff { action } = &command.action {
         let rules = Rules::load(&command.packs, Box::new(Fsl(command.packs.fsl.clone())))?;
         return action.run(&program, &mut store, &rules, command.target.revision, json);
@@ -1798,7 +1846,7 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
     };
     let rules = Rules::load(&command.packs, Box::new(Fsl(command.packs.fsl.clone())))?;
     let merged_within = match &command.action {
-        Action::Controller { merged_within } => *merged_within,
+        Action::Controller { merged_within, .. } => *merged_within,
         _ => DEFAULT_MERGED_WITHIN_SECONDS,
     };
     let live = Live::new(
@@ -1972,5 +2020,58 @@ mod reconcile_many_tests {
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].source.as_deref(), Some("github:pull/1"));
         assert_eq!(entries[1].source, None);
+    }
+}
+
+fn owner_delivery_route(
+    action: &Action,
+) -> Option<(&str, &'static [super::authority::delivery::Machine])> {
+    use super::authority::delivery::Machine;
+    match action {
+        Action::Batch {
+            action: BatchAction::Apply { original },
+        } => Some((original, &[Machine::Batch])),
+        Action::Landing {
+            action: LandingAction::Apply { original },
+        } => Some((original, &[Machine::Landing])),
+        Action::Merge { original } => Some((original, &[Machine::Merge, Machine::MergeClock])),
+        Action::AssignmentRelease { original } => Some((original, &[Machine::Release])),
+        Action::Controller {
+            delivery_original: Some(original),
+            ..
+        } => Some((
+            original,
+            &[
+                Machine::Batch,
+                Machine::Landing,
+                Machine::Merge,
+                Machine::MergeClock,
+                Machine::Closure,
+                Machine::Release,
+            ],
+        )),
+        _ => None,
+    }
+}
+
+fn legacy_delivery_write(action: &Action, plan: &Plan) -> bool {
+    match action {
+        Action::Batch {
+            action: BatchAction::Analysis(_) | BatchAction::Demand { .. },
+        } => false,
+        Action::Batch { .. }
+        | Action::Landing { .. }
+        | Action::Eject { .. }
+        | Action::ReconcileMany { .. } => true,
+        Action::Order { item, .. }
+        | Action::Assign { item, .. }
+        | Action::Move { item, .. }
+        | Action::Reconcile { item, .. }
+        | Action::Hold { item, .. }
+        | Action::Release { item } => {
+            plan.batches.iter().any(|batch| batch.name == *item)
+                || plan.landing_groups.iter().any(|group| group.name == *item)
+        }
+        _ => false,
     }
 }

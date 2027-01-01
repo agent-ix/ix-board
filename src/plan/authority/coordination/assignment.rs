@@ -222,7 +222,11 @@ pub(super) fn change_identity(rows: &[journal::Record], subject: &QualifiedRef) 
 fn moves(rows: &[journal::Record]) -> impl DoubleEndedIterator<Item = &Move> {
     records(rows)
         .flat_map(|(_, r)| match &r.movement {
-            Movement::Assignment(m) | Movement::Delivery { assignment: Some(m), .. } => [Some(m.as_ref()), None],
+            Movement::Assignment(m)
+            | Movement::Delivery {
+                assignment: Some(m),
+                ..
+            } => [Some(m.as_ref()), None],
             Movement::Transfer {
                 source, successor, ..
             } => [Some(source.as_ref()), Some(successor.as_ref())],
@@ -6366,7 +6370,11 @@ pub(super) fn prepare_release(journal: &Journal<'_>, cut: &CaseAuthorityCut) -> 
     if movement.phase != Phase::Active
         || movement.fenced.contains(id)
         || !movement.active.contains(id)
-        || protection::busy(&journal.rows, &movement.proposal.id, Some(&[id.clone()].into()))
+        || protection::busy(
+            &journal.rows,
+            &movement.proposal.id,
+            Some(&[id.clone()].into()),
+        )
     {
         return Err(Hold::Unverified("M12 member release custody"));
     }

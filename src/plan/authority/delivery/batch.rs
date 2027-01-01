@@ -10,8 +10,8 @@ pub(super) struct Definition {
     membership: SubjectRevision,
     boundary: SubjectRevision,
     members: Vec<Member>,
-    designs: BTreeMap<QualifiedRef, SubjectRevision>,
-    verification: BTreeMap<QualifiedRef, String>,
+    designs: QualifiedMap<SubjectRevision>,
+    verification: QualifiedMap<String>,
 }
 
 impl Definition {
@@ -27,7 +27,11 @@ impl Definition {
         self.designs.values().try_for_each(valid)?;
         self.verification.iter().try_for_each(|(id, revision)| {
             valid(id)?;
-            if revision.trim().is_empty() { Err(Refusal::Scope) } else { Ok(()) }
+            if revision.trim().is_empty() {
+                Err(Refusal::Scope)
+            } else {
+                Ok(())
+            }
         })
     }
 
@@ -49,7 +53,10 @@ impl ReviewSubject {
     fn matches(&self, definition: &Definition, head: &str) -> bool {
         self.membership == definition.membership
             && self.ordered == definition.members
-            && self.ordered.iter().any(|m| m.case.subject == self.anchor && m.head == head)
+            && self
+                .ordered
+                .iter()
+                .any(|m| m.case.subject == self.anchor && m.head == head)
     }
 }
 
@@ -59,8 +66,8 @@ struct ReviewEvidence {
     subject: ReviewSubject,
     anchor_head: String,
     assessment: OriginalEvidence,
-    coverage: BTreeMap<QualifiedRef, String>,
-    findings: BTreeMap<QualifiedRef, Member>,
+    coverage: QualifiedMap<String>,
+    findings: QualifiedMap<Member>,
 }
 
 impl ReviewEvidence {
@@ -68,11 +75,15 @@ impl ReviewEvidence {
         valid(&self.subject.reference)?;
         valid(&self.assessment)?;
         if !self.subject.matches(definition, &self.anchor_head)
-            || self.findings.iter().any(|(id, member)| {
-                id.validate().is_err() || !definition.members.contains(member)
-            })
+            || self
+                .findings
+                .iter()
+                .any(|(id, member)| id.validate().is_err() || !definition.members.contains(member))
             || self.coverage.iter().any(|(case, head)| {
-                !definition.members.iter().any(|member| &member.case.subject == case && &member.head == head)
+                !definition
+                    .members
+                    .iter()
+                    .any(|member| &member.case.subject == case && &member.head == head)
             })
         {
             return Err(Refusal::Scope);
@@ -81,7 +92,10 @@ impl ReviewEvidence {
     }
 
     fn complete(&self, definition: &Definition) -> bool {
-        definition.members.iter().all(|m| self.coverage.get(&m.case.subject) == Some(&m.head))
+        definition
+            .members
+            .iter()
+            .all(|m| self.coverage.get(&m.case.subject) == Some(&m.head))
     }
 }
 
@@ -101,7 +115,7 @@ pub(super) struct State {
     test: Option<Verification>,
     held: Option<HoldState>,
     review: Option<ReviewEvidence>,
-    merged: BTreeMap<QualifiedRef, MergeReceipt>,
+    merged: QualifiedMap<MergeReceipt>,
     historical: Vec<OriginalEvidence>,
     terminal: Option<OriginalEvidence>,
 }
@@ -111,27 +125,65 @@ pub(super) struct State {
 pub(super) enum Input {
     Form(Definition),
     DesignMissing(QualifiedRef),
-    Dispatch { membership: SubjectRevision, approved: BTreeMap<QualifiedRef, SubjectRevision> },
+    Dispatch {
+        membership: SubjectRevision,
+        approved: QualifiedMap<SubjectRevision>,
+    },
     Amend(Definition),
     Test(Verification),
     MemberTest(QualifiedRef),
     Review(ReviewEvidence),
     MissingPass,
-    HeadChanged { old: Member, head: String, correction_delta: bool, no_dispatch: Option<OriginalEvidence> },
-    BeginLanding { review: ReviewEvidence, admission: OriginalEvidence },
-    Merge { receipt: MergeReceipt, delivery: OriginalEvidence, final_delivery: BTreeMap<QualifiedRef, OriginalEvidence> },
-    Refusal { current: Member, original: OriginalEvidence },
-    GroupReturned { retained: BTreeSet<QualifiedRef> },
-    Hold { condition: QualifiedRef, pending_merge: Option<Attempt> },
-    Resume { hold: OriginalEvidence, condition: QualifiedRef, heads: Vec<Member>, readback: Option<Verification> },
-    ResolveHold { original: OriginalEvidence, settlement: OriginalEvidence },
-    Terminal { disposition: String, proof: OriginalEvidence },
-    Cancel { inventory: BTreeMap<QualifiedRef, OriginalEvidence> },
+    HeadChanged {
+        old: Member,
+        head: String,
+        correction_delta: bool,
+        no_dispatch: Option<OriginalEvidence>,
+    },
+    BeginLanding {
+        review: ReviewEvidence,
+        admission: OriginalEvidence,
+    },
+    Merge {
+        receipt: MergeReceipt,
+        delivery: OriginalEvidence,
+        final_delivery: QualifiedMap<OriginalEvidence>,
+    },
+    Refusal {
+        current: Member,
+        original: OriginalEvidence,
+    },
+    GroupReturned {
+        retained: BTreeSet<QualifiedRef>,
+    },
+    Hold {
+        condition: QualifiedRef,
+        pending_merge: Option<Attempt>,
+    },
+    Resume {
+        hold: OriginalEvidence,
+        condition: QualifiedRef,
+        heads: Vec<Member>,
+        readback: Option<Verification>,
+    },
+    ResolveHold {
+        original: OriginalEvidence,
+        settlement: OriginalEvidence,
+    },
+    Terminal {
+        disposition: String,
+        proof: OriginalEvidence,
+    },
+    Cancel {
+        inventory: QualifiedMap<OriginalEvidence>,
+    },
 }
 
 #[implements("FR-1688-AC-1")]
 pub(super) fn found(command: &super::Input, data: &Input) -> Result<Step, Refusal> {
-    let Input::Form(definition) = data else { return Err(Refusal::NoTransition); };
+    let Input::Form(definition) = data else {
+        return Err(Refusal::NoTransition);
+    };
     definition.validate()?;
     if command.event != "ix://agent-ix/ix-board/E216"
         || command.actor != "planner"
@@ -145,7 +197,7 @@ pub(super) fn found(command: &super::Input, data: &Input) -> Result<Step, Refusa
             test: None,
             held: None,
             review: None,
-            merged: BTreeMap::new(),
+            merged: QualifiedMap::default(),
             historical: Vec::new(),
             terminal: None,
         }),
@@ -169,9 +221,17 @@ pub(super) fn owners(input: &Input) -> Vec<&'static str> {
     }
 }
 
-pub(super) fn exclusive(records: &[Record], input: &super::Input, prior: Option<&Record>) -> Result<(), Hold> {
-    let Data::Batch(data) = &input.data else { return Ok(()); };
-    let (Input::Form(definition) | Input::Amend(definition)) = data.as_ref() else { return Ok(()); };
+pub(super) fn exclusive(
+    records: &[Record],
+    input: &super::Input,
+    prior: Option<&Record>,
+) -> Result<(), Hold> {
+    let Data::Batch(data) = &input.data else {
+        return Ok(());
+    };
+    let (Input::Form(definition) | Input::Amend(definition)) = data.as_ref() else {
+        return Ok(());
+    };
     if let Some(record) = prior
         && let super::State::Batch(state) = &record.next
         && definition.membership == state.definition.membership
@@ -180,13 +240,21 @@ pub(super) fn exclusive(records: &[Record], input: &super::Input, prior: Option<
     }
     let mut seen = BTreeSet::new();
     for record in records.iter().rev() {
-        let super::State::Batch(state) = &record.next else { continue; };
+        let super::State::Batch(state) = &record.next else {
+            continue;
+        };
         let subject = &record.input.scope.subject.subject;
-        if !seen.insert(subject) || record.same_subject(input) || matches!(record.phase.as_str(), "Cancelled" | "Landed") {
+        if !seen.insert(subject)
+            || record.same_subject(input)
+            || matches!(record.phase.as_str(), "Cancelled" | "Landed")
+        {
             continue;
         }
         if state.definition.members.iter().any(|member| {
-            definition.members.iter().any(|new| new.case.subject == member.case.subject)
+            definition
+                .members
+                .iter()
+                .any(|new| new.case.subject == member.case.subject)
         }) {
             return Err(Hold::Refused("member already has an open batch"));
         }
@@ -195,7 +263,10 @@ pub(super) fn exclusive(records: &[Record], input: &super::Input, prior: Option<
 }
 
 fn bucket(operation: &str) -> Result<u8, Refusal> {
-    operation.strip_prefix("m43_b").and_then(|x| x.parse().ok()).ok_or(Refusal::Model)
+    operation
+        .strip_prefix("m43_b")
+        .and_then(|x| x.parse().ok())
+        .ok_or(Refusal::Model)
 }
 
 #[implements("FR-1688-AC-2", "FR-1688-AC-3", "FR-1688-AC-4")]
@@ -214,22 +285,36 @@ pub(super) fn apply(
         (1 | 3, Input::DesignMissing(case)) if state.definition.designs.contains_key(case) => {
             effects.push(request("approve_member_design", case));
         }
-        (2 | 4, Input::Dispatch { membership, approved })
-            if membership == &state.definition.membership && approved == &state.definition.designs => {}
+        (
+            2 | 4,
+            Input::Dispatch {
+                membership,
+                approved,
+            },
+        ) if membership == &state.definition.membership
+            && approved == &state.definition.designs => {}
         (5..=9, Input::Amend(definition)) => {
             definition.validate()?;
             if definition.membership.subject != state.definition.membership.subject
                 || definition.membership.revision == state.definition.membership.revision
-                || next.merged.keys().any(|id| !definition.members.iter().any(|m| &m.case.subject == id))
+                || next
+                    .merged
+                    .keys()
+                    .any(|id| !definition.members.iter().any(|m| &m.case.subject == id))
             {
                 return Err(Refusal::Scope);
             }
             for former in state.definition.members.iter().filter(|m| {
-                !definition.members.iter().any(|n| n.case.subject == m.case.subject)
+                !definition
+                    .members
+                    .iter()
+                    .any(|n| n.case.subject == m.case.subject)
             }) {
                 effects.push(request("return_member", &former.case.subject));
             }
-            if let Some(test) = &state.test && test.verdict == Verdict::Live {
+            if let Some(test) = &state.test
+                && test.verdict == Verdict::Live
+            {
                 effects.push(request("cancel_original_test", &test.request));
             }
             next.definition = definition.clone();
@@ -252,18 +337,34 @@ pub(super) fn apply(
                 return Err(Refusal::Scope);
             }
             match (row, result.verdict) {
-                (12, Verdict::Passed) if test.verdict == Verdict::Live => effects.push(request("obtain_review", subject)),
-                (13, Verdict::Failed) if test.verdict == Verdict::Live => effects.push(request("correct_batch", subject)),
-                (14, Verdict::NoVerdict) if test.verdict == Verdict::Live => effects.push(request("evaluate_new_verification", subject)),
-                (78, Verdict::Failed) if test == result => effects.push(request("correct_batch", subject)),
-                (79, Verdict::NoVerdict) if test == result => effects.push(request("evaluate_new_verification", subject)),
+                (12, Verdict::Passed) if test.verdict == Verdict::Live => {
+                    effects.push(request("obtain_review", subject))
+                }
+                (13, Verdict::Failed) if test.verdict == Verdict::Live => {
+                    effects.push(request("correct_batch", subject))
+                }
+                (14, Verdict::NoVerdict) if test.verdict == Verdict::Live => {
+                    effects.push(request("evaluate_new_verification", subject))
+                }
+                (78, Verdict::Failed) if test == result => {
+                    effects.push(request("correct_batch", subject))
+                }
+                (79, Verdict::NoVerdict) if test == result => {
+                    effects.push(request("evaluate_new_verification", subject))
+                }
                 _ => return Ok(None),
             }
             next.test = Some(result.clone());
         }
-        (15 | 19 | 27 | 28, Input::HeadChanged { old, head, correction_delta, no_dispatch })
-            if old.head != *head && git_oid(head) && state.definition.members.contains(old) =>
-        {
+        (
+            15 | 19 | 27 | 28,
+            Input::HeadChanged {
+                old,
+                head,
+                correction_delta,
+                no_dispatch,
+            },
+        ) if old.head != *head && git_oid(head) && state.definition.members.contains(old) => {
             match row {
                 19 if *correction_delta => return Ok(None),
                 27 if !state.merged.is_empty() || no_dispatch.is_none() => return Ok(None),
@@ -271,9 +372,14 @@ pub(super) fn apply(
                 _ => {}
             }
             if row == 28 {
-                effects.push(request("qualify_changed_member_revision", &old.case.subject));
+                effects.push(request(
+                    "qualify_changed_member_revision",
+                    &old.case.subject,
+                ));
             } else {
-                if let Some(test) = &state.test && test.verdict == Verdict::Live {
+                if let Some(test) = &state.test
+                    && test.verdict == Verdict::Live
+                {
                     effects.push(request("cancel_original_test", &test.request));
                 }
                 next.test = None;
@@ -284,18 +390,30 @@ pub(super) fn apply(
         }
         (16 | 18 | 20 | 21, Input::Review(review)) => {
             review.validate(&state.definition)?;
-            if row == 16 && !state.test.as_ref().is_some_and(|test| test.verdict == Verdict::Passed) {
+            if row == 16
+                && !state
+                    .test
+                    .as_ref()
+                    .is_some_and(|test| test.verdict == Verdict::Passed)
+            {
                 return Err(Refusal::Unknown("exact batch pass".into()));
             }
             if row == 18 && review.findings.is_empty() {
                 return Ok(None);
             }
             if row == 16 {
-                effects.push(request("record_joint_review", &review.subject.reference.subject));
+                effects.push(request(
+                    "record_joint_review",
+                    &review.subject.reference.subject,
+                ));
             }
             next.review = Some(review.clone());
         }
-        (17, Input::MissingPass) if !state.test.as_ref().is_some_and(|test| test.verdict == Verdict::Passed) => {}
+        (17, Input::MissingPass)
+            if !state
+                .test
+                .as_ref()
+                .is_some_and(|test| test.verdict == Verdict::Passed) => {}
         (22, Input::BeginLanding { review, admission }) => {
             review.validate(&state.definition)?;
             valid(admission)?;
@@ -306,12 +424,20 @@ pub(super) fn apply(
             }
             next.review = Some(review.clone());
         }
-        (23 | 24, Input::Merge { receipt, delivery, final_delivery }) => {
+        (
+            23 | 24,
+            Input::Merge {
+                receipt,
+                delivery,
+                final_delivery,
+            },
+        ) => {
             receipt.validate()?;
             valid(delivery)?;
             let case = &receipt.candidate.case.subject;
             if !state.definition.members.contains(&receipt.candidate)
-                || receipt.attempt.is_none() || delivery.source.subject.kind != "E202"
+                || receipt.attempt.is_none()
+                || delivery.source.subject.kind != "E202"
                 || state.merged.contains_key(case)
             {
                 return Err(Refusal::Scope);
@@ -327,21 +453,30 @@ pub(super) fn apply(
                 }
                 for delivered in final_delivery.values() {
                     valid(delivered)?;
-                    if delivered.source.subject.kind != "E202" { return Err(Refusal::Scope); }
+                    if delivered.source.subject.kind != "E202" {
+                        return Err(Refusal::Scope);
+                    }
                 }
                 next.terminal = Some(command.occurrence.clone());
                 effects.push(publish("E219", subject));
             }
         }
         (26, Input::Refusal { current, original })
-            if state.definition.members.contains(current) && original.source.subject.kind == "E200" =>
+            if state.definition.members.contains(current)
+                && original.source.subject.kind == "E200" =>
         {
             valid(original)?;
             effects.push(request("retain_member_merge_duty", &current.case.subject));
         }
         (29 | 30, Input::GroupReturned { retained })
             if retained.iter().eq(state.merged.keys()) && (row == 29) == retained.is_empty() => {}
-        (31..=44, Input::Hold { condition, pending_merge }) => {
+        (
+            31..=44,
+            Input::Hold {
+                condition,
+                pending_merge,
+            },
+        ) => {
             valid(condition)?;
             if matches!(row, 43 | 44) != pending_merge.is_some() {
                 return Ok(None);
@@ -356,28 +491,51 @@ pub(super) fn apply(
                 release: None,
             });
         }
-        (45..=54 | 61..=77, Input::Resume { hold, condition, heads, readback }) => {
-            let Some(saved) = &state.held else { return Ok(None); };
+        (
+            45..=54 | 61..=77,
+            Input::Resume {
+                hold,
+                condition,
+                heads,
+                readback,
+            },
+        ) => {
+            let Some(saved) = &state.held else {
+                return Ok(None);
+            };
             if saved.original != *hold || saved.condition != *condition {
                 return Err(Refusal::Scope);
             }
             let changed = heads != &state.definition.members;
             if matches!(row, 75..=77) {
-                if saved.phase != "Testing" || !changed { return Ok(None); }
+                if saved.phase != "Testing" || !changed {
+                    return Ok(None);
+                }
                 members(heads)?;
                 next.test = None;
                 next.review = None;
             } else if matches!(row, 61..=66 | 72..=74) {
-                if saved.phase != "Testing" || changed { return Ok(None); }
-                let test = state.test.as_ref().ok_or_else(|| Refusal::Unknown("M36 retained test".into()))?;
-                let read = readback.as_ref().ok_or_else(|| Refusal::Unknown("M36 original test readback".into()))?;
-                if !test.same_request(read) { return Err(Refusal::Scope); }
+                if saved.phase != "Testing" || changed {
+                    return Ok(None);
+                }
+                let test = state
+                    .test
+                    .as_ref()
+                    .ok_or_else(|| Refusal::Unknown("M36 retained test".into()))?;
+                let read = readback
+                    .as_ref()
+                    .ok_or_else(|| Refusal::Unknown("M36 original test readback".into()))?;
+                if !test.same_request(read) {
+                    return Err(Refusal::Scope);
+                }
                 let qualifies = match row {
                     61 | 62 | 72 => read.verdict == Verdict::Live,
                     63 | 64 | 73 => read.verdict == Verdict::Passed,
                     _ => matches!(read.verdict, Verdict::Failed | Verdict::NoVerdict),
                 };
-                if !qualifies { return Ok(None); }
+                if !qualifies {
+                    return Ok(None);
+                }
                 next.test = Some(read.clone());
             } else {
                 let phase = match row {
@@ -387,27 +545,53 @@ pub(super) fn apply(
                     48 | 53 | 70 => "InReview",
                     _ => "Landing",
                 };
-                if saved.phase != phase || changed { return Ok(None); }
+                if saved.phase != phase || changed {
+                    return Ok(None);
+                }
             }
             next.held = None;
         }
         (25 | 55..=60, Input::Terminal { disposition, proof }) => {
             valid(proof)?;
             let wanted = if row == 25 { "landed" } else { "cancelled" };
-            if state.terminal.as_ref() != Some(proof) || disposition != wanted { return Ok(None); }
+            if state.terminal.as_ref() != Some(proof) || disposition != wanted {
+                return Ok(None);
+            }
         }
-        (80, Input::ResolveHold { original, settlement }) => {
+        (
+            80,
+            Input::ResolveHold {
+                original,
+                settlement,
+            },
+        ) => {
             valid(settlement)?;
-            if !next.held.as_ref().is_some_and(|held| held.original == *original) { return Ok(None); }
+            if !next
+                .held
+                .as_ref()
+                .is_some_and(|held| held.original == *original)
+            {
+                return Ok(None);
+            }
         }
         (81..=86, Input::Cancel { inventory }) => {
-            let expected: BTreeSet<_> = state.definition.members.iter().map(|m| &m.case.subject).collect();
-            if !state.merged.is_empty() || !inventory.keys().eq(expected) || state.terminal.is_some() {
+            let expected: BTreeSet<_> = state
+                .definition
+                .members
+                .iter()
+                .map(|m| &m.case.subject)
+                .collect();
+            if !state.merged.is_empty()
+                || !inventory.keys().eq(expected)
+                || state.terminal.is_some()
+            {
                 return Err(Refusal::Reconcile("M47 batch merge inventory".into()));
             }
             for (member, absence) in inventory {
                 valid(absence)?;
-                if absence.source.subject.kind != "merge_not_dispatched" { return Err(Refusal::Scope); }
+                if absence.source.subject.kind != "merge_not_dispatched" {
+                    return Err(Refusal::Scope);
+                }
                 effects.push(request("account_cancelled_member", member));
             }
             next.terminal = Some(command.occurrence.clone());
@@ -416,5 +600,81 @@ pub(super) fn apply(
         _ => return Ok(None),
     }
     next.historical.push(command.occurrence.clone());
-    Ok(Some(Step { next: super::State::Batch(next), effects }))
+    Ok(Some(Step {
+        next: super::State::Batch(next),
+        effects,
+    }))
+}
+
+#[cfg(test)]
+pub(super) fn definition_fixture(
+    plan: SubjectRevision,
+    membership: SubjectRevision,
+    boundary: SubjectRevision,
+    members: Vec<Member>,
+    designs: QualifiedMap<SubjectRevision>,
+    verification: QualifiedMap<String>,
+) -> Definition {
+    Definition {
+        plan,
+        membership,
+        boundary,
+        members,
+        designs,
+        verification,
+    }
+}
+
+#[cfg(test)]
+pub(super) fn hold_fixture() {
+    use super::tests::{original, reference};
+    let mut command = super::tests::batch();
+    let mut opened = transition(None, &command, vec![]).unwrap();
+    let super::State::Batch(state) = &mut opened.next else {
+        panic!("expected Batch");
+    };
+    let mut test = Verification {
+        request: reference("request", "build"),
+        pin: state.definition.membership.clone(),
+        scope: state.definition.scope().unwrap(),
+        commands: state.definition.verification.clone(),
+        verdict: Verdict::Live,
+    };
+    state.test = Some(test.clone());
+    let hold = original("E218", "hold");
+    let condition = reference("condition", "spec");
+    state.held = Some(HoldState {
+        phase: "Testing".into(),
+        original: hold.clone(),
+        condition: condition.clone(),
+        release: None,
+    });
+    let heads = state.definition.members.clone();
+    opened.phase = "Held".into();
+    command.scope.revision = 1;
+    command.event = "ix://agent-ix/ix-board/E045".into();
+    command.occurrence = original("E045", "release");
+    command.actor = model::get(Machine::Batch)
+        .unwrap()
+        .rows
+        .iter()
+        .find(|row| row.binding.id == "M43-B66")
+        .unwrap()
+        .binding
+        .actor
+        .clone();
+    test.verdict = Verdict::Failed;
+    command.data = Data::Batch(Box::new(Input::Resume {
+        hold,
+        condition,
+        heads,
+        readback: Some(test.clone()),
+    }));
+    let resumed = transition(Some(&opened), &command, vec![]).unwrap();
+    let super::State::Batch(state) = resumed.next else {
+        panic!("expected Batch");
+    };
+    assert_eq!(resumed.phase, "Testing");
+    assert_eq!(state.test, Some(test));
+    assert!(resumed.effects.is_empty());
 }
