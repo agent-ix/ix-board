@@ -922,6 +922,8 @@ mod permission_tests {
         lose_reply: bool,
         populated: bool,
         enrolled: bool,
+        handoff: Option<OwnerReceipt>,
+        handoff_submissions: usize,
     }
 
     impl PermissionOwner for Participant {
@@ -995,6 +997,28 @@ mod permission_tests {
                 ContractError::new(ErrorCode::NoRecord, "verified empty original slot")
             })
         }
+
+        fn read_handoff(
+            &mut self,
+            request: &OwnerRequest,
+        ) -> Result<Option<OwnerReceipt>, Refusal> {
+            Ok(self
+                .handoff
+                .as_ref()
+                .filter(|accepted| &accepted.request == request)
+                .cloned())
+        }
+
+        fn accept_handoff(&mut self, request: &OwnerRequest) -> Result<(), Refusal> {
+            self.handoff_submissions += 1;
+            let mut receipt = original("accepted_owner_request", "original owner acknowledgement");
+            receipt.source.subject.issuer = request.kind.owner().to_owned();
+            self.handoff = Some(OwnerReceipt {
+                request: request.clone(),
+                original: receipt,
+            });
+            Err(Refusal::Reconcile("fixture lost owner acknowledgement"))
+        }
     }
 
     impl NativeExecutor for Participant {
@@ -1016,6 +1040,8 @@ mod permission_tests {
             lose_reply: true,
             populated: false,
             enrolled: true,
+            handoff: None,
+            handoff_submissions: 0,
         };
         let expected = Pending::Compare(Box::new(PendSourcePermissionDomain {
             operation: reference("invalidation", "original"),
@@ -1085,6 +1111,8 @@ mod permission_tests {
                 .unwrap();
             }
             dispatch.decision = journal::key("Controller", admitted).unwrap();
+            let predecessor = dispatch.decision.clone();
+            let expected_lookup = attempt.lookup.clone();
             let invalidation = Input {
                 scope: Scope {
                     revision: 5,
@@ -1101,6 +1129,8 @@ mod permission_tests {
                 lose_reply: true,
                 populated,
                 enrolled: true,
+                handoff: None,
+                handoff_submissions: 0,
             };
             let submit = |db: &mut crate::program_store::MemoryStore,
                           input: &Input,
@@ -1166,6 +1196,42 @@ mod permission_tests {
                     .count(),
                 1
             );
+            let request: OwnerRequest = lines
+                .iter()
+                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+                .find(|line| line["payload"]["event"] == "owner_request")
+                .map(|line| serde_json::from_value(line["payload"]["request"].clone()).unwrap())
+                .expect("original compared handoff");
+            assert_eq!(request.predecessor, Some(predecessor));
+            assert_eq!(request.subject, expected_lookup);
+            assert_eq!(request.kind, RequestKind::ReconcileOriginalMerge);
+            let handoff = journal::key("Controller", &request.id).unwrap();
+            let mut deliver = |native: &mut Participant| {
+                let p = fetch(&mut db, &name).unwrap();
+                ingress::stage_owner_request(
+                    &mut db,
+                    &handoff,
+                    request.decision.clone(),
+                    request.id.clone(),
+                );
+                ingress::witness(&mut db, &name, &["Reconciliation"], &request);
+                advance_with_ports(
+                    &mut db,
+                    &p,
+                    None,
+                    &handoff.id,
+                    &[Machine::Merge],
+                    None,
+                    native,
+                )
+            };
+            assert_eq!(
+                deliver(&mut native),
+                Err(Hold::Unverified("fixture lost owner acknowledgement"))
+            );
+            let accepted = deliver(&mut native).unwrap();
+            assert_eq!(deliver(&mut native), Ok(accepted));
+            assert_eq!(native.handoff_submissions, 1);
         }
     }
 
@@ -1185,6 +1251,8 @@ mod permission_tests {
             lose_reply: false,
             populated: false,
             enrolled: false,
+            handoff: None,
+            handoff_submissions: 0,
         };
         assert!(matches!(
             pending_with(&mut participant, &prior, &prior, &operation),

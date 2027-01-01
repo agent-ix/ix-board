@@ -945,6 +945,12 @@ pub(super) fn review_and_terminal_fixture() {
     );
     assert!(matches!(
         transition(Some(&partial), &cancel, Vec::new()),
+        Err(Refusal::NoTransition)
+    ));
+    let mut held = partial.clone();
+    held.phase = "Held".into();
+    assert!(matches!(
+        transition(Some(&held), &cancel, Vec::new()),
         Err(Refusal::Reconcile(_))
     ));
     let mut complete = QualifiedMap::default();

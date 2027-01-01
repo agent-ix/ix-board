@@ -651,3 +651,17 @@ pub(in crate::plan::authority) fn stage_delivery_dispatch(
 ) {
     stage(db, operation, Command::DeliveryDispatch(Box::new(input)));
 }
+
+#[cfg(test)]
+pub(in crate::plan::authority) fn stage_owner_request(
+    db: &mut crate::program_store::MemoryStore,
+    operation: &Original,
+    decision: Original,
+    request: Original,
+) {
+    stage(
+        db,
+        operation,
+        Command::DeliveryOwnerRequest { decision, request },
+    );
+}

@@ -49,7 +49,7 @@ pub(super) fn member_two() -> Member {
     }
 }
 
-pub(crate) fn batch() -> Input {
+pub(in crate::plan::authority) fn batch() -> Input {
     let member = member();
     let membership = revision("batch", "batch-one");
     let definition = batch_definition(&member, &membership);
