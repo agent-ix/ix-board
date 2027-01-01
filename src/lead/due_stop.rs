@@ -101,12 +101,10 @@ pub(super) fn response(
             let row = event
                 .halt
                 .scoped_declaration_refusal_event(None, decision.as_ref(), &reason);
-            let _ = halt::append_scoped_refusal(
-                context,
-                row,
-                None,
-                scoped_intake.then_some(stop).flatten(),
-            );
+            let _ = halt::append_scoped_refusal(context, row.clone(), None);
+            if scoped_intake && let Some(stop) = stop {
+                stop.candidate(context, row);
+            }
             Some(block(reason))
         }
     }
@@ -331,8 +329,13 @@ fn record_verified_refusal(
             format!("{} The local assignment and case cut is verified. Its protected case records identify no verified due obligation.", problem.reason())
         };
         let row = event.halt.scoped_declaration_refusal_event(Some(authority), decision.as_ref(), &reason);
-        match halt::append_scoped_refusal(context, row, Some((&prefix, &mut connection)), stop)? {
-            halt::RefusalAppend::Stored => Ok(Some(reason)),
+        match halt::append_scoped_refusal(context, row.clone(), Some((&prefix, &mut connection)))? {
+            halt::RefusalAppend::Stored => {
+                if let Some(stop) = stop {
+                    stop.candidate(context, row);
+                }
+                Ok(Some(reason))
+            }
             halt::RefusalAppend::ScopeChanged => Err(compare_relay(&mut connection, &mut relay)
                 .err()
                 .unwrap_or("a watched protected source changed before refusal recording")),

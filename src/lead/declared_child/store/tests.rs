@@ -10,6 +10,67 @@ use super::super::{
 use super::*;
 
 #[test]
+#[trace("FR-057-AC-33", "FR-057-AC-36")]
+fn pre_replay_fence_rejects_a_concurrent_journal_change() {
+    let relay = TestRelay::with_programs([]);
+    let client = redis::Client::open(relay.url.as_str()).unwrap();
+    let mut conn = client.get_connection().unwrap();
+    let mut other = client.get_connection().unwrap();
+    let prefix = relay.prefix.as_str();
+    let (mut journal, parent, call, operation) = fixture();
+    journal
+        .reserve(parent.clone(), call.clone(), operation.clone(), 2)
+        .unwrap();
+    journal.bind_original_generation(&call, 7).unwrap();
+    let key = journal_key(prefix, &parent.program, &parent.binding);
+    let raw = journal.encode().unwrap();
+    redis::cmd("SET")
+        .arg(&key)
+        .arg(&raw)
+        .exec(&mut conn)
+        .unwrap();
+    let lane = &parent.binding.address;
+    redis::cmd("HSET")
+        .arg(crate::lead::epochs::scope_versions_key(prefix))
+        .arg(lane)
+        .arg(&parent.assignment.revision)
+        .arg(format!("epoch:{lane}"))
+        .arg(serde_json::to_string(&parent.assignment).unwrap())
+        .exec(&mut conn)
+        .unwrap();
+    let cut = load(
+        &mut conn,
+        prefix,
+        &parent.program,
+        &parent.binding,
+        &journal.coverage.hook_digest,
+    )
+    .unwrap();
+    assert_eq!(
+        cut.journal
+            .verify_pending_replay(&parent, &call, &operation, 7),
+        Ok(())
+    );
+    cut.confirm(&mut conn, prefix, &parent, || Ok(())).unwrap();
+    assert_eq!(
+        read(&mut conn, &key).unwrap().as_deref(),
+        Some(raw.as_str())
+    );
+    journal.invalidate();
+    assert!(
+        cut.confirm(&mut conn, prefix, &parent, || {
+            redis::cmd("SET")
+                .arg(&key)
+                .arg(journal.encode().unwrap())
+                .exec(&mut other)
+                .unwrap();
+            Ok(())
+        })
+        .is_err()
+    );
+}
+
+#[test]
 #[trace("FR-057-AC-30")]
 fn protected_journal_observation_reaches_the_lead_report_without_stored_bytes() {
     use crate::lead::{

@@ -13,11 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::lead::{
-    attempt::{self, Phase},
-    blocker_evidence,
-    codex_wake::{self, LeaseEvidence, StopExpected, request::StopEvidence},
-};
+use crate::lead::codex_wake::{self, LeaseEvidence, StopExpected, request::StopEvidence};
 
 mod wait_journal;
 
@@ -113,8 +109,8 @@ pub(crate) struct TicketFacts {
     pub(crate) review: Option<ReviewProof>,
     pub(crate) reviewer_turns: Option<Vec<ReviewerTurnProof>>,
     pub(crate) blockers: BTreeMap<String, String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) tracker_blockers: Option<BTreeMap<String, blocker_evidence::Evidence>>,
+    #[serde(skip)]
+    pub(crate) tracker_requires_creator: bool,
     pub(crate) builds: BTreeSet<String>,
     pub(crate) builds_available: bool,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
@@ -311,8 +307,6 @@ enum SourceEvidence {
         ticket: String,
         reference: String,
         current: bool,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        tracker: Option<blocker_evidence::Evidence>,
     },
     DependencyHold {
         requested_ticket: String,
@@ -468,9 +462,12 @@ fn bounded(text: &str, limit: usize) -> String {
 }
 
 pub(crate) fn connect() -> Result<(String, redis::Connection), &'static str> {
+    connect_for(Duration::from_millis(350))
+}
+
+pub(crate) fn connect_for(limit: Duration) -> Result<(String, redis::Connection), &'static str> {
     let settings = relay_core::config::load_core(Default::default())
         .map_err(|_| "relay settings unavailable")?;
-    let limit = Duration::from_millis(350);
     let client =
         redis::Client::open(settings.url.value.as_str()).map_err(|_| "relay unavailable")?;
     let connection = client
@@ -763,9 +760,7 @@ impl Input {
             "decision_point":"stop_legitimacy",
             "facts":{"decision_inputs":decision_inputs,"assignment":assignment,
                 "source_evidence":source_evidence,"halt_verification":"skipped",
-                "scoped_declaration_decision":decision,
-                "declared_policy_sha256":decision.and_then(|_| crate::lead::declared_policy::embedded_sha256()),
-                "tracker_read":"none"},
+                "scoped_declaration_decision":decision,"tracker_read":"none"},
             "answer":STOP_DECIDER(&decision_inputs),"action":"refuse","stage":"computed",
             "reason":reason,"decider":{"id":"ix_board_stop","tier":"deterministic","version":env!("CARGO_PKG_VERSION")},
             "outcome":"blocked","later_outcome":null
@@ -898,7 +893,7 @@ impl Input {
         )
     }
 
-    #[implements("FR-054-AC-26", "FR-057-AC-18", "FR-057-AC-34", "FR-057-AC-35")]
+    #[implements("FR-054-AC-26", "FR-057-AC-18", "FR-057-AC-35")]
     fn verify(
         &self,
         context: &Context<'_>,
@@ -1008,42 +1003,24 @@ impl Input {
                 ))?
             }
             Disposition::Blocked { blocker, evidence } => {
-                let key = blocker.to_ascii_uppercase();
-                let tracker = facts_for_ticket
-                    .tracker_blockers
-                    .as_ref()
-                    .filter(|_| evidence == &format!("linear:{key}"))
-                    .map(|cached| {
-                        cached
-                            .get(&key)
-                            .cloned()
-                            .unwrap_or(blocker_evidence::Evidence::Unknown)
-                    });
-                let current = match &tracker {
-                    Some(blocker_evidence::Evidence::Verified { .. }) => true,
-                    Some(
-                        blocker_evidence::Evidence::Unknown
-                        | blocker_evidence::Evidence::SelfCreated,
-                    ) => false,
-                    None => facts_for_ticket.blockers.get(&key) == Some(evidence),
-                };
+                let id = blocker.to_ascii_uppercase();
+                let creator_unavailable = facts_for_ticket.tracker_requires_creator
+                    && evidence == &format!("linear:{id}");
+                let current =
+                    !creator_unavailable && facts_for_ticket.blockers.get(&id) == Some(evidence);
                 *source_evidence = Some(SourceEvidence::Blocker {
                     ticket: bounded(blocker, 128),
                     reference: bounded(evidence, 128),
                     current,
-                    tracker: tracker.clone(),
                 });
-                return match tracker {
-                    Some(blocker_evidence::Evidence::SelfCreated) => Err(EvidenceFailure::Refused(
-                        "blocker created by the stopping lane",
-                    )),
-                    Some(blocker_evidence::Evidence::Unknown) => Err(EvidenceFailure::Unknown(
+                if creator_unavailable {
+                    return Err(EvidenceFailure::Unknown(
                         "blocker_creation_authority_unavailable",
-                    )),
-                    _ => current.then_some(()).ok_or(EvidenceFailure::Refused(
-                        "no verified current blocker matches the declared blocker and evidence",
-                    )),
-                };
+                    ));
+                }
+                return current.then_some(()).ok_or(EvidenceFailure::Refused(
+                    "no verified current blocker matches the declared blocker and evidence",
+                ));
             }
             Disposition::Waiting { job, wake } => {
                 if let Some(proof) = &self.declared_request_wait {
@@ -1248,26 +1225,6 @@ impl Input {
         })
     }
 
-    #[implements("FR-057-AC-32", "FR-057-AC-33")]
-    pub(crate) fn check_stop_attempt(
-        &self,
-        context: &Context<'_>,
-        assignment: Result<&Facts, &str>,
-        open_obligation: Option<&str>,
-        stop: Option<&attempt::Stop>,
-        policy: Option<&Value>,
-    ) -> Option<String> {
-        self.check_with_journal(context, assignment, open_obligation, |mut events| {
-            if let (Some(final_event), Some(policy)) = (events.last_mut(), policy) {
-                final_event["declared_policy"] = json!({
-                    "sha256": crate::lead::declared_policy::embedded_sha256(),
-                    "decision": policy,
-                });
-            }
-            append_to("board:halt:events:v1", context, events, stop)
-        })
-    }
-
     #[implements("FR-054-AC-26", "FR-057-AC-18")]
     pub(crate) fn check_with_journal(
         &self,
@@ -1415,8 +1372,16 @@ impl Input {
 
 /// Record the supervisor's rejection when its worker did not return an outcome.
 #[implements("FR-057-AC-18")]
-pub(crate) fn supervisor_refusal(context: &Context<'_>, reason: &'static str) {
-    let _ = append(
+pub(crate) fn supervisor_refusal(
+    context: &Context<'_>,
+    reason: &'static str,
+    deadline: std::time::Instant,
+) {
+    let Ok((prefix, mut conn)) = crate::lead::attempt::connect_bounded(deadline) else {
+        return;
+    };
+    let _ = append_connected(
+        "board:halt:events:v1",
         context,
         vec![json!({
             "decision_point":"stop_legitimacy","facts":null,
@@ -1425,12 +1390,15 @@ pub(crate) fn supervisor_refusal(context: &Context<'_>, reason: &'static str) {
             "decider":{"id":"ix_board_stop","tier":"deterministic","version":env!("CARGO_PKG_VERSION")},
             "outcome":"blocked","later_outcome":null
         })],
+        &prefix,
+        &mut conn,
+        false,
     );
 }
 
 #[implements("FR-054-AC-26", "FR-057-AC-18")]
 fn append(context: &Context<'_>, events: Vec<Value>) -> Result<(), &'static str> {
-    append_to("board:halt:events:v1", context, events, None)
+    append_to("board:halt:events:v1", context, events)
 }
 
 #[implements("FR-057-AC-31")]
@@ -1457,7 +1425,6 @@ pub(crate) fn append_declared_stop(
         &prefix,
         &mut connection,
         true,
-        None,
     )? {
         RefusalAppend::Stored => Ok(()),
         RefusalAppend::ScopeChanged => Err("protected child Stop journal or assignment changed"),
@@ -1469,14 +1436,13 @@ pub(crate) fn append_snapshot(
     context: &Context<'_>,
     events: Vec<Value>,
 ) -> Result<(), &'static str> {
-    append_to("board:snapshot:judgements:v1", context, events, None)
+    append_to("board:snapshot:judgements:v1", context, events)
 }
 
 fn append_to(
     stream_family: &str,
     context: &Context<'_>,
     events: Vec<Value>,
-    stop: Option<&attempt::Stop>,
 ) -> Result<(), &'static str> {
     let (prefix, mut connection) = connect()?;
     append_connected(
@@ -1486,7 +1452,6 @@ fn append_to(
         &prefix,
         &mut connection,
         false,
-        stop,
     )
     .map(|_| ())
 }
@@ -1502,7 +1467,6 @@ pub(crate) fn append_scoped_refusal(
     context: &Context<'_>,
     event: Value,
     fence: Option<(&str, &mut redis::Connection)>,
-    stop: Option<&attempt::Stop>,
 ) -> Result<RefusalAppend, &'static str> {
     match fence {
         Some((prefix, connection)) => append_connected(
@@ -1512,10 +1476,8 @@ pub(crate) fn append_scoped_refusal(
             prefix,
             connection,
             true,
-            stop,
         ),
-        None => append_to("board:halt:events:v1", context, vec![event], stop)
-            .map(|()| RefusalAppend::Stored),
+        None => append(context, vec![event]).map(|()| RefusalAppend::Stored),
     }
 }
 
@@ -1526,10 +1488,9 @@ fn append_connected(
     prefix: &str,
     connection: &mut redis::Connection,
     fenced_scope: bool,
-    stop: Option<&attempt::Stop>,
 ) -> Result<RefusalAppend, &'static str> {
     static ATTEMPT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    let legacy_attempt = ATTEMPT.get_or_init(|| {
+    let attempt = ATTEMPT.get_or_init(|| {
         let host = relay_core::machine_name()
             .map_or_else(|_| "unverified".to_owned(), |host| host.to_string());
         format!(
@@ -1545,29 +1506,16 @@ fn append_connected(
     let mut pipe = redis::pipe();
     pipe.atomic();
     let mut fenced_request_stop = false;
-    let id = stop.and_then(|stop| stop.id_for(context));
-    let mut recorded_candidate = false;
     for event in events {
         let index = stream_family == "board:halt:events:v1"
             && context.child.is_none()
             && !context.session.is_empty()
             && event["decision_point"] == "stop_legitimacy";
         let observed_at_ms = crate::coordinator::now_ms();
-        let payload = if let Some(id) = id.filter(|_| index) {
-            let row = attempt::Record::new(context, id, Phase::Candidate, event.clone());
-            if attempt::watch_phase(connection, prefix, &row)?.is_some() {
-                return Err("Stop attempt ID already has a candidate");
-            }
-            attempt::index(&mut pipe, prefix, &row)?;
-            recorded_candidate = true;
-            row.encode()?
-        } else {
-            json!({"v":1,"attempt":id.map_or(legacy_attempt.as_str(), attempt::Id::as_str),
-                "program":context.program,"lane":context.lane,
-                "session":context.session,"child":context.child,
-                "observed_ms":observed_at_ms,"event":event})
-            .to_string()
-        };
+        let payload = json!({"v":1,"attempt":attempt,"program":context.program,"lane":context.lane,
+            "session":context.session,"child":context.child,
+            "observed_ms":observed_at_ms,"event":event})
+        .to_string();
         if index {
             let request = codex_wake::request::fence_journal(
                 connection,
@@ -1595,28 +1543,19 @@ fn append_connected(
             .arg(payload)
             .ignore();
     }
-    let result = if fenced_request_stop || fenced_scope || recorded_candidate {
+    if fenced_request_stop || fenced_scope {
         let result = pipe
             .query::<Option<()>>(connection)
             .map_err(|_| "halt event journal unavailable")?;
-        match result {
+        return match result {
             Some(()) => Ok(RefusalAppend::Stored),
             None if fenced_scope => Ok(RefusalAppend::ScopeChanged),
-            None if !fenced_request_stop => Err("Stop attempt changed during commit"),
             None => Err("declared request Stop registration or scope changed during commit"),
-        }
-    } else {
-        pipe.query::<()>(connection)
-            .map(|()| RefusalAppend::Stored)
-            .map_err(|_| "halt journal unavailable")
-    };
-    if recorded_candidate
-        && matches!(result, Ok(RefusalAppend::Stored))
-        && let Some(stop) = stop
-    {
-        stop.stored();
+        };
     }
-    result
+    pipe.query::<()>(connection)
+        .map(|()| RefusalAppend::Stored)
+        .map_err(|_| "halt journal unavailable")
 }
 
 #[cfg(test)]
@@ -1624,67 +1563,6 @@ mod tests {
     use ix_trace_rs::trace;
 
     use super::*;
-
-    #[test]
-    #[trace("FR-057-AC-34", "FR-057-AC-35")]
-    fn tracker_blocker_guard_keeps_nontracker_evidence_separate() {
-        let context = Context {
-            program: "FACTORY",
-            lane: "titan:factory:tools",
-            session: "fixture",
-            child: None,
-        };
-        let tracker = Declaration {
-            ticket: "SWM-1".into(),
-            disposition: Disposition::Blocked {
-                blocker: "SWM-2".into(),
-                evidence: "linear:SWM-2".into(),
-            },
-        };
-        let independent = Declaration {
-            ticket: "SWM-1".into(),
-            disposition: Disposition::Blocked {
-                blocker: "OPERATOR-PAUSE".into(),
-                evidence: "pause:42".into(),
-            },
-        };
-        let input = Input::default();
-        let states = [
-            blocker_evidence::Evidence::Unknown,
-            blocker_evidence::Evidence::SelfCreated,
-            blocker_evidence::Evidence::Verified {
-                relations: vec!["exact relation".into()],
-            },
-        ];
-        let failures = [
-            Some("blocker_creation_authority_unavailable"),
-            Some("blocker created by the stopping lane"),
-            None,
-        ];
-        for (state, failure) in states.into_iter().zip(failures) {
-            let item = TicketFacts {
-                blockers: [("OPERATOR-PAUSE".into(), "pause:42".into())].into(),
-                tracker_blockers: Some([("SWM-2".into(), state)].into()),
-                ..Default::default()
-            };
-            let facts = Facts {
-                tickets: [("SWM-1".into(), item)].into(),
-                ..Default::default()
-            };
-            assert_eq!(
-                input
-                    .verify(&context, &tracker, &facts, &mut None)
-                    .err()
-                    .map(|err| err.reason()),
-                failure
-            );
-            assert!(
-                input
-                    .verify(&context, &independent, &facts, &mut None)
-                    .is_ok()
-            );
-        }
-    }
 
     #[test]
     #[trace("FR-057-AC-18", "FR-058-AC-2")]

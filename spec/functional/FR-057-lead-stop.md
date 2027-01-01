@@ -53,10 +53,10 @@ An empty start queue carries no claim that the lead has completed its duties.
 | FR-057-AC-30 | For a registered Codex code lead with declared child dispatch, authenticate stock SessionStart before requiring assignment. Establish a bounded, versioned native journal for a fresh thread only while the initial assignment is verified absent in the same commit. Same-thread resume preserves the original journal and pending operations. Named startup refusals return failure. Derive occupancy and child inventory from the same complete journal revision. A paired spawn occupies a slot immediately, but binding still requires FR-057-AC-24. An exact paired close releases only that slot. Refuse resume and send input at PreToolUse without reserving them. Keep admitted calls pending through assignment and process changes until exact provider readback settles the original operation under the current assignment and journal fence. Report missing, pending, conflicting and unsupported evidence distinctly. Include the observed unsupported version. | Native callback, projection and transaction tests |
 | FR-057-AC-31 | Compare the exact journal revision and assignment in the same protected operation that reserves or completes a native child operation or commits an accepted declared Stop. Keep exact case, request and lease verification for a build wait. Adoption and assignment recording share one immutable protected first-writer record per program and ticket. Fence adoption publication on the observed journal and assignment. Preserve the original timestamp and provenance, exact retry and atomic multi-ticket assignment. Both writers and dependent readers recover a lost SQLite projection by restoring the original current row and first history record together without replacing later history. A competing assignment cannot replace the first record or grant its authority under a new assignment. | Native Stop races, case publication, projection and recovery tests |
 | FR-057-AC-32 | An authorized exact read by program, lane and attempt ID returns the immutable decision phases after restart and recent audit-stream rotation. Each decision retains the actual rule and revision when selected, the typed result and the resolution. For an identifiable attempt with unavailable decision evidence, retain `cannot_decide` and the missing fact. Recent monitoring carries the same attempt ID and identifies candidate and delivered results. | Scoped readback and journal tests |
-| FR-057-AC-33 | Assign a separate ID to each verified Stop invocation, even when its turn and payload match a previous invocation. The supervisor and worker use the same ID for that invocation. For native child dispatch, match PreToolUse and PostToolUse by the verified parent, assignment and native call. Exact callback replay returns the original phase. A refused admission cannot gain a successful outcome. Unverified ingress and an unmatched callback cannot create or attach to an attempt. | Native correlation and ingress tests |
+| FR-057-AC-33 | The supervisor assigns a separate ID to each Stop invocation and passes it privately to the worker. Attach a delivered result or timeout only after verified intake committed its candidate. For native child operations, match PreToolUse and PostToolUse by the verified parent, assignment and native call. Exact callback replay reads the original phase. PreToolUse may return permission on replay only when the protected journal and current assignment confirm the exact live pending admission with no outcome in the same watched check. Unverified ingress and unmatched callbacks cannot attach to an attempt. | Native correlation, watchdog and ingress tests |
 | FR-057-AC-34 | A verified acting lane can record an immutable first-person claim that it added one tracker blocker. Bind the claim to the verified program and lane, the claimed relation UUID and the exact directed issue UUIDs. Label it as a caller claim for audit. Return the original on exact replay and refuse a conflicting rewrite. An authorized lookup by exact program, lane and relation returns the stored claim. Recording and reading a claim have no provider effect. | Claim scope, immutability and readback tests |
 | FR-057-AC-35 | A code-lead blocked Stop that relies on tracker evidence holds without definite creation evidence for the exact current unresolved relation, or when such evidence identifies the stopping lane as creator. An audit claim cannot qualify creation evidence or authorize a Stop or case transition. The guard continues to use the existing rules for operator pauses, protected assignment-file blockers and non-code-lead roles. Claim recording, lookup and Stop make no tracker requests. | Tracker refusal and independent blocker tests |
-| FR-057-AC-36 | Append each decision phase once. Write the accepted child admission or outcome phase with its existing watched ledger transition. Exact readback and replay return the original record without repeating its ledger transition. Stop retains its existing native response and wait-index behavior when storage is unavailable. | Watched transaction and replay tests |
+| FR-057-AC-36 | The existing watched child journal owns the original admission and outcome. Project each committed receipt into the attempt audit once. Exact readback does not repeat a ledger transition. Audit unavailability or overflow preserves the established native response, authorized child operation, and wait-index behavior. Stop audit uses the remaining original hook deadline. | Watched transaction, replay and bounded audit tests |
 
 Board retains one immutable typed outcome receipt from authenticated original
 PostToolUse for FR-057-AC-30. Match the original PID and native start generation,
@@ -156,20 +156,22 @@ A provider-verified current-head reviewer disposition may close an older review 
 
 ## Declared lead attempt readback
 
-Board assigns a Stop invocation ID and uses it in the worker and supervisor.
-Only verified intake can attach a decision. A worker candidate and the
-supervisor's delivered result have separate phases. The native Stop envelope
-has no stable delivery ID, so another invocation gets a fresh ID. Preserve
+The supervisor assigns a Stop invocation ID and passes it privately to the
+worker. Verified worker intake publishes a candidate. The supervisor checks
+that committed candidate before attaching a response or watchdog timeout.
+An unscoped watchdog diagnostic carries no attempt authority. The native Stop
+envelope has no stable delivery ID, so another invocation gets a fresh ID. Preserve
 the already fenced same-turn original for the awaiting-assignment rule and
 the existing accepted-Stop wake indexes.
 
-For a child dispatch, use the existing verified parent, assignment, thread,
-turn and call identity. An exact PostToolUse depends on its original accepted
-PreToolUse. A refused PreToolUse keeps its refusal, and an unmatched callback
-reports a diagnostic. Keep each original phase immutable and store each
-accepted child phase with its existing watched ledger operation. Readback
-returns the stored phases or names an unknown attempt or unavailable store.
-Readback does not evaluate a rule or apply an effect.
+For a native child operation, use the existing verified parent, assignment,
+thread, turn and call identity. The protected journal remains the source of
+the original admission and provider outcome. Project committed receipts
+without granting a new effect. An exact pending PreToolUse replay still
+requires the original protected fence and absence of an outcome. A refused
+PreToolUse keeps its refusal, and an unmatched callback reports a diagnostic.
+Readback returns the stored phases or names an unknown attempt or unavailable
+store. Readback does not evaluate a rule or apply an effect.
 
 Retain the verified subject, actual rule and revision when selected, result
 and resolution. When required decision evidence is missing, record the fact

@@ -6,12 +6,14 @@
 use ix_trace_rs::implements;
 use relay_work_wire::Snapshot;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use super::journal::{Observation, Operation, Outcome};
+use crate::{halt::Context, lead::attempt};
+
+use super::journal::{Observation, Operation, Outcome, Receipt};
 use super::{
-    Call, Epochs, NativeChildHookCaller, SpawnInput, connect, coverage, parse_envelope,
-    read_parent_records, returned_agent_id, store, valid_child_id, verified_parent,
+    Call, Epochs, NativeChildHookCaller, Parent, SpawnInput, call_key, connect, coverage,
+    parse_envelope, read_parent_records, returned_agent_id, store, valid_child_id, verified_parent,
 };
 
 #[derive(Deserialize)]
@@ -151,7 +153,13 @@ impl Event {
     }
 }
 
-#[implements("FR-057-AC-24", "FR-057-AC-30", "FR-057-AC-31")]
+#[implements(
+    "FR-057-AC-24",
+    "FR-057-AC-30",
+    "FR-057-AC-31",
+    "FR-057-AC-33",
+    "FR-057-AC-36"
+)]
 pub(in crate::lead) fn handle(
     program: &str,
     work: &Snapshot,
@@ -233,7 +241,24 @@ pub(in crate::lead) fn handle(
                     .1
                     .clone()
             };
-            let (dispatch, envelope_digest) = parse_envelope(&input.message, &allowed)?;
+            let (dispatch, envelope_digest) = match parse_envelope(&input.message, &allowed) {
+                Ok(parsed) => parsed,
+                Err(reason) => {
+                    if event.phase() == Phase::PreToolUse
+                        && prior.is_none()
+                        && let Some((parent, _)) = current.as_ref()
+                        && observed.confirm(&mut conn, &prefix, parent, verify).is_ok()
+                    {
+                        project(
+                            parent,
+                            &call,
+                            attempt::Phase::Admission,
+                            json!({"result":"refuse","resolution":reason}),
+                        );
+                    }
+                    return Err(reason.into());
+                }
+            };
             Operation::Spawn {
                 dispatch,
                 envelope_digest,
@@ -272,11 +297,25 @@ pub(in crate::lead) fn handle(
             let (parent, _) = current
                 .as_ref()
                 .ok_or("native child admission requires current assignment")?;
-            next.reserve(parent.clone(), call.clone(), operation, now)
-                .map_err(|error| error.to_string())?;
-            next.bind_original_generation(&call, callback.generation())
-                .map_err(|error| error.to_string())?;
-            observed.replace(&mut conn, &prefix, parent, &next, verify)
+            let original = if let Some(prior) = prior {
+                observed
+                    .journal
+                    .verify_pending_replay(parent, &call, &operation, callback.generation())
+                    .map_err(|error| error.to_string())?;
+                observed.confirm(&mut conn, &prefix, parent, verify)?;
+                Some(prior)
+            } else {
+                next.reserve(parent.clone(), call.clone(), operation, now)
+                    .map_err(|error| error.to_string())?;
+                next.bind_original_generation(&call, callback.generation())
+                    .map_err(|error| error.to_string())?;
+                observed.replace(&mut conn, &prefix, parent, &next, verify)?;
+                next.find(&call)
+            };
+            if let Some(original) = original {
+                project_admission(original);
+            }
+            Ok(())
         }
         Phase::PostToolUse => {
             let original =
@@ -334,18 +373,69 @@ pub(in crate::lead) fn handle(
                 &next,
                 verify,
             )?;
-            let Some((parent, _)) = current.as_ref() else {
-                return Ok(());
-            };
-            let durable = store::load(&mut conn, &prefix, program, &work.binding, &role.digest)?;
-            let mut settled = durable.journal.clone();
-            if settled
-                .settle_provider_outcome(&call, original.parent.assignment != parent.assignment)
-                .map_err(|error| error.to_string())?
+            let result = (|| {
+                if let Some((parent, _)) = current.as_ref() {
+                    let durable =
+                        store::load(&mut conn, &prefix, program, &work.binding, &role.digest)?;
+                    let mut settled = durable.journal.clone();
+                    if settled
+                        .settle_provider_outcome(
+                            &call,
+                            original.parent.assignment != parent.assignment,
+                        )
+                        .map_err(|error| error.to_string())?
+                    {
+                        durable.replace(&mut conn, &prefix, parent, &settled, verify)?;
+                    }
+                }
+                Ok(())
+            })();
+            if let Some(receipt) = next.find(&call)
+                && let Some(outcome) = receipt.original_outcome()
             {
-                durable.replace(&mut conn, &prefix, parent, &settled, verify)?;
+                project(
+                    &receipt.parent,
+                    &call,
+                    attempt::Phase::Outcome,
+                    json!({"result":"observed","resolution":outcome}),
+                );
             }
-            return Ok(());
+            result
         }
+    }
+}
+
+fn project_admission(receipt: &Receipt) {
+    project(
+        &receipt.parent,
+        &receipt.call,
+        attempt::Phase::Admission,
+        json!({"result":"allow","resolution":"reserved","operation":receipt.operation,
+            "reserved_ms":receipt.reserved_at_ms}),
+    );
+}
+
+fn project(parent: &Parent, call: &Call, phase: attempt::Phase, event: Value) {
+    let result = (|| {
+        let id = attempt::Id::parse(&format!("child-{}", call_key(parent, call)?))
+            .ok_or("invalid child attempt ID")?;
+        let context = Context {
+            program: &parent.program,
+            lane: &parent.binding.address,
+            session: &call.session_id,
+            child: None,
+        };
+        let deadline = std::time::Instant::now() + attempt::SUPERVISOR_AUDIT_WINDOW;
+        let (prefix, mut conn) = attempt::connect_bounded(deadline)?;
+        let row = attempt::Record::new(
+            &context,
+            &id,
+            phase,
+            json!({"decision_point":"native_child_operation","call":call,"decision":event}),
+        );
+        attempt::write(&mut conn, &prefix, &row)
+    })();
+    if let Err(reason) = result {
+        eprintln!("Native child attempt audit unavailable. {reason}");
     }
 }

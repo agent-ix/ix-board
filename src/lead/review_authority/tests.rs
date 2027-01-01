@@ -302,6 +302,7 @@ fn registered_stop_uses_placement_observed_during_the_protected_read() {
         deadline: Instant::now(),
         raw_event: &raw_event,
         managed_code_lead: false,
+        stop_attempt: None,
     };
     let clock = Cell::new(NOW - 1);
     let (review, decided_at) = read_stop_reviews_with(

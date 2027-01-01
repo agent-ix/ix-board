@@ -272,6 +272,25 @@ pub(super) fn response(
     response
 }
 
+/// Verify the protected sandbox and current native message for an early ROLE_STATE audit.
+pub(super) fn verified_stop(
+    target: &Target,
+    path: &Path,
+    event: &Event,
+    harness: AssignmentHarness,
+) -> bool {
+    read(&target.lane, path).is_some() && verified_message(event, harness)
+}
+
+fn verified_message(event: &Event, harness: AssignmentHarness) -> bool {
+    event.main_stop()
+        && relay_core::scope::is_uuid(&event.session_id)
+        && event
+            .halt
+            .last_assistant_message()
+            .is_some_and(|message| transcript::records_message(event, message, harness))
+}
+
 #[implements("FR-057-AC-19", "FR-057-AC-20", "FR-057-AC-21")]
 fn scoped_response(
     target: &Target,
@@ -675,6 +694,27 @@ mod tests {
                 "content":[{"type":"output_text","text":message}],
             }),
         )
+    }
+
+    #[test]
+    #[cfg(unix)]
+    #[trace("FR-057-AC-32", "FR-057-AC-33")]
+    fn role_refusal_audit_intake_requires_the_persisted_native_message() -> std::io::Result<()> {
+        let fixture = tempfile::NamedTempFile::new()?;
+        let invalid_declaration = "ROLE_STATE invalid";
+        let rollout = record("session_meta", json!({"id":NATIVE_SESSION}))
+            + &start_turn(TURN)
+            + &assistant_output(TURN, invalid_declaration, Some("final_answer"));
+        std::fs::write(fixture.path(), rollout)?;
+        assert!(verified_message(
+            &codex_stop(invalid_declaration, json!(fixture.path()), true),
+            AssignmentHarness::Codex
+        ));
+        assert!(!verified_message(
+            &codex_stop("ROLE_STATE substituted", json!(fixture.path()), true),
+            AssignmentHarness::Codex
+        ));
+        Ok(())
     }
 
     #[test]

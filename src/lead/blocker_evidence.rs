@@ -1,45 +1,65 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! Audit-only statements about tracker blockers and the code-lead Stop hold.
+//! Audit-only first-person statements about tracker blockers.
 
-use std::collections::{BTreeMap, HashMap};
+use std::process::ExitCode;
 
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
-use crate::{Issue, IssueId, program_registry, program_review::ProgramScope};
+use super::Target;
+use crate::{program_registry, program_review::ProgramScope};
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
-pub(crate) enum Evidence {
-    // Retain the variants matched by the Stop caller until its integration.
-    Verified { relations: Vec<String> },
-    SelfCreated,
-    Unknown,
+const MAX_CLAIM_BYTES: usize = 4096;
+
+/// Record or read a scoped first-person blocker claim.
+#[derive(Debug, clap::Subcommand)]
+pub enum Command {
+    /// Record that this verified lane added the named tracker blocker.
+    Record {
+        #[command(flatten)]
+        target: Target,
+        #[arg(long)]
+        relation: String,
+        #[arg(long)]
+        blocker: String,
+        #[arg(long)]
+        blocked: String,
+    },
+    /// Read the original audit claim as its lane or program coordinator.
+    Show {
+        #[command(flatten)]
+        target: Target,
+        #[arg(long)]
+        relation: String,
+    },
 }
 
-#[derive(Default)]
-pub(crate) struct Tracker {}
-
-impl Tracker {
-    #[implements("FR-057-AC-35")]
-    pub(crate) fn paths(
-        &self,
-        root: &Issue,
-        issues: &HashMap<&IssueId, &Issue>,
-        _lane: &str,
-        _now: i64,
-    ) -> BTreeMap<String, Evidence> {
-        crate::unresolved_blockers(root, issues)
-            .into_iter()
-            .flatten()
-            .filter(|ticket| {
-                crate::work_scope::is_ticket_identifier(ticket)
-                    && !ticket.eq_ignore_ascii_case(&root.identifier)
-            })
-            .map(|ticket| (ticket.to_ascii_uppercase(), Evidence::Unknown))
-            .collect()
+pub(super) fn run(command: Command) -> ExitCode {
+    let result = match command {
+        Command::Record {
+            target,
+            relation,
+            blocker,
+            blocked,
+        } => append(&target.program, &target.lane, &relation, &blocker, &blocked),
+        Command::Show { target, relation } => read(&target.program, &target.lane, &relation),
+    };
+    match result.and_then(|claim| {
+        serde_json::to_string(&claim).map_err(|_| "blocker claim could not be encoded")
+    }) {
+        Ok(text) => {
+            println!("{text}");
+            ExitCode::SUCCESS
+        }
+        Err(reason) => {
+            println!(
+                "{}",
+                serde_json::json!({"status":"UNKNOWN","reason":reason})
+            );
+            ExitCode::FAILURE
+        }
     }
 }
 
@@ -101,12 +121,25 @@ impl Scope {
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Kind {
-    FirstPersonAuditClaim,
+    BlockerCreatorAttestation,
+}
+
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Source {
+    SelfReported,
+}
+
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum RelationType {
+    Blocks,
 }
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Direction {
+    relation_type: RelationType,
     blocker_issue_id: String,
     blocked_issue_id: String,
 }
@@ -119,6 +152,7 @@ impl Direction {
             return Err("blocker claim requires distinct directed issue UUIDs");
         }
         Ok(Self {
+            relation_type: RelationType::Blocks,
             blocker_issue_id,
             blocked_issue_id,
         })
@@ -130,6 +164,7 @@ impl Direction {
 #[serde(deny_unknown_fields)]
 pub(super) struct Claim {
     kind: Kind,
+    source: Source,
     program: String,
     lane: String,
     relation_id: String,
@@ -179,7 +214,8 @@ fn append_once(
     direction: Direction,
 ) -> Result<Claim, &'static str> {
     let proposed = Claim {
-        kind: Kind::FirstPersonAuditClaim,
+        kind: Kind::BlockerCreatorAttestation,
+        source: Source::SelfReported,
         program: scope.program.clone(),
         lane: scope.lane.clone(),
         relation_id,
@@ -188,6 +224,9 @@ fn append_once(
     };
     let encoded =
         serde_json::to_string(&proposed).map_err(|_| "blocker claim could not be encoded")?;
+    if encoded.len() > MAX_CLAIM_BYTES {
+        return Err("blocker claim exceeds its bound");
+    }
     let stored: Option<String> = redis::cmd("SET")
         .arg(scope.key(prefix, &proposed.relation_id))
         .arg(encoded)
@@ -210,11 +249,18 @@ fn read_original(
     scope: &Scope,
     relation_id: &str,
 ) -> Result<Claim, &'static str> {
-    let encoded: Option<String> = redis::cmd("GET")
+    let encoded: String = redis::cmd("GETRANGE")
         .arg(scope.key(prefix, relation_id))
+        .arg(0)
+        .arg(MAX_CLAIM_BYTES)
         .query(conn)
         .map_err(|_| "blocker claim store unavailable")?;
-    let encoded = encoded.ok_or("unknown blocker claim")?;
+    if encoded.is_empty() {
+        return Err("unknown blocker claim");
+    }
+    if encoded.len() > MAX_CLAIM_BYTES {
+        return Err("stored blocker claim exceeds its bound");
+    }
     let claim: Claim =
         serde_json::from_str(&encoded).map_err(|_| "stored blocker claim is invalid")?;
     if !claim.program.eq_ignore_ascii_case(&scope.program)
@@ -258,11 +304,17 @@ mod tests {
 
     #[test]
     #[trace("FR-057-AC-34", "FR-057-AC-35")]
-    fn blocker_claim_replays_the_first_statement_and_leaves_the_tracker_hold() {
+    fn blocker_claim_replays_original_and_cannot_authorize_tracker_stop() {
+        use crate::halt::{Context, Facts, Input, TicketFacts};
+
         let relay = TestRelay::with_programs([]);
         let client = redis::Client::open(relay.url.as_str()).unwrap();
         let mut conn = client.get_connection().unwrap();
-        let (program, _, mut snapshot) = crate::lead::tests::fixture();
+        let (mut program, _, _) = crate::lead::tests::fixture();
+        let peer = "titan:QSL:peer";
+        let mut peer_lane = program.lanes[0].clone();
+        peer_lane.address = peer.into();
+        program.lanes.push(peer_lane);
         let lane = &program.lanes[0].address;
         let scope = Scope::authorize(&program, lane, lane, Access::Append).unwrap();
         let save = |conn: &mut redis::Connection, from: &str, to: &str| {
@@ -275,7 +327,8 @@ mod tests {
             )
         };
         let original = save(&mut conn, FIRST, SECOND).unwrap();
-        assert_eq!(original.kind, Kind::FirstPersonAuditClaim);
+        assert_eq!(original.kind, Kind::BlockerCreatorAttestation);
+        assert_eq!(original.source, Source::SelfReported);
         assert_eq!(save(&mut conn, FIRST, SECOND).unwrap(), original);
         assert!(save(&mut conn, SECOND, FIRST).is_err());
         let mut reopened = client.get_connection().unwrap();
@@ -284,17 +337,55 @@ mod tests {
             original
         );
 
-        snapshot.issues[1].id = IssueId(FIRST.into());
-        snapshot.issues[0].id = IssueId(SECOND.into());
-        snapshot.issues[0].blocked_by.push(IssueId(FIRST.into()));
-        let issues = snapshot
-            .issues
-            .iter()
-            .map(|issue| (&issue.id, issue))
-            .collect();
-        assert_eq!(
-            Tracker::default().paths(&snapshot.issues[0], &issues, lane, snapshot.fetched_at)["QSL-2"],
-            Evidence::Unknown
-        );
+        let peer_scope = Scope::authorize(&program, peer, peer, Access::Append).unwrap();
+        append_once(
+            &mut conn,
+            &relay.prefix,
+            &peer_scope,
+            RELATION.into(),
+            Direction::parse(FIRST, SECOND).unwrap(),
+        )
+        .unwrap();
+        let facts = Facts {
+            tickets: [(
+                "QSL-1".into(),
+                TicketFacts {
+                    blockers: [("OPERATOR-PAUSE".into(), "pause:42".into())].into(),
+                    tracker_requires_creator: true,
+                    ..Default::default()
+                },
+            )]
+            .into(),
+            ..Default::default()
+        };
+        for stopping in [lane.as_str(), peer] {
+            let context = Context {
+                program: &program.program,
+                lane: stopping,
+                session: "verified-turn",
+                child: None,
+            };
+            for (blocker, evidence, permits) in [
+                ("QSL-2", "linear:QSL-2", false),
+                ("OPERATOR-PAUSE", "pause:42", true),
+            ] {
+                let input: Input = serde_json::from_value(serde_json::json!({
+                    "last_assistant_message":format!("HALT {}", serde_json::json!({
+                        "ticket":"QSL-1", "state":"blocked", "blocker":blocker,"evidence":evidence
+                    }))
+                }))
+                .unwrap();
+                let refusal = input.check_with_journal(&context, Ok(&facts), None, |rows| {
+                    if !permits {
+                        assert_eq!(
+                            rows.last().unwrap()["reason"],
+                            "blocker_creation_authority_unavailable"
+                        );
+                    }
+                    Ok(())
+                });
+                assert_eq!(refusal.is_none(), permits);
+            }
+        }
     }
 }

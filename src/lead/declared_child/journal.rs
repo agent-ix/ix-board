@@ -84,6 +84,12 @@ pub(super) struct Observation {
     pub(super) observed_at_ms: i64,
 }
 
+impl Receipt {
+    pub(super) fn original_outcome(&self) -> Option<&Observation> {
+        self.provider_outcome.as_ref()
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Journal {
@@ -347,6 +353,28 @@ impl Journal {
         self.calls.iter().find(|receipt| receipt.call == *call)
     }
 
+    #[implements("FR-057-AC-33", "FR-057-AC-36")]
+    pub(super) fn verify_pending_replay(
+        &self,
+        parent: &Parent,
+        call: &Call,
+        operation: &Operation,
+        generation: u64,
+    ) -> Result<(), Error> {
+        let original = self.find(call).ok_or(Error::Conflict)?;
+        if self.conflicting
+            || original.parent != *parent
+            || original.operation != *operation
+            || original.process_generation != Some(generation)
+        {
+            return Err(Error::Conflict);
+        }
+        if original.result.is_some() || original.original_outcome().is_some() {
+            return Err(Error::Replay);
+        }
+        Ok(())
+    }
+
     pub(super) fn bind_original_generation(
         &mut self,
         call: &Call,
@@ -489,6 +517,55 @@ pub(super) mod tests {
     use crate::lead::{declared_child::Kind, epochs::AssignmentRevision};
 
     const CHILD: &str = "01a2b3c4-d5e6-47f8-9012-3456789abcd0";
+
+    #[test]
+    #[trace("FR-057-AC-33", "FR-057-AC-36")]
+    fn pre_replay_requires_the_original_pending_reservation_without_outcome() {
+        let (mut journal, parent, call, operation) = fixture();
+        assert!(
+            journal
+                .verify_pending_replay(&parent, &call, &operation, 7)
+                .is_err()
+        );
+        journal
+            .reserve(parent.clone(), call.clone(), operation.clone(), 2)
+            .unwrap();
+        journal.bind_original_generation(&call, 7).unwrap();
+        assert_eq!(
+            journal.verify_pending_replay(&parent, &call, &operation, 7),
+            Ok(())
+        );
+        assert!(
+            journal
+                .verify_pending_replay(&parent, &call, &operation, 8)
+                .is_err()
+        );
+        journal
+            .record_provider_outcome(
+                &parent,
+                &call,
+                &operation,
+                7,
+                Observation {
+                    outcome: Outcome::Spawned {
+                        child: CHILD.into(),
+                    },
+                    observed_at_ms: 3,
+                },
+            )
+            .unwrap();
+        assert!(
+            journal
+                .verify_pending_replay(&parent, &call, &operation, 7)
+                .is_err()
+        );
+        assert_eq!(journal.settle_provider_outcome(&call, false), Ok(true));
+        assert!(
+            journal
+                .verify_pending_replay(&parent, &call, &operation, 7)
+                .is_err()
+        );
+    }
 
     pub(in crate::lead::declared_child) fn fixture() -> (Journal, Parent, Call, Operation) {
         let parent = Parent {

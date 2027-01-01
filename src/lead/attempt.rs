@@ -3,7 +3,8 @@
 
 //! Exact lead decision phases (FR-057-AC-32, FR-057-AC-33, FR-057-AC-36).
 
-use std::cell::{Cell, OnceCell};
+use std::cell::OnceCell;
+use std::time::{Duration, Instant};
 
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
@@ -12,6 +13,19 @@ use serde_json::{Value, json};
 use crate::halt::Context;
 
 const MAX_RECORD_BYTES: usize = 128 * 1024;
+pub(super) const SUPERVISOR_AUDIT_WINDOW: Duration = Duration::from_millis(60);
+pub(super) const STOP_ID_ENV: &str = "IX_BOARD_PRIVATE_STOP_ATTEMPT";
+
+pub(crate) fn connect_bounded(
+    deadline: Instant,
+) -> Result<(String, redis::Connection), &'static str> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let operation = remaining.min(SUPERVISOR_AUDIT_WINDOW) / 20;
+    if operation < Duration::from_millis(1) {
+        return Err("attempt audit deadline elapsed");
+    }
+    crate::halt::connect_for(operation)
+}
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(transparent)]
@@ -57,20 +71,29 @@ pub(crate) enum Phase {
     Outcome,
 }
 
-/// A Stop ID allocated inside the worker. Only verified intake can attach a phase.
+/// Private supervisor correlation. Only verified worker intake can attach a phase.
 pub(crate) struct Stop {
     id: Id,
     session: OnceCell<String>,
-    stored: Cell<bool>,
+    deadline: Instant,
 }
 
 impl Stop {
-    pub(super) fn new() -> Option<Self> {
-        Some(Self {
-            id: Id::stop()?,
+    pub(super) fn from_supervisor(deadline: Instant) -> Option<Self> {
+        let raw = std::env::var(STOP_ID_ENV).ok()?;
+        let suffix = raw.strip_prefix("stop-")?;
+        if suffix.len() != 32 || !suffix.bytes().all(|ch| ch.is_ascii_hexdigit()) {
+            return None;
+        }
+        Some(Self::new(Id::parse(&raw)?, deadline))
+    }
+
+    fn new(id: Id, deadline: Instant) -> Self {
+        Self {
+            id,
             session: OnceCell::new(),
-            stored: Cell::new(false),
-        })
+            deadline,
+        }
     }
 
     pub(super) fn verify(&self, session: &str) {
@@ -88,39 +111,44 @@ impl Stop {
         .then_some(&self.id)
     }
 
-    pub(crate) fn stored(&self) {
-        self.stored.set(true);
-    }
-
-    pub(super) fn receipt(&self) -> Option<Id> {
-        self.stored.get().then(|| self.id.clone())
-    }
-
-    /// Record a candidate from an owner other than the regular halt journal.
-    pub(super) fn candidate(&self, context: &Context<'_>, event: Value) {
+    /// Project a verified candidate after the owner makes its decision.
+    pub(super) fn candidate(&self, context: &Context<'_>, mut event: Value) {
         let Some(id) = self.id_for(context) else {
             return;
         };
-        let result = crate::halt::connect().and_then(|(prefix, mut conn)| {
+        if let Some(object) = event.as_object_mut() {
+            object.insert("decision_point".to_owned(), json!("lead_stop_candidate"));
+        }
+        let result = connect_bounded(self.deadline).and_then(|(prefix, mut conn)| {
             write(
                 &mut conn,
                 &prefix,
                 &Record::new(context, id, Phase::Candidate, event),
             )
         });
-        match result {
-            Ok(()) => self.stored(),
-            Err(reason) => eprintln!("{}", json!({"status":"UNKNOWN","reason":reason})),
+        if let Err(reason) = result {
+            eprintln!("{}", json!({"status":"UNKNOWN","reason":reason}));
         }
     }
-}
 
-/// Private worker output. The attempt is never supplied by the hook envelope.
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct WorkerAnswer {
-    pub(super) response: Value,
-    pub(super) attempt: Option<Id>,
+    #[implements("FR-057-AC-32", "FR-057-AC-36")]
+    pub(super) fn after_halt(
+        &self,
+        context: &Context<'_>,
+        original: Result<(), &'static str>,
+        mut candidate: Value,
+        policy: Option<&Value>,
+    ) -> Result<(), &'static str> {
+        if let Err(reason) = original {
+            candidate = json!({"answer":"cannot_decide","reason":reason});
+        } else if let Some(policy) = policy {
+            candidate["declared_policy"] = json!({
+                "sha256":super::declared_policy::embedded_sha256(), "decision":policy
+            });
+        }
+        self.candidate(context, candidate);
+        original
+    }
 }
 
 #[implements("FR-057-AC-32", "FR-057-AC-36")]
@@ -128,16 +156,36 @@ pub(super) fn delivered(
     program: &str,
     lane: &str,
     id: &Id,
-    response: Value,
+    response: &Value,
+    failure: Option<&str>,
+    deadline: Instant,
 ) -> Result<(), &'static str> {
-    let (prefix, mut conn) = crate::halt::connect()?;
-    let original = read(&mut conn, &prefix, program, lane, id)?
+    let (prefix, mut conn) = connect_bounded(deadline)?;
+    deliver_on(&mut conn, &prefix, program, lane, id, response, failure)
+}
+
+fn deliver_on(
+    conn: &mut redis::Connection,
+    prefix: &str,
+    program: &str,
+    lane: &str,
+    id: &Id,
+    response: &Value,
+    failure: Option<&str>,
+) -> Result<(), &'static str> {
+    let original = read(conn, prefix, program, lane, id)?
         .into_iter()
-        .find(|row| row.phase == Phase::Candidate)
-        .ok_or("original Stop candidate unavailable")?;
+        .find(|row| {
+            row.phase == Phase::Candidate && !row.session.is_empty() && row.child.is_none()
+        });
+    let Some(original) = original else {
+        return Ok(());
+    };
     let original =
-        watch_phase(&mut conn, &prefix, &original)?.ok_or("original Stop candidate unavailable")?;
-    let result = if response["decision"] == "block" {
+        watch_phase(conn, prefix, &original)?.ok_or("original Stop candidate unavailable")?;
+    let result = if failure.is_some() {
+        "cannot_decide"
+    } else if response["decision"] == "block" {
         if original.event["answer"] == "cannot_decide" {
             "cannot_decide"
         } else {
@@ -150,14 +198,26 @@ pub(super) fn delivered(
         &original.context(),
         id,
         Phase::Delivered,
-        json!({"decision_point":"lead_stop_delivery","result":result,"resolution":response}),
+        json!({"decision_point":"lead_stop_delivery","result":result,"resolution":response,
+            "reason":failure}),
     );
-    write(&mut conn, &prefix, &row)
+    write(conn, prefix, &row)
 }
 
-fn write(conn: &mut redis::Connection, prefix: &str, row: &Record) -> Result<(), &'static str> {
-    if watch_phase(conn, prefix, row)?.is_some() {
-        return Ok(());
+pub(crate) fn write(
+    conn: &mut redis::Connection,
+    prefix: &str,
+    row: &Record,
+) -> Result<(), &'static str> {
+    if let Some(prior) = watch_phase(conn, prefix, row)? {
+        redis::cmd("UNWATCH")
+            .exec(conn)
+            .map_err(|_| "attempt journal unavailable")?;
+        return if prior.event == row.event {
+            Ok(())
+        } else {
+            Err("attempt phase conflicts with its original")
+        };
     }
     let mut pipe = redis::pipe();
     pipe.atomic();
@@ -373,25 +433,45 @@ mod tests {
             session: "one-turn",
             child: None,
         };
-        let first = Stop::new().unwrap();
-        let next = Stop::new().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let first = Stop::new(Id::stop().unwrap(), deadline);
+        let next = Stop::new(Id::stop().unwrap(), deadline);
         assert!(first.id_for(&context).is_none());
         first.verify(context.session);
         next.verify(context.session);
         let id = first.id_for(&context).unwrap();
         assert_ne!(next.id_for(&context).unwrap(), id);
-        let original = json!({"answer":"cannot_decide","reason":"tracker cache unavailable"});
+        let original = json!({"answer":"allow"});
+        let timeout = json!({"decision":"block","reason":"guard deadline"});
+        deliver_on(
+            &mut conn,
+            &relay.prefix,
+            context.program,
+            context.lane,
+            id,
+            &timeout,
+            Some("verification_deadline"),
+        )
+        .unwrap();
+        assert!(
+            read(&mut conn, &relay.prefix, context.program, context.lane, id)
+                .unwrap()
+                .is_empty()
+        );
         let candidate = Record::new(&context, id, Phase::Candidate, original.clone());
         write(&mut conn, &relay.prefix, &candidate).unwrap();
-        let conflicting = Record::new(&context, id, Phase::Candidate, json!({"answer":"allow"}));
-        write(&mut conn, &relay.prefix, &conflicting).unwrap();
-        let delivered = Record::new(
-            &context,
+        let conflicting = Record::new(&context, id, Phase::Candidate, json!({"answer":"refuse"}));
+        assert!(write(&mut conn, &relay.prefix, &conflicting).is_err());
+        deliver_on(
+            &mut conn,
+            &relay.prefix,
+            context.program,
+            context.lane,
             id,
-            Phase::Delivered,
-            json!({"result":"cannot_decide"}),
-        );
-        write(&mut conn, &relay.prefix, &delivered).unwrap();
+            &timeout,
+            Some("verification_deadline"),
+        )
+        .unwrap();
         redis::cmd("DEL")
             .arg(candidate.stream(&relay.prefix))
             .exec(&mut conn)
@@ -410,6 +490,8 @@ mod tests {
             [Phase::Candidate, Phase::Delivered]
         );
         assert_eq!(rows[0].event, original);
+        assert_eq!(rows[1].event["result"], "cannot_decide");
+        assert_eq!(rows[1].event["reason"], "verification_deadline");
         assert!(
             read(
                 &mut reopened,
@@ -420,6 +502,28 @@ mod tests {
             )
             .unwrap()
             .is_empty()
+        );
+    }
+
+    #[test]
+    #[trace("FR-057-AC-36")]
+    fn attempt_audit_budget_and_overflow_preserve_the_original_result() {
+        let context = Context {
+            program: "FACTORY",
+            lane: "titan:factory:tools",
+            session: "verified-turn",
+            child: None,
+        };
+        let id = Id::stop().unwrap();
+        let stop = Stop::new(id.clone(), Instant::now());
+        stop.verify(context.session);
+        let value = json!({"answer":"allow", "data":"x".repeat(MAX_RECORD_BYTES)});
+        let oversized = Record::new(&context, &id, Phase::Candidate, value.clone());
+        assert_eq!(oversized.encode(), Err("attempt record exceeds its bound"));
+        assert_eq!(stop.after_halt(&context, Ok(()), value, None), Ok(()));
+        assert_eq!(
+            stop.after_halt(&context, Err("protected fence changed"), json!({}), None),
+            Err("protected fence changed")
         );
     }
 }

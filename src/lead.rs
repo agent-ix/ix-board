@@ -92,6 +92,9 @@ pub enum Command {
     Recover(recovery::Args),
     /// Read bounded mechanical coordination history without probing any host.
     Events(sources::Args),
+    /// Record or inspect a self-reported tracker blocker claim.
+    #[command(subcommand)]
+    BlockerClaim(blocker_evidence::Command),
     /// Consume the native child lifecycle hook for an opted-in declared lane.
     ChildHook(Target),
     /// Bind one exact live native child to a declared delivery envelope.
@@ -2197,11 +2200,8 @@ fn project_halt_facts(
             item.completion_unavailable = matches!(report.role, "code-lead" | "reviewer");
             continue;
         };
-        if report.role == "code-lead" {
-            // No current provider adapter supplies an exact recorded creator.
-            let tracker = blocker_evidence::Tracker::default();
-            item.tracker_blockers = Some(tracker.paths(issue, &issues, &report.lane, now / 1000));
-        } else {
+        item.tracker_requires_creator = report.role == "code-lead";
+        if !item.tracker_requires_creator {
             item.record_dependencies(issue, &issues);
         }
         if let Some(pause) = &work.paused
@@ -2480,6 +2480,12 @@ impl ScopedStop<'_> {
                 let context = self.halt_context(Some(event));
                 let _ = event.halt.observe(&context);
                 let _ = event.halt.check(&context, None, Some(refusal));
+                if let Some(stop) = stop
+                    && self.verify_role_refusal(event, role_mode.as_ref().ok(), deadline)
+                {
+                    stop.verify(&event.session_id);
+                    stop.candidate(&context, json!({"answer":"refuse","reason":refusal}));
+                }
             }
             return check.apply(json!({}));
         }
@@ -2524,6 +2530,51 @@ impl ScopedStop<'_> {
             crate::agents::lead_eval::child_dispatch_enabled(&self.target.program, &work.binding)
                 .map_err(|_| "verified native role configuration is unavailable or inconsistent")?;
         Ok((enabled, Some(work)))
+    }
+
+    #[implements("FR-057-AC-32", "FR-057-AC-33")]
+    fn verify_role_refusal(
+        &self,
+        event: &Event,
+        role_mode: Option<&(bool, Option<Snapshot>)>,
+        deadline: std::time::Instant,
+    ) -> bool {
+        if self.role != Some(crate::role_state::Role::CodeLead) || !event.main_stop() {
+            return false;
+        }
+        if let Some(path) = self.assignment_file {
+            return deadline > std::time::Instant::now()
+                && assignment::verified_stop(
+                    self.target,
+                    path,
+                    event,
+                    self.assignment_harness.unwrap_or_default(),
+                );
+        }
+        let Some((_, Some(work))) = role_mode else {
+            return false;
+        };
+        if work.version != relay_work_wire::SNAPSHOT_VERSION
+            || !work.binding.address.eq_ignore_ascii_case(&self.target.lane)
+            || !fresh_ms(crate::work_scope::now_ms(), work.observed_at_ms, 10_000)
+        {
+            return false;
+        }
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining < Duration::from_millis(10) {
+            return false;
+        }
+        connect_within((remaining / 4).min(Duration::from_millis(100)))
+            .ok()
+            .and_then(|mut relay| fetch(&mut relay, &self.target.program).ok())
+            .is_some_and(|program| {
+                program.scope().lanes.iter().any(|lane| {
+                    lane.address.eq_ignore_ascii_case(&self.target.lane)
+                        && lane.binding.as_ref().is_none_or(|binding| {
+                            binding.role == crate::program_review::DutyRole::CodeLead
+                        })
+                })
+            })
     }
 
     #[implements("FR-057-AC-18", "FR-057-AC-20")]
@@ -2596,13 +2647,24 @@ impl ScopedStop<'_> {
                 assignment,
                 refusal.or(pending.as_deref()),
                 |events| {
+                    let candidate = stop
+                        .and_then(|stop| stop.id_for(&context))
+                        .and_then(|_| events.last().cloned());
                     let fence = report.and_then(|report| {
                         report
                             .child_journal_fence
                             .as_ref()
                             .map(|fence| (fence, report.program_revision))
                     });
-                    crate::halt::append_declared_stop(&context, events, declared, fence)
+                    let original =
+                        crate::halt::append_declared_stop(&context, events, declared, fence);
+                    if let (Some(stop), Some(candidate)) = (stop, candidate) {
+                        let policy = report
+                            .and_then(|report| report.declared_evaluation.as_ref())
+                            .and_then(|evaluation| evaluation.get("lane"));
+                        return stop.after_halt(&context, original, candidate, policy);
+                    }
+                    original
                 },
             )
             .map_or_else(
@@ -2623,59 +2685,70 @@ impl ScopedStop<'_> {
             let Some(deadline) = review_authority::worker_deadline() else {
                 return ExitCode::FAILURE;
             };
-            let stop = attempt::Stop::new();
+            let stop = attempt::Stop::from_supervisor(deadline);
             let response = self.worker(deadline, stop.as_ref());
-            let frame = attempt::WorkerAnswer {
-                response,
-                attempt: stop.as_ref().and_then(attempt::Stop::receipt),
-            };
-            let Ok(frame) = serde_json::to_string(&frame) else {
-                return ExitCode::FAILURE;
-            };
-            println!("{frame}");
+            println!("{response}");
             return ExitCode::SUCCESS;
         }
-        let answer = self.supervise().unwrap_or_else(|failure| {
-            use review_authority::WorkerFailure;
-            let (reason, audit_reason) = match failure {
-                WorkerFailure::Deadline => ("guard deadline", "verification_deadline"),
-                WorkerFailure::Unavailable => ("guard worker unavailable", "worker_unavailable"),
-            };
-            crate::halt::supervisor_refusal(&self.halt_context(None), audit_reason);
-            eprintln!("{}", json!({"status":"UNKNOWN","reason":reason}));
-            let refusal = "Halt verification did not finish. Retry the scoped declaration.";
-            let response = self.role.map_or_else(
-                || json!({"decision":"block","reason":refusal}),
-                |role| role_stop::Check::unavailable(role, refusal).apply(json!({})),
-            );
-            attempt::WorkerAnswer {
-                response,
-                attempt: None,
+        let id = attempt::Id::stop();
+        let deadline = std::time::Instant::now() + self.timeout();
+        let result = self.supervise(id.as_ref(), deadline);
+        let (answer, failure) = match result {
+            Ok(answer) => (answer, None),
+            Err(failure) => {
+                use review_authority::WorkerFailure;
+                let (reason, audit_reason) = match failure {
+                    WorkerFailure::Deadline => ("guard deadline", "verification_deadline"),
+                    WorkerFailure::Unavailable => {
+                        ("guard worker unavailable", "worker_unavailable")
+                    }
+                };
+                eprintln!("{}", json!({"status":"UNKNOWN","reason":reason}));
+                let refusal = "Halt verification did not finish. Retry the scoped declaration.";
+                let response = self.role.map_or_else(
+                    || json!({"decision":"block","reason":refusal}),
+                    |role| role_stop::Check::unavailable(role, refusal).apply(json!({})),
+                );
+                (response, Some(audit_reason))
             }
-        });
+        };
         {
             let mut output = std::io::stdout().lock();
-            if writeln!(output, "{}", answer.response).is_err() || output.flush().is_err() {
+            if writeln!(output, "{answer}").is_err() || output.flush().is_err() {
                 return ExitCode::FAILURE;
             }
         }
-        if let Some(id) = answer.attempt
+        if let Some(id) = id
             && let Err(reason) = attempt::delivered(
                 &self.target.program,
                 &self.target.lane,
                 &id,
-                answer.response,
+                &answer,
+                failure,
+                deadline,
             )
         {
             eprintln!("{}", json!({"status":"UNKNOWN","reason":reason}));
         }
+        if let Some(reason) = failure {
+            crate::halt::supervisor_refusal(&self.halt_context(None), reason, deadline);
+        }
         ExitCode::SUCCESS
     }
 
-    fn supervise(&self) -> Result<attempt::WorkerAnswer, review_authority::WorkerFailure> {
+    fn supervise(
+        &self,
+        id: Option<&attempt::Id>,
+        deadline: std::time::Instant,
+    ) -> Result<Value, review_authority::WorkerFailure> {
         use review_authority::WorkerFailure;
         let binary = std::env::current_exe().map_err(|_| WorkerFailure::Unavailable)?;
         let mut command = std::process::Command::new(binary);
+        if let Some(id) = id {
+            command.env(attempt::STOP_ID_ENV, id.as_str());
+        } else {
+            command.env_remove(attempt::STOP_ID_ENV);
+        }
         command.args([
             "lead",
             "stop",
@@ -2703,14 +2776,13 @@ impl ScopedStop<'_> {
         if let Some(role) = self.role {
             command.args(["--role-state", role.as_str()]);
         }
-        let frame = review_authority::supervise_worker(&mut command, self.timeout())?;
-        let answer: attempt::WorkerAnswer =
-            serde_json::from_value(frame).map_err(|_| WorkerFailure::Unavailable)?;
-        answer
-            .response
-            .is_object()
-            .then_some(answer)
-            .ok_or(WorkerFailure::Unavailable)
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        let worker_budget = if id.is_some() {
+            remaining.saturating_sub(attempt::SUPERVISOR_AUDIT_WINDOW)
+        } else {
+            remaining
+        };
+        review_authority::supervise_worker(&mut command, worker_budget)
     }
 
     fn timeout(&self) -> Duration {
@@ -2753,6 +2825,7 @@ pub fn run(command: Command) -> ExitCode {
         Command::DeferCleanup(args) => return cleanup::run(args),
         Command::Recover(args) => return recovery::run(args),
         Command::Events(args) => return sources::events(&args),
+        Command::BlockerClaim(command) => return blocker_evidence::run(command),
         Command::ChildHook(target) => return declared_execution::child_hook(target),
         Command::DeclareChildBinding(args) => {
             return declared_execution::declare_child_binding(args);
