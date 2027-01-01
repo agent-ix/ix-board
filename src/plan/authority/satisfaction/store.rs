@@ -133,7 +133,7 @@ impl Journal {
             || governing.members.len() != plan.changes.len()
             || !governing.members.keys().eq(index.outcomes.keys())
             || *delivery_digest != digest(plan)?
-            || !delivery::valid_candidate(plan)
+            || (index.satisfied.is_none() && !delivery::valid_candidate(plan))
         {
             return Err(refusal("governing E029 changed"));
         }
@@ -217,17 +217,25 @@ pub(crate) fn controller(
         issuer: "Board".into(),
         id: format!("satisfy:{}", index.committed),
     };
+    // T16 reads the sealed result before any fresh T15 decision. It never
+    // reruns the current delivery policy or creates a replacement receipt.
+    if let Some(key) = &index.satisfied {
+        let (_, Fact::E326(original)) = journal.get(key, "M04")? else {
+            return Err(refusal("missing E326"));
+        };
+        if key != &event.id
+            || original.request != request
+            || project(&cut.governing, &event, Some(original)).map_err(refusal)? != &cut
+        {
+            return Err(refusal("wrong satisfaction identity"));
+        }
+        return Ok(Some((p.revision(), key.clone())));
+    }
     let Decision::Commit(result) =
         commit(&cut.governing, &request, &cut, &event, None).map_err(refusal)?
     else {
         return Err(refusal("unexpected decision"));
     };
-    if let Some(key) = &index.satisfied {
-        if key != &event.id || journal.verify(key, &result)? > p.revision() {
-            return Err(refusal("wrong satisfaction identity"));
-        }
-        return Ok(Some((p.revision(), key.clone())));
-    }
     let next = p
         .revision()
         .checked_add(1)

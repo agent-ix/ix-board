@@ -51,9 +51,21 @@ enum Decision {
         validation_id: String,
     },
     E324Completed {
-        terminal_receipt: String,
-        inventory_sha256: String,
+        terminal_receipt: Completion,
     },
+}
+
+/// The original M03-CommitCompletion record, not a fresh custody assessment.
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Completion {
+    program: String,
+    completing_revision: u64,
+    completed_revision: u64,
+    activation_id: String,
+    request_id: String,
+    inventory_sha256: String,
+    release_id: String,
 }
 
 fn message(error: impl ToString) -> String {
@@ -153,8 +165,7 @@ pub fn project(
         }
         if let Some(completion) = &control.completion {
             let Decision::E324Completed {
-                terminal_receipt,
-                inventory_sha256,
+                terminal_receipt: terminal,
             } = &completion.decision
             else {
                 return Err("missing E324".into());
@@ -162,9 +173,17 @@ pub fn project(
             if completion.original(program.name(), &lines)?
                 <= activation.original(program.name(), &lines)?
                 || completion.candidate_revision <= activation.written_revision
-                || terminal_receipt.trim().is_empty()
-                || inventory_sha256.len() != 64
-                || !inventory_sha256.bytes().all(|b| b.is_ascii_hexdigit())
+                || terminal.completing_revision != completion.candidate_revision
+                || terminal.completed_revision != completion.written_revision
+                || terminal.program != program.name()
+                || terminal.activation_id != activation.event()?.id
+                || terminal.request_id.trim().is_empty()
+                || terminal.release_id.trim().is_empty()
+                || terminal.inventory_sha256.len() != 64
+                || !terminal
+                    .inventory_sha256
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit())
             {
                 return Err("invalid retained terminal receipt".into());
             }
@@ -478,8 +497,24 @@ mod tests {
             at_ms: crate::work_scope::now_ms(),
             document_sha256: digest(&s).unwrap(),
             decision: Decision::E324Completed {
-                terminal_receipt: "terminal-5".into(),
-                inventory_sha256: "a".repeat(64),
+                terminal_receipt: Completion {
+                    program: "swm".into(),
+                    completing_revision: 4,
+                    completed_revision: 5,
+                    activation_id: s
+                        .lifecycle
+                        .as_ref()
+                        .unwrap()
+                        .activation
+                        .as_ref()
+                        .unwrap()
+                        .event()
+                        .unwrap()
+                        .id,
+                    request_id: "request-4".into(),
+                    inventory_sha256: "a".repeat(64),
+                    release_id: "verified-absence-4".into(),
+                },
             },
         };
         s.lifecycle.as_mut().unwrap().completion = Some(terminal.clone());
