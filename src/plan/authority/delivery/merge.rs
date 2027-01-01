@@ -7,6 +7,10 @@ use super::*;
 #[path = "merge_clock_cases.rs"]
 mod clock_row_conformance;
 
+#[cfg(test)]
+#[path = "merge_cases.rs"]
+mod row_conformance;
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Candidate {
@@ -423,6 +427,8 @@ pub(super) enum Input {
     Fence {
         custody: Custody,
         observed_at: u64,
+        #[serde(default)]
+        source: Option<OriginalEvidence>,
     },
     Lapse {
         clock: Clock,
@@ -761,7 +767,7 @@ pub(super) fn apply(
                 && state.unused(custody)? =>
         {
             effects.push(publish("E424", subject));
-            revoke(&mut next, &mut effects, subject);
+            queue_revocation(&mut next, &mut effects);
         }
         (
             72 | 77 | 82 | 87 | 92,
@@ -769,11 +775,12 @@ pub(super) fn apply(
                 head,
                 base: Some(base),
                 current: Some(cut),
-                ..
+                custody,
             },
         ) if state.candidate.group.is_none()
             && head == &state.candidate.member.head
             && git_oid(base)
+            && state.unused(custody)?
             && cut.status(&state.candidate)? == GuardDisposition::Qualified => {}
         (
             73 | 78 | 83 | 88 | 93,
@@ -823,18 +830,20 @@ pub(super) fn apply(
         (75 | 76 | 80 | 81 | 85 | 86 | 90 | 91 | 95 | 96, Input::Withdraw { custody })
             if state.unused(custody)? =>
         {
-            revoke(&mut next, &mut effects, subject)
+            queue_revocation(&mut next, &mut effects);
         }
         (70 | 71, Input::Withdraw { custody }) if state.unused(custody)? => {
-            revoke(&mut next, &mut effects, subject);
+            revoke(&mut next);
         }
         (
             105 | 107,
             Input::Fence {
                 custody,
                 observed_at,
+                source,
             },
-        ) if state.unused(custody)?
+        ) if fence_source(row, source.as_ref())?
+            && state.unused(custody)?
             && state
                 .authorization
                 .as_ref()
@@ -846,9 +855,10 @@ pub(super) fn apply(
             106 | 108,
             Input::Fence {
                 custody: Custody::Active(attempt),
+                source,
                 ..
             },
-        ) if state.same_attempt(attempt) => {
+        ) if fence_source(row, source.as_ref())? && state.same_attempt(attempt) => {
             effects.push(request(
                 RequestKind::ReconcileOriginalMerge,
                 &attempt.lookup,
@@ -871,7 +881,7 @@ pub(super) fn apply(
             && git_oid(base)
             && state.unused(custody)? =>
         {
-            revoke(&mut next, &mut effects, subject);
+            queue_revocation(&mut next, &mut effects);
             effects.push(request(RequestKind::RepinGroupTest, subject));
         }
         (
@@ -882,7 +892,8 @@ pub(super) fn apply(
                 custody,
             },
         ) if elapsed(state, clock, *observed_at) && state.unused(custody)? => {
-            revoke(&mut next, &mut effects, subject);
+            revoke(&mut next);
+            effects.push(publish("E423", subject));
         }
         (
             157 | 158,
@@ -905,12 +916,30 @@ pub(super) fn apply(
     }))
 }
 
-fn revoke(state: &mut State, effects: &mut Vec<Effect>, subject: &QualifiedRef) {
-    if state.authorization.take().is_some() {
-        effects.push(publish("E423", subject));
-    }
+fn revoke(state: &mut State) -> Option<Authorization> {
     state.attempt = None;
     state.admission = None;
+    state.authorization.take()
+}
+
+fn queue_revocation(state: &mut State, effects: &mut Vec<Effect>) {
+    if let Some(authorization) = revoke(state) {
+        effects.push(request(
+            RequestKind::RevokeOriginalAuthorization,
+            &authorization.intent.subject,
+        ));
+    }
+}
+
+fn fence_source(row: u16, source: Option<&OriginalEvidence>) -> Result<bool, Refusal> {
+    let source = source.ok_or(Refusal::Unknown("original Runtime generation event"))?;
+    valid(source)?;
+    let expected = if matches!(row, 105 | 106) {
+        "E149"
+    } else {
+        "E162"
+    };
+    Ok(source.source.subject.kind == expected)
 }
 
 fn elapsed(state: &State, clock: &Clock, now: u64) -> bool {

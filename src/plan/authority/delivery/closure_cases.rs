@@ -126,7 +126,7 @@ fn fixture(row: &row_cases::RowCase) -> (Record, Data) {
             }
         }
         "m48_t04" => Input::Superseded(row_cases::occurrence(row)),
-        "m48_t05" => Input::Cancelled(row_cases::occurrence(row)),
+        "m48_t05" => Input::Cancelled(original("E048", "original unused cancellation")),
         "m48_t06" | "m48_t10" | "m48_t23_provedelivery" => {
             state.delivered = None;
             if row.binding.operation == "m48_t23_provedelivery" {

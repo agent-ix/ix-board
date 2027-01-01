@@ -385,6 +385,7 @@ pub(super) fn apply(
             if proof.source.subject.kind != "E048" {
                 return Err(Refusal::Scope);
             }
+            effects.push(publish("M48-ClosureFinalized", subject));
         }
         (
             "m48_t06"

@@ -289,6 +289,7 @@ pub(super) enum RequestKind {
     ObserveOriginalDelivery,
     RecordExternalMergeDivergence,
     RepinGroupTest,
+    RevokeOriginalAuthorization,
     ReadMissingDelivery,
     CompleteClosure,
     ReconcileOriginalClose,
@@ -325,7 +326,8 @@ impl RequestKind {
             | Self::CancelOriginalCombinedTest
             | Self::QualifyNewCombinedTest => "Build",
             Self::ObtainReview | Self::RecordJointReview => "Review",
-            Self::RetainMemberMergeDuty
+            Self::RevokeOriginalAuthorization
+            | Self::RetainMemberMergeDuty
             | Self::ReconcileBatchHoldRelease
             | Self::RetainOriginalEffectOrWake
             | Self::ReadOverdueSettlementOwner => "Custody",

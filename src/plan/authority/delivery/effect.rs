@@ -599,7 +599,7 @@ mod tests {
         }
     }
 
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, Debug)]
     enum Fault {
         None,
         BeforeCallback,
@@ -788,7 +788,10 @@ mod tests {
                 assert_eq!(
                     first_result.is_ok(),
                     matches!(fault, Fault::None),
-                    "{provider}: {first_result:?}"
+                    "{provider} {fault:?}: {first_result:?}; native callback {}, projections {}, provider writes {}",
+                    ports.entries.load(Ordering::Relaxed),
+                    ports.projections.load(Ordering::Relaxed),
+                    ports.writes.load(Ordering::Relaxed),
                 );
                 let writes = usize::from(matches!(fault, Fault::None | Fault::LostReply));
                 assert_eq!(ports.writes.load(Ordering::Relaxed), writes);
