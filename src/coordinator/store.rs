@@ -23,6 +23,9 @@ use super::{
 };
 use crate::fleet::ClassKind;
 
+mod collection;
+pub(super) use collection::Collection;
+
 pub(super) struct Store(Connection, PathBuf);
 
 #[derive(Deserialize, Serialize)]
@@ -77,6 +80,9 @@ impl Store {
             CREATE TABLE IF NOT EXISTS guard_conditions(coordinator TEXT NOT NULL,program TEXT NOT NULL,id TEXT NOT NULL,finding TEXT NOT NULL,PRIMARY KEY(coordinator,program,id));
             CREATE TABLE IF NOT EXISTS guard_binding_hints(coordinator TEXT NOT NULL,program TEXT NOT NULL,binding TEXT NOT NULL,PRIMARY KEY(coordinator,program));
             CREATE TABLE IF NOT EXISTS guard_prompt_budget(coordinator TEXT PRIMARY KEY,last_prompt_ms INTEGER NOT NULL);")
+            .map_err(error)?;
+        connection
+            .execute_batch(collection::SCHEMA)
             .map_err(error)?;
         let version: u32 = connection
             .query_row("SELECT version FROM guard_meta", [], |row| row.get(0))
@@ -242,6 +248,10 @@ impl Store {
         mut observation: Observation,
         attempt: Option<&str>,
     ) -> Result<Report, GuardError> {
+        let managed = match attempt {
+            Some(id) => collection::qualified(&self.0, id, entry, program, &observation)?,
+            None => false,
+        };
         let parked = parked_lanes(&observation.lanes);
         let is_parked = |lane: &str| {
             parked
@@ -323,7 +333,8 @@ impl Store {
                     .insert(format!("scope:{}", lane.lane), reason);
             }
         }
-        if let Some(attempt) = attempt
+        if !managed
+            && let Some(attempt) = attempt
             && current_generation(&self.1, &entry.coordinator, program)?.as_deref() != Some(attempt)
         {
             return Err(error("collection superseded by a newer refresh"));
@@ -332,7 +343,8 @@ impl Store {
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(error)?;
-        if let Some(attempt) = attempt
+        if !managed
+            && let Some(attempt) = attempt
             && current_generation(&self.1, &entry.coordinator, program)?.as_deref() != Some(attempt)
         {
             return Err(error(
@@ -340,6 +352,11 @@ impl Store {
             ));
         }
         let previous = read_report(&transaction, &entry.coordinator, program)?;
+        if managed {
+            transaction
+                .execute_batch("SAVEPOINT evaluation")
+                .map_err(error)?;
+        }
         if let Some(binding) = observation
             .binding
             .as_ref()
@@ -672,6 +689,16 @@ impl Store {
             findings,
             parked,
         };
+        if managed {
+            let older = previous
+                .as_ref()
+                .is_some_and(|prior| prior.observed_ms > report.observed_ms)
+                || current_generation(&self.1, &entry.coordinator, program)?.as_deref() != attempt;
+            if let Err(failure) = collection::publish(transaction, &report, older) {
+                eprintln!("E447 observation publication failed: {failure}");
+            }
+            return Ok(report);
+        }
         save(&transaction, &report)?;
         transaction.commit().map_err(error)?;
         Ok(report)
@@ -1034,7 +1061,7 @@ fn discard_other_versions(connection: &Connection) -> Result<(), GuardError> {
         .execute_batch(
             "DROP TABLE IF EXISTS guard_reports; DROP TABLE IF EXISTS guard_conditions;
              DROP TABLE IF EXISTS guard_binding_hints; DROP TABLE IF EXISTS guard_prompt_budget;
-             DROP TABLE IF EXISTS guard_meta;",
+             DROP TABLE IF EXISTS guard_collections; DROP TABLE IF EXISTS guard_meta;",
         )
         .map_err(error)
 }
