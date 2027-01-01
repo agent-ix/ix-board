@@ -542,7 +542,7 @@ impl LinearGraphQlSource {
             cache_namespace,
             quota_path,
             request_caller: None,
-            source_scope: crate::source::attempt::Scope::Local,
+            source_scope: crate::source::operation::scope(),
             metrics: std::sync::Arc::default(),
             retro_eval_budget: LinearRequestScope::current(),
             observation_budget: BudgetScope::current(),

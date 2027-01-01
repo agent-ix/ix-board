@@ -120,6 +120,7 @@ fn shared_redis_lab_races_replays_and_terminal_release() {
         })
         .expect("disposable Redis");
     let now = crate::work_scope::now_ms();
+    provisional_reply_loss(&mut db, now);
     let attempts = [admission(now, "a"), admission(now, "b")];
     let results = std::thread::scope(|scope| {
         let sends = attempts.each_ref().map(|attempt| {
@@ -157,5 +158,92 @@ fn shared_redis_lab_races_replays_and_terminal_release() {
     assert_eq!(
         second.compare(&mut db, Disposition::Reserved),
         Ok(Disposition::Reserved)
+    );
+}
+
+fn provisional_reply_loss(db: &mut Connection, now: i64) {
+    use crate::{
+        quota::{QuotaConfig, RequestCaller},
+        request_runs::{self, RequestLabel},
+        source::attempt::{Proposal, Scope},
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("ledger.db");
+    let caller = RequestCaller {
+        command: "plan.controller".into(),
+        program: None,
+        lane: None,
+    };
+    request_runs::begin(&path, &caller, 3).unwrap();
+    let gate = QuotaGate::open(&path, &QuotaConfig::default()).unwrap();
+    let mut attempt =
+        Proposal::linear("fixture", b"body", Scope::Local, RequestClass::Background).unwrap();
+    let mut shared = admission(now, &attempt.key);
+    shared.pool = "fixture-provisional".into();
+    shared.run = run_id().into();
+    shared.subject = attempt.request_hash.clone();
+    attempt.shared = Some(shared.clone());
+    let token = gate
+        .reserve_attempt(
+            10_000,
+            &caller,
+            RequestLabel::of("query Test { ok }", false),
+            None,
+            Some(&attempt),
+        )
+        .unwrap();
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    let count = |kind: &str| {
+        connection
+            .query_row(
+                "SELECT count(*) FROM source_attempt_events WHERE kind=?1",
+                [kind],
+                |row| row.get::<_, usize>(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(count("E232"), 0);
+    assert!(gate.dispatch(&attempt, &token, None).is_err());
+    // Lost acknowledgement just after the shared store committed.
+    shared.compare(db, Disposition::Reserved).unwrap();
+    assert_eq!(count("E232"), 0);
+    assert_eq!(shared.reconcile(&gate, db).unwrap(), Disposition::Reserved);
+    assert_eq!(shared.reconcile(&gate, db).unwrap(), Disposition::Reserved);
+    assert_eq!(count("E232"), 1);
+    request_runs::finish(&path, None).unwrap();
+    assert_eq!(gate.status().unwrap().requests_used, 0);
+    assert!(gate.dispatch(&attempt, &token, None).is_err());
+    assert_eq!(shared.reconcile(&gate, db).unwrap(), Disposition::Released);
+    assert_eq!(shared.reconcile(&gate, db).unwrap(), Disposition::Released);
+    assert_eq!(
+        shared.compare(db, Disposition::Reserved).unwrap(),
+        Disposition::Released
+    );
+    assert_eq!((count("E442"), count("E224")), (1, 0));
+}
+
+#[test]
+#[trace("FR-032-AC-12")]
+fn absent_policy_and_bad_endpoint_are_distinct_from_shared_unavailability() {
+    let mut input = admission(500, "test");
+    input.policy.clear();
+    assert_eq!(
+        input.check(&Ledger::new(), RequestClass::Operator, 500),
+        Err(Hold::MissingPolicy)
+    );
+    input.policy = "D083".into();
+    let mut endpoint = input.windows[0].clone();
+    endpoint.dimension = QuotaDimension::EndpointRequests;
+    endpoint.common_floor = 25;
+    endpoint.remaining = 25;
+    input.windows.push(endpoint);
+    assert_eq!(
+        input.check(&Ledger::new(), RequestClass::Operator, 500),
+        Err(Hold::Insufficient(QuotaDimension::EndpointRequests))
+    );
+    input.pool.clear();
+    assert_eq!(
+        input.check(&Ledger::new(), RequestClass::Background, 500),
+        Err(Hold::MissingAuthority)
     );
 }

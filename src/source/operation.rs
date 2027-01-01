@@ -196,6 +196,26 @@ pub(crate) fn install(matches: &ArgMatches) {
     let _ = RUN.set(Run::parse(matches, background));
 }
 
+/// Protected native leaves get no ordinary credential fallback. The source
+/// constructor carries the decision through clones, retries and action mode.
+pub(crate) fn scope() -> super::attempt::Scope {
+    match RUN.get() {
+        Some(Ok(run))
+            if matches!(
+                run.leaf.as_str(),
+                "review protected-provider"
+                    | "plan handoff protected-provider"
+                    | "lead case-close"
+                    | "lead case-start-build"
+            ) =>
+        {
+            super::attempt::Scope::Protected
+        }
+        Some(Err(_)) => super::attempt::Scope::Protected,
+        _ => super::attempt::Scope::Local,
+    }
+}
+
 pub(crate) fn admit(operation: Option<&str>) -> Result<RequestClass, Error> {
     let Some(command) = RUN.get() else {
         return Ok(RequestClass::Background);

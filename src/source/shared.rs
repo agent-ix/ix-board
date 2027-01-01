@@ -29,7 +29,7 @@ struct Window {
 /// evidence. An ordinary command label cannot create this type.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Admission {
+pub(super) struct Admission {
     pool: String,
     issuer: String,
     policy: String,
@@ -59,6 +59,7 @@ struct Entry {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Hold {
     MissingAuthority,
+    MissingPolicy,
     InvalidEvidence,
     Backoff,
     Insufficient(QuotaDimension),
@@ -121,7 +122,6 @@ impl Admission {
         if [
             &self.pool,
             &self.issuer,
-            &self.policy,
             &self.run,
             &self.attempt,
             &self.subject,
@@ -130,6 +130,9 @@ impl Admission {
         .any(|s| s.trim().is_empty())
         {
             return Err(Hold::MissingAuthority);
+        }
+        if self.policy.trim().is_empty() {
+            return Err(Hold::MissingPolicy);
         }
         if now >= self.deadline_ms || self.backoff_until_ms.is_some_and(|until| until > now) {
             return Err(Hold::Backoff);
@@ -241,3 +244,117 @@ impl Admission {
 
 #[cfg(test)]
 mod tests;
+
+use crate::{Error, quota::QuotaGate, request_runs::run_id};
+use rusqlite::{Transaction, params};
+
+impl Hold {
+    fn refusal(self) -> Error {
+        Error::InvalidQuotaReservation {
+            reason: match self {
+                Self::MissingAuthority | Self::Store => {
+                    "E229: shared reservation authority unavailable"
+                }
+                Self::MissingPolicy => "E233: quota dimension policy owner unavailable",
+                Self::InvalidEvidence => "E233: quota dimension evidence is incomplete or stale",
+                Self::Insufficient(QuotaDimension::Requests) => "E233: request reserve held",
+                Self::Insufficient(QuotaDimension::Complexity) => "E233: complexity reserve held",
+                Self::Insufficient(QuotaDimension::EndpointRequests) => {
+                    "E233: endpoint reserve held"
+                }
+                Self::Backoff => "E233: provider backoff",
+                Self::OriginalConflict => "M53 shared reservation identity conflict",
+            },
+        }
+    }
+}
+
+impl Admission {
+    fn bytes(&self) -> Result<Vec<u8>, Error> {
+        serde_json::to_vec(self).map_err(Error::CacheEncode)
+    }
+
+    /// Provisional and local debit share the transaction. The server estimate
+    /// and original operation are bound before leaving the local owner.
+    pub(super) fn propose(
+        &self,
+        tx: &Transaction<'_>,
+        key: &str,
+        subject: &str,
+        now: i64,
+    ) -> Result<(), Error> {
+        if self.run != run_id() || self.attempt != key || self.subject != subject {
+            return Err(Hold::OriginalConflict.refusal());
+        }
+        self.check(&Ledger::new(), RequestClass::Background, now)
+            .map_err(Hold::refusal)?;
+        let estimate = self
+            .windows
+            .iter()
+            .find(|w| w.dimension == QuotaDimension::Complexity)
+            .ok_or_else(|| Hold::InvalidEvidence.refusal())?
+            .estimate;
+        let deadline = self.windows.iter().fold(self.deadline_ms, |until, w| {
+            until
+                .min(w.reset_ms)
+                .min(w.observed_ms.saturating_add(60_000))
+        });
+        let inserted = tx
+            .execute(
+                "INSERT INTO source_shared_attempts(attempt,original,deadline)
+            SELECT a.attempt,?1,?2 FROM source_attempts a JOIN linear_runs r ON r.run_id=a.run_id
+            WHERE a.attempt=?3 AND a.run_id=?4 AND a.estimate=?5 AND r.finished_at IS NULL",
+                params![self.bytes()?, deadline, key, self.run, estimate],
+            )
+            .map_err(Error::Cache)?;
+        if inserted != 1 {
+            return Err(Hold::OriginalConflict.refusal());
+        }
+        Ok(())
+    }
+
+    /// Read the SQLite original first, including after a lost Redis reply.
+    /// Redis I/O never holds a local writer. A known fence cannot be reissued.
+    #[implements("FR-032-AC-12", "FR-031-AC-8")]
+    fn reconcile(&self, gate: &QuotaGate, db: &mut Connection) -> Result<Disposition, Error> {
+        let original = self.bytes()?;
+        let (expired,actual,fenced,confirmed)=gate.transaction(None,|tx|{
+            tx.query_row("SELECT a.expired IS NOT NULL,a.actual,a.dispatched IS NOT NULL,s.confirmed IS NOT NULL
+                FROM source_attempts a JOIN source_shared_attempts s ON s.attempt=a.attempt
+                WHERE s.attempt=?1 AND s.original=?2 AND a.run_id=?3 AND a.request_hash=?4",
+                params![self.attempt,original,self.run,self.subject],|row|Ok((row.get::<_,bool>(0)?,row.get::<_,Option<u64>>(1)?,row.get::<_,bool>(2)?,row.get::<_,bool>(3)?))).map_err(Error::Cache)
+        })?;
+        if expired {
+            return self
+                .compare(db, Disposition::Released)
+                .map_err(Hold::refusal);
+        }
+        if let Some(complexity) = actual {
+            return self
+                .compare(db, Disposition::Settled { complexity })
+                .map_err(Hold::refusal);
+        }
+        if fenced || confirmed {
+            return Ok(Disposition::Reserved);
+        }
+        if self
+            .compare(db, Disposition::Reserved)
+            .map_err(Hold::refusal)?
+            != Disposition::Reserved
+        {
+            return Err(Hold::OriginalConflict.refusal());
+        }
+        gate.transaction(None,|tx|{
+            let now=gate.effective_now(tx)?;
+            let changed=tx.execute("UPDATE source_shared_attempts SET confirmed=?1 WHERE attempt=?2 AND original=?3 AND confirmed IS NULL AND deadline>?1
+                AND EXISTS(SELECT 1 FROM source_attempts a JOIN linear_runs r ON a.run_id=r.run_id
+                JOIN linear_shared_quota q ON q.singleton=1 AND q.local_generation=a.generation
+                JOIN linear_quota_reservations t ON t.id=a.reservation AND t.generation=a.generation AND t.estimate=a.estimate AND t.paired_owner=1
+                WHERE a.attempt=?2 AND a.deadline>?1 AND a.expired IS NULL AND a.dispatched IS NULL AND r.run_id=?4 AND r.finished_at IS NULL)",
+                params![now,self.attempt,original,run_id()]).map_err(Error::Cache)?;
+            if changed!=1{return Err(Hold::OriginalConflict.refusal());}
+            tx.execute("INSERT INTO source_attempt_events VALUES (?1,'E232',?2)",params![self.attempt,now]).map_err(Error::Cache)?;
+            Ok(Disposition::Reserved)
+        })
+    }
+}

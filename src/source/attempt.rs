@@ -25,6 +25,9 @@ pub(crate) fn migrate(connection: &Connection) -> Result<(), Error> {
           CHECK (settled IS NULL OR dispatched IS NOT NULL)
         );
         CREATE INDEX IF NOT EXISTS source_attempt_run ON source_attempts(run_id);
+        CREATE TABLE IF NOT EXISTS source_shared_attempts(
+          attempt TEXT PRIMARY KEY REFERENCES source_attempts(attempt), original BLOB NOT NULL,
+          deadline INTEGER NOT NULL, confirmed INTEGER);
         CREATE TABLE IF NOT EXISTS source_attempt_events (
           attempt TEXT NOT NULL, kind TEXT NOT NULL, recorded INTEGER NOT NULL,
           PRIMARY KEY (attempt,kind)
@@ -43,9 +46,10 @@ pub(crate) enum Scope {
 
 pub(crate) struct Proposal<'a> {
     pub(crate) class: RequestClass,
-    key: String,
+    pub(super) key: String,
     namespace: &'a str,
-    request_hash: String,
+    pub(super) request_hash: String,
+    pub(super) shared: Option<super::shared::Admission>,
 }
 
 fn refused(reason: &'static str) -> Error {
@@ -83,6 +87,7 @@ impl<'a> Proposal<'a> {
             key: format!("{}:{sequence}", run_id()),
             namespace,
             request_hash: format!("{:x}", Sha256::digest(body)),
+            shared: None,
         })
     }
 
@@ -144,6 +149,10 @@ impl<'a> Proposal<'a> {
         if changed != 1 {
             return Err(refused("M53 local reservation is unavailable"));
         }
+        if let Some(shared) = &self.shared {
+            shared.propose(tx, &self.key, &self.request_hash, now)?;
+            return Ok(());
+        }
         self.event(tx, "E232", now)
     }
 
@@ -167,6 +176,8 @@ impl<'a> Proposal<'a> {
             "UPDATE source_attempts SET dispatched=?6
              WHERE attempt=?1 AND run_id=?2 AND namespace=?3 AND request_hash=?4 AND reservation=?5
              AND admitted<=?6 AND deadline>?6 AND dispatched IS NULL AND expired IS NULL
+             AND EXISTS(SELECT 1 FROM source_attempt_events e WHERE e.attempt=?1 AND e.kind='E232')
+             AND NOT EXISTS(SELECT 1 FROM source_shared_attempts s WHERE s.attempt=?1 AND (s.confirmed IS NULL OR s.deadline<=?6))
              AND NOT EXISTS(SELECT 1 FROM linear_runs WHERE run_id=?2 AND finished_at IS NOT NULL)
              AND EXISTS(SELECT 1 FROM linear_quota_reservations q
              JOIN linear_shared_quota s ON s.singleton=1 AND s.local_generation=q.generation
@@ -250,7 +261,7 @@ pub(crate) fn recover_ended(tx: &Connection, now: i64) -> Result<(), Error> {
             return Err(refused("M53 reservation changed during recovery"));
         }
         tx.execute(
-            "INSERT INTO source_attempt_events VALUES (?1,'E442',?2)",
+            "INSERT INTO source_attempt_events SELECT ?1,'E442',?2 WHERE EXISTS (SELECT 1 FROM source_attempt_events WHERE attempt=?1 AND kind='E232')",
             params![key, now],
         )
         .map_err(Error::Cache)?;

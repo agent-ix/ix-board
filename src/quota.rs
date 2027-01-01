@@ -850,7 +850,7 @@ impl QuotaGate {
         Ok(connection)
     }
 
-    fn transaction<T>(
+    pub(crate) fn transaction<T>(
         &self,
         deadline: Option<&Deadline<'_>>,
         operation: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T, Error>,
@@ -891,7 +891,7 @@ impl QuotaGate {
         result
     }
 
-    fn effective_now(&self, connection: &Connection) -> Result<i64, Error> {
+    pub(crate) fn effective_now(&self, connection: &Connection) -> Result<i64, Error> {
         connection
             .execute(
                 "UPDATE linear_shared_quota SET last_clock=MAX(last_clock,?1) WHERE singleton=1",
