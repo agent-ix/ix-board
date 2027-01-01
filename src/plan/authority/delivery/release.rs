@@ -609,3 +609,118 @@ pub(super) fn opening_fixture(member: CaseAuthorityCut) -> super::Input {
         }))),
     }
 }
+
+#[cfg(test)]
+pub(super) fn joint_commit_fixture() {
+    use super::super::coordination::{assignment, ingress};
+    use super::tests::original;
+    use crate::program_registry::{ProgramDefinition, fetch};
+    use crate::program_store::{MemoryStore, ProgramStore};
+
+    fn drive(
+        db: &mut MemoryStore,
+        program: &ProgramDefinition,
+        input: &super::Input,
+    ) -> Result<u64, Hold> {
+        let operation = journal::key("Controller", input).unwrap();
+        ingress::stage_delivery(db, &operation, input.clone());
+        ingress::witness(db, program.name(), &input.owners(), &(&operation, input));
+        advance(
+            db,
+            program,
+            Some(program.revision()),
+            &operation.id,
+            &[Machine::Release],
+            None,
+        )
+    }
+
+    let (mut db, member) = assignment::tests::issued_fixture();
+    let base = fetch(&mut db, &member.program.subject.issued_id).unwrap();
+    let adopted = opening_fixture(member.clone());
+    drive(&mut db, &base, &adopted).unwrap();
+    let original_outcome = original("case_outcome", "terminal");
+    let steps = [
+        Input::CaseOutcome {
+            member: member.clone(),
+            original: original_outcome.clone(),
+            tracker_closed: None,
+        },
+        Input::Start {
+            original: original_outcome,
+            arm: None,
+        },
+        Input::Children {
+            inventory: Inventory::default(),
+            arm: None,
+        },
+        Input::Resources {
+            inventory: Inventory::default(),
+            arm: None,
+        },
+        Input::Effects {
+            inventory: Inventory::default(),
+            wakes: Inventory::default(),
+            arm: None,
+        },
+    ];
+    let evaluation = "M49-EvaluateRelease";
+    for (index, data) in steps.into_iter().enumerate() {
+        let revision = u64::try_from(index).unwrap() + 1;
+        let input = super::Input {
+            scope: Scope {
+                revision,
+                ..adopted.scope.clone()
+            },
+            event: format!("ix://agent-ix/ix-board/{evaluation}"),
+            actor: "board".into(),
+            occurrence: original(evaluation, &revision.to_string()),
+            data: Data::Release(Box::new(data)),
+        };
+        let program = fetch(&mut db, base.name()).unwrap();
+        drive(&mut db, &program, &input).unwrap();
+    }
+    let (members, returned_before) = assignment::release_inventory(&mut db, &member);
+    assert_eq!(members.len(), 2);
+    assert!(returned_before.is_empty());
+    let commit = super::Input {
+        scope: Scope {
+            revision: 6,
+            ..adopted.scope
+        },
+        event: format!("ix://agent-ix/ix-board/{evaluation}"),
+        actor: "assignment".into(),
+        occurrence: original(evaluation, "commit"),
+        data: Data::Release(Box::new(Input::Commit {
+            member: member.clone(),
+            settlement: original("settlement", "declared case owner"),
+            children: Inventory::default(),
+            resources: Inventory::default(),
+            effects: Inventory::default(),
+            wakes: Inventory::default(),
+            duties: QualifiedMap::default(),
+            arm: None,
+        })),
+    };
+    let program = fetch(&mut db, base.name()).unwrap();
+    let before = db.event_lines(base.name()).unwrap();
+    db.conflicts = 1;
+    assert!(drive(&mut db, &program, &commit).is_err());
+    assert_eq!(db.event_lines(base.name()).unwrap(), before);
+    assert_eq!(
+        assignment::release_inventory(&mut db, &member),
+        (members.clone(), returned_before)
+    );
+    let program = fetch(&mut db, base.name()).unwrap();
+    let revision = drive(&mut db, &program, &commit).unwrap();
+    assert_eq!(revision, program.revision() + 1);
+    assert_eq!(
+        assignment::release_inventory(&mut db, &member),
+        (members, [member.case.issued_id.clone()].into())
+    );
+    let after = db.event_lines(base.name()).unwrap();
+    assert_eq!(after.len(), before.len() + 2);
+    let current = fetch(&mut db, base.name()).unwrap();
+    assert_eq!(drive(&mut db, &current, &commit), Ok(revision));
+    assert_eq!(db.event_lines(base.name()).unwrap(), after);
+}

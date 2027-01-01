@@ -6384,3 +6384,26 @@ pub(super) fn prepare_release(journal: &Journal<'_>, cut: &CaseAuthorityCut) -> 
     movement.event = None;
     Ok(movement)
 }
+
+#[cfg(test)]
+pub(in crate::plan::authority) fn release_inventory(
+    db: &mut crate::program_store::MemoryStore,
+    cut: &CaseAuthorityCut,
+) -> (BTreeMap<QualifiedRef, u64>, BTreeSet<String>) {
+    let program = crate::program_registry::fetch(db, &cut.program.subject.issued_id).unwrap();
+    let journal = Journal::open(db, &program).unwrap();
+    let id = Original {
+        issuer: "M12".into(),
+        id: cut.assignment.subject.issued_id.clone(),
+    };
+    let movement = current(&journal.rows, &id).unwrap();
+    (
+        movement
+            .proposal
+            .members
+            .iter()
+            .map(|member| (member.case.subject.clone(), member.epoch))
+            .collect(),
+        movement.returned.clone(),
+    )
+}
