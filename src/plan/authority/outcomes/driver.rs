@@ -189,6 +189,55 @@ fn validate_local(journal: &mut journal::Journal<'_>, command: &Command) -> Resu
             return Err(Hold::Unverified("original M66-issued judgement outbox"));
         }
     }
+    if let Data::Feature(event) = &command.data {
+        check_feature_source(&journal.rows, event)?;
+    }
+    Ok(())
+}
+
+fn check_feature_source(rows: &[journal::Record], event: &feature::Event) -> Result<(), Hold> {
+    use feature::Event as F;
+    let binding = match event {
+        F::Duty(binding) => binding,
+        F::Arm(timer) | F::Due { timer, .. } | F::SettleClock { timer, .. } => &timer.binding,
+        F::Waive { settlement, .. } => &settlement.duty,
+        _ => return Ok(()),
+    };
+    let (_, state) = current(rows, Machine::Obligation, &binding.duty.subject)?;
+    let Some(State::Obligation(duty)) = state else {
+        return Err(Hold::Unverified("original Board M68 duty instance"));
+    };
+    if duty.assignment.as_ref() != Some(&binding.assignment)
+        || duty.principal.as_ref().is_none_or(|principal| principal.holder() != &binding.checker)
+    {
+        return Err(Hold::Unverified("matching original M68 E274 and checker"));
+    }
+    match event {
+        F::Arm(timer) | F::Due { timer, .. } => {
+            let obligation::Mode::Recurring { period, .. } = &duty.mode else {
+                return Err(Hold::Unverified("owner-declared recurring M57 feature timer"));
+            };
+            if period.clock != timer.clock || period.identity != timer.period
+                || period.deadline != timer.deadline {
+                return Err(Hold::Conflict);
+            }
+            if let F::Due { overdue, .. } = event
+                && (duty.miss.as_ref() != Some(overdue) || duty.phase != obligation::Phase::Overdue)
+            {
+                return Err(Hold::Unverified("exact original M68 T19 expiry disposition"));
+            }
+        }
+        F::Waive { settlement, .. } if duty.phase != obligation::Phase::Waived
+            || duty.waiver.as_ref().is_none_or(|waiver|
+                waiver.original != settlement.original_waiver || waiver.reason != settlement.reason) => {
+            return Err(Hold::Unverified("exact committed M68 Waived and original E276"));
+        }
+        F::SettleClock { settlement, .. } if !duty.phase.terminal()
+            || duty.terminal.as_ref() != Some(settlement) => {
+            return Err(Hold::Unverified("exact M68 terminal timer disposition"));
+        }
+        _ => {}
+    }
     Ok(())
 }
 

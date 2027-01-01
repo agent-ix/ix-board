@@ -47,11 +47,11 @@ impl Phase {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::plan::authority) struct Planned {
-    pub(super) binding: RequestBinding,
-    pub(super) planned: SubjectRevision,
-    pub(super) accepted: SubjectRevision,
-    pub(super) e026: SubjectRevision,
-    pub(super) governing: SubjectRevision,
+    pub(in crate::plan::authority) binding: RequestBinding,
+    pub(in crate::plan::authority) planned: SubjectRevision,
+    pub(in crate::plan::authority) accepted: SubjectRevision,
+    pub(in crate::plan::authority) e026: SubjectRevision,
+    pub(in crate::plan::authority) governing: SubjectRevision,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

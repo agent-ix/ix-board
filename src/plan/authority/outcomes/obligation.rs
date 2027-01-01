@@ -153,6 +153,7 @@ pub(super) struct Duty {
     pub(super) phase: Phase,
     pub(super) admission: Option<SubjectRevision>,
     pub(super) principal: Option<Principal>,
+    pub(super) assignment: Option<SubjectRevision>,
     pub(super) wait: Option<SubjectRevision>,
     pub(super) submission: Option<Submission>,
     pub(super) acceptance: Option<Acceptance>,
@@ -169,6 +170,7 @@ impl Duty {
             phase,
             admission: None,
             principal: None,
+            assignment: None,
             wait: None,
             submission: None,
             acceptance: None,
@@ -356,7 +358,8 @@ fn profile_valid(duty: &Duty, principal: &Principal) -> bool {
             assignment,
             binding,
         } => {
-            holder.validate().is_ok()
+            duty.definition().principal_profile.subject.kind == "runtime_session"
+                && holder.validate().is_ok()
                 && owner == &session.subject.issuer
                 && session.validate().is_ok()
                 && assignment.validate().is_ok()
@@ -367,7 +370,8 @@ fn profile_valid(duty: &Duty, principal: &Principal) -> bool {
             instance,
             autonomy,
         } => {
-            holder.validate().is_ok()
+            duty.definition().principal_profile.subject.kind == "service_instance"
+                && holder.validate().is_ok()
                 && owner == &instance.subject.issuer
                 && instance.validate().is_ok()
                 && autonomy.validate().is_ok()
@@ -522,6 +526,7 @@ pub(super) fn transition(
                 return Err(Hold::Unverified("sole original duty dispatch claim"));
             }
             next.principal = Some(principal.clone());
+            next.assignment = Some(original.clone());
             next.dispatch = dispatch.clone();
             if duty.phase == Phase::Due {
                 next.phase = Phase::Assigned;
@@ -723,6 +728,7 @@ pub(super) fn transition(
         {
             next.phase = Phase::Due;
             next.principal = None;
+            next.assignment = None;
             next.wait = None;
             ("M68_T29", Vec::new())
         }

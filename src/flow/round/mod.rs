@@ -19,7 +19,9 @@ use super::measures::{Kind, TicketLine};
 use super::pack::time_text;
 use super::ticket_report::{Figure, SourceArgs, duration};
 use super::{FlowCode, FlowError, Unavailable, print, resolve_program};
-use crate::factory::event::{EventId, InterventionVerdict, NewEvent, Payload};
+use crate::factory::event::{EventId, NewEvent, Payload};
+#[cfg(test)]
+use crate::factory::event::InterventionVerdict;
 use crate::factory::log::FactoryLog;
 #[cfg(test)]
 use crate::factory::model::InterventionId;

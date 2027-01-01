@@ -95,7 +95,7 @@ fn recovers_each_owner_and_journal_commit_under_the_same_original() {
         let answer: serde_json::Value = serde_json::from_str(&status).unwrap();
         let recorded = &answer["stage"];
         assert!(
-            recorded == stage || recorded.get(*stage).is_some(),
+            recorded.as_str() == Some(*stage) || recorded.get(*stage).is_some(),
             "{answer}"
         );
         assert_eq!(answer["revision"].as_u64(), Some(u64::from(index >= 2)));
