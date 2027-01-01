@@ -1190,6 +1190,21 @@ pub(crate) struct MembershipFence {
 
 impl MembershipFence {
     #[implements("FR-1593-AC-3")]
+    fn unprotected(p: &ProgramDefinition) -> Self {
+        Self {
+            program: p.name().into(),
+            revision: p.revision(),
+            owner_tip: p.scope().owner_tip.clone(),
+            snapshot: None,
+            valid_until: None,
+        }
+    }
+    /// Assignment facts and the membership decision must name the same program revision.
+    #[implements("FR-1593-AC-3")]
+    pub(crate) fn at_revision(&self, revision: u64) -> bool {
+        self.revision == revision
+    }
+    #[implements("FR-1593-AC-3")]
     fn verify_sources(
         &self,
         snapshot: &crate::program_store::CoordinationSnapshot,
@@ -1210,7 +1225,10 @@ impl MembershipFence {
                 .map_err(|_| "M32 Stop program body unreadable")?;
         let scope = crate::program_review::ProgramScope::from_body(&self.program, &body)
             .map_err(|_| "M32 Stop program body unqualified")?;
-        if revision != Some(self.revision) || scope.owner_tip != self.owner_tip {
+        if revision != Some(self.revision)
+            || scope.owner_tip != self.owner_tip
+            || scope.protected() != self.snapshot.is_some()
+        {
             return Err("M32 Stop membership changed before append");
         }
         Ok(())
@@ -1221,12 +1239,14 @@ impl MembershipFence {
         connection: &mut redis::Connection,
         prefix: &str,
     ) -> Result<(), &'static str> {
-        let snapshot = crate::factory::stream::RelayStream::watch_coordination(
-            connection,
-            prefix,
-            &self.program,
-        )?;
-        self.verify_sources(&snapshot, crate::work_scope::now_ms())?;
+        if self.snapshot.is_some() {
+            let snapshot = crate::factory::stream::RelayStream::watch_coordination(
+                connection,
+                prefix,
+                &self.program,
+            )?;
+            self.verify_sources(&snapshot, crate::work_scope::now_ms())?;
+        }
         let key = format!("{prefix}program:{}", self.program);
         redis::cmd("WATCH")
             .arg(&key)
@@ -1410,20 +1430,20 @@ pub(crate) fn stop_membership(
     program: &str,
     lane: &str,
     session: &str,
-) -> Result<Option<MembershipFence>, Hold> {
+) -> Result<MembershipFence, Hold> {
     let mut db =
         crate::program_registry::connect().map_err(|_| Hold::Unverified("M32 Stop membership"))?;
     let p = crate::program_registry::fetch(&mut db, program)
         .map_err(|_| Hold::Unverified("M32 Stop program"))?;
     if !p.scope().protected() {
-        return Ok(None);
+        return Ok(MembershipFence::unprotected(&p));
     }
     let mut j = Journal::recover(&mut db, &p)?;
     let (membership, fence) = stop_read_on(&mut j, lane, session)?;
     if !membership.retained.is_empty() {
         return Err(Hold::Refused("M32 active investigation membership"));
     }
-    Ok(Some(fence))
+    Ok(fence)
 }
 
 #[cfg(test)]

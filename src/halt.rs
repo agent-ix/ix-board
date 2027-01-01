@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::lead::codex_wake::{self, LeaseEvidence, StopExpected, request::StopEvidence};
+use crate::plan::authority::coordination::divergence::{self, MembershipFence};
 
 mod wait_journal;
 
@@ -506,7 +507,7 @@ pub(crate) fn append_ordinary_stop_fixture_on(
         events,
         prefix,
         connection,
-        false,
+        AppendFence::default(),
     )
     .map(|_| ())
 }
@@ -1247,18 +1248,58 @@ impl Input {
         assignment: Result<&Facts, &str>,
         open_obligation: Option<&str>,
     ) -> Option<String> {
-        let membership = crate::plan::authority::coordination::divergence::stop_membership(
-            context.program,
-            context.lane,
-            context.session,
-        );
+        self.check_protected_journal(
+            context,
+            assignment,
+            open_obligation,
+            None,
+            |events, fence| append_to("board:halt:events:v1", context, events, fence),
+        )
+    }
+
+    /// Carry the exact membership decision into the dependent journal append.
+    #[implements("FR-1593-AC-3")]
+    pub(crate) fn check_protected_journal(
+        &self,
+        context: &Context<'_>,
+        assignment: Result<&Facts, &str>,
+        open_obligation: Option<&str>,
+        revision: Option<u64>,
+        record: impl FnOnce(Vec<Value>, Option<&MembershipFence>) -> Result<(), &'static str>,
+    ) -> Option<String> {
+        self.check_membership(
+            context,
+            assignment,
+            open_obligation,
+            revision.or_else(|| assignment.ok()?.codex.as_ref().map(|c| c.program_revision)),
+            divergence::stop_membership(context.program, context.lane, context.session),
+            record,
+        )
+    }
+
+    #[implements("FR-1593-AC-3")]
+    pub(crate) fn check_membership(
+        &self,
+        context: &Context<'_>,
+        assignment: Result<&Facts, &str>,
+        open_obligation: Option<&str>,
+        revision: Option<u64>,
+        membership: Result<MembershipFence, crate::plan::authority::Hold>,
+        record: impl FnOnce(Vec<Value>, Option<&MembershipFence>) -> Result<(), &'static str>,
+    ) -> Option<String> {
+        let membership = membership.and_then(|fence| {
+            if revision.is_some_and(|revision| !fence.at_revision(revision)) {
+                return Err(crate::plan::authority::Hold::Stale);
+            }
+            Ok(fence)
+        });
         let open_obligation = if membership.is_err() {
             Some("protected M32 investigation membership is active or unavailable")
         } else {
             open_obligation
         };
         self.check_with_journal(context, assignment, open_obligation, |events| {
-            append(context, events)
+            record(events, membership.as_ref().ok())
         })
     }
 
@@ -1429,13 +1470,13 @@ pub(crate) fn supervisor_refusal(
         })],
         &prefix,
         &mut conn,
-        false,
+        AppendFence::default(),
     );
 }
 
 #[implements("FR-054-AC-26", "FR-057-AC-18")]
 fn append(context: &Context<'_>, events: Vec<Value>) -> Result<(), &'static str> {
-    append_to("board:halt:events:v1", context, events)
+    append_to("board:halt:events:v1", context, events, None)
 }
 
 #[implements("FR-057-AC-31")]
@@ -1444,13 +1485,14 @@ pub(crate) fn append_declared_stop(
     events: Vec<Value>,
     declared: bool,
     fence: Option<(&crate::lead::declared_child::JournalFence, u64)>,
+    membership: Option<&MembershipFence>,
 ) -> Result<(), &'static str> {
     if !declared
         || !events
             .iter()
             .any(|event| event["decision_point"] == "stop_legitimacy" && event["action"] == "allow")
     {
-        return append(context, events);
+        return append_to("board:halt:events:v1", context, events, membership);
     }
     let (fence, revision) = fence.ok_or("protected child Stop journal proof is missing")?;
     let (prefix, mut connection) = connect()?;
@@ -1461,7 +1503,10 @@ pub(crate) fn append_declared_stop(
         events,
         &prefix,
         &mut connection,
-        true,
+        AppendFence {
+            scope: true,
+            membership,
+        },
     )? {
         RefusalAppend::Stored => Ok(()),
         RefusalAppend::ScopeChanged => Err("protected child Stop journal or assignment changed"),
@@ -1473,13 +1518,14 @@ pub(crate) fn append_snapshot(
     context: &Context<'_>,
     events: Vec<Value>,
 ) -> Result<(), &'static str> {
-    append_to("board:snapshot:judgements:v1", context, events)
+    append_to("board:snapshot:judgements:v1", context, events, None)
 }
 
 fn append_to(
     stream_family: &str,
     context: &Context<'_>,
     events: Vec<Value>,
+    membership: Option<&MembershipFence>,
 ) -> Result<(), &'static str> {
     let (prefix, mut connection) = connect()?;
     append_connected(
@@ -1488,7 +1534,10 @@ fn append_to(
         events,
         &prefix,
         &mut connection,
-        false,
+        AppendFence {
+            scope: false,
+            membership,
+        },
     )
     .map(|_| ())
 }
@@ -1512,10 +1561,36 @@ pub(crate) fn append_scoped_refusal(
             vec![event],
             prefix,
             connection,
-            true,
+            AppendFence {
+                scope: true,
+                membership: None,
+            },
         ),
         None => append(context, vec![event]).map(|()| RefusalAppend::Stored),
     }
+}
+
+#[derive(Default)]
+struct AppendFence<'a> {
+    scope: bool,
+    membership: Option<&'a MembershipFence>,
+}
+
+/// An allow can commit only against its original decision proof, never a fresh selection.
+#[implements("FR-1593-AC-3")]
+pub(crate) fn fence_stop_allow(
+    events: &[Value],
+    membership: Option<&MembershipFence>,
+    watch: impl FnOnce(&MembershipFence) -> Result<(), &'static str>,
+) -> Result<bool, &'static str> {
+    if !events
+        .iter()
+        .any(|event| event["decision_point"] == "stop_legitimacy" && event["action"] == "allow")
+    {
+        return Ok(false);
+    }
+    watch(membership.ok_or("M32 Stop decision proof is missing")?)?;
+    Ok(true)
 }
 
 fn append_connected(
@@ -1524,25 +1599,12 @@ fn append_connected(
     events: Vec<Value>,
     prefix: &str,
     connection: &mut redis::Connection,
-    fenced_scope: bool,
+    fence: AppendFence<'_>,
 ) -> Result<RefusalAppend, &'static str> {
-    let allow = events
-        .iter()
-        .any(|event| event["decision_point"] == "stop_legitimacy" && event["action"] == "allow");
-    let membership_fenced = if allow {
-        use crate::plan::authority::coordination::divergence;
-        match divergence::stop_membership(context.program, context.lane, context.session)
-            .map_err(|_| "protected M32 investigation membership is active or unavailable")?
-        {
-            None => false,
-            Some(fence) => {
-                fence.watch(connection, prefix)?;
-                true
-            }
-        }
-    } else {
-        false
-    };
+    let membership_fenced = fence_stop_allow(&events, fence.membership, |membership| {
+        membership.watch(connection, prefix)
+    })?;
+    let fenced_scope = fence.scope;
     static ATTEMPT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let attempt = ATTEMPT.get_or_init(|| {
         let host = relay_core::machine_name()

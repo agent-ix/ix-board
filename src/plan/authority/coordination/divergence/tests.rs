@@ -1370,6 +1370,184 @@ fn m06_cannot_recreate_an_observation_or_admit_a_legacy_key_only_investigation()
 
 #[test]
 #[trace("FR-1593-AC-3", "FR-1593-AC-4")]
+fn stop_decision_keeps_its_cut_through_ordinary_and_declared_child_append() {
+    use crate::halt::{Context, Facts, Input, fence_stop_allow};
+    use crate::program_store::ProgramStore;
+
+    for child in [None, Some("declared-child")] {
+        for change in [
+            "unchanged",
+            "scope",
+            "generation",
+            "custody",
+            "tip",
+            "revision",
+            "assignment",
+        ] {
+            let (mut db, p) = enrolled();
+            let mut cut = cut_on(
+                &p,
+                vec![intervention::InvestigationScope::Source(reference(
+                    "repository",
+                    "GitHub",
+                    "case-A",
+                ))],
+            );
+            ingress::witness(
+                &mut db,
+                p.name(),
+                &["Case", "Runtime", "Custody", "Declaration"],
+                &cut,
+            );
+            let mut journal = Journal::recover(&mut db, &p).unwrap();
+            let (membership, decision) = stop_read_on(&mut journal, "lane", "session").unwrap();
+            assert!(membership.retained.is_empty());
+            drop(journal);
+            let context = Context {
+                program: p.name(),
+                lane: "lane",
+                session: "session",
+                child,
+            };
+            let facts = Facts::default();
+            let mut committed = false;
+            let mut computed_allow = false;
+            let mut append_error = None;
+            let reason =
+                Input::default().check_membership(
+                    &context,
+                    Ok(&facts),
+                    None,
+                    Some(p.revision() + u64::from(change == "assignment")),
+                    Ok(decision.clone()),
+                    |events, carried| {
+                        computed_allow = events.last().unwrap()["action"] == "allow";
+                        if change == "assignment" {
+                            assert!(carried.is_none());
+                            assert!(!computed_allow);
+                            return Ok(());
+                        }
+                        assert!(computed_allow);
+                        assert_eq!(carried, Some(&decision));
+                        match change {
+                            "scope" => {
+                                cut.scopes = vec![intervention::InvestigationScope::Source(
+                                    reference("repository", "GitHub", "case-B"),
+                                )]
+                            }
+                            "generation" => cut.generation.revision = "2".into(),
+                            _ => {}
+                        }
+                        if matches!(change, "scope" | "generation") {
+                            ingress::witness(
+                                &mut db,
+                                p.name(),
+                                &["Case", "Runtime", "Custody", "Declaration"],
+                                &cut,
+                            );
+                            let mut replacement = Journal::recover(&mut db, &p).unwrap();
+                            let (membership, replacement_fence) =
+                                stop_read_on(&mut replacement, "lane", "session").unwrap();
+                            assert!(
+                                membership.retained.is_empty(),
+                                "the replacement is independently qualified to allow"
+                            );
+                            assert_ne!(replacement_fence, decision);
+                        }
+                        if change == "custody" {
+                            db.custody_index = Some("changed-custody-index".into());
+                        }
+                        let snapshot = db.coordination_snapshot(p.name()).unwrap();
+                        let mut scope = p.scope().clone();
+                        if change == "tip" {
+                            scope.owner_tip = Some("replacement-tip".into());
+                        }
+                        let body = serde_json::to_string(&scope.to_body().unwrap()).unwrap();
+                        let result = fence_stop_allow(&events, carried, |sealed| {
+                            sealed.verify_sources(&snapshot, crate::work_scope::now_ms())?;
+                            sealed.verify(
+                                Some(p.revision() + u64::from(change == "revision")),
+                                Some(&body),
+                            )
+                        });
+                        append_error = result.as_ref().err().copied();
+                        result.map(|authorized| {
+                            committed = authorized;
+                        })
+                    },
+                );
+            if change == "unchanged" {
+                assert!(committed);
+                assert!(reason.is_none());
+            } else {
+                assert!(!committed, "{child:?}: {change}");
+                assert!(reason.is_some());
+                if change != "assignment" {
+                    assert!(
+                        computed_allow,
+                        "the original decision allowed, but append must reject the changed cut"
+                    );
+                    assert!(append_error.is_some());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[trace("FR-1593-AC-3")]
+fn stop_append_requires_decision_proof_even_for_previously_unprotected_programs() {
+    use crate::halt::{Context, Facts, Input, fence_stop_allow};
+    let (_, protected) = enrolled();
+    let mut scope = protected.scope().clone();
+    scope.lifecycle = None;
+    scope.originals = None;
+    scope.owner_tip = None;
+    assert!(!scope.protected());
+    let p = ProgramDefinition::new(protected.revision(), scope);
+    for child in [None, Some("declared-child")] {
+        for changed in [false, true] {
+            let context = Context {
+                program: p.name(),
+                lane: "lane",
+                session: "session",
+                child,
+            };
+            let fence = MembershipFence::unprotected(&p);
+            let facts = Facts::default();
+            let mut committed = false;
+            let reason = Input::default().check_membership(
+                &context,
+                Ok(&facts),
+                None,
+                Some(p.revision()),
+                Ok(fence.clone()),
+                |events, carried| {
+                    assert_eq!(carried, Some(&fence));
+                    assert_eq!(
+                        fence_stop_allow(&events, None, |_| panic!(
+                            "missing proof must not authorize append"
+                        )),
+                        Err("M32 Stop decision proof is missing")
+                    );
+                    let current = if changed { &protected } else { &p };
+                    let body = serde_json::to_string(&current.scope().to_body().unwrap()).unwrap();
+                    fence_stop_allow(&events, carried, |sealed| {
+                        sealed.verify(Some(current.revision()), Some(&body))
+                    })
+                    .map(|authorized| {
+                        committed = authorized;
+                    })
+                },
+            );
+            assert_eq!(committed, !changed);
+            assert_eq!(reason.is_some(), changed);
+        }
+    }
+}
+
+#[test]
+#[trace("FR-1593-AC-3", "FR-1593-AC-4")]
 fn exact_membership_and_stop_fence_reject_foreign_scope_and_interleaved_owner_changes() {
     let (mut db, p) = enrolled();
     let op = id("Board", "admit");
