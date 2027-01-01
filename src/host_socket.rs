@@ -216,5 +216,61 @@ pub(crate) fn send(mut stream: UnixStream, response: &serde_json::Value) -> Resu
     stream.shutdown(Shutdown::Write).map_err(|_| Error::Socket)
 }
 
+/// Read an original-record endpoint payload under its shared profile, preserving its exact bytes.
+/// The delimiter is one additional byte, excluded from the codec's payload allowance. Peer
+/// authentication is transport identity only; the owner still qualifies current native permission.
+#[implements("FR-1592-AC-7")]
+pub(crate) fn record_frame(
+    stream: &UnixStream,
+    peer: &RuntimePeer,
+    profile: ix_factory_contracts::codec::RecordProfile,
+) -> Result<Vec<u8>, Error> {
+    if !peer.matches(stream) {
+        return Err(Error::Peer);
+    }
+    stream
+        .set_read_timeout(Some(FRAME_TIMEOUT))
+        .map_err(|_| Error::Socket)?;
+    let payload_limit = profile.request_payload_limit();
+    let wire_probe_limit = payload_limit.checked_add(2).ok_or(Error::Peer)?;
+    let wire_probe_limit = u64::try_from(wire_probe_limit).map_err(|_| Error::Peer)?;
+    let mut input = BufReader::new(stream.take(wire_probe_limit));
+    let mut bytes = Vec::new();
+    input
+        .read_until(b'\n', &mut bytes)
+        .map_err(|_| Error::Peer)?;
+    if bytes.last() != Some(&b'\n')
+        || bytes.len().checked_sub(1).ok_or(Error::Peer)? > payload_limit
+        || !input.fill_buf().map_err(|_| Error::Peer)?.is_empty()
+        || !peer.matches(stream)
+    {
+        return Err(Error::Peer);
+    }
+    bytes.pop();
+    Ok(bytes)
+}
+
+/// Send exactly one original-record response under its endpoint-specific shared bound.
+/// Bounds and one-line shape are checked before writing anything. Existing review endpoints
+/// continue using `send` with their established independent limits.
+#[implements("FR-1592-AC-7")]
+pub(crate) fn send_record(
+    mut stream: UnixStream,
+    bytes: &[u8],
+    profile: ix_factory_contracts::codec::RecordProfile,
+) -> Result<(), Error> {
+    if bytes.len() > profile.response_payload_limit() || bytes.contains(&b'\n') {
+        return Err(Error::Socket);
+    }
+    stream
+        .set_write_timeout(Some(FRAME_TIMEOUT))
+        .map_err(|_| Error::Socket)?;
+    stream.write_all(bytes).map_err(|_| Error::Socket)?;
+    stream.write_all(b"\n").map_err(|_| Error::Socket)?;
+    stream.shutdown(Shutdown::Write).map_err(|_| Error::Socket)
+}
+
+#[cfg(test)]
+mod record_tests;
 #[cfg(test)]
 pub(crate) mod tests;
