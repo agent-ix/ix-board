@@ -2770,6 +2770,71 @@ mod view_tests {
         );
         publication.observed_time = secs(6);
         let events = [gap, disposition, publication];
+        let verify_missing = |log: &[Event]| {
+            let report = view(&world(), log, Cut::default(), &[]);
+            let health = &data(&report.coverage).sources[&Source::Repo];
+            assert_eq!(health.gaps.len(), 1);
+            assert!(health.latest.is_none());
+            assert!(crate::factory::ingest::gap_open(log, Source::Repo));
+        };
+        verify_missing(&[events[0].clone(), events[2].clone()]);
+        let mut wrong = events.clone();
+        let Payload::LogRepoDisposition(action) = &mut wrong[1].fact.payload else {
+            unreachable!()
+        };
+        action.marker = events[2].id.clone();
+        verify_missing(&wrong);
+        let mut delayed = events.clone();
+        delayed[1].observed_time = secs(9);
+        let selected = view(
+            &world(),
+            &delayed,
+            Cut {
+                known_at: Some(secs(7)),
+                at: Some(secs(7)),
+            },
+            &[],
+        );
+        assert_eq!(
+            data(&selected.coverage).sources[&Source::Repo].gaps.len(),
+            1
+        );
+        verify_missing(&delayed);
+        let mut mixed = events.to_vec();
+        mixed[2].fact.event_time = Some(secs(9));
+        mixed[2].observed_time = secs(9);
+        let Payload::LogSourceResumed(publication) = &mut mixed[2].fact.payload else {
+            unreachable!()
+        };
+        publication.receipts.push("scoped".into());
+        let boundary = publication.prospective.as_mut().unwrap();
+        boundary.start = secs(6);
+        boundary.through = secs(8);
+        mixed.insert(
+            2,
+            event(
+                "scoped",
+                7,
+                events[0].subject.clone(),
+                Payload::LogSourceGap(SourceGap {
+                    repo: Some(crate::factory::event::RepoGap {
+                        revision: 1,
+                        repositories: vec![crate::factory::model::Repository::new("a/b").unwrap()],
+                        since: Some(secs(3)),
+                        through: secs(7),
+                    }),
+                    source: Source::Repo,
+                    since: secs(7),
+                    code: FactoryErrorCode::SourceUnreadable,
+                }),
+            ),
+        );
+        let history = crate::factory::fold::RepoHistory::read(&mixed);
+        assert_eq!(
+            history.intervals,
+            vec![(&mixed[0], Some(secs(6))), (&mixed[2], Some(secs(9)))]
+        );
+        assert!(!history.unresolved);
         let world = world();
         for (at, known, missing) in [
             (2, 7, true),

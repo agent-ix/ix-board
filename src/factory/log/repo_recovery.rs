@@ -222,12 +222,18 @@ impl QualifiedRecovery {
         }
         let mut held = parse_log(program.as_str(), &self.prefix).ok()?;
         held.sort_by(|a, b| super::super::fold::sort_key(a).cmp(&super::super::fold::sort_key(b)));
+        let history = super::super::fold::RepoHistory::read(&held);
         let mut references = BTreeSet::new();
         let mut legacy = BTreeMap::new();
         let mut actions = BTreeMap::new();
         for event in held.iter().rev() {
             match &event.payload {
-                Payload::LogSourceResumed(marker) if marker.source == Source::Repo => break,
+                Payload::LogSourceResumed(marker) if marker.source == Source::Repo => {
+                    if history.accepted.contains(&event.id) {
+                        break;
+                    }
+                    return None;
+                }
                 Payload::LogRepoDisposition(action) => {
                     if event.subject != Subject::Program(program.clone())
                         || event.event_time != Some(action.at)
@@ -404,11 +410,13 @@ impl FactoryLog<'_> {
                     Err(refused())
                 };
             }
-            if matches!(&event.payload,Payload::LogSourceResumed(r) if r.source==Source::Repo) {
-                original = false;
-            }
         }
-        if !original {
+        let history = super::super::fold::RepoHistory::read(&events);
+        if !original
+            || !history
+                .open()
+                .any(|e| e.id == action.marker && e.event_time.is_some_and(|at| at < action.at))
+        {
             return Err(refused());
         }
         match self.store.append_repo_disposition(input, &prefix, &record) {
@@ -1209,5 +1217,47 @@ mod tests {
         assert!(
             matches!(&events[2].payload,Payload::LogSourceResumed(r) if r.receipts.is_empty() && r.prospective.is_some())
         );
+    }
+
+    #[test]
+    #[trace("FR-088-AC-32")]
+    fn eligibility_uses_replay_order_but_idempotence_uses_physical_bytes() {
+        for earlier in [true, false] {
+            let (mut store, _, proof) = fixture();
+            let p = &proof.program;
+            let mut resume = crate::factory::ingest::log_event(
+                p,
+                time(if earlier { 0 } else { 2 }),
+                Source::Repo,
+                "source_resumed",
+                Payload::LogSourceResumed(SourceResumed {
+                    source: Source::Repo,
+                    receipts: vec![],
+                    prospective: None,
+                }),
+            )
+            .unwrap();
+            resume.id = EventId::new(Source::Log, "historical").unwrap();
+            let marker = candidate(&resume, time(2)).unwrap();
+            if !earlier {
+                store
+                    .append_events("p", std::slice::from_ref(&marker), None)
+                    .unwrap();
+            }
+            let input = legacy_action(&mut store, p);
+            if earlier {
+                store.append_events("p", &[marker], None).unwrap();
+            }
+            store.repo_action = Some(input.clone());
+            let mut log = FactoryLog::new(&mut store, p);
+            let response = log.record_repo_disposition(&input);
+            assert_eq!(response.is_ok(), earlier);
+            if earlier {
+                assert_eq!(
+                    log.record_repo_disposition(&input).unwrap(),
+                    response.unwrap()
+                );
+            }
+        }
     }
 }

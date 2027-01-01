@@ -496,18 +496,9 @@ pub(super) fn source_changes(
     for &source in unreadable {
         let repo = repo_request.filter(|_| source == Source::Repo);
         let additional_scope = repo.is_some_and(|request| {
-            let last_resume = held
-                .iter()
-                .filter(|e| {
-                    matches!(&e.payload,
-                Payload::LogSourceResumed(r) if r.source == Source::Repo)
-                })
-                .map(super::fold::sort_key)
-                .max();
-            !held.iter().any(|event| matches!(&event.payload,
+            !super::fold::RepoHistory::read(held).open().any(|event| matches!(&event.payload,
                 Payload::LogSourceGap(SourceGap { source: Source::Repo, repo: Some(original), .. })
                 if event.subject == Subject::Program(program.clone())
-                    && last_resume.is_none_or(|end| super::fold::sort_key(event) > end)
                     && original == request
             ))
         });
@@ -547,6 +538,9 @@ pub(super) fn source_changes(
 /// Use replay order. A slower host can append a resume dated before the gap.
 #[implements("FR-088-AC-6")]
 pub(crate) fn gap_open(events: &[super::event::Event], source: Source) -> bool {
+    if source == Source::Repo {
+        return super::fold::RepoHistory::read(events).unresolved;
+    }
     events
         .iter()
         .filter(|event| match &event.payload {
