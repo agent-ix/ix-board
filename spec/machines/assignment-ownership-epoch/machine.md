@@ -1003,6 +1003,7 @@ stateDiagram-v2
 | originaluptakechain_established | Boolean | 1..1 | |
 | issuancebasiscurrent_established | Boolean | 1..1 | |
 | adoptioncurrent_established | Boolean | 1..1 | |
+| adoptioncasemismatch_established | Boolean | 0..1 | |
 | relayroute_established | Boolean | 1..1 | |
 | exactrelayadoptionproof_established | Boolean | 1..1 | |
 | memberactivationcurrent_established | Boolean | 1..1 | |
@@ -1190,6 +1191,14 @@ self.adoptioncurrent_established = true and self.declaredbindingcurrent_establis
 ```
 
 For both paths, verify any pre-issuance E105 solely as the immutable offered-transfer authority. A direct Coordinator issuance has no such receipt. For first Change adoption, original M06 E039 may qualify the Assigned successor of the pinned Ready revision. Verify the original move, both revisions and unchanged case, assignment, epoch, lane and declaration identities. Board commits the active receipt and E075 once, with no further claim or M05 spend.
+
+### AdoptionCaseMismatch
+
+The otherwise qualified offered adoption fails the case revision comparison against the authoritative current case on the commit cut.
+
+```filament
+self.adoptioncasemismatch_established = true
+```
 
 ### MemberActivationCurrent
 

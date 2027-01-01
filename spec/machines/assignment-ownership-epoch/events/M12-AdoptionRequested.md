@@ -20,7 +20,7 @@ For an offered successor, the adoption request binds one exact case member and a
 | occurred_at | Timestamp | 1..1 | |
 | assignment_ref | String | 1..1 | |
 | case_revision | String | 1..1 | |
-| case_member | JsonObject | 0..1 | Required for an offered successor |
+| case_member | JsonObject | 0..1 | |
 | recipient_generation | String | 1..1 | |
 | delivery_route | String | 1..1 | |
 | message_ref | String | 0..1 | |
