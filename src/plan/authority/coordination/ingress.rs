@@ -47,6 +47,20 @@ struct Envelope {
 
 /// A source can authorize only its own port. A decoded proposal, the
 /// controller's identity and an enrollment are never owner receipts.
+#[implements("FR-1593-AC-3")]
+pub(super) fn selected<T: serde::de::DeserializeOwned + Serialize>(
+    j: &mut Journal<'_>,
+    owner: &'static str,
+) -> Result<T, Hold> {
+    let raw = j.pin()?.sources.get(owner).ok_or(Hold::Unverified(owner))?;
+    let reservation: Reservation =
+        serde_json::from_str(raw).map_err(|_| Hold::Unverified(owner))?;
+    let value: T =
+        serde_json::from_str(&reservation.subject).map_err(|_| Hold::Unverified(owner))?;
+    require(j, owner, &value)?;
+    Ok(value)
+}
+
 #[implements("FR-055-AC-29", "FR-1572-AC-5")]
 pub(in crate::plan::authority) fn require(
     j: &mut Journal<'_>,

@@ -1247,8 +1247,11 @@ impl Input {
         assignment: Result<&Facts, &str>,
         open_obligation: Option<&str>,
     ) -> Option<String> {
-        let membership =
-            crate::plan::authority::coordination::divergence::stop_membership(context.program);
+        let membership = crate::plan::authority::coordination::divergence::stop_membership(
+            context.program,
+            context.lane,
+            context.session,
+        );
         let open_obligation = if membership.is_err() {
             Some("protected M32 investigation membership is active or unavailable")
         } else {
@@ -1528,7 +1531,7 @@ fn append_connected(
         .any(|event| event["decision_point"] == "stop_legitimacy" && event["action"] == "allow");
     let membership_fenced = if allow {
         use crate::plan::authority::coordination::divergence;
-        match divergence::stop_membership(context.program)
+        match divergence::stop_membership(context.program, context.lane, context.session)
             .map_err(|_| "protected M32 investigation membership is active or unavailable")?
         {
             None => false,

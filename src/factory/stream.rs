@@ -354,19 +354,40 @@ impl RelayStream {
     // The owner copies its exact bytes to the installed revision under WATCH.
     #[implements("FR-055-AC-28")]
     fn coordination_keys(&self, program: &str) -> Vec<String> {
+        Self::coordination_keys_at(&self.prefix, program)
+    }
+
+    fn coordination_keys_at(prefix: &str, program: &str) -> Vec<String> {
         let mut keys = vec![
-            format!("{}board:readers:{program}", self.prefix),
-            format!("{}board:custody:v1", self.prefix),
-            format!("{}board:deployment:{program}", self.prefix),
-            format!("{}board:installed:{program}", self.prefix),
-            format!("{}board:initialized:v1", self.prefix),
+            format!("{prefix}board:readers:{program}"),
+            format!("{prefix}board:custody:v1"),
+            format!("{prefix}board:deployment:{program}"),
+            format!("{prefix}board:installed:{program}"),
+            format!("{prefix}board:initialized:v1"),
         ];
         keys.extend(
             crate::program_store::COORDINATION_OWNERS
                 .iter()
-                .map(|owner| format!("{}board:original:{owner}:{program}", self.prefix)),
+                .map(|owner| format!("{prefix}board:original:{owner}:{program}")),
         );
         keys
+    }
+
+    #[implements("FR-1593-AC-3")]
+    pub(crate) fn watch_coordination(
+        conn: &mut Connection,
+        prefix: &str,
+        program: &str,
+    ) -> Result<CoordinationSnapshot, &'static str> {
+        let keys = Self::coordination_keys_at(prefix, program);
+        redis::cmd("WATCH")
+            .arg(&keys)
+            .exec(conn)
+            .map_err(|_| "M32 source fence unavailable")?;
+        let values: Vec<Option<String>> = conn
+            .mget(&keys)
+            .map_err(|_| "M32 source read unavailable")?;
+        Self::owner_snapshot(values).ok_or("M32 source cut unavailable")
     }
 
     #[implements("FR-055-AC-28")]

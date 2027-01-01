@@ -42,12 +42,13 @@ pub(crate) fn closure_fixture(case: &super::super::super::Case, tracker: &Origin
     let scope = intervention::InvestigationScope::Change(case.clone());
     observation.original.source = source.clone();
     observation.scope = scope.clone();
+    observation.provider = reference("provider", "Linear", &case.ticket).subject;
     investigation.condition = source;
     investigation.scope = scope;
     request
 }
 
-fn admission() -> Request {
+pub(in crate::plan::authority::coordination) fn admission() -> Request {
     let occurrence = id("M32", "occurrence");
     let duty = id("M14", "investigation");
     let original = proof("observation");
@@ -66,6 +67,9 @@ fn admission() -> Request {
                 mutator: reference("principal", "Runtime", "mutator"),
                 obligation: duty.clone(),
                 protected_effect: Some(proof("original-effect")),
+                original_read: Some(id("Source", "initial-read")),
+                read_clock: Some(reference("clock", "Board", "unix-ms").subject),
+                provider: reference("provider", "GitHub", "exact-subject").subject,
             }),
             investigation: Box::new(intervention::Investigation {
                 id: duty,
@@ -87,19 +91,177 @@ fn admission() -> Request {
     }
 }
 
+fn qualified_control(state: &Occurrence) -> Control {
+    let subject = reference("control", "M26", "hold");
+    let qualification = OriginalEvidence {
+        source: reference("qualification", "M76", "qualified-control"),
+        bytes: serde_json::to_vec(&ControlQualification {
+            occurrence: state.observation.occurrence.clone(),
+            scope: state.observation.scope.clone(),
+            control: subject.clone(),
+            kind: Kind::State,
+            producer: reference("producer", "M26", "runtime"),
+            build: reference("build", "Runtime", "build"),
+            policy: reference("policy", "M76", "qualified-policy"),
+        })
+        .unwrap(),
+    };
+    let receipt = OriginalEvidence {
+        source: reference("control_receipt", "M26", "hold"),
+        bytes: serde_json::to_vec(&ControlReceipt {
+            occurrence: state.observation.occurrence.clone(),
+            scope: state.observation.scope.clone(),
+            control: subject.clone(),
+            qualification: qualification.source.clone(),
+        })
+        .unwrap(),
+    };
+    Control {
+        kind: Kind::State,
+        subject,
+        qualification,
+        receipt,
+    }
+}
+
+fn authorization(state: &Occurrence, read: &Read) -> OriginalEvidence {
+    OriginalEvidence {
+        source: reference(
+            "read_authorization",
+            &read.source.subject.issuer,
+            "permission",
+        ),
+        bytes: serde_json::to_vec(&ReadAuthorization {
+            occurrence: state.observation.occurrence.clone(),
+            scope: state.observation.scope.clone(),
+            source: read.source.clone(),
+            principal: read.principal.clone(),
+            claim: read.claim.source.clone(),
+            attempt: read.attempt.clone(),
+            clock: reference("clock", "Board", "unix-ms").subject,
+            controls: state
+                .controls
+                .iter()
+                .map(|c| c.receipt.source.clone())
+                .collect(),
+        })
+        .unwrap(),
+    }
+}
+
+fn release_receipt(
+    state: &Occurrence,
+    control: &Control,
+    revision: u64,
+    remaining: BTreeSet<Original>,
+) -> OriginalEvidence {
+    let operation = journal::key(
+        "ScopedRelease",
+        &(
+            &state.observation.occurrence,
+            &state.observation.scope,
+            &control.subject,
+            revision,
+        ),
+    )
+    .unwrap();
+    let mut source = reference(
+        "scoped_release",
+        &control.subject.subject.issuer,
+        &operation.id,
+    );
+    source.revision = (revision + 1).to_string();
+    OriginalEvidence {
+        source,
+        bytes: serde_json::to_vec(&ScopedRelease {
+            occurrence: state.observation.occurrence.clone(),
+            scope: state.observation.scope.clone(),
+            control: control.subject.clone(),
+            expected_revision: revision,
+            committed_revision: revision + 1,
+            operation,
+            remaining,
+        })
+        .unwrap(),
+    }
+}
+
+fn cut_on(p: &ProgramDefinition, scopes: Vec<intervention::InvestigationScope>) -> StopCut {
+    StopCut {
+        program: p.name().into(),
+        revision: p.revision(),
+        owner_tip: p.scope().owner_tip.clone(),
+        lane: "lane".into(),
+        session: "session".into(),
+        generation: reference("generation", "Runtime", "generation"),
+        scopes,
+    }
+}
+
+fn fixture_cut(state: &Occurrence) -> StopCut {
+    StopCut {
+        program: "fixture".into(),
+        revision: 1,
+        owner_tip: None,
+        lane: "lane".into(),
+        session: "session".into(),
+        generation: reference("generation", "Runtime", "generation"),
+        scopes: vec![state.observation.scope.clone()],
+    }
+}
+
+fn retained_for_fixture(
+    db: &mut crate::program_store::MemoryStore,
+    p: &ProgramDefinition,
+) -> Result<u64, Hold> {
+    let j = Journal::recover(db, p)?;
+    let scopes = originals(&j.rows)
+        .map(|(_, t)| t.state.observation.scope.clone())
+        .collect();
+    drop(j);
+    ingress::witness(
+        db,
+        p.name(),
+        &["Case", "Runtime", "Custody", "Declaration"],
+        &cut_on(p, scopes),
+    );
+    stop_membership_on(db, p, "lane", "session")
+}
+
+fn expiry(state: &Occurrence) -> OriginalEvidence {
+    let (attempt, source) = if let Some(read) = &state.read {
+        (read.attempt.clone(), read.source.clone())
+    } else {
+        (
+            state.observation.original_read.clone().unwrap(),
+            state.observation.original.source.clone(),
+        )
+    };
+    OriginalEvidence {
+        source: reference("E002", "Board", "expired"),
+        bytes: serde_json::to_vec(&ReadExpiry {
+            occurrence: state.observation.occurrence.clone(),
+            attempt,
+            source,
+            clock: reference("clock", "Board", "unix-ms").subject,
+            expired_at: 105,
+            observed_at: 106,
+        })
+        .unwrap(),
+    }
+}
+
 fn state() -> Occurrence {
     let mut state = reduce(None, &admission(), &mut TestOwners::default())
         .unwrap()
         .state;
     state.kinds.insert(Kind::State);
-    state.controls.push(Control {
-        kind: Kind::State,
-        subject: reference("control", "M26", "hold"),
-        qualification: proof("qualification"),
-        receipt: proof("containment"),
-    });
+    state.controls.push(qualified_control(&state));
     state.read = Some(Read {
-        claim: proof("E086"),
+        claim: OriginalEvidence {
+            source: reference("E086", "Board", "claim"),
+            bytes: vec![1],
+        },
         principal: reference("principal", "Board", "independent"),
         source: reference("provider", "GitHub", "exact-subject"),
         obligation: id("M14", "independent-read"),
@@ -107,7 +269,11 @@ fn state() -> Occurrence {
         ordinal: 1,
         maximum: 3,
         containment: state.controls.iter().map(|c| c.receipt.clone()).collect(),
+        authorization: proof("placeholder"),
     });
+    let mut read = state.read.take().unwrap();
+    read.authorization = authorization(&state, &read);
+    state.read = Some(read);
     state
 }
 
@@ -142,6 +308,9 @@ fn request_for(operation: &str, binding: &Binding) -> (Occurrence, Request) {
     let mut state = state();
     state.phase = binding.from;
     let read = state.read.clone().unwrap();
+    if state.phase == Phase::Detected {
+        state.read = None;
+    }
     let evidence = match binding.row {
         3 | 7 | 19 => Evidence::Classify {
             kinds: [Kind::State, Kind::Evidence].into(),
@@ -159,8 +328,10 @@ fn request_for(operation: &str, binding: &Binding) -> (Occurrence, Request) {
                 read.ordinal += 1;
                 read.attempt = id("M14", "attempt-2");
             }
+            read.authorization = authorization(&state, &read);
             Evidence::Read(Box::new(read))
         }
+        5 | 10 | 23 if binding.event == "E002" => Evidence::Expired(expiry(&state)),
         9 | 10 => Evidence::Provider {
             source: read.source,
             claim: read.claim,
@@ -225,14 +396,24 @@ fn request_for(operation: &str, binding: &Binding) -> (Occurrence, Request) {
         18 => {
             state.reconciled = state.kinds.clone();
             Evidence::Close(Box::new(Closure::Resolved {
-                releases: vec![proof("scoped-release")],
+                releases: vec![release_receipt(
+                    &state,
+                    &state.controls[0],
+                    1,
+                    BTreeSet::new(),
+                )],
             }))
         }
-        17 | 20 | 21 | 23 | 25 => Evidence::Retain(proof(&binding.event)),
+        25 => Evidence::Membership {
+            cut: Box::new(fixture_cut(&state)),
+            investigations: vec![state.investigation.clone()],
+        },
+        17 | 20 | 21 | 23 => Evidence::Retain(proof(&binding.event)),
         _ => unreachable!(),
     };
     let event_id = match &evidence {
         Evidence::Due { proof, .. } => proof.source.subject.issued_id.clone(),
+        Evidence::Expired(proof) => proof.source.subject.issued_id.clone(),
         Evidence::Route(route) => match &route.cause {
             RouteCause::Deadline { due, .. } => due.source.subject.issued_id.clone(),
             RouteCause::Correction { outcome, .. } => {
@@ -257,12 +438,16 @@ fn request_for(operation: &str, binding: &Binding) -> (Occurrence, Request) {
 struct TestOwners {
     publications: BTreeMap<Original, Vec<u8>>,
     released: Vec<Original>,
+    reads: usize,
+    contained: usize,
 }
 impl Owners for TestOwners {
     fn contain(&mut self, _: &[Control], _: &BTreeSet<Kind>) -> Result<(), Hold> {
+        self.contained += 1;
         Ok(())
     }
     fn read(&mut self, _: &Read) -> Result<(), Hold> {
+        self.reads += 1;
         Ok(())
     }
     fn outcome(&mut self, _: &Outcome) -> Result<(), Hold> {
@@ -286,24 +471,144 @@ impl Owners for TestOwners {
         &mut self,
         occurrence: &Original,
         _: &Control,
-        _: &OriginalEvidence,
-    ) -> Result<(), Hold> {
+        receipt: &OriginalEvidence,
+    ) -> Result<OriginalEvidence, Hold> {
         self.released.push(occurrence.clone());
-        Ok(())
+        Ok(receipt.clone())
     }
 }
 
 #[test]
 #[trace("FR-1593-AC-1", "FR-1593-AC-2", "FR-1593-AC-3", "FR-1593-AC-4")]
 fn every_pinned_actor_event_state_row_has_exact_state_effect_and_event_evidence() {
-    let rows = bindings().unwrap();
+    // Decode the accepted artifact independently of the production binding selector.
+    let header: serde_yaml::Value = serde_yaml::from_str(
+        MODEL
+            .split_once("---\n")
+            .unwrap()
+            .1
+            .split_once("\n---")
+            .unwrap()
+            .0,
+    )
+    .unwrap();
+    let mut rows = BTreeMap::new();
+    for line in MODEL.lines().filter(|line| line.starts_with("| ")) {
+        let cols: Vec<_> = line.split('|').map(str::trim).collect();
+        if cols.len() != 7 || !cols[3].starts_with("m32_t") {
+            continue;
+        }
+        let operation = cols[3];
+        let metadata = header["operating_contract"]["transitions"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"].as_str() == Some(operation))
+            .unwrap();
+        rows.insert(
+            operation.to_owned(),
+            Binding {
+                row: operation[5..7].parse().unwrap(),
+                from: serde_json::from_value(serde_json::json!(cols[1])).unwrap(),
+                to: serde_json::from_value(serde_json::json!(cols[2])).unwrap(),
+                actor: metadata["actor"].as_str().unwrap().into(),
+                event: metadata["event"]
+                    .as_str()
+                    .unwrap()
+                    .rsplit('/')
+                    .next()
+                    .unwrap()
+                    .into(),
+            },
+        );
+    }
     assert!(rows.len() > 100);
     let mut families = BTreeSet::new();
-    for (name, binding) in rows {
+    for (name, binding) in &rows {
         let (state, request) = request_for(name, binding);
         let result = reduce(Some(&state), &request, &mut TestOwners::default())
             .unwrap_or_else(|error| panic!("{name}: {error:?}"));
-        assert_eq!(result.state.phase, binding.to, "{name}");
+        let mut expected_state = state.clone();
+        expected_state.phase = binding.to;
+        expected_state.revision += 1;
+        let mut expected_effects = Vec::new();
+        let mut expected_events = Vec::new();
+        let mut expected_closure = None;
+        let mut expected_membership = None;
+        match &request.evidence {
+            Evidence::Classify { kinds, proof } => {
+                expected_state.kinds.extend(kinds);
+                expected_state.reconciled.clear();
+                expected_state.retained.push(proof.clone());
+            }
+            Evidence::Contain {
+                controls,
+                observe_only,
+            } => {
+                for c in controls {
+                    if !expected_state.controls.contains(c) {
+                        expected_state.controls.push(c.clone());
+                    }
+                }
+                expected_state.observe_only.extend(observe_only);
+            }
+            Evidence::Read(read) => {
+                expected_state.read = Some(*read.clone());
+                expected_effects.push(Effect::ReadProvider(read.clone()));
+            }
+            Evidence::Provider { proof, .. } | Evidence::Retain(proof) => {
+                expected_state.retained.push(proof.clone())
+            }
+            Evidence::Expired(proof) => {
+                expected_state.retained.push(proof.clone());
+                expected_effects.push(Effect::RetainInvestigation(state.investigation.id.clone()));
+            }
+            Evidence::Due { .. } => {
+                expected_effects.push(Effect::RetainInvestigation(state.investigation.id.clone()))
+            }
+            Evidence::Route(route) => {
+                let key =
+                    journal::key("E393", &(&request.occurrence, request.revision, route)).unwrap();
+                expected_events.push(key.clone());
+                expected_effects.push(Effect::PublishRoute {
+                    key,
+                    bytes: serde_json::to_vec(route).unwrap(),
+                });
+            }
+            Evidence::Outcome(outcome) => {
+                expected_state.reconciled.extend(&outcome.reconciled);
+                expected_effects.push(Effect::RecordOutcome(outcome.clone()));
+            }
+            Evidence::Close(closure) => {
+                if binding.row == 24 {
+                    expected_effects
+                        .push(Effect::RetainInvestigation(state.investigation.id.clone()));
+                }
+                expected_closure = Some(OriginalEvidence {
+                    source: reference("E394", "Board", "closure"),
+                    bytes: serde_json::to_vec(closure).unwrap(),
+                });
+            }
+            Evidence::Membership {
+                cut,
+                investigations,
+            } => {
+                expected_membership = Some(ProtectedMembership {
+                    cut: *cut.clone(),
+                    retained: investigations.clone(),
+                })
+            }
+            Evidence::Admit { .. } => panic!("T01 is an admission rule"),
+        }
+        let expected = Transition {
+            request: request.clone(),
+            state: expected_state,
+            effects: expected_effects,
+            events: expected_events,
+            closure_receipt: expected_closure,
+            membership: expected_membership,
+        };
+        assert_eq!(result, expected, "complete contract result for {name}");
         assert_eq!(result.state.revision, state.revision + 1, "{name}");
         assert_eq!(result.state.observation, state.observation, "{name}");
         assert_eq!(result.state.investigation, state.investigation, "{name}");
@@ -318,16 +623,10 @@ fn every_pinned_actor_event_state_row_has_exact_state_effect_and_event_evidence(
             matches!(binding.row, 4 | 18 | 24),
             "{name}"
         );
-        let effects = &result.effects;
-        match binding.row {
-            8 | 11 => assert!(matches!(effects.as_slice(), [Effect::ReadProvider(_)])),
-            5 | 26 | 24 => assert_eq!(
-                effects,
-                &[Effect::RetainInvestigation(state.investigation.id.clone())]
-            ),
-            12 | 14 | 15 => assert!(matches!(effects.as_slice(), [Effect::PublishRoute { .. }])),
-            13 | 16 => assert!(matches!(effects.as_slice(), [Effect::RecordOutcome(_)])),
-            _ => assert!(effects.is_empty(), "{name}"),
+        if binding.row == 25 {
+            let mut missing = result.clone();
+            missing.membership = None;
+            assert_ne!(missing, expected);
         }
         families.insert(binding.row);
         let mut foreign = request.clone();
@@ -545,7 +844,7 @@ fn administrative_closure_keeps_the_original_duty_before_due_and_after_due() {
     let p = j.program.clone();
     drop(j);
     assert_eq!(
-        stop_membership_on(&mut db, &p),
+        retained_for_fixture(&mut db, &p),
         Err(Hold::Refused("M32 active investigation membership"))
     );
     for (name, binding) in bindings()
@@ -559,7 +858,10 @@ fn administrative_closure_keeps_the_original_duty_before_due_and_after_due() {
                 proof: due(&closed),
             }
         } else {
-            Evidence::Retain(proof(&binding.event))
+            Evidence::Membership {
+                cut: Box::new(cut_on(&p, vec![closed.observation.scope.clone()])),
+                investigations: vec![closed.investigation.clone()],
+            }
         };
         let request = Request {
             occurrence: closed.observation.occurrence.clone(),
@@ -658,7 +960,7 @@ fn administrative_closure_keeps_the_original_duty_before_due_and_after_due() {
     let p = j.program.clone();
     drop(j);
     assert_eq!(
-        stop_membership_on(&mut db, &p),
+        retained_for_fixture(&mut db, &p),
         Err(Hold::Refused("M32 active investigation membership"))
     );
     let disposition = intervention::InvestigationDisposition {
@@ -678,7 +980,7 @@ fn administrative_closure_keeps_the_original_duty_before_due_and_after_due() {
     intervention::apply_investigation_disposition(&mut j, &settle, disposition).unwrap();
     let p = j.program.clone();
     drop(j);
-    assert_eq!(stop_membership_on(&mut db, &p), Ok(p.revision()));
+    assert_eq!(retained_for_fixture(&mut db, &p), Ok(p.revision()));
 }
 
 #[test]
@@ -764,7 +1066,7 @@ fn delayed_scoped_release_never_removes_a_new_occurrences_shared_hold() {
     struct ControlOwner {
         revision: u64,
         members: BTreeSet<Original>,
-        completed: BTreeSet<Original>,
+        completed: BTreeMap<Original, OriginalEvidence>,
         codec: TestOwners,
     }
     impl Owners for ControlOwner {
@@ -786,32 +1088,34 @@ fn delayed_scoped_release_never_removes_a_new_occurrences_shared_hold() {
         fn release(
             &mut self,
             occurrence: &Original,
-            _: &Control,
+            control: &Control,
             receipt: &OriginalEvidence,
-        ) -> Result<(), Hold> {
-            let revision = serde_json::from_slice(&receipt.bytes)
-                .map_err(|_| Hold::Unverified("scoped owner revision"))?;
-            ControlOwner::release(self, occurrence, revision)
+        ) -> Result<OriginalEvidence, Hold> {
+            let claim: ScopedRelease = serde_json::from_slice(&receipt.bytes).unwrap();
+            assert_eq!(&claim.occurrence, occurrence);
+            assert_eq!(&claim.control, &control.subject);
+            if let Some(original) = self.completed.get(&claim.operation) {
+                return Ok(original.clone());
+            }
+            if claim.expected_revision != self.revision {
+                return Err(Hold::Stale);
+            }
+            let mut after = self.members.clone();
+            after.remove(occurrence);
+            if after != claim.remaining {
+                return Err(Hold::Conflict);
+            }
+            self.members = after;
+            self.revision += 1;
+            assert_eq!(self.revision, claim.committed_revision);
+            self.completed.insert(claim.operation, receipt.clone());
+            Ok(receipt.clone())
         }
     }
     impl ControlOwner {
         fn acquire(&mut self, owner: Original) {
             self.members.insert(owner);
             self.revision += 1;
-        }
-        fn release(&mut self, owner: &Original, revision: u64) -> Result<(), Hold> {
-            if self.completed.contains(owner) {
-                return Ok(());
-            }
-            if revision != self.revision {
-                return Err(Hold::Stale);
-            }
-            if !self.members.remove(owner) {
-                return Err(Hold::Conflict);
-            }
-            self.revision += 1;
-            self.completed.insert(owner.clone());
-            Ok(())
         }
     }
     let mut owner = ControlOwner::default();
@@ -831,8 +1135,38 @@ fn delayed_scoped_release_never_removes_a_new_occurrences_shared_hold() {
     let Closure::Resolved { releases } = closure.as_mut() else {
         unreachable!()
     };
-    releases[0].bytes = serde_json::to_vec(&prepared).unwrap();
+    releases[0] = release_receipt(&state, &state.controls[0], prepared, BTreeSet::new());
     owner.acquire(b.clone());
+    for variant in 0..6 {
+        let mut foreign = request.clone();
+        let Evidence::Close(closure) = &mut foreign.evidence else {
+            unreachable!()
+        };
+        let Closure::Resolved { releases } = closure.as_mut() else {
+            unreachable!()
+        };
+        let mut foreign_state = state.clone(); let mut foreign_control = state.controls[0].clone();
+        match variant {
+            0 => foreign_state.observation.occurrence = b.clone(),
+            1 => foreign_control.subject.subject.issued_id.push_str("-foreign"),
+            2 => {
+                foreign_state.observation.scope = intervention::InvestigationScope::Source(reference(
+                    "source", "foreign", "foreign",
+                ))
+            }
+            3..=5 => {},
+            _ => unreachable!(),
+        }
+        releases[0] = release_receipt(&foreign_state, &foreign_control, prepared, BTreeSet::new());
+        if variant == 3 { let mut claim: ScopedRelease = serde_json::from_slice(&releases[0].bytes).unwrap(); claim.committed_revision += 1; releases[0].source.revision = claim.committed_revision.to_string(); releases[0].bytes = serde_json::to_vec(&claim).unwrap(); }
+        if variant == 4 { releases[0].source.subject.issuer = "foreign".into(); }
+        if variant == 5 { releases[0].source.revision = "stale".into(); }
+        assert!(reduce(Some(&state), &foreign, &mut owner).is_err());
+        assert!(
+            owner.completed.is_empty(),
+            "Board rejects foreign receipts before owner execution"
+        );
+    }
     assert_eq!(reduce(Some(&state), &request, &mut owner), Err(Hold::Stale));
     assert_eq!(owner.members, [a.clone(), b.clone()].into());
     let Evidence::Close(closure) = &mut request.evidence else {
@@ -841,7 +1175,12 @@ fn delayed_scoped_release_never_removes_a_new_occurrences_shared_hold() {
     let Closure::Resolved { releases } = closure.as_mut() else {
         unreachable!()
     };
-    releases[0].bytes = serde_json::to_vec(&owner.revision).unwrap();
+    releases[0] = release_receipt(
+        &state,
+        &state.controls[0],
+        owner.revision,
+        [b.clone()].into(),
+    );
     assert_eq!(
         reduce(Some(&state), &request, &mut owner)
             .unwrap()
@@ -892,7 +1231,7 @@ fn deadline_rows_refuse_a_foreign_event_identity_or_an_amended_original_due_inst
     for (name, binding) in bindings()
         .unwrap()
         .iter()
-        .filter(|(_, b)| matches!(b.row, 5 | 26))
+        .filter(|(_, b)| matches!(b.row, 5 | 26) && b.event == "E085")
     {
         let (state, request) = request_for(name, binding);
         let mut foreign = request.clone();
@@ -1023,36 +1362,68 @@ fn exact_membership_and_stop_fence_reject_foreign_scope_and_interleaved_owner_ch
         .investigation
         .scope
         .clone();
-    let membership = membership_on(&j, Some(&scope)).unwrap();
+    let cut = cut_on(&j.program, vec![scope.clone()]);
+    let membership = membership_on(&j, &cut).unwrap();
     assert_eq!(membership.retained.len(), 1);
     assert_eq!(membership.retained[0].due_at, 120);
     let body = serde_json::to_string(&j.program.scope().to_body().unwrap()).unwrap();
+    let p = j.program.clone();
+    drop(j);
+    ingress::witness(
+        &mut db,
+        p.name(),
+        &["Case", "Runtime", "Custody", "Declaration"],
+        &cut,
+    );
+    let mut j = Journal::recover(&mut db, &p).unwrap();
+    let (actual, fence) = stop_read_on(&mut j, "lane", "session").unwrap();
+    assert_eq!(actual, membership);
     assert!(
-        membership
-            .fence
+        fence
             .verify(Some(j.program.revision()), Some(&body))
             .is_ok()
     );
     assert!(
-        membership
-            .fence
+        fence
             .verify(Some(j.program.revision() + 1), Some(&body))
             .is_err()
     );
+    assert!(fence.verify(Some(j.program.revision()), None).is_err());
     assert!(
-        membership
-            .fence
-            .verify(Some(j.program.revision()), None)
+        fence
+            .verify_sources(
+                fence.snapshot.as_ref().unwrap(),
+                crate::work_scope::now_ms()
+            )
+            .is_ok()
+    );
+    let mut changed = fence.snapshot.clone().unwrap();
+    changed.sources.remove("Runtime");
+    assert!(
+        fence
+            .verify_sources(&changed, crate::work_scope::now_ms())
             .is_err()
     );
+    assert!(stop_read_on(&mut j, "lane", "foreign-session").is_err());
     let foreign =
         intervention::InvestigationScope::Source(reference("repository", "GitHub", "foreign"));
-    assert_eq!(
-        membership_on(&j, Some(&foreign)),
-        Err(Hold::Unverified("M32 exact protected membership scope"))
+    let other = cut_on(&j.program, vec![foreign]);
+    assert!(
+        membership_on(&j, &other).unwrap().retained.is_empty(),
+        "case B must not inherit case A's duty"
     );
     let p = j.program.clone();
     drop(j);
+    ingress::witness(
+        &mut db,
+        p.name(),
+        &["Case", "Runtime", "Custody", "Declaration"],
+        &other,
+    );
+    assert_eq!(
+        stop_membership_on(&mut db, &p, "lane", "session"),
+        Ok(p.revision())
+    );
     let disposition = intervention::InvestigationDisposition {
         investigation: id("M14", "investigation"),
         revision: 1,
@@ -1072,7 +1443,7 @@ fn exact_membership_and_stop_fence_reject_foreign_scope_and_interleaved_owner_ch
     );
     let mut j = Journal::recover(&mut db, &p).unwrap();
     intervention::apply_investigation_disposition(&mut j, &op, disposition).unwrap();
-    let next = membership_on(&j, Some(&scope)).unwrap();
+    let next = membership_on(&j, &cut_on(&j.program, vec![scope])).unwrap();
     assert_eq!(
         next.retained.len(),
         1,
@@ -1081,9 +1452,361 @@ fn exact_membership_and_stop_fence_reject_foreign_scope_and_interleaved_owner_ch
     assert_eq!(next.retained[0].due_at, 120);
     let body = serde_json::to_string(&j.program.scope().to_body().unwrap()).unwrap();
     assert!(
-        membership
-            .fence
+        fence
             .verify(Some(j.program.revision()), Some(&body))
             .is_err()
     );
+}
+
+#[test]
+#[trace("FR-1593-AC-1", "FR-1593-AC-3")]
+fn m06_rejects_a_duty_id_already_owned_by_another_observation() {
+    let (mut db, p) = enrolled();
+    let original = admission();
+    let op = id("Board", "a");
+    authorize(&mut db, &p, &op, &original);
+    let mut j = Journal::recover(&mut db, &p).unwrap();
+    accept(&mut j, &op, original).unwrap();
+    let first = current(&j.rows, &id("M32", "occurrence"))
+        .unwrap()
+        .investigation
+        .clone();
+    let p = j.program.clone();
+    drop(j);
+    let case = super::super::super::Case {
+        program: p.name().into(),
+        ticket: "B".into(),
+        revision: 1,
+        epoch: 1,
+    };
+    let mut request = closure_fixture(&case, &id("Linear", "second-observation"));
+    request.occurrence = id("M32", "second");
+    let Evidence::Admit {
+        observation,
+        investigation,
+    } = &mut request.evidence
+    else {
+        unreachable!()
+    };
+    observation.occurrence = request.occurrence.clone();
+    investigation.occurrence = request.occurrence.clone();
+    let closure = super::super::super::change::assignment::PrematureClosure {
+        current: case.clone(),
+        prior: id("M06", "before"),
+        tracker_receipt: id("Linear", "second-observation"),
+        investigation: Some(Box::new(request)),
+    };
+    let op = id("E205", "second");
+    ingress::witness(&mut db, p.name(), &["Seat"], &(&op, &closure));
+    let mut j = Journal::recover(&mut db, &p).unwrap();
+    assert_eq!(
+        prepare_change(&mut j, &op, &closure, &case),
+        Err(Hold::Conflict)
+    );
+    assert_eq!(
+        intervention::read_investigation(&j.rows, &first.id),
+        Ok(&first)
+    );
+    assert!(first.active());
+    assert_eq!(originals(&j.rows).count(), 1);
+}
+
+#[test]
+#[trace("FR-1593-AC-4")]
+fn authentic_read_expiry_before_the_m14_deadline_retains_the_original_clock_and_controls() {
+    let (name, row) = bindings()
+        .unwrap()
+        .iter()
+        .find(|(_, b)| b.row == 5 && b.event == "E002")
+        .unwrap();
+    let (state, request) = request_for(name, row);
+    let result = reduce(Some(&state), &request, &mut TestOwners::default()).unwrap();
+    assert_eq!(result.state.phase, Phase::Detected);
+    assert_eq!(result.state.investigation, state.investigation);
+    assert_eq!(result.state.controls, state.controls);
+    assert!(result.events.is_empty());
+    for variant in 0..3 {
+        let mut foreign = request.clone();
+        let Evidence::Expired(proof) = &mut foreign.evidence else {
+            unreachable!()
+        };
+        let mut expired: ReadExpiry = serde_json::from_slice(&proof.bytes).unwrap();
+        assert!(expired.observed_at < state.investigation.due_at);
+        match variant {
+            0 => expired.attempt.id.push_str("-foreign"),
+            1 => expired.source.revision.push_str("-foreign"),
+            2 => expired.clock.issued_id.push_str("-foreign"),
+            _ => unreachable!(),
+        }
+        proof.bytes = serde_json::to_vec(&expired).unwrap();
+        assert_eq!(
+            reduce(Some(&state), &foreign, &mut TestOwners::default()),
+            Err(Hold::Conflict)
+        );
+    }
+}
+
+#[test]
+#[trace("FR-1593-AC-2")]
+fn authenticated_board_guards_verify_provider_scope_and_current_qualified_receipts() {
+    for read_route in [false, true] {
+        let (mut db, p) = enrolled();
+        let mut fixture = reduce(None, &admission(), &mut TestOwners::default()).unwrap();
+        fixture.state = state();
+        fixture.state.phase = if read_route {
+            Phase::Contained
+        } else {
+            Phase::Classified
+        };
+        fixture.state.read = None;
+        let control = fixture.state.controls[0].clone();
+        if !read_route {
+            fixture.state.controls.clear();
+        }
+        let mut j = Journal::recover(&mut db, &p).unwrap();
+        commit(
+            &mut j,
+            &id("Board", "owned-fixture"),
+            Movement::Divergence(Box::new(fixture.clone())),
+        )
+        .unwrap();
+        let mut p = j.program.clone();
+        drop(j);
+        let mut read = state().read.unwrap();
+        if read_route {
+            intervention::tests::divergence_claim_fixture(
+                &mut db,
+                &p,
+                &fixture.request.occurrence,
+                &mut read,
+            );
+            p = crate::program_registry::fetch(&mut db, p.name()).unwrap();
+            read.authorization = authorization(&fixture.state, &read);
+        }
+        let (_, row) = bindings()
+            .unwrap()
+            .iter()
+            .find(|(_, b)| b.row == if read_route { 8 } else { 6 })
+            .unwrap();
+        let operation = if read_route {
+            "m32_t08_contained_1_1"
+        } else {
+            "m32_t06_classified_1_1"
+        };
+        let request = Request {
+            occurrence: fixture.request.occurrence.clone(),
+            revision: fixture.state.revision,
+            operation: operation.into(),
+            actor: row.actor.clone(),
+            event: id(&row.event, "authorized"),
+            evidence: if read_route {
+                Evidence::Read(Box::new(read.clone()))
+            } else {
+                Evidence::Contain {
+                    controls: vec![control.clone()],
+                    observe_only: BTreeSet::new(),
+                }
+            },
+        };
+        for variant in 0..3 {
+            let mut foreign = request.clone();
+            match &mut foreign.evidence {
+                Evidence::Read(read) => match variant {
+                    0 => { read.source.subject.issued_id.push_str("-foreign"); read.authorization = authorization(&fixture.state, read); },
+                    1 => {
+                        let mut a: ReadAuthorization =
+                            serde_json::from_slice(&read.authorization.bytes).unwrap();
+                        a.scope = intervention::InvestigationScope::Source(reference(
+                            "source", "Foreign", "foreign",
+                        ));
+                        read.authorization.bytes = serde_json::to_vec(&a).unwrap();
+                    }
+                    2 => read.containment[0].source.revision.push_str("-foreign"),
+                    _ => unreachable!(),
+                },
+                Evidence::Contain { controls, .. } => match variant {
+                    0 => controls[0].receipt.source.subject.issuer = "Foreign".into(),
+                    1 => controls[0].receipt.source.revision.push_str("-stale"),
+                    2 => {
+                        let mut r: ControlReceipt =
+                            serde_json::from_slice(&controls[0].receipt.bytes).unwrap();
+                        r.occurrence.id.push_str("-foreign");
+                        controls[0].receipt.bytes = serde_json::to_vec(&r).unwrap();
+                    }
+                    _ => unreachable!(),
+                },
+                _ => unreachable!(),
+            }
+            let op = id("Board", &format!("foreign-{variant}"));
+            authorize(&mut db, &p, &op, &foreign);
+            ingress::witness(&mut db, p.name(), &["Runtime"], &(&op, &foreign));
+            let mut j = Journal::recover(&mut db, &p).unwrap();
+            let mut ports = TestOwners::default();
+            assert_eq!(
+                accept_on(&mut j, &op, foreign, &mut ports),
+                Err(Hold::Conflict)
+            );
+            assert_eq!(ports.reads + ports.contained, 0);
+            assert_eq!(j.program.revision(), p.revision());
+        }
+        let op = id("Board", "valid");
+        authorize(&mut db, &p, &op, &request);
+        ingress::witness(&mut db, p.name(), &["Runtime"], &(&op, &request));
+        let mut j = Journal::recover(&mut db, &p).unwrap();
+        assert!(
+            matches!(
+                accept(&mut j, &op, request.clone()),
+                Err(Hold::Unverified(_))
+            ),
+            "external execution remains unqualified"
+        );
+        let mut ports = TestOwners::default();
+        accept_on(&mut j, &op, request, &mut ports).unwrap();
+        assert_eq!(ports.reads + ports.contained, 1);
+        assert!(!records(&j.rows).any(|(_, r)| matches!(r.movement, Movement::Protection(_))));
+    }
+}
+
+#[test]
+#[trace("FR-1593-AC-3")]
+fn production_stop_selection_rejects_foreign_assignment_epoch_revision_and_generation() {
+    let (mut db, assigned) = assignment::tests::issued_fixture();
+    let p = crate::program_registry::fetch(&mut db, &assigned.program.subject.issued_id).unwrap();
+    for variant in 0..4 {
+        let mut cut = cut_on(
+            &p,
+            vec![intervention::InvestigationScope::Assigned(Box::new(
+                assigned.clone(),
+            ))],
+        );
+        cut.session = assigned.native_session.issued_id.clone();
+        cut.generation.subject = assigned.native_generation.clone();
+        if variant == 1 {
+            cut.generation.subject.issued_id.push_str("-foreign");
+        }
+        if let intervention::InvestigationScope::Assigned(scope) = &mut cut.scopes[0] {
+            if variant == 2 {
+                scope.assignment_epoch.push_str("-foreign");
+            }
+            if variant == 3 {
+                scope.pre_revision.push_str("-foreign");
+            }
+        }
+        ingress::witness(
+            &mut db,
+            p.name(),
+            &["Case", "Runtime", "Custody", "Declaration"],
+            &cut,
+        );
+        let result = stop_membership_on(&mut db, &p, &cut.lane, &cut.session);
+        if variant == 0 {
+            assert_eq!(result, Ok(p.revision()));
+        } else {
+            assert!(result.is_err());
+        }
+    }
+}
+
+#[test]
+#[trace("FR-1593-AC-3")]
+fn t25_returns_only_the_live_authenticated_membership_on_the_exact_sealed_cut() {
+    let (mut db, p) = enrolled();
+    let initial = admission();
+    let op = id("Board", "admit");
+    authorize(&mut db, &p, &op, &initial);
+    let mut j = Journal::recover(&mut db, &p).unwrap();
+    accept(&mut j, &op, initial).unwrap();
+    let original = current(&j.rows, &id("M32", "occurrence")).unwrap().clone();
+    let p = j.program.clone();
+    drop(j);
+    let (name, binding) = bindings()
+        .unwrap()
+        .iter()
+        .find(|(_, b)| b.row == 24)
+        .unwrap();
+    let close = Request {
+        occurrence: original.observation.occurrence.clone(),
+        revision: original.revision,
+        operation: name.clone(),
+        actor: binding.actor.clone(),
+        event: id("E394", "closure"),
+        evidence: Evidence::Close(Box::new(Closure::Administrative {
+            authorization: proof("authorized-inquiry"),
+            investigation: Box::new(original.investigation.clone()),
+        })),
+    };
+    let op = id("Board", "close");
+    authorize(&mut db, &p, &op, &close);
+    let mut j = Journal::recover(&mut db, &p).unwrap();
+    accept_on(&mut j, &op, close, &mut TestOwners::default()).unwrap();
+    let closed = current(&j.rows, &original.observation.occurrence)
+        .unwrap()
+        .clone();
+    let p = j.program.clone();
+    drop(j);
+    let cut = cut_on(&p, vec![closed.observation.scope.clone()]);
+    let (name, binding) = bindings()
+        .unwrap()
+        .iter()
+        .find(|(_, b)| b.row == 25 && b.event == "m32_obligation_read")
+        .unwrap();
+    let request = Request {
+        occurrence: original.observation.occurrence.clone(),
+        revision: closed.revision,
+        operation: name.clone(),
+        actor: binding.actor.clone(),
+        event: id(&binding.event, "exact-read"),
+        evidence: Evidence::Membership {
+            cut: Box::new(cut.clone()),
+            investigations: vec![closed.investigation.clone()],
+        },
+    };
+    for variant in 0..3 {
+        let mut foreign = request.clone();
+        let Evidence::Membership {
+            cut,
+            investigations,
+        } = &mut foreign.evidence
+        else {
+            unreachable!()
+        };
+        match variant {
+            0 => cut.revision += 1,
+            1 => investigations[0].id.id.push_str("-foreign"),
+            2 => cut.scopes.clear(),
+            _ => unreachable!(),
+        }
+        let op = id("Board", &format!("foreign-{variant}"));
+        authorize(&mut db, &p, &op, &foreign);
+        ingress::witness(
+            &mut db,
+            p.name(),
+            &["Runtime", "Declaration"],
+            &(&op, &foreign),
+        );
+        let mut j = Journal::recover(&mut db, &p).unwrap();
+        assert!(accept(&mut j, &op, foreign).is_err());
+        assert_eq!(j.program.revision(), p.revision());
+    }
+    let op = id("Board", "exact-membership");
+    authorize(&mut db, &p, &op, &request);
+    ingress::witness(
+        &mut db,
+        p.name(),
+        &["Runtime", "Declaration"],
+        &(&op, &request),
+    );
+    let mut j = Journal::recover(&mut db, &p).unwrap();
+    accept(&mut j, &op, request).unwrap();
+    let (_, result) = originals(&j.rows).last().unwrap();
+    assert_eq!(
+        result.membership,
+        Some(ProtectedMembership {
+            cut,
+            retained: vec![closed.investigation.clone()]
+        })
+    );
+    assert!(result.effects.is_empty());
+    assert!(result.events.is_empty());
+    assert_eq!(result.state.investigation, closed.investigation);
 }

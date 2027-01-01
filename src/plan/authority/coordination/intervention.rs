@@ -130,6 +130,19 @@ pub(super) fn prepare_investigation(
     {
         return Err(Hold::Stale);
     }
+    fresh_investigation(j, investigation)?;
+    for owner in ["Case", "Seat", "Reconciliation"] {
+        ingress::require(j, owner, &(op, request))?;
+    }
+    Ok(())
+}
+
+#[implements("FR-1593-AC-1")]
+pub(super) fn fresh_investigation(
+    j: &Journal<'_>,
+    investigation: &Investigation,
+) -> Result<(), Hold> {
+    investigation.validate()?;
     if divergence::investigations(&j.rows).any(|i| i.id == investigation.id) {
         return Err(Hold::Conflict);
     }
@@ -137,9 +150,6 @@ pub(super) fn prepare_investigation(
         return Err(Hold::Unverified(
             "M14 original investigation duration and policy join",
         ));
-    }
-    for owner in ["Case", "Seat", "Reconciliation"] {
-        ingress::require(j, owner, &(op, request))?;
     }
     Ok(())
 }
@@ -164,7 +174,7 @@ pub(super) fn verify_investigation_due(
     proof.validate().map_err(|_| Hold::Conflict)?;
     let due: InvestigationDue = serde_json::from_slice(&proof.bytes)
         .map_err(|_| Hold::Unverified("M14 original due read"))?;
-    if !matches!(proof.source.subject.kind.as_str(), "E085" | "E002")
+    if proof.source.subject.kind != "E085"
         || due.investigation != i.id
         || due.revision == 0
         || due.revision > i.revision
@@ -290,6 +300,7 @@ fn verify_divergence_read_at(
         || claim.ordinal != read.ordinal
         || ledger.maximum != read.maximum
         || read.claim.source.subject.issued_id != claim.attempt.id
+        || read.claim.source.subject.issuer != "Board"
         || serde_json::from_slice::<Claim>(&read.claim.bytes)
             .as_ref()
             .ok()
@@ -1088,6 +1099,56 @@ pub(crate) mod tests {
         }
     }
 
+    pub(in crate::plan::authority::coordination) fn divergence_claim_fixture(
+        db: &mut crate::program_store::MemoryStore,
+        p: &ProgramDefinition,
+        occurrence: &Original,
+        read: &mut divergence::Read,
+    ) {
+        let now = crate::work_scope::now_ms();
+        let mut j = Journal::recover(db, p).unwrap();
+        let mut ledger = observed();
+        ledger.obligation = journal::key("M14", &("read", occurrence)).unwrap();
+        ledger.condition = journal::key("E084", &("read", occurrence)).unwrap();
+        ledger.duty = Duty::ReconcileOwnership;
+        ledger.subject = occurrence.id.clone();
+        ledger.valid_until = now + 600_000;
+        ledger.next_at = now;
+        commit(
+            &mut j,
+            &ledger.condition,
+            Movement::Intervention(Box::new(ledger.clone())),
+        )
+        .unwrap();
+        let due = ledger
+            .apply(
+                &mut j,
+                &journal::key("E085", occurrence).unwrap(),
+                Input::Due,
+                now,
+            )
+            .unwrap();
+        let claimed = due
+            .apply(
+                &mut j,
+                &journal::key("E086", occurrence).unwrap(),
+                attempt(),
+                now,
+            )
+            .unwrap();
+        let claim = claimed.claim.as_ref().unwrap();
+        read.obligation = ledger.obligation;
+        read.attempt = claim.attempt.clone();
+        read.ordinal = claim.ordinal;
+        read.maximum = ledger.maximum;
+        read.principal.subject.issued_id = claim.executor.clone();
+        read.claim.source.subject.issuer = "Board".into();
+        read.claim.source.subject.kind = "E086".into();
+        read.claim.source.subject.issued_id = claim.attempt.id.clone();
+        read.claim.source.revision = claimed.revision.to_string();
+        read.claim.bytes = serde_json::to_vec(claim).unwrap();
+    }
+
     pub(in crate::plan::authority) fn uptake_duty(
         order: &Original,
         condition: &Original,
@@ -1321,6 +1382,10 @@ pub(crate) mod tests {
             ordinal: claim.ordinal,
             maximum: ledger.maximum,
             containment: Vec::new(),
+            authorization: OriginalEvidence {
+                source: reference("read_authorization", "GitHub", "read"),
+                bytes: vec![1],
+            },
         };
         verify_divergence_read_at(&j, &occurrence, &read, 102).unwrap();
         assert_eq!(
@@ -1342,6 +1407,34 @@ pub(crate) mod tests {
         assert_eq!(
             current(&j, &ledger.obligation).unwrap().debited,
             claimed.debited
+        );
+    }
+
+    #[test]
+    #[trace("FR-1593-AC-1")]
+    fn a_legacy_m14_ledger_identity_cannot_be_reallocated_as_an_investigation() {
+        let (mut db, p) = enrolled();
+        let mut j = Journal::recover(&mut db, &p).unwrap();
+        let ledger = observed();
+        commit(
+            &mut j,
+            &ledger.condition,
+            Movement::Intervention(Box::new(ledger.clone())),
+        )
+        .unwrap();
+        let request = divergence::tests::admission();
+        let divergence::Evidence::Admit {
+            mut investigation, ..
+        } = request.evidence
+        else {
+            unreachable!()
+        };
+        investigation.id = ledger.obligation;
+        assert_eq!(
+            fresh_investigation(&j, &investigation),
+            Err(Hold::Unverified(
+                "M14 original investigation duration and policy join"
+            ))
         );
     }
     #[test]

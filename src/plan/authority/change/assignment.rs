@@ -120,6 +120,13 @@ pub(in crate::plan::authority) fn retain_closure(
     op: &Original,
     request: PrematureClosure,
 ) -> Result<(), Hold> {
+    if let Some(original) = coordination::change_revisions(&j.rows).find(|r| r.event == *op) {
+        return if original.before == request {
+            Ok(())
+        } else {
+            Err(Hold::Conflict)
+        };
+    }
     let (current, prior) = current_case(j, &request.current)?;
     if op.issuer != "E205"
         || !op.valid()

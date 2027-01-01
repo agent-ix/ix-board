@@ -3459,9 +3459,19 @@ pub(crate) mod tests {
             ingress::stage(
                 &mut f.db,
                 &e205,
-                ingress::Command::ChangeRevision(Box::new(request)),
+                ingress::Command::ChangeRevision(Box::new(request.clone())),
             );
             f.run(&e205).unwrap();
+            let p = f.fetch();
+            let mut j = Journal::recover(&mut f.db, &p).unwrap();
+            change::assignment::retain_closure(&mut j, &e205, request.clone()).unwrap();
+            assert_eq!(j.program.revision(), p.revision());
+            let mut conflicting = request;
+            conflicting.tracker_receipt.id.push_str("-different");
+            assert_eq!(
+                change::assignment::retain_closure(&mut j, &e205, conflicting),
+                Err(Hold::Conflict)
+            );
         }
         let op = f.stage_adopt(&uptake, &native, standalone);
         let case = f.db.owner_sources.remove("Case").unwrap();

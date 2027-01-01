@@ -41,6 +41,9 @@ pub(super) struct Observation {
     pub(super) mutator: SubjectRevision,
     pub(super) obligation: Original,
     pub(super) protected_effect: Option<OriginalEvidence>,
+    pub(super) original_read: Option<Original>,
+    pub(super) read_clock: Option<ix_factory_contracts::identity::QualifiedRef>,
+    pub(super) provider: ix_factory_contracts::identity::QualifiedRef,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -63,6 +66,158 @@ pub(super) struct Read {
     pub(super) ordinal: u64,
     pub(super) maximum: u64,
     pub(super) containment: Vec<OriginalEvidence>,
+    pub(super) authorization: OriginalEvidence,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadExpiry {
+    occurrence: Original,
+    attempt: Original,
+    source: SubjectRevision,
+    clock: ix_factory_contracts::identity::QualifiedRef,
+    expired_at: i64,
+    observed_at: i64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ControlQualification {
+    occurrence: Original,
+    scope: intervention::InvestigationScope,
+    control: SubjectRevision,
+    kind: Kind,
+    producer: SubjectRevision,
+    build: SubjectRevision,
+    policy: SubjectRevision,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ControlReceipt {
+    occurrence: Original,
+    scope: intervention::InvestigationScope,
+    control: SubjectRevision,
+    qualification: SubjectRevision,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadAuthorization {
+    occurrence: Original,
+    scope: intervention::InvestigationScope,
+    source: SubjectRevision,
+    principal: SubjectRevision,
+    claim: SubjectRevision,
+    attempt: Original,
+    clock: ix_factory_contracts::identity::QualifiedRef,
+    controls: Vec<SubjectRevision>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScopedRelease {
+    occurrence: Original,
+    scope: intervention::InvestigationScope,
+    control: SubjectRevision,
+    expected_revision: u64,
+    committed_revision: u64,
+    operation: Original,
+    remaining: BTreeSet<Original>,
+}
+
+#[implements("FR-1593-AC-2")]
+fn verify_control(state: &Occurrence, control: &Control) -> Result<(), Hold> {
+    valid(&control.qualification)?;
+    valid(&control.receipt)?;
+    let q: ControlQualification = serde_json::from_slice(&control.qualification.bytes)
+        .map_err(|_| Hold::Unverified("M76 exact qualification"))?;
+    let r: ControlReceipt = serde_json::from_slice(&control.receipt.bytes)
+        .map_err(|_| Hold::Unverified("current control receipt"))?;
+    for value in [&q.producer, &q.build, &q.policy] {
+        value.validate().map_err(|_| Hold::Conflict)?;
+    }
+    if q.occurrence != state.observation.occurrence
+        || q.scope != state.observation.scope
+        || q.control != control.subject
+        || q.kind != control.kind
+        || r.occurrence != q.occurrence
+        || r.scope != q.scope
+        || r.control != q.control
+        || r.qualification != control.qualification.source
+        || control.qualification.source.subject.issuer != "M76"
+        || control.qualification.source.subject.kind != "qualification"
+        || q.producer.subject.issuer != control.subject.subject.issuer
+        || control.receipt.source.subject.issuer != control.subject.subject.issuer
+    {
+        return Err(Hold::Conflict);
+    }
+    if control.receipt.source.subject.kind != "control_receipt"
+        || control.receipt.source.subject.issued_id != control.subject.subject.issued_id
+        || control.receipt.source.revision != control.subject.revision
+    {
+        return Err(Hold::Conflict);
+    }
+    Ok(())
+}
+
+#[implements("FR-1593-AC-2")]
+fn verify_read_scope(state: &Occurrence, read: &Read) -> Result<(), Hold> {
+    valid(&read.authorization)?;
+    let a: ReadAuthorization = serde_json::from_slice(&read.authorization.bytes)
+        .map_err(|_| Hold::Unverified("exact provider read authorization"))?;
+    if read.source.subject != state.observation.provider { return Err(Hold::Conflict); }
+    a.clock.validate().map_err(|_| Hold::Conflict)?;
+    if a.occurrence != state.observation.occurrence
+        || a.scope != state.observation.scope
+        || a.source != read.source
+        || a.principal != read.principal
+        || a.claim != read.claim.source
+        || a.attempt != read.attempt
+        || a.controls
+            != state
+                .controls
+                .iter()
+                .map(|c| c.receipt.source.clone())
+                .collect::<Vec<_>>()
+        || read.authorization.source.subject.issuer != read.source.subject.issuer
+        || read.authorization.source.subject.kind != "read_authorization"
+    {
+        return Err(Hold::Conflict);
+    }
+    for c in &state.controls {
+        verify_control(state, c)?;
+    }
+    Ok(())
+}
+
+#[implements("FR-1593-AC-3")]
+fn verify_release(
+    state: &Occurrence,
+    control: &Control,
+    receipt: &OriginalEvidence,
+) -> Result<ScopedRelease, Hold> {
+    valid(receipt)?;
+    let r: ScopedRelease = serde_json::from_slice(&receipt.bytes)
+        .map_err(|_| Hold::Unverified("scoped control release receipt"))?;
+    if r.occurrence != state.observation.occurrence
+        || r.scope != state.observation.scope
+        || r.control != control.subject
+        || r.expected_revision.checked_add(1) != Some(r.committed_revision)
+        || r.remaining.contains(&r.occurrence)
+        || r.operation
+            != journal::key(
+                "ScopedRelease",
+                &(&r.occurrence, &r.scope, &r.control, r.expected_revision),
+            )?
+        || receipt.source.subject.kind != "scoped_release"
+        || receipt.source.subject.issuer != control.subject.subject.issuer
+        || receipt.source.subject.issued_id != r.operation.id
+        || receipt.source.revision != r.committed_revision.to_string()
+    {
+        return Err(Hold::Conflict);
+    }
+    Ok(r)
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -154,6 +309,11 @@ pub(super) enum Evidence {
         investigation: Box<intervention::Investigation>,
         proof: OriginalEvidence,
     },
+    Expired(OriginalEvidence),
+    Membership {
+        cut: Box<StopCut>,
+        investigations: Vec<intervention::Investigation>,
+    },
     Route(Box<Route>),
     Outcome(Box<Outcome>),
     Close(Box<Closure>),
@@ -203,6 +363,8 @@ pub(in crate::plan::authority) struct Transition {
     pub(super) effects: Vec<Effect>,
     pub(super) events: Vec<Original>,
     pub(super) closure_receipt: Option<OriginalEvidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) membership: Option<ProtectedMembership>,
 }
 
 impl Transition {
@@ -226,7 +388,7 @@ trait Owners {
         occurrence: &Original,
         control: &Control,
         receipt: &OriginalEvidence,
-    ) -> Result<(), Hold>;
+    ) -> Result<OriginalEvidence, Hold>;
 }
 
 struct Unqualified;
@@ -246,7 +408,12 @@ impl Owners for Unqualified {
     fn closure(&mut self, _: &Occurrence, _: &Closure) -> Result<OriginalEvidence, Hold> {
         Err(Hold::Unverified("E394 v1 owner codec"))
     }
-    fn release(&mut self, _: &Original, _: &Control, _: &OriginalEvidence) -> Result<(), Hold> {
+    fn release(
+        &mut self,
+        _: &Original,
+        _: &Control,
+        _: &OriginalEvidence,
+    ) -> Result<OriginalEvidence, Hold> {
         Err(Hold::Unverified("M26/M27 scoped release"))
     }
 }
@@ -451,6 +618,17 @@ fn reduce(
             return Err(Hold::Unverified("M32 attributable observation"));
         };
         valid(&observation.original)?;
+        if observation.original_read.is_some() != observation.read_clock.is_some()
+            || observation
+                .original_read
+                .as_ref()
+                .is_some_and(|id| !id.valid())
+        {
+            return Err(Hold::Conflict);
+        }
+        if let Some(clock) = &observation.read_clock {
+            clock.validate().map_err(|_| Hold::Conflict)?;
+        }
         if let Some(effect) = &observation.protected_effect {
             valid(effect)?;
         }
@@ -458,6 +636,7 @@ fn reduce(
             return Err(Hold::Unverified("original protected effect"));
         }
         observation.scope.validate()?;
+        observation.provider.validate().map_err(|_| Hold::Conflict)?;
         observation.mutator.validate().map_err(|_| Hold::Conflict)?;
         investigation.validate()?;
         if observation.occurrence != request.occurrence
@@ -485,6 +664,7 @@ fn reduce(
             effects: vec![Effect::RetainInvestigation(investigation.id.clone())],
             events: Vec::new(),
             closure_receipt: None,
+            membership: None,
         });
     }
     let prior = prior.ok_or(Hold::Unverified("M32 original occurrence"))?;
@@ -501,6 +681,7 @@ fn reduce(
     let mut effects = Vec::new();
     let mut events = Vec::new();
     let mut closure_receipt = None;
+    let mut membership = None;
     match (row.row, &request.evidence) {
         (3 | 7 | 19, Evidence::Classify { kinds, proof }) => {
             valid(proof)?;
@@ -519,8 +700,7 @@ fn reduce(
             },
         ) => {
             for control in controls {
-                valid(&control.qualification)?;
-                valid(&control.receipt)?;
+                verify_control(&next, control)?;
                 control.subject.validate().map_err(|_| Hold::Conflict)?;
             }
             let covered: BTreeSet<_> = controls
@@ -544,11 +724,13 @@ fn reduce(
             owners.contain(controls, observe_only)?;
         }
         (8 | 11, Evidence::Read(read)) => {
+            verify_read_scope(&next, read)?;
             valid(&read.claim)?;
             read.principal.validate().map_err(|_| Hold::Conflict)?;
             read.source.validate().map_err(|_| Hold::Conflict)?;
             if read.principal.subject == next.observation.mutator.subject
                 || read.claim.source.subject.kind != "E086"
+                || read.claim.source.subject.issuer != "Board"
                 || read.ordinal == 0
                 || read.ordinal > read.maximum
                 || read.containment
@@ -576,9 +758,54 @@ fn reduce(
                 proof,
             },
         ) => {
+            if request.event.issuer == "E002" {
+                return Err(Hold::Unverified("E002 exact read expiry"));
+            }
             same_read(&next, source, claim)?;
             valid(proof)?;
             next.retained.push(proof.clone());
+        }
+        (5 | 10 | 23, Evidence::Expired(proof)) => {
+            valid(proof)?;
+            let expired: ReadExpiry = serde_json::from_slice(&proof.bytes)
+                .map_err(|_| Hold::Unverified("E002 original read expiry"))?;
+            let (attempt, source, clock) = if let Some(read) = &next.read {
+                let authorization: ReadAuthorization =
+                    serde_json::from_slice(&read.authorization.bytes)
+                        .map_err(|_| Hold::Unverified("original read clock"))?;
+                (
+                    read.attempt.clone(),
+                    read.source.clone(),
+                    authorization.clock,
+                )
+            } else {
+                (
+                    next.observation
+                        .original_read
+                        .clone()
+                        .ok_or(Hold::Unverified("original source read attempt"))?,
+                    next.observation.original.source.clone(),
+                    next.observation
+                        .read_clock
+                        .clone()
+                        .ok_or(Hold::Unverified("original source read clock"))?,
+                )
+            };
+            if request.event.issuer != "E002"
+                || proof.source.subject.kind != "E002"
+                || request.event.id != proof.source.subject.issued_id
+                || expired.occurrence != request.occurrence
+                || expired.attempt != attempt
+                || expired.source != source
+                || expired.clock != clock
+                || proof.source.subject.issuer != clock.issuer
+                || expired.expired_at > expired.observed_at
+                || expired.expired_at < 0
+            {
+                return Err(Hold::Conflict);
+            }
+            next.retained.push(proof.clone());
+            effects.push(Effect::RetainInvestigation(next.investigation.id.clone()));
         }
         (
             5 | 23 | 26,
@@ -588,6 +815,9 @@ fn reduce(
             },
         ) => {
             if duty.as_ref() != &next.investigation || !duty.active() {
+                return Err(Hold::Conflict);
+            }
+            if request.event.issuer != "E085" {
                 return Err(Hold::Conflict);
             }
             intervention::verify_investigation_due(duty, proof)?;
@@ -706,15 +936,39 @@ fn reduce(
                         return Err(Hold::Unverified("all types reconciled"));
                     }
                     for (control, receipt) in next.controls.iter().zip(releases) {
-                        valid(receipt)?;
-                        owners.release(&request.occurrence, control, receipt)?;
+                        verify_release(&next, control, receipt)?;
+                        let actual = owners.release(&request.occurrence, control, receipt)?;
+                        if actual != *receipt {
+                            return Err(Hold::Conflict);
+                        }
                     }
                 }
                 _ => return Err(Hold::Conflict),
             }
             closure_receipt = Some(owners.closure(&next, closure)?);
         }
-        (17 | 20 | 21 | 23 | 25, Evidence::Retain(proof)) => {
+        (
+            25,
+            Evidence::Membership {
+                cut,
+                investigations,
+            },
+        ) => {
+            if !next.investigation.active()
+                || !cut.scopes.contains(&next.investigation.scope)
+                || !investigations.contains(&next.investigation)
+            {
+                return Err(Hold::Unverified("T25 exact live membership"));
+            }
+            membership = Some(ProtectedMembership {
+                cut: *cut.clone(),
+                retained: investigations.clone(),
+            });
+        }
+        (17 | 20 | 21 | 23, Evidence::Retain(proof)) => {
+            if request.event.issuer == "E002" {
+                return Err(Hold::Unverified("E002 exact read expiry"));
+            }
             valid(proof)?;
             next.retained.push(proof.clone());
         }
@@ -728,6 +982,7 @@ fn reduce(
         effects,
         events,
         closure_receipt,
+        membership,
     })
 }
 
@@ -803,6 +1058,36 @@ fn prepare(
     if let Some(state) = &mut prior {
         state.investigation =
             intervention::read_investigation(&j.rows, &state.investigation.id)?.clone();
+        if matches!(
+            request.evidence,
+            Evidence::Read(_) | Evidence::Contain { .. }
+        ) {
+            match &state.observation.scope {
+                intervention::InvestigationScope::Assigned(cut) => {
+                    assignment::qualify(&j.rows, cut, true)?;
+                }
+                intervention::InvestigationScope::Change(case) => {
+                    if super::super::change::assignment::current_case(j, case)?.0 != *case {
+                        return Err(Hold::Stale);
+                    }
+                }
+                intervention::InvestigationScope::Source(scope) => {
+                    scope.validate().map_err(|_| Hold::Conflict)?;
+                }
+            }
+        }
+    }
+    if let Evidence::Membership {
+        cut,
+        investigations,
+    } = &request.evidence
+    {
+        for owner in ["Runtime", "Declaration"] {
+            ingress::require(j, owner, &(op, request))?;
+        }
+        if membership_on(j, cut)?.retained != *investigations {
+            return Err(Hold::Conflict);
+        }
     }
     let deadline = match &request.evidence {
         Evidence::Due {
@@ -869,6 +1154,7 @@ pub(in crate::plan::authority) fn prepare_change(
         return Err(Hold::Conflict);
     }
     ingress::require(j, "Seat", &(op, closure))?;
+    intervention::fresh_investigation(j, investigation)?;
     reduce(None, request, &mut Unqualified)
 }
 
@@ -884,9 +1170,25 @@ pub(crate) struct MembershipFence {
     program: String,
     revision: u64,
     owner_tip: Option<String>,
+    snapshot: Option<crate::program_store::CoordinationSnapshot>,
+    valid_until: Option<i64>,
 }
 
 impl MembershipFence {
+    #[implements("FR-1593-AC-3")]
+    fn verify_sources(
+        &self,
+        snapshot: &crate::program_store::CoordinationSnapshot,
+        now: i64,
+    ) -> Result<(), &'static str> {
+        if self.valid_until.is_none_or(|until| until <= now) {
+            return Err("M32 source cut expired");
+        }
+        if self.snapshot.as_ref() != Some(snapshot) {
+            return Err("M32 source cut changed");
+        }
+        Ok(())
+    }
     #[implements("FR-1593-AC-3")]
     fn verify(&self, revision: Option<u64>, body: Option<&str>) -> Result<(), &'static str> {
         let body: serde_json::Value =
@@ -905,6 +1207,12 @@ impl MembershipFence {
         connection: &mut redis::Connection,
         prefix: &str,
     ) -> Result<(), &'static str> {
+        let snapshot = crate::factory::stream::RelayStream::watch_coordination(
+            connection,
+            prefix,
+            &self.program,
+        )?;
+        self.verify_sources(&snapshot, crate::work_scope::now_ms())?;
         let key = format!("{prefix}program:{}", self.program);
         redis::cmd("WATCH")
             .arg(&key)
@@ -924,21 +1232,74 @@ impl MembershipFence {
     }
 }
 
+/// The case owner and Runtime independently seal this current Stop selection.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StopCut {
+    program: String,
+    revision: u64,
+    owner_tip: Option<String>,
+    lane: String,
+    session: String,
+    generation: SubjectRevision,
+    scopes: Vec<intervention::InvestigationScope>,
+}
+
 /// Exact independently readable membership, separate from the inquiry's phase and clock.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct ProtectedMembership {
-    fence: MembershipFence,
+    cut: StopCut,
     retained: Vec<intervention::Investigation>,
 }
 
+#[implements("FR-1593-AC-3")]
+fn qualify_cut(j: &Journal<'_>, cut: &StopCut) -> Result<(), Hold> {
+    if cut.program != j.program.name()
+        || cut.revision != j.program.revision()
+        || cut.owner_tip != j.program.scope().owner_tip
+        || cut.lane.trim().is_empty()
+        || cut.session.trim().is_empty()
+    {
+        return Err(Hold::Stale);
+    }
+    cut.generation
+        .validate()
+        .map_err(|_| Hold::Unverified("Stop generation"))?;
+    for scope in &cut.scopes {
+        scope.validate()?;
+        match scope {
+            intervention::InvestigationScope::Assigned(assigned) => {
+                assignment::qualify(&j.rows, assigned, true)?;
+                if assigned.native_session.issued_id != cut.session
+                    || assigned.native_generation != cut.generation.subject
+                {
+                    return Err(Hold::Conflict);
+                }
+            }
+            intervention::InvestigationScope::Change(case) => {
+                if super::super::change::assignment::current_case(j, case)?.0 != *case {
+                    return Err(Hold::Stale);
+                }
+            }
+            intervention::InvestigationScope::Source(_) => {}
+        }
+    }
+    Ok(())
+}
+
 #[implements("FR-1593-AC-3", "FR-1593-AC-4")]
-fn membership_on(
-    j: &Journal<'_>,
-    scope: Option<&intervention::InvestigationScope>,
-) -> Result<ProtectedMembership, Hold> {
+fn membership_on(j: &Journal<'_>, cut: &StopCut) -> Result<ProtectedMembership, Hold> {
+    qualify_cut(j, cut)?;
     for (_, record) in records(&j.rows) {
         if let Movement::ChangeRevision(change) = &record.movement {
             let (occurrence, obligation, case) = change.custody();
+            if !cut
+                .scopes
+                .contains(&intervention::InvestigationScope::Change(case.clone()))
+            {
+                continue;
+            }
             let state = current(&j.rows, occurrence)
                 .ok_or(Hold::Unverified("M32 legacy closure custody"))?;
             if state.investigation.id != *obligation
@@ -950,35 +1311,48 @@ fn membership_on(
             intervention::read_investigation(&j.rows, obligation)?;
         }
     }
-    if let Some(scope) = scope {
-        scope.validate()?;
-    }
     let mut retained = Vec::new();
     for (_, t) in originals(&j.rows) {
         if current(&j.rows, &t.request.occurrence) != Some(&t.state) {
             continue;
         }
         let investigation = intervention::read_investigation(&j.rows, &t.state.investigation.id)?;
-        if scope.is_some_and(|scope| scope != &investigation.scope) {
+        if !cut.scopes.contains(&investigation.scope) {
             continue;
         }
         if investigation.active() {
             retained.push(investigation.clone());
         }
     }
-    if scope.is_some()
-        && !originals(&j.rows).any(|(_, t)| Some(&t.state.investigation.scope) == scope)
-    {
-        return Err(Hold::Unverified("M32 exact protected membership scope"));
-    }
     Ok(ProtectedMembership {
-        fence: MembershipFence {
-            program: j.program.name().into(),
-            revision: j.program.revision(),
-            owner_tip: j.program.scope().owner_tip.clone(),
-        },
+        cut: cut.clone(),
         retained,
     })
+}
+
+#[implements("FR-1593-AC-3")]
+fn stop_read_on(
+    j: &mut Journal<'_>,
+    lane: &str,
+    session: &str,
+) -> Result<(ProtectedMembership, MembershipFence), Hold> {
+    let cut: StopCut = ingress::selected(j, "Case")?;
+    if cut.lane != lane || cut.session != session {
+        return Err(Hold::Conflict);
+    }
+    for owner in ["Runtime", "Custody", "Declaration"] {
+        ingress::require(j, owner, &cut)?;
+    }
+    let membership = membership_on(j, &cut)?;
+    let snapshot = j.pin()?.clone();
+    let fence = MembershipFence {
+        program: j.program.name().into(),
+        revision: j.program.revision(),
+        owner_tip: j.program.scope().owner_tip.clone(),
+        snapshot: Some(snapshot),
+        valid_until: j.valid_until,
+    };
+    Ok((membership, fence))
 }
 
 /// A protected Stop must see the current owner chain, including closed inquiries.
@@ -987,16 +1361,22 @@ fn membership_on(
 pub(crate) fn stop_membership_on(
     store: &mut dyn crate::program_store::ProgramStore,
     p: &ProgramDefinition,
+    lane: &str,
+    session: &str,
 ) -> Result<u64, Hold> {
-    let j = Journal::recover(store, p)?;
-    if !membership_on(&j, None)?.retained.is_empty() {
+    let mut j = Journal::recover(store, p)?;
+    if !stop_read_on(&mut j, lane, session)?.0.retained.is_empty() {
         return Err(Hold::Refused("M32 active investigation membership"));
     }
     Ok(j.program.revision())
 }
 
 #[implements("FR-1593-AC-3")]
-pub(crate) fn stop_membership(program: &str) -> Result<Option<MembershipFence>, Hold> {
+pub(crate) fn stop_membership(
+    program: &str,
+    lane: &str,
+    session: &str,
+) -> Result<Option<MembershipFence>, Hold> {
     let mut db =
         crate::program_registry::connect().map_err(|_| Hold::Unverified("M32 Stop membership"))?;
     let p = crate::program_registry::fetch(&mut db, program)
@@ -1004,12 +1384,12 @@ pub(crate) fn stop_membership(program: &str) -> Result<Option<MembershipFence>, 
     if !p.scope().protected() {
         return Ok(None);
     }
-    let j = Journal::recover(&mut db, &p)?;
-    let membership = membership_on(&j, None)?;
+    let mut j = Journal::recover(&mut db, &p)?;
+    let (membership, fence) = stop_read_on(&mut j, lane, session)?;
     if !membership.retained.is_empty() {
         return Err(Hold::Refused("M32 active investigation membership"));
     }
-    Ok(Some(membership.fence))
+    Ok(Some(fence))
 }
 
 #[cfg(test)]
