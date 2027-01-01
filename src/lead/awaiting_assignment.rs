@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    Event, Target, declared_child,
+    Event, Target, attempt, declared_child,
     declared_policy::{self, Decision, EffectResult, Input, Resolution, TrackerRead},
 };
 use crate::{
@@ -82,15 +82,41 @@ impl RolloutRevision {
     }
 }
 
-#[implements("FR-057-AC-25")]
-pub(super) fn response(target: &Target, event: &Event, deadline: Instant) -> Option<Value> {
+#[implements("FR-057-AC-25", "FR-057-AC-32")]
+pub(super) fn response(
+    target: &Target,
+    event: &Event,
+    deadline: Instant,
+    stop: Option<&attempt::Stop>,
+) -> Option<Value> {
     let policy = declared_policy::embedded().ok()?;
     if !policy.rule_ids().any(|rule| rule == RULE) {
         return None;
     }
-    respond_with_work(target, super::read_work(target, Some(event)), |work| {
-        verify_and_commit(target, event, work, deadline, policy)
-    })
+    let response = respond_with_work(target, super::read_work(target, Some(event)), |work| {
+        verify_and_commit(target, event, work, deadline, policy, stop)
+    });
+    if let Some(stop) = stop
+        && let Some(answer) = response
+            .as_ref()
+            .filter(|answer| answer["decision"] == "block")
+    {
+        stop.candidate(
+            &stop_context(target, event),
+            json!({"decision_point":"lead_stop_candidate","answer":"cannot_decide",
+                "reason":answer["reason"]}),
+        );
+    }
+    response
+}
+
+fn stop_context<'a>(target: &'a Target, event: &'a Event) -> crate::halt::Context<'a> {
+    crate::halt::Context {
+        program: &target.program,
+        lane: &target.lane,
+        session: &event.session_id,
+        child: None,
+    }
 }
 
 fn respond_with_work(
@@ -161,10 +187,14 @@ fn verify_and_commit(
     work: &Snapshot,
     deadline: Instant,
     policy: &declared_policy::Policy,
+    stop: Option<&attempt::Stop>,
 ) -> Result<(), &'static str> {
     exact_empty_work(target, work)?;
     let (callback, spawn_granted) = lead_eval::lead_stop_caller(&target.program, &work.binding)?;
     let native = authenticated_native_stop(target, work, event, &callback, spawn_granted)?;
+    if let Some(stop) = stop {
+        stop.verify(&event.session_id);
+    }
     let settings = crate::settings_value().map_err(|_| "fleet settings unavailable")?;
     let (fleet, definition) = FleetConfig::for_program(
         settings.as_ref(),
@@ -231,7 +261,17 @@ fn verify_and_commit(
                 callback.check_current()
             },
         )
-    })
+    })?;
+    if let Some(stop) = stop {
+        stop.candidate(
+            &stop_context(target, event),
+            json!({"decision_point":"lead_stop_candidate","answer":"allow",
+                "decision":selected,"policy_sha256":declared_policy::embedded_sha256(),
+                "original_attempt":format!("{}:{}", event.session_id, native.origin.turn_id),
+                "program_revision":definition.revision()}),
+        );
+    }
+    Ok(())
 }
 
 fn compare_native_stop(

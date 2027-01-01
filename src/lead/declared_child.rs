@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{
+    attempt::{self, Phase},
     epochs::{AssignmentRevision, Epochs},
     native,
 };
@@ -185,7 +186,7 @@ pub(super) fn handle_hook(
 /// The raw input must be the event passed by the managed native hook. The
 /// function rereads the verified role rollout and checks that the exact call
 /// already exists in the active parent turn before reserving it.
-#[implements("FR-057-AC-22")]
+#[implements("FR-057-AC-22", "FR-057-AC-33", "FR-057-AC-36")]
 pub(super) fn prepare(
     program: &str,
     work: &Snapshot,
@@ -200,8 +201,31 @@ pub(super) fn prepare(
     let message = spawn_input(&event)?;
     let (parent, scope_tickets) = verified_parent(program, work, epochs, true)?;
     let call = call_from(&event, work)?;
-    let (dispatch, envelope_sha256) = parse_envelope(message, &scope_tickets)?;
     verify_parent_call(work, &call, message, None, true)?;
+    let (prefix, mut conn) = connect()?;
+    callback.check_current()?;
+    let (dispatch, envelope_sha256) = match parse_envelope(message, &scope_tickets) {
+        Ok(parsed) => parsed,
+        Err(reason) => {
+            let refusal = child_phase(
+                &parent,
+                &call,
+                Phase::Admission,
+                None,
+                json!({"decision_point":"native_child_dispatch","result":"refuse",
+                    "resolution":reason,"envelope_sha256":digest(message.as_bytes())}),
+            )?;
+            watch_assignment(&mut conn, &prefix, &parent)?;
+            if attempt::watch_phase(&mut conn, &prefix, &refusal)?.is_none() {
+                let mut pipe = redis::pipe();
+                pipe.atomic();
+                attempt::index(&mut pipe, &prefix, &refusal)?;
+                attempt::recent(&mut pipe, &prefix, &refusal)?;
+                exec_watched::<()>(&mut conn, &pipe)?;
+            }
+            return Err(reason);
+        }
+    };
     let prepared = Prepared {
         schema: 1,
         parent,
@@ -209,14 +233,12 @@ pub(super) fn prepare(
         dispatch,
         envelope_sha256,
     };
-    let (prefix, mut conn) = connect()?;
-    callback.check_current()?;
     reserve(&mut conn, &prefix, &prepared)?;
     Ok(json!({"reserved":true,"envelope_sha256":prepared.envelope_sha256}))
 }
 
 /// Complete a paired native PostToolUse call and atomically store its full ticket set.
-#[implements("FR-057-AC-22")]
+#[implements("FR-057-AC-22", "FR-057-AC-33", "FR-057-AC-36")]
 pub(super) fn complete(
     program: &str,
     work: &Snapshot,
@@ -258,8 +280,7 @@ pub(super) fn complete(
     };
     let (prefix, mut conn) = connect()?;
     callback.check_current()?;
-    commit(&mut conn, &prefix, &prepared, &binding)?;
-    Ok(binding)
+    commit(&mut conn, &prefix, &prepared, &binding)
 }
 
 /// Repair one already-live direct child with a fresh, explicit declaration.
@@ -976,6 +997,31 @@ fn exec_watched<T: redis::FromRedisValue>(
         .ok_or("Relay scope data changed during the child ledger write")
 }
 
+fn finish_watched_read(conn: &mut redis::Connection) -> Result<(), &'static str> {
+    let mut pipe = redis::pipe();
+    pipe.atomic().cmd("PING").ignore();
+    exec_watched(conn, &pipe)
+}
+
+fn child_phase(
+    parent: &Parent,
+    call: &Call,
+    phase: Phase,
+    child: Option<&str>,
+    event: Value,
+) -> Result<attempt::Record, &'static str> {
+    let id = attempt::Id::parse(&format!("spawn-{}", call_key(parent, call)?))
+        .ok_or("native spawn attempt ID is invalid")?;
+    let context = crate::halt::Context {
+        program: &parent.program,
+        lane: &parent.binding.address,
+        session: &call.session_id,
+        child,
+    };
+    Ok(attempt::Record::new(&context, &id, phase, event))
+}
+
+#[implements("FR-057-AC-33", "FR-057-AC-36")]
 fn reserve(
     conn: &mut redis::Connection,
     prefix: &str,
@@ -986,65 +1032,145 @@ fn reserve(
     if encoded.len() > MAX_HOOK_BYTES {
         return Err("native reservation exceeds its bound");
     }
+    let admission = child_phase(
+        &prepared.parent,
+        &prepared.call,
+        Phase::Admission,
+        None,
+        json!({"decision_point":"native_child_dispatch","result":"allow","resolution":"reserved",
+            "envelope_sha256":prepared.envelope_sha256,"assignment":prepared.parent.assignment,
+            "call":prepared.call,"dispatch":prepared.dispatch}),
+    )?;
     watch_assignment(conn, prefix, &prepared.parent)?;
-    let mut pipe = redis::pipe();
-    pipe.atomic()
-        .cmd("SET")
-        .arg(&key)
-        .arg(&encoded)
-        .arg("NX")
-        .arg("EX")
-        .arg(RECORD_TTL_SECONDS)
-        .get(&key);
-    let (inserted, existing): (Option<String>, Option<String>) = exec_watched(conn, &pipe)?;
-    if inserted.is_some() || existing.as_deref() == Some(encoded.as_str()) {
-        Ok(())
-    } else {
-        Err("native spawn tuple is already reserved by a different declaration")
+    if let Some(original) = attempt::watch_phase(conn, prefix, &admission)? {
+        if original.event == admission.event {
+            return finish_watched_read(conn);
+        }
+        return Err("native spawn tuple already has a different admission");
     }
+    redis::cmd("WATCH")
+        .arg(&key)
+        .exec(conn)
+        .map_err(|_| "native child reservation unavailable")?;
+    let existing: Option<String> = redis::cmd("GET")
+        .arg(&key)
+        .query(conn)
+        .map_err(|_| "native child reservation unavailable")?;
+    if existing
+        .as_ref()
+        .is_some_and(|existing| existing != &encoded)
+    {
+        return Err("native spawn tuple is already reserved by a different declaration");
+    }
+    let mut pipe = redis::pipe();
+    pipe.atomic();
+    if existing.is_none() {
+        pipe.cmd("SET")
+            .arg(&key)
+            .arg(&encoded)
+            .arg("EX")
+            .arg(RECORD_TTL_SECONDS)
+            .ignore();
+    }
+    attempt::index(&mut pipe, prefix, &admission)?;
+    attempt::recent(&mut pipe, prefix, &admission)?;
+    exec_watched(conn, &pipe)
 }
 
-const COMMIT: &str = r#"
-local prior = redis.call('GET', KEYS[1])
-local existing = redis.call('HGET', KEYS[2], ARGV[2])
-if prior == ARGV[3] then
-  if existing == ARGV[3] then return 2 else return -2 end
-end
-if prior ~= ARGV[1] then return -1 end
-if existing and existing ~= ARGV[3] then return -2 end
-if not existing and redis.call('HLEN', KEYS[2]) >= tonumber(ARGV[4]) then return -3 end
-redis.call('HSET', KEYS[2], ARGV[2], ARGV[3])
-redis.call('SET', KEYS[1], ARGV[3], 'EX', ARGV[5])
-return 1
-"#;
-
+#[implements("FR-057-AC-33", "FR-057-AC-36")]
 fn commit(
     conn: &mut redis::Connection,
     prefix: &str,
     prepared: &Prepared,
     binding: &DeclaredBinding,
-) -> Result<(), &'static str> {
+) -> Result<DeclaredBinding, &'static str> {
     let call = reservation_key(prefix, prepared)?;
     let children = children_key(prefix, &prepared.parent)?;
     let prepared_json =
         serde_json::to_string(prepared).map_err(|_| "native reservation is invalid")?;
     let binding_json =
         serde_json::to_string(binding).map_err(|_| "declared child binding is invalid")?;
+    let identity = digest(
+        &serde_json::to_vec(&(prepared, &binding.child_id))
+            .map_err(|_| "native outcome identity is invalid")?,
+    );
+    let outcome = child_phase(
+        &prepared.parent,
+        &prepared.call,
+        Phase::Outcome,
+        Some(&binding.child_id),
+        json!({"decision_point":"native_child_dispatch","result":"allow","resolution":"bound",
+            "identity":identity,"binding":binding}),
+    )?;
     watch_assignment(conn, prefix, &prepared.parent)?;
+    if let Some(original) = attempt::watch_phase(conn, prefix, &outcome)? {
+        if original.event["identity"].as_str() != Some(identity.as_str()) {
+            return Err("native child already has a conflicting outcome");
+        }
+        let original = serde_json::from_value(original.event["binding"].clone())
+            .map_err(|_| "original native child binding is invalid")?;
+        finish_watched_read(conn)?;
+        return Ok(original);
+    }
+    let admission = child_phase(
+        &prepared.parent,
+        &prepared.call,
+        Phase::Admission,
+        None,
+        Value::Null,
+    )?;
+    if let Some(original) = attempt::watch_phase(conn, prefix, &admission)?
+        && (original.event["result"] != "allow"
+            || original.event["envelope_sha256"] != prepared.envelope_sha256)
+    {
+        return Err("native PostToolUse does not match an accepted PreToolUse");
+    }
+    redis::cmd("WATCH")
+        .arg(&[&call, &children])
+        .exec(conn)
+        .map_err(|_| "native child ledger unavailable")?;
+    let (prior, child, count): (Option<String>, Option<String>, usize) = redis::pipe()
+        .get(&call)
+        .hget(&children, &binding.child_id)
+        .hlen(&children)
+        .query(conn)
+        .map_err(|_| "native child ledger unavailable")?;
+    if let Some(original) = prior
+        .as_deref()
+        .filter(|prior| Some(*prior) == child.as_deref())
+    {
+        let original: DeclaredBinding = serde_json::from_str(original)
+            .map_err(|_| "original native child binding is invalid")?;
+        let mut candidate = binding.clone();
+        candidate.committed_at_ms = original.committed_at_ms;
+        if original == candidate {
+            finish_watched_read(conn)?;
+            return Ok(original);
+        }
+    }
+    if prior.as_deref() != Some(prepared_json.as_str()) {
+        return Err("native PostToolUse does not match its reserved PreToolUse");
+    }
+    if child.is_some() {
+        return Err("native child already has a conflicting declaration");
+    }
+    if count >= MAX_BINDINGS {
+        return Err("declared child ledger is full");
+    }
     let mut pipe = redis::pipe();
     pipe.atomic()
-        .cmd("EVAL")
-        .arg(COMMIT)
-        .arg(2)
+        .hset(children, &binding.child_id, &binding_json)
+        .ignore()
+        .cmd("SET")
         .arg(call)
-        .arg(children)
-        .arg(prepared_json)
-        .arg(&binding.child_id)
         .arg(&binding_json)
-        .arg(MAX_BINDINGS)
-        .arg(RECORD_TTL_SECONDS);
-    let (result,): (i32,) = exec_watched(conn, &pipe)?;
-    script_result(result)
+        .arg("EX")
+        .arg(RECORD_TTL_SECONDS)
+        .ignore();
+    attempt::index(&mut pipe, prefix, &outcome)?;
+    attempt::recent(&mut pipe, prefix, &outcome)?;
+    exec_watched::<()>(conn, &pipe)?;
+    Ok(binding.clone())
 }
 
 const REPAIR: &str = r#"
@@ -1304,7 +1430,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-057-AC-24")]
+    #[trace("FR-057-AC-24", "FR-057-AC-33", "FR-057-AC-36")]
     fn native_callback_ledger_rejects_missing_stale_and_concurrent_revisions() {
         let relay = test_relay::TestRelay::with_programs([]);
         let client = redis::Client::open(relay.url.as_str()).unwrap();
@@ -1326,6 +1452,16 @@ mod tests {
         let children = children_key(prefix, &prepared.parent).unwrap();
         let scope = super::super::epochs::scope_versions_key(prefix);
         let lane = &prepared.parent.binding.address;
+        let scope_label = &prepared.parent.program;
+        let attempt_id = child_phase(
+            &prepared.parent,
+            &prepared.call,
+            Phase::Admission,
+            None,
+            Value::Null,
+        )
+        .unwrap()
+        .attempt;
         let epoch = format!("epoch:{lane}");
         let set_revision = |writer: &mut redis::Connection, version: &str| {
             let mut record = serde_json::to_value(&prepared.parent.assignment).unwrap();
@@ -1342,17 +1478,36 @@ mod tests {
 
         assert!(reserve(&mut conn, prefix, &prepared).is_err());
         assert!(!conn.exists::<_, bool>(&call).unwrap());
+        assert!(
+            attempt::read(&mut conn, prefix, scope_label, lane, &attempt_id)
+                .unwrap()
+                .is_empty()
+        );
         set_revision(&mut writer, "2");
         assert!(reserve(&mut conn, prefix, &prepared).is_err());
         assert!(!conn.exists::<_, bool>(&call).unwrap());
         set_revision(&mut writer, "1");
         reserve(&mut conn, prefix, &prepared).unwrap();
+        assert_eq!(
+            attempt::read(&mut conn, prefix, scope_label, lane, &attempt_id)
+                .unwrap()
+                .iter()
+                .map(|row| row.phase)
+                .collect::<Vec<_>>(),
+            [Phase::Admission]
+        );
         let reserved = conn.get::<_, String>(&call).unwrap();
 
         set_revision(&mut writer, "2");
         assert!(commit(&mut conn, prefix, &prepared, &binding).is_err());
         assert_eq!(conn.get::<_, String>(&call).unwrap(), reserved);
         assert!(!conn.exists::<_, bool>(&children).unwrap());
+        assert_eq!(
+            attempt::read(&mut conn, prefix, scope_label, lane, &attempt_id)
+                .unwrap()
+                .len(),
+            1
+        );
 
         // A scope write after the matching read must abort the atomic write too.
         set_revision(&mut writer, "1");
@@ -1365,6 +1520,20 @@ mod tests {
 
         set_revision(&mut writer, "1");
         commit(&mut conn, prefix, &prepared, &binding).unwrap();
+        let mut replay = binding.clone();
+        replay.committed_at_ms += 1;
+        assert_eq!(
+            commit(&mut conn, prefix, &prepared, &replay).unwrap(),
+            binding
+        );
+        replay.child_id = "a different child".into();
+        assert!(commit(&mut conn, prefix, &prepared, &replay).is_err());
+        let phases = attempt::read(&mut conn, prefix, scope_label, lane, &attempt_id).unwrap();
+        assert_eq!(
+            phases.iter().map(|row| row.phase).collect::<Vec<_>>(),
+            [Phase::Admission, Phase::Outcome]
+        );
+        assert_eq!(phases[1].event["binding"]["child_id"], binding.child_id);
         assert!(
             conn.hexists::<_, _, bool>(&children, &binding.child_id)
                 .unwrap()

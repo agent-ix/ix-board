@@ -411,9 +411,16 @@ pub(super) fn supervise_worker(
     let stdout = worker.0.stdout.take().ok_or(Unavailable)?;
     let (send, receive) = std::sync::mpsc::sync_channel(1);
     std::thread::spawn(move || {
+        // Leave room for the private attempt receipt around the existing native reply.
+        const MAX_WORKER_FRAME: u64 = 8192 + 256;
         let mut bytes = Vec::new();
-        let result = stdout.take(8193).read_to_end(&mut bytes);
-        let _ = send.send(result.ok().filter(|size| *size <= 8192).map(|_| bytes));
+        let result = stdout.take(MAX_WORKER_FRAME + 1).read_to_end(&mut bytes);
+        let _ = send.send(
+            result
+                .ok()
+                .filter(|size| u64::try_from(*size).is_ok_and(|size| size <= MAX_WORKER_FRAME))
+                .map(|_| bytes),
+        );
     });
     let status = loop {
         deadline.remaining().ok_or(Deadline)?;

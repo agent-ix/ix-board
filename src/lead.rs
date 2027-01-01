@@ -13,8 +13,10 @@ use serde_json::{Value, json};
 mod assignment;
 #[cfg(all(test, feature = "declared-lead-policy", unix))]
 mod assignment_epoch_tests;
+pub(crate) mod attempt;
 #[cfg(target_os = "linux")]
 mod awaiting_assignment;
+pub(crate) mod blocker_evidence;
 mod cleanup;
 pub(crate) mod codex_wake;
 pub(crate) mod declared_case_cli;
@@ -46,7 +48,7 @@ mod role_stop;
 pub(crate) mod sources;
 pub mod workers;
 use std::collections::BTreeSet;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -151,6 +153,7 @@ pub(super) struct HaltMode<'a> {
     deadline: std::time::Instant,
     raw_event: &'a [u8],
     managed_code_lead: bool,
+    stop_attempt: Option<&'a attempt::Stop>,
 }
 
 /// A native transcript format supported by protected assignment mode.
@@ -982,12 +985,35 @@ pub(super) fn inspect_with_native_mode(
         evaluation_mode,
         EvaluationMode::BuildWait | EvaluationMode::BuildWake
     );
-    let initial_work = (build_only
-        || (evaluation_mode == EvaluationMode::Fresh && !stop && row.is_none()))
-    .then(|| read_work(target, event.as_ref()))
-    .transpose()?;
+    let attempt_intake = halt_mode
+        .as_ref()
+        .filter(|mode| {
+            mode.stop_attempt.is_some()
+                && event.as_ref().is_some_and(Event::main_stop)
+                && program.scope().lanes.iter().any(|lane| {
+                    lane.address.eq_ignore_ascii_case(&target.lane)
+                        && lane.binding.as_ref().is_none_or(|binding| {
+                            binding.role == crate::program_review::DutyRole::CodeLead
+                        })
+                })
+        })
+        .and_then(|mode| mode.stop_attempt);
     let check_receipt = evaluation_mode == EvaluationMode::Fresh && !stop && row.is_none();
-    let declared = if let Some(work) = &initial_work {
+    let initial_work = (build_only || attempt_intake.is_some() || check_receipt)
+        .then(|| read_work(target, event.as_ref()))
+        .transpose()?;
+    if let Some(stop) = attempt_intake
+        && let Some(work) = initial_work.as_ref()
+        && let Some(event) = event.as_ref()
+        && work.binding.address.eq_ignore_ascii_case(&target.lane)
+        && work.version == relay_work_wire::SNAPSHOT_VERSION
+        && fresh_ms(crate::work_scope::now_ms(), work.observed_at_ms, 10_000)
+    {
+        stop.verify(&event.session_id);
+    }
+    let declared = if (build_only || check_receipt)
+        && let Some(work) = &initial_work
+    {
         crate::agents::lead_eval::child_dispatch_enabled(&target.program, &work.binding)
             .map_err(|_| "verified native role configuration is unavailable or inconsistent")?
     } else {
@@ -1981,7 +2007,7 @@ fn record_build_facts(
     }
 }
 
-#[implements("FR-057-AC-18")]
+#[implements("FR-057-AC-18", "FR-057-AC-34", "FR-057-AC-35")]
 fn halt_facts(
     program: &ProgramScope,
     work: &Snapshot,
@@ -2017,7 +2043,13 @@ fn halt_facts(
             item.completion_unavailable = matches!(report.role, "code-lead" | "reviewer");
             continue;
         };
-        item.record_dependencies(issue, &issues);
+        if report.role == "code-lead" {
+            // No current provider adapter supplies an exact recorded creator.
+            let tracker = blocker_evidence::Tracker::default();
+            item.tracker_blockers = Some(tracker.paths(issue, &issues, &report.lane, now / 1000));
+        } else {
+            item.record_dependencies(issue, &issues);
+        }
         if let Some(pause) = &work.paused
             && pause.at_ms <= now
             && pause.until_ms.is_none_or(|end| end > now)
@@ -2209,14 +2241,14 @@ impl ScopedStop<'_> {
         }
     }
 
-    #[implements("FR-057-AC-18", "FR-057-AC-20", "FR-057-AC-21")]
-    fn worker(&self, deadline: std::time::Instant) -> Value {
+    #[implements("FR-057-AC-18", "FR-057-AC-20", "FR-057-AC-21", "FR-057-AC-33")]
+    fn worker(&self, deadline: std::time::Instant, stop: Option<&attempt::Stop>) -> Value {
         let (raw_event, mut event) = read_stop_event(std::io::stdin(), true)
             .map_or_else(|_| (Vec::new(), None), |(raw, event)| (raw, Some(event)));
         #[cfg(target_os = "linux")]
         if self.managed_code_lead()
             && let Some(event) = event.as_ref().filter(|event| event.main_stop())
-            && let Some(answer) = awaiting_assignment::response(self.target, event, deadline)
+            && let Some(answer) = awaiting_assignment::response(self.target, event, deadline, stop)
         {
             return answer;
         }
@@ -2253,6 +2285,7 @@ impl ScopedStop<'_> {
                     .ok()
                     .and_then(|(declared, work)| work.as_ref().map(|work| (*declared, work))),
                 deadline,
+                stop,
             )
         {
             return check.with_status(answer);
@@ -2275,6 +2308,7 @@ impl ScopedStop<'_> {
                 event.as_ref(),
                 self.assignment_harness.unwrap_or_default(),
                 check.as_ref().and_then(|check| check.result),
+                stop,
             )
         } else {
             self.registered_worker(
@@ -2283,6 +2317,7 @@ impl ScopedStop<'_> {
                 &mut event,
                 declared_code_lead == Ok(true),
                 check.as_ref().and_then(|check| check.result),
+                stop,
             )
         };
         match check {
@@ -2316,12 +2351,14 @@ impl ScopedStop<'_> {
         event: &mut Option<Event>,
         declared: bool,
         role_result: Option<crate::role_state::TurnResult>,
+        stop: Option<&attempt::Stop>,
     ) -> Value {
         let mode = HaltMode {
             authority: self.authority,
             deadline,
             raw_event,
             managed_code_lead: self.managed_code_lead(),
+            stop_attempt: stop,
         };
         let evaluation_mode = if event
             .as_ref()
@@ -2370,21 +2407,45 @@ impl ScopedStop<'_> {
         let pending = report
             .filter(|_| assignment.is_ok())
             .and_then(|report| independent_wait_obligation(report, input));
+        let policy = report
+            .and_then(|report| report.declared_evaluation.as_ref())
+            .and_then(|evaluation| evaluation.get("lane"));
         input
-            .check_assignment(&context, assignment, refusal.or(pending.as_deref()))
+            .check_stop_attempt(
+                &context,
+                assignment,
+                refusal.or(pending.as_deref()),
+                stop,
+                policy,
+            )
             .map_or_else(
                 || json!({}),
                 |reason| json!({"decision":"block","reason":reason}),
             )
     }
 
-    #[implements("FR-057-AC-18", "FR-057-AC-20", "FR-057-AC-21")]
+    #[implements(
+        "FR-057-AC-18",
+        "FR-057-AC-20",
+        "FR-057-AC-21",
+        "FR-057-AC-32",
+        "FR-057-AC-33"
+    )]
     fn run(&self, worker: bool) -> ExitCode {
         if worker {
             let Some(deadline) = review_authority::worker_deadline() else {
                 return ExitCode::FAILURE;
             };
-            println!("{}", self.worker(deadline));
+            let stop = attempt::Stop::new();
+            let response = self.worker(deadline, stop.as_ref());
+            let frame = attempt::WorkerAnswer {
+                response,
+                attempt: stop.as_ref().and_then(attempt::Stop::receipt),
+            };
+            let Ok(frame) = serde_json::to_string(&frame) else {
+                return ExitCode::FAILURE;
+            };
+            println!("{frame}");
             return ExitCode::SUCCESS;
         }
         let answer = self.supervise().unwrap_or_else(|failure| {
@@ -2396,16 +2457,35 @@ impl ScopedStop<'_> {
             crate::halt::supervisor_refusal(&self.halt_context(None), audit_reason);
             eprintln!("{}", json!({"status":"UNKNOWN","reason":reason}));
             let refusal = "Halt verification did not finish. Retry the scoped declaration.";
-            self.role.map_or_else(
+            let response = self.role.map_or_else(
                 || json!({"decision":"block","reason":refusal}),
                 |role| role_stop::Check::unavailable(role, refusal).apply(json!({})),
-            )
+            );
+            attempt::WorkerAnswer {
+                response,
+                attempt: None,
+            }
         });
-        println!("{answer}");
+        {
+            let mut output = std::io::stdout().lock();
+            if writeln!(output, "{}", answer.response).is_err() || output.flush().is_err() {
+                return ExitCode::FAILURE;
+            }
+        }
+        if let Some(id) = answer.attempt
+            && let Err(reason) = attempt::delivered(
+                &self.target.program,
+                &self.target.lane,
+                &id,
+                answer.response,
+            )
+        {
+            eprintln!("{}", json!({"status":"UNKNOWN","reason":reason}));
+        }
         ExitCode::SUCCESS
     }
 
-    fn supervise(&self) -> Result<Value, review_authority::WorkerFailure> {
+    fn supervise(&self) -> Result<attempt::WorkerAnswer, review_authority::WorkerFailure> {
         use review_authority::WorkerFailure;
         let binary = std::env::current_exe().map_err(|_| WorkerFailure::Unavailable)?;
         let mut command = std::process::Command::new(binary);
@@ -2436,7 +2516,14 @@ impl ScopedStop<'_> {
         if let Some(role) = self.role {
             command.args(["--role-state", role.as_str()]);
         }
-        review_authority::supervise_worker(&mut command, self.timeout())
+        let frame = review_authority::supervise_worker(&mut command, self.timeout())?;
+        let answer: attempt::WorkerAnswer =
+            serde_json::from_value(frame).map_err(|_| WorkerFailure::Unavailable)?;
+        answer
+            .response
+            .is_object()
+            .then_some(answer)
+            .ok_or(WorkerFailure::Unavailable)
     }
 
     fn timeout(&self) -> Duration {

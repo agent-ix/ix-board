@@ -13,7 +13,7 @@ use relay_work_wire::{ScopeRefKind, Snapshot};
 use serde_json::{Value, json};
 
 use super::{
-    Event, Target, awaiting_assignment, declared_lane,
+    Event, Target, attempt, awaiting_assignment, declared_lane,
     declared_policy::{self, Decision, EffectResult, Input, Policy, Resolution, TrackerRead},
     epochs,
 };
@@ -47,7 +47,7 @@ impl DeclarationProblem<'_> {
     }
 }
 
-#[implements("FR-057-AC-26")]
+#[implements("FR-057-AC-26", "FR-057-AC-32")]
 pub(super) fn response(
     target: &Target,
     event: &Event,
@@ -55,6 +55,7 @@ pub(super) fn response(
     role_refusal: Option<&str>,
     scoped_work: Option<(bool, &Snapshot)>,
     deadline: Instant,
+    stop: Option<&attempt::Stop>,
 ) -> Option<Value> {
     let policy = declared_policy::embedded().ok()?;
     if !policy.rule_ids().any(|rule| rule == REFUSAL) {
@@ -83,6 +84,7 @@ pub(super) fn response(
         deadline,
         &problem,
         &mut scoped_intake,
+        stop,
     );
     match result {
         Ok(reason) => reason.map(block),
@@ -99,7 +101,12 @@ pub(super) fn response(
             let row = event
                 .halt
                 .scoped_declaration_refusal_event(None, decision.as_ref(), &reason);
-            let _ = halt::append_scoped_refusal(context, row, None);
+            let _ = halt::append_scoped_refusal(
+                context,
+                row,
+                None,
+                scoped_intake.then_some(stop).flatten(),
+            );
             Some(block(reason))
         }
     }
@@ -191,12 +198,16 @@ fn record_verified_refusal(
     deadline: Instant,
     problem: &DeclarationProblem<'_>,
     scoped_intake: &mut bool,
+    stop: Option<&attempt::Stop>,
 ) -> Result<Option<String>, &'static str> {
     let work = super::read_work_with_timeout(target, Some(event), READ_TIMEOUT)?;
     let scope = verify_scoped_work(target, &work)?;
     let (callback, declared) = lead_eval::lead_stop_caller(&target.program, &work.binding)?;
     let origin = awaiting_assignment::scoped_native_stop(target, &work, event, &callback)?;
     *scoped_intake = true;
+    if let Some(stop) = stop {
+        stop.verify(&event.session_id);
+    }
 
     let settings = crate::settings_value().map_err(|_| "fleet settings unavailable")?;
     let (fleet, program) = FleetConfig::for_program(
@@ -320,7 +331,7 @@ fn record_verified_refusal(
             format!("{} The local assignment and case cut is verified. Its protected case records identify no verified due obligation.", problem.reason())
         };
         let row = event.halt.scoped_declaration_refusal_event(Some(authority), decision.as_ref(), &reason);
-        match halt::append_scoped_refusal(context, row, Some((&prefix, &mut connection)))? {
+        match halt::append_scoped_refusal(context, row, Some((&prefix, &mut connection)), stop)? {
             halt::RefusalAppend::Stored => Ok(Some(reason)),
             halt::RefusalAppend::ScopeChanged => Err(compare_relay(&mut connection, &mut relay)
                 .err()

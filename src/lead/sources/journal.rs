@@ -22,6 +22,9 @@ pub struct Args {
     /// Restrict to one registered address.
     #[arg(long)]
     lane: Option<String>,
+    /// Read the original phases of one exact lead decision attempt.
+    #[arg(long, requires = "lane")]
+    attempt: Option<String>,
     /// Maximum records from each recent stream.
     #[arg(long,default_value_t=25,value_parser=clap::value_parser!(u32).range(1..=100))]
     limit: u32,
@@ -247,7 +250,36 @@ fn validate_guard(work: &relay_work_wire::Snapshot, at: i64, guard: &str) -> Opt
     .then_some(ids)
 }
 
-#[implements("FR-062-AC-4")]
+#[implements("FR-057-AC-32")]
+fn exact_attempt(
+    args: &Args,
+    roster: &crate::program_review::ProgramScope,
+    raw_id: &str,
+) -> Result<Value, &'static str> {
+    let lane = args
+        .lane
+        .as_deref()
+        .ok_or("attempt readback requires a lane")?;
+    let caller = crate::program_registry::caller_address()
+        .map_err(|_| "attempt readback requires a verified lead")?;
+    if !caller.eq_ignore_ascii_case(lane)
+        && !roster
+            .coordinator
+            .as_deref()
+            .is_some_and(|coordinator| coordinator.eq_ignore_ascii_case(&caller))
+    {
+        return Err("attempt readback requires the exact lane or its coordinator");
+    }
+    let attempt = crate::lead::attempt::Id::parse(raw_id).ok_or("invalid attempt ID")?;
+    let (prefix, mut conn) = connect().ok_or("attempt journal unavailable")?;
+    let phases = crate::lead::attempt::read(&mut conn, &prefix, &roster.program, lane, &attempt)?;
+    if phases.is_empty() {
+        return Err("unknown attempt");
+    }
+    Ok(json!({"program": roster.program, "lane": lane, "attempt": attempt, "phases": phases}))
+}
+
+#[implements("FR-057-AC-32", "FR-062-AC-4")]
 fn read(args: &Args) -> Result<Value, &'static str> {
     let program = crate::program_registry::resolve_configured(&args.program)
         .map_err(|_| "program unavailable")?;
@@ -279,6 +311,9 @@ fn read(args: &Args) -> Result<Value, &'static str> {
         .is_some_and(|lane| !includes_halt(lane))
     {
         return Err("unregistered lane");
+    }
+    if let Some(attempt) = args.attempt.as_deref() {
+        return exact_attempt(args, roster, attempt);
     }
     let (prefix, mut conn) = connect().ok_or("relay unavailable")?;
     let mut scan = |name: &str, diagnostic: bool| -> Result<Vec<Value>, &'static str> {
@@ -386,6 +421,7 @@ pub(crate) fn recent(program: &str) -> Result<Value, &'static str> {
     read(&Args {
         program: program.into(),
         lane: None,
+        attempt: None,
         limit: 100,
     })
 }
