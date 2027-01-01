@@ -53,6 +53,7 @@ pub mod review;
 pub mod role_state;
 pub mod schedule;
 mod scope;
+mod source;
 mod scope_activity;
 pub mod session_cost;
 mod settings;

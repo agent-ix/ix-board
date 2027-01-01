@@ -36,14 +36,15 @@ use serde_json::{Value, json};
 use super::pack::{time_seconds, time_text};
 use super::sources::{self, Comments, Connection as Nodes, TICKETS_PER_QUERY, TicketRef};
 use crate::MarkerComment;
-use crate::cache::RefreshLock;
 use crate::fleet::github::ChangePullRequest;
 use crate::review::record;
+use crate::source::refresh::Claim;
 use crate::tracker::{CallFailure, GraphQl};
 
 /// How far before the start of the last finished read the next one asks for updates. It covers the
 /// time the tracker took for that first answer and records it lists late.
 const OVERLAP_SECONDS: i64 = 600;
+const PROJECTION: &str = "review-evidence/v1";
 /// How long evidence that no run uses is kept.
 const UNUSED_SECONDS: i64 = 7 * 24 * 3_600;
 /// Age at which a kept record in use is confirmed to exist still.
@@ -208,13 +209,18 @@ pub(super) struct Kept<'a> {
     /// The time of the tracker's last answer. Before the first one, the time of this host.
     now: i64,
     connection: Connection,
-    _lock: RefreshLock,
+    claim: Claim<'a>,
+}
+
+impl Drop for Kept<'_> {
+    fn drop(&mut self) {
+        let _ = self.claim.release(&self.connection);
+    }
 }
 
 impl<'a> Kept<'a> {
-    /// Opens the evidence kept in the database at `path`. A second process waits, then finds what
-    /// the first one read. The lock is not the workspace refresh's, which a long first read would
-    /// hold up.
+    /// Acquire exclusive publication for this workspace without holding a storage lock.
+    #[implements("FR-071-AC-15")]
     pub(super) fn open(
         linear: &'a dyn GraphQl,
         left: &'a dyn Fn() -> usize,
@@ -222,29 +228,28 @@ impl<'a> Kept<'a> {
         path: &Path,
         now: i64,
     ) -> Result<Self, String> {
-        let mut lock_path = path.as_os_str().to_owned();
-        lock_path.push(".evidence");
-        let lock = RefreshLock::acquire(Path::new(&lock_path), None).map_err(text)?;
-        let connection = Connection::open(path).map_err(text)?;
+        let mut connection = Connection::open(path).map_err(text)?;
         connection
             .busy_timeout(std::time::Duration::from_secs(5))
             .map_err(text)?;
         connection.execute_batch(SCHEMA).map_err(text)?;
-        // The host's clock is good enough here: going on and starting again are both right.
-        connection
-            .execute(
-                "DELETE FROM review_evidence_reads WHERE started_at <= ?1",
-                [now - RESUME_SECONDS],
-            )
-            .map_err(text)?;
-        Ok(Self {
+        let claim = Claim::acquire(&mut connection, namespace, PROJECTION)?;
+        let mut kept = Self {
             linear,
             left,
             namespace,
             now,
             connection,
-            _lock: lock,
-        })
+            claim,
+        };
+        let tx = kept.claim.write(&mut kept.connection)?;
+        tx.execute(
+            "DELETE FROM review_evidence_reads WHERE namespace=?1 AND started_at <= ?2",
+            params![namespace, now.saturating_sub(RESUME_SECONDS)],
+        )
+        .map_err(text)?;
+        tx.commit().map_err(text)?;
+        Ok(kept)
     }
 
     /// The review and lead comments of every ticket with a record that names one of `prs`: what
@@ -270,7 +275,9 @@ impl<'a> Kept<'a> {
         self.read_older(&pulls, &wanted)?;
         self.confirm(&wanted)?;
         self.forget_unused(&wanted)?;
-        self.found(wanted)
+        let result = self.found(wanted)?;
+        self.claim.verify(&self.connection)?;
+        Ok(result)
     }
 
     fn found(&self, wanted: BTreeSet<String>) -> Result<Found, String> {
@@ -336,6 +343,7 @@ impl<'a> Kept<'a> {
                 return Ok(false);
             }
             let variables = json!({ "after": read.after, "filter": read.filter });
+            self.claim.verify(&self.connection)?;
             let answer = match self.linear.try_call(kind.query(), variables) {
                 Ok(answer) => answer,
                 Err(failure) => {
@@ -359,7 +367,7 @@ impl<'a> Kept<'a> {
             }
             let page: Page = serde_json::from_value(answer.data)
                 .map_err(|error| format!("unexpected tracker response: {error}"))?;
-            let transaction = self.connection.transaction().map_err(text)?;
+            let transaction = self.claim.write(&mut self.connection)?;
             for node in page.comments.nodes {
                 keep_node(&transaction, self.namespace, self.now, node)?;
             }
@@ -392,14 +400,14 @@ impl<'a> Kept<'a> {
         }
     }
 
-    fn drop_read(&self, kind: Kind) -> Result<(), String> {
-        self.connection
-            .execute(
-                "DELETE FROM review_evidence_reads WHERE namespace = ?1 AND kind = ?2",
-                params![self.namespace, kind.name()],
-            )
-            .map(|_| ())
-            .map_err(text)
+    fn drop_read(&mut self, kind: Kind) -> Result<(), String> {
+        let tx = self.claim.write(&mut self.connection)?;
+        tx.execute(
+            "DELETE FROM review_evidence_reads WHERE namespace = ?1 AND kind = ?2",
+            params![self.namespace, kind.name()],
+        )
+        .map_err(text)?;
+        tx.commit().map_err(text)
     }
 
     /// Reads what changed at the tracker since the last run. Returns whether it was all read.
@@ -422,6 +430,7 @@ impl<'a> Kept<'a> {
         if (self.left)() == 0 {
             return Ok(false);
         }
+        self.claim.verify(&self.connection)?;
         let variables = json!({ "after": null, "filter": updates_since(self.now) });
         let answer = self
             .linear
@@ -430,14 +439,15 @@ impl<'a> Kept<'a> {
         let Some(at) = answer.answered_at else {
             return Ok(false);
         };
-        self.connection
-            .execute(
-                "INSERT INTO review_evidence(namespace, covered_from, read_until) \
+        let tx = self.claim.write(&mut self.connection)?;
+        tx.execute(
+            "INSERT INTO review_evidence(namespace, covered_from, read_until) \
                  VALUES (?1, ?2, ?2)",
-                params![self.namespace, at],
-            )
-            .map(|_| true)
-            .map_err(text)
+            params![self.namespace, at],
+        )
+        .map_err(text)?;
+        tx.commit().map_err(text)?;
+        Ok(true)
     }
 
     /// When the last finished read of updates began.
@@ -459,7 +469,7 @@ impl<'a> Kept<'a> {
 
     /// Notes the pull requests that only an update can name: they need no search.
     fn mark_covered(&mut self, pulls: &BTreeMap<String, (bool, i64)>) -> Result<(), String> {
-        let transaction = self.connection.transaction().map_err(text)?;
+        let transaction = self.claim.write(&mut self.connection)?;
         for (pull, (_, created)) in pulls {
             transaction
                 .execute(
@@ -618,11 +628,12 @@ impl<'a> Kept<'a> {
             }
             let ids = chunk.iter().map(|(id, _)| id).collect::<Vec<_>>();
             let filter = json!({ "id": { "in": ids }, "or": sources::is_record() });
+            self.claim.verify(&self.connection)?;
             let present = sources::comments(self.linear, CONFIRM_RECORDS_QUERY, &filter)?
                 .into_iter()
                 .map(|record: RecordId| record.id)
                 .collect::<BTreeSet<_>>();
-            let transaction = self.connection.transaction().map_err(text)?;
+            let transaction = self.claim.write(&mut self.connection)?;
             for id in ids {
                 let statement = if present.contains(id) {
                     "UPDATE review_evidence_records SET confirmed_at = ?3 \
@@ -646,7 +657,7 @@ impl<'a> Kept<'a> {
     fn forget_unused(&mut self, wanted: &BTreeSet<String>) -> Result<(), String> {
         let tickets = self.tickets_naming(wanted)?;
         let unused = self.now - UNUSED_SECONDS;
-        let transaction = self.connection.transaction().map_err(text)?;
+        let transaction = self.claim.write(&mut self.connection)?;
         // A ticket still to be read holds back the pull requests of its search, so it stays.
         for (table, column, done, used) in [
             (
@@ -671,24 +682,24 @@ impl<'a> Kept<'a> {
             transaction
                 .execute(
                     &format!(
-                        "DELETE FROM review_evidence_{table} WHERE used_at < ?1 AND {done} = 1"
+                        "DELETE FROM review_evidence_{table} WHERE used_at < ?1 AND {done} = 1 AND namespace=?2"
                     ),
-                    [unused],
+                    params![unused,self.namespace],
                 )
                 .map_err(text)?;
         }
         transaction
             .execute(
-                "DELETE FROM review_evidence_records WHERE confirmed_at < ?1 AND NOT EXISTS (\
+                "DELETE FROM review_evidence_records WHERE namespace=?2 AND confirmed_at < ?1 AND NOT EXISTS (\
                  SELECT 1 FROM review_evidence_tickets AS kept \
                  WHERE kept.namespace = review_evidence_records.namespace \
                  AND kept.ticket = review_evidence_records.ticket)",
-                [unused],
+                params![unused,self.namespace],
             )
             .and_then(|_| {
                 transaction.execute(
-                    "UPDATE review_evidence SET covered_from = MAX(covered_from, ?1)",
-                    [unused],
+                    "UPDATE review_evidence SET covered_from = MAX(covered_from, ?1) WHERE namespace=?2",
+                    params![unused,self.namespace],
                 )
             })
             .map_err(text)?;
@@ -749,12 +760,13 @@ impl<'a> Kept<'a> {
                 deferred.extend(chunk.iter().cloned());
                 continue;
             }
+            self.claim.verify(&self.connection)?;
             let read = sources::cancel_times(self.linear, &chunk.iter().cloned().collect())?;
-            let transaction = self.connection.transaction().map_err(text)?;
+            let transaction = self.claim.write(&mut self.connection)?;
             transaction
                 .execute(
-                    "DELETE FROM ticket_cancel_times WHERE read_at < ?1",
-                    [self.now - 4 * UNUSED_SECONDS],
+                    "DELETE FROM ticket_cancel_times WHERE read_at < ?1 AND namespace=?2",
+                    params![self.now - 4 * UNUSED_SECONDS, self.namespace],
                 )
                 .map_err(text)?;
             for (ticket, at) in &read {
@@ -771,6 +783,7 @@ impl<'a> Kept<'a> {
             transaction.commit().map_err(text)?;
             times.extend(read);
         }
+        self.claim.verify(&self.connection)?;
         Ok((times, deferred))
     }
 }
@@ -780,8 +793,7 @@ impl<'a> Kept<'a> {
 /// settles no pull request, and evidence that no run has begun yet is left alone. A comment the
 /// evidence already holds came from the tracker and stays as it is.
 ///
-/// It takes no [`RefreshLock`], which a run holds while it reads the tracker: the one write is
-/// whole by itself.
+/// Independently supplied positive records can be retained during a refresh.
 #[implements("FR-066-AC-18")]
 pub(crate) fn keep_posted(
     path: &Path,
@@ -798,6 +810,7 @@ pub(crate) fn keep_posted(
         .map_err(text)?;
     connection.execute_batch(SCHEMA).map_err(text)?;
     let transaction = connection.transaction().map_err(text)?;
+    let mut changed = false;
     for comment in comments {
         // Without the tracker's time for it, the next run reads the comment as an update.
         let (Some(id), Some(created_at)) = (&comment.id, &comment.created_at) else {
@@ -806,7 +819,7 @@ pub(crate) fn keep_posted(
         let Some(at) = time_seconds(created_at) else {
             continue;
         };
-        transaction
+        changed |= transaction
             .execute(
                 "INSERT OR IGNORE INTO review_evidence_records\
                  (namespace, id, ticket, created_at, body, pulls, confirmed_at) \
@@ -821,7 +834,11 @@ pub(crate) fn keep_posted(
                     at
                 ],
             )
-            .map_err(text)?;
+            .map_err(text)?
+            != 0;
+    }
+    if changed {
+        Claim::invalidate(&transaction, namespace, PROJECTION)?;
     }
     transaction.commit().map_err(text)
 }
