@@ -4,6 +4,8 @@
 //! The log of a program: one append-only stream in the relay that every host reads and appends
 //! to (FR-088).
 
+mod repo_recovery;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use ix_trace_rs::implements;
@@ -43,6 +45,7 @@ pub struct Appended {
 pub struct FactoryLog<'a> {
     store: &'a mut dyn ProgramStore,
     program: ProgramId,
+    repo_recovery: Option<repo_recovery::QualifiedRecovery>,
 }
 
 /// Facts as the writer gave them and the lines refused before them.
@@ -90,10 +93,10 @@ impl ExpectedAppend {
         let mut conflicts = BTreeMap::<String, BTreeSet<String>>::new();
         let relevant: BTreeSet<_> = batch.iter().map(|c| c.id.as_str()).collect();
         for event in held {
-            let id = event.id.as_str().to_owned();
-            if relevant.contains(id.as_str())
+            let id = event.id.as_str();
+            if relevant.contains(id)
                 && originals
-                    .insert(id, event.payload.to_value().to_string())
+                    .insert(id.to_owned(), event.payload.to_value().to_string())
                     .is_some()
             {
                 return Err(FactoryError::store("ambiguous factory event position"));
@@ -171,6 +174,7 @@ impl<'a> FactoryLog<'a> {
         Self {
             store,
             program: program.clone(),
+            repo_recovery: None,
         }
     }
 
@@ -314,7 +318,11 @@ impl<'a> FactoryLog<'a> {
                 Ok(reply) if reply != expected.answers => {
                     return Err(StoreError::Relay("factory append receipt mismatch".into()));
                 }
-                Ok(_) | Err(StoreError::Relay(_)) => {
+                Ok(_) => {
+                    self.store
+                        .verify_event_positions(program, prefix.len(), &expected.lines)?
+                }
+                Err(StoreError::Relay(_)) => {
                     expected.verify(prefix, &self.store.event_lines(program)?)?;
                 }
                 Err(error) => return Err(error),

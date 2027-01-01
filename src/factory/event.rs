@@ -511,7 +511,12 @@ payloads! {
         repo: Option<RepoGap>
     }
     /// `log.source_resumed`.
-    SourceResumed { source: Source }
+    SourceResumed {
+        source: Source,
+        /// Scoped M54 receipt references on the aggregate Repo transition.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        receipts: Vec<String>
+    }
     /// `log.source_conflict`: the id that arrived twice, the payload kept and the one refused.
     SourceConflict { conflicting: EventId, first: Value, other: Value }
 }

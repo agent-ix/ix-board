@@ -589,6 +589,7 @@ fn a_figure_that_rests_on_too_little_is_not_recorded_and_sets_nothing() {
     );
     assert!(figure(&reading, K::MergeTime).is_ok());
     let resumed = Payload::LogSourceResumed(SourceResumed {
+        receipts: Vec::new(),
         source: Source::Review,
     });
     let mut again = stopped;

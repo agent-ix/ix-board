@@ -430,6 +430,16 @@ pub fn ingest(
     report.duplicates = duplicates;
     report.conflicts = conflicts;
     report.refused.extend(refused);
+    if readable.contains(&Source::Repo)
+        && report.unread.contains(&Source::Repo)
+        && report.conflicts.is_empty()
+        && report.refused.is_empty()
+        && let Some(request) = repo_request.as_ref()
+        && log.settle_repo(request, now)?
+    {
+        report.appended += 1;
+        report.unread.retain(|source| *source != Source::Repo);
+    }
     Ok(report)
 }
 
@@ -477,7 +487,10 @@ pub(super) fn source_changes(
                 now,
                 source,
                 "source_resumed",
-                Payload::LogSourceResumed(SourceResumed { source }),
+                Payload::LogSourceResumed(SourceResumed {
+                    source,
+                    receipts: Vec::new(),
+                }),
             )?);
         }
     }
@@ -498,7 +511,7 @@ pub(crate) fn gap_open(events: &[super::event::Event], source: Source) -> bool {
         .is_some_and(|event| matches!(event.payload, Payload::LogSourceGap(_)))
 }
 
-fn log_event(
+pub(super) fn log_event(
     program: &ProgramId,
     now: Timestamp,
     source: Source,

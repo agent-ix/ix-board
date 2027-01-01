@@ -300,6 +300,65 @@ impl RelayStream {
             .map_err(|error| error.to_string())
     }
 
+    #[implements("FR-088-AC-30")]
+    pub(crate) fn verify_positions(
+        &self,
+        program: &str,
+        start: usize,
+        lines: &[String],
+    ) -> Result<(), StoreError> {
+        if lines.is_empty() {
+            return Ok(());
+        }
+        let end = start
+            .checked_add(lines.len() - 1)
+            .ok_or(StoreError::Changed)?;
+        let actual: Vec<String> = self
+            .connection()
+            .and_then(|mut conn| {
+                redis::cmd("LRANGE")
+                    .arg(&self.keys(program)[0])
+                    .arg(start)
+                    .arg(end)
+                    .query(&mut conn)
+            })
+            .map_err(|e| StoreError::Relay(e.to_string()))?;
+        if actual != lines {
+            return Err(StoreError::Relay("factory append readback mismatch".into()));
+        }
+        Ok(())
+    }
+
+    #[implements("FR-088-AC-31")]
+    pub(crate) fn append_recovery(
+        &self,
+        program: &str,
+        revision: u64,
+        prefix: &[String],
+        marker: &Candidate,
+    ) -> Result<(), StoreError> {
+        let keys = self.keys(program);
+        let doc = format!("{}program:{program}", self.prefix);
+        let mut watched = keys.to_vec();
+        watched.push(doc.clone());
+        let relay = |e: redis::RedisError| StoreError::Relay(e.to_string());
+        let mut conn = self.connection().map_err(relay)?;
+        redis::transaction(&mut conn, &watched, |conn, pipe| {
+            if conn.hget::<_, _, Option<u64>>(&doc, "revision")? != Some(revision)
+                || conn.lrange::<_, Vec<String>>(&keys[0], 0, -1)? != prefix
+                || conn.hexists::<_, _, bool>(&keys[1], &marker.id)?
+            {
+                return Ok(Some(Err(StoreError::Changed)));
+            }
+            let answers = stage(conn, pipe, &keys, std::slice::from_ref(marker))?;
+            if answers != [Answer::New] {
+                return Ok(Some(Err(StoreError::Changed)));
+            }
+            Ok(pipe.query::<Option<()>>(conn)?.map(|()| Ok(())))
+        })
+        .map_err(relay)?
+    }
+
     /// Writes a flow-round/2 record under its exact program, number and round-time key. The
     /// hash is immutable: a retry with identical bytes succeeds, and a changed record is refused.
     pub fn put_flow_round(

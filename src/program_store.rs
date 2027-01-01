@@ -161,6 +161,42 @@ pub trait ProgramStore {
     /// The relay cannot be read.
     fn event_lines(&mut self, program: &str) -> Result<Vec<String>, StoreError>;
 
+    /// Read back the exact contiguous records from an acknowledged append.
+    ///
+    /// # Errors
+    /// The original positions are missing or differ from their admitted bytes.
+    #[implements("FR-088-AC-30")]
+    fn verify_event_positions(
+        &mut self,
+        program: &str,
+        start: usize,
+        lines: &[String],
+    ) -> Result<(), StoreError> {
+        if self
+            .event_lines(program)?
+            .get(start..)
+            .is_some_and(|tail| tail.starts_with(lines))
+        {
+            Ok(())
+        } else {
+            Err(StoreError::Relay("factory append readback mismatch".into()))
+        }
+    }
+
+    /// Append a Repo recovery only under its exact program revision and stream cut.
+    ///
+    /// # Errors
+    /// The store cannot enforce the cut or it changed during settlement.
+    fn append_repo_recovery(
+        &mut self,
+        _program: &str,
+        _revision: u64,
+        _prefix: &[String],
+        _marker: &Candidate,
+    ) -> Result<(), StoreError> {
+        Err(StoreError::Changed)
+    }
+
     /// Stores one immutable `flow-round/2` record under its program, number and saved time.
     /// Repeating identical bytes succeeds; another record for the same key is refused.
     ///
@@ -379,6 +415,28 @@ impl ProgramStore for RelayStore {
         self.stream.lines(program).map_err(StoreError::Relay)
     }
 
+    #[implements("FR-088-AC-30")]
+    fn verify_event_positions(
+        &mut self,
+        program: &str,
+        start: usize,
+        lines: &[String],
+    ) -> Result<(), StoreError> {
+        self.stream.verify_positions(program, start, lines)
+    }
+
+    #[implements("FR-088-AC-31")]
+    fn append_repo_recovery(
+        &mut self,
+        program: &str,
+        revision: u64,
+        prefix: &[String],
+        marker: &Candidate,
+    ) -> Result<(), StoreError> {
+        self.stream
+            .append_recovery(program, revision, prefix, marker)
+    }
+
     fn put_flow_round(
         &mut self,
         program: &str,
@@ -545,6 +603,24 @@ impl ProgramStore for MemoryStore {
         Ok(self.stream.lines(program))
     }
 
+    #[implements("FR-088-AC-31")]
+    fn append_repo_recovery(
+        &mut self,
+        program: &str,
+        revision: u64,
+        prefix: &[String],
+        marker: &Candidate,
+    ) -> Result<(), StoreError> {
+        if self.records.get(program).map(|r| r.revision) != Some(revision)
+            || self.stream.lines(program) != prefix
+            || self.stream.has(program, &marker.id)
+        {
+            return Err(StoreError::Changed);
+        }
+        self.append_events(program, std::slice::from_ref(marker), Some(prefix.len()))?;
+        Ok(())
+    }
+
     fn put_flow_round(
         &mut self,
         program: &str,
@@ -699,6 +775,17 @@ impl ProgramStore for SharedMemoryStore {
 
     fn event_lines(&mut self, program: &str) -> Result<Vec<String>, StoreError> {
         self.with(|store| store.event_lines(program))
+    }
+
+    #[implements("FR-088-AC-31")]
+    fn append_repo_recovery(
+        &mut self,
+        program: &str,
+        revision: u64,
+        prefix: &[String],
+        marker: &Candidate,
+    ) -> Result<(), StoreError> {
+        self.with(|store| store.append_repo_recovery(program, revision, prefix, marker))
     }
 
     fn put_flow_round(

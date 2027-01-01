@@ -2775,6 +2775,7 @@ mod view_tests {
             12,
             Subject::Program(ProgramId::new("p").unwrap()),
             Payload::LogSourceResumed(SourceResumed {
+                receipts: Vec::new(),
                 source: Source::Lane,
             }),
         ));
@@ -3525,6 +3526,7 @@ mod view_tests {
             11,
             Subject::Program(ProgramId::new("p").unwrap()),
             Payload::LogSourceResumed(SourceResumed {
+                receipts: Vec::new(),
                 source: Source::Build,
             }),
         ));
