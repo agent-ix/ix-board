@@ -720,11 +720,8 @@ pub fn protected(
         return None;
     }
     Some((|| {
-        let [ticket] = tickets else {
-            return Err("M12 requires one exact grant member".into());
-        };
         let mut store = program_registry::connect().map_err(|e| e.to_string())?;
-        super::authority::grant::assign(&mut store, program, actor, ticket, lane)
+        super::authority::grant::assign(&mut store, program, actor, tickets, lane)
             .map_err(|e| format!("protected assignment held: {e:?}"))
     })())
 }

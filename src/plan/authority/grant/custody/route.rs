@@ -4,7 +4,9 @@ use super::*;
 use crate::{
     fleet::assign::AssignReport, program_registry::ProgramDefinition, program_store::ProgramStore,
 };
-use journal::{Fact, Journal};
+use journal::Fact;
+#[cfg(test)]
+use journal::Journal;
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Record(Action);
@@ -14,17 +16,20 @@ enum Action {
     Spent(Spend),
 }
 
+#[cfg(test)]
 #[derive(Eq, PartialEq)]
 struct Reservation {
     planner: String,
     project: Original,
     claim: Claim,
 }
+#[cfg(test)]
 struct Prepared {
     claim: Claim,
     assignment: Original,
     epoch: u64,
 }
+#[cfg(test)]
 trait M12 {
     fn original(
         &self,
@@ -33,20 +38,9 @@ trait M12 {
         lane: &str,
     ) -> Result<Reservation, Hold>;
     fn prepared(&self, claim: &Claim) -> Result<Prepared, Hold>;
-    fn report(&self, spent: &Spend) -> Result<AssignReport, Hold>;
-}
-impl M12 for journal::Unavailable {
-    fn original(&self, _: &ProgramDefinition, _: &str, _: &str) -> Result<Reservation, Hold> {
-        Err(Hold::Unverified("M12 original reservation"))
-    }
-    fn prepared(&self, _: &Claim) -> Result<Prepared, Hold> {
-        Err(Hold::Unverified("M12 epoch"))
-    }
-    fn report(&self, _: &Spend) -> Result<AssignReport, Hold> {
-        Err(Hold::Unverified("M12 committed assignment report"))
-    }
 }
 
+#[cfg(test)]
 #[implements("FR-061-AC-2")]
 fn spend(
     store: &mut dyn ProgramStore,
@@ -193,20 +187,10 @@ pub(crate) fn assign(
     store: &mut dyn ProgramStore,
     p: &ProgramDefinition,
     actor: &str,
-    ticket: &str,
+    tickets: &[String],
     lane: &str,
 ) -> Result<AssignReport, Hold> {
-    let source = journal::Unavailable;
-    let original = spend(store, p, actor, ticket, lane, &source)?;
-    let report = source.report(&original)?;
-    if report.lane != lane
-        || report.tickets != [ticket]
-        || report.sender_addr != actor
-        || u64::try_from(report.scope_set_at_ms).ok() != Some(original.epoch)
-    {
-        return Err(Hold::Conflict);
-    }
-    Ok(report)
+    coordination::assignment::assign(store,p,actor,tickets,lane)
 }
 
 pub(crate) fn spent(
@@ -219,8 +203,10 @@ pub(crate) fn spent(
     eligible: &Original,
     lane: &str,
 ) -> bool {
-    rows.iter().any(|row| match &row.fact {
-        Fact::Grant(Record(Action::Spent(s))) => {
+    rows.iter().filter_map(|row| match &row.fact {
+        Fact::Grant(Record(Action::Spent(s))) => Some(s),
+        _=>None,
+    }).chain(coordination::assignment::spends(rows)).any(|s| {
             s.claim.ticket == ticket
                 && s.epoch == epoch
                 && s.assignment == *assignment
@@ -228,8 +214,6 @@ pub(crate) fn spent(
                 && s.claim.grant.plan == *plan
                 && s.claim.grant.predecessor == *eligible
                 && s.claim.lane == lane
-        }
-        _ => false,
     })
 }
 
@@ -269,9 +253,7 @@ mod tests {
                 epoch: 2,
             })
         }
-        fn report(&self, _: &Spend) -> Result<AssignReport, Hold> {
-            Err(Hold::Unverified("relay pending"))
-        }
+
     }
     fn setup() -> (MemoryStore, ProgramDefinition, Later) {
         let (db, p) = governing::installed();

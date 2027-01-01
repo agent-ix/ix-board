@@ -27,6 +27,14 @@ pub(crate) struct Record {
     committed: Option<Original>,
 }
 
+impl Record {
+    pub(in crate::plan::authority) fn member(&self, plan:&Original, ticket:&str)->Option<(&Case,&Original)> {
+        let m=self.order.members.get(ticket)?;
+        (self.committed.as_ref()==Some(plan) && m.blockers.is_empty() && m.verification.valid() &&
+            m.tracker.issuer=="E001" && m.tracker.valid()).then_some((&m.case,&m.verification))
+    }
+}
+
 trait Sources {
     fn order(&mut self, p: &ProgramDefinition) -> Result<Order, Hold>;
     fn outcomes(&mut self, governing: &Original) -> Result<Vec<TerminalRead>, Hold>;
@@ -374,6 +382,18 @@ mod tests {
                 terminal: vec![],
             },
         )
+    }
+    impl Record {
+        pub(in crate::plan::authority) fn ready_fixture()->(MemoryStore,ProgramDefinition){
+            let (mut db,p,mut source)=candidate();
+            let p=crate::program_registry::edit(&mut db,p.name(),"host:work:planner",|s|{
+                for change in &mut s.plan.changes {change.status.state="Ready".into();}
+                Ok(())
+            }).unwrap();
+            source.order.revision=p.revision();
+            let p=advance(&mut db,&p,&mut source).unwrap();
+            (db,p)
+        }
     }
     pub(crate) fn installed() -> (MemoryStore, ProgramDefinition) {
         let (mut db, p, mut source) = candidate();

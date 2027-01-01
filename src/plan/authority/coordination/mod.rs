@@ -13,6 +13,7 @@ use super::{
 };
 use crate::{program_registry::ProgramDefinition, program_store::CoordinationSnapshot};
 
+pub(crate) mod assignment;
 pub(crate) mod control;
 pub(crate) mod observation;
 pub(crate) mod obligation;
@@ -57,6 +58,8 @@ pub(crate) struct Record {
 enum Movement {
     Pass(pass::Move),
     Control(control::Move),
+    Assignment(Box<assignment::Move>),
+    Change(Box<super::change::assignment::Outcome>),
 }
 
 fn activation(p: &ProgramDefinition) -> Result<String, Hold> {
@@ -67,6 +70,14 @@ fn activation(p: &ProgramDefinition) -> Result<String, Hold> {
             .as_ref()
             .ok_or(Hold::Unverified("M03 activation"))?,
     ))
+}
+
+pub(super) fn change_outcomes(rows:&[journal::Record])->impl DoubleEndedIterator<Item=&super::change::assignment::Outcome> {
+    records(rows).filter_map(|(_,r)|match &r.movement {Movement::Change(m)=>Some(m.as_ref()),_=>None})
+}
+
+pub(super) fn change_fact(p:&ProgramDefinition,outcome:super::change::assignment::Outcome)->Result<Fact,Hold>{
+    Ok(Fact::Coordination(Box::new(Record{activation:activation(p)?,movement:Movement::Change(Box::new(outcome))})))
 }
 
 fn records(rows: &[journal::Record]) -> impl DoubleEndedIterator<Item = (&Original, &Record)> {
@@ -119,6 +130,9 @@ impl Record {
         if index.revision == 0 || index.heads.get(&self.activation) != prior.as_ref() {
             return Err(Hold::Conflict);
         }
+        if let Movement::Assignment(move_record)=&self.movement {
+            move_record.fence(&mut index,rows)?;
+        }
         index.revision = index.revision.checked_add(1).ok_or(Hold::Stale)?;
         index.heads.insert(self.activation.clone(), digest(self)?);
         serde_json::to_string(&index).map_err(|_| Hold::Conflict)
@@ -140,6 +154,12 @@ fn commit(j: &mut Journal<'_>, operation: &Original, movement: Movement) -> Resu
 #[cfg(test)]
 fn enrolled() -> (crate::program_store::MemoryStore, ProgramDefinition) {
     let (mut db, p) = journal::active();
+    enroll(&mut db,&p);
+    (db,p)
+}
+
+#[cfg(test)]
+fn enroll(db:&mut crate::program_store::MemoryStore,p:&ProgramDefinition) {
     let reader = Reader {
         release: "r1".into(),
         codecs: [
@@ -169,5 +189,4 @@ fn enrolled() -> (crate::program_store::MemoryStore, ProgramDefinition) {
         })
         .unwrap(),
     );
-    (db, p)
 }

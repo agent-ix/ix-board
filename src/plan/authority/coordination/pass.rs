@@ -379,6 +379,15 @@ fn apply(j: &mut Journal<'_>, op: &Original, request: &Request) -> Result<Pass, 
     Ok(next)
 }
 
+pub(super) fn working(j:&Journal<'_>,actor:&str) -> Result<(Original,u64,Original),Hold> {
+    let p=recover(j)?.ok_or(Hold::Unverified("M07 original pass"))?;
+    if p.phase != Phase::Working || p.retired.is_some() || p.paused.is_some() ||
+        p.holder.coordinator!=actor || j.program.scope().coordinator.as_deref()!=Some(actor) {
+        return Err(Hold::Refused("M07 working coordinator"));
+    }
+    Ok((p.id,p.revision,p.holder.authority))
+}
+
 pub(crate) fn settled(
     store: &mut dyn ProgramStore,
     p: &ProgramDefinition,
@@ -387,6 +396,17 @@ pub(crate) fn settled(
     let j = Journal::open(store, p)?;
     Ok(recover(&j)?
         .is_some_and(|pass| pass.phase == Phase::Settled && pass.holder.session == session))
+}
+
+#[cfg(test)]
+pub(super) fn start_fixture(j:&mut Journal<'_>)->Result<(),Hold> {
+    let pass=journal::key("E050",&j.program.name())?;
+    let holder=Holder{coordinator:j.program.scope().coordinator.clone().unwrap(),session:"coordinator".into(),generation:1,authority:journal::key("M27",&pass)?};
+    apply(j,&pass,&Request{pass:pass.clone(),expected:0,holder:holder.clone(),action:Action::Create})?;
+    let plan=Original{issuer:"M04".into(),id:j.program.scope().originals.as_ref().unwrap().governing_id().into()};
+    apply(j,&journal::key("Begin",&pass)?,&Request{pass:pass.clone(),expected:1,holder,action:Action::Begin{
+        observation:journal::key("E059",&pass)?,obligations:["assignment".into()].into(),plan}})?;
+    Ok(())
 }
 
 #[cfg(test)]
