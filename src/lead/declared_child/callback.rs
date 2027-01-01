@@ -155,13 +155,16 @@ impl Event {
 pub(in crate::lead) fn handle(
     program: &str,
     work: &Snapshot,
-    epochs: &Epochs,
+    epochs: Option<&Epochs>,
     callback: &NativeChildHookCaller,
     raw: &[u8],
 ) -> Result<(), String> {
     let event: Event =
         serde_json::from_slice(raw).map_err(|_| "native child callback is malformed")?;
-    let (parent, tickets) = verified_parent(program, work, epochs, true)?;
+    let current = epochs.and_then(|epochs| verified_parent(program, work, epochs, true).ok());
+    if event.phase() == Phase::PreToolUse && current.is_none() {
+        return Err("native child admission requires the exact current assignment".into());
+    }
     let role = coverage::role(program, &work.binding)?;
     if event.transcript_path != role.rollout {
         return Err(
@@ -194,7 +197,7 @@ pub(in crate::lead) fn handle(
             .is_some_and(|body| body["status"] == "pending_init")
     {
         next.invalidate();
-        observed.replace(&mut conn, &prefix, &parent, &next, verify)?;
+        observed.retain_original(&mut conn, &prefix, program, &work.binding, &next, verify)?;
         return Err("unexpected successful native child resume invalidated the inventory".into());
     }
     let operation = match event.tool_name.as_str() {
@@ -224,7 +227,7 @@ pub(in crate::lead) fn handle(
                     return Err("native spawn conflicts with the original operation".into());
                 }
             } else {
-                tickets
+                current.as_ref().ok_or("native spawn has no protected admission")?.1.clone()
             };
             let (dispatch, envelope_digest) = parse_envelope(&input.message, &allowed)?;
             Operation::Spawn {
@@ -262,15 +265,19 @@ pub(in crate::lead) fn handle(
     };
     match event.phase() {
         Phase::PreToolUse => {
+            let (parent, _) = current.as_ref().ok_or("native child admission requires current assignment")?;
             next.reserve(parent.clone(), call.clone(), operation, now)
                 .map_err(|error| error.to_string())?;
+            observed.replace(&mut conn, &prefix, parent, &next, verify)
             next.bind_original_generation(&call, callback.generation())
                 .map_err(|error| error.to_string())?;
         }
         Phase::PostToolUse => {
             let original =
                 prior.ok_or("native child outcome has no matching protected reservation")?;
-            if original.parent.binding != work.binding {
+            if original.parent.binding != work.binding
+                || original.process_generation != Some(callback.generation())
+            {
                 return Err(
                     "native callback cannot settle an operation from another incarnation".into(),
                 );
@@ -303,20 +310,22 @@ pub(in crate::lead) fn handle(
                 },
             ) {
                 next.invalidate();
-                observed.replace(&mut conn, &prefix, &parent, &next, verify)?;
+                observed.retain_original(&mut conn, &prefix, program, &original.parent.binding, &next, verify)?;
                 return Err(error.to_string());
             }
-            observed.replace(&mut conn, &prefix, &parent, &next, verify)?;
+            observed.retain_original(&mut conn, &prefix, program, &original.parent.binding, &next, verify)?;
+            let Some((parent, _)) = current.as_ref() else {
+                return Ok(());
+            };
             let durable = store::load(&mut conn, &prefix, program, &work.binding, &role.digest)?;
             let mut settled = durable.journal.clone();
             if settled
                 .settle_provider_outcome(&call, original.parent.assignment != parent.assignment)
                 .map_err(|error| error.to_string())?
             {
-                durable.replace(&mut conn, &prefix, &parent, &settled, verify)?;
+                durable.replace(&mut conn, &prefix, parent, &settled, verify)?;
             }
             return Ok(());
         }
     }
-    observed.replace(&mut conn, &prefix, &parent, &next, verify)
 }

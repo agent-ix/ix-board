@@ -430,8 +430,14 @@ pub(super) fn child_hook(target: Target) -> ExitCode {
             if let Some(reason) = unsupported_child_operation(phase, tool) {
                 return Err(reason.into());
             }
-            let epoch = assignment_epoch(&work)?;
-            declared_child::callback::handle(&target.program, &work, &epoch, &callback, &raw)
+            let epoch = assignment_epoch(&work).ok();
+            declared_child::callback::handle(
+                &target.program,
+                &work,
+                epoch.as_ref(),
+                &callback,
+                &raw,
+            )
         });
     match (phase, result) {
         (Some("SessionStart"), Ok(())) => ExitCode::SUCCESS,

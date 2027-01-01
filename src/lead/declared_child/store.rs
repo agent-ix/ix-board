@@ -9,6 +9,10 @@ use relay_work_wire::Binding;
 use super::journal::{Coverage, Journal, same_thread};
 use super::{Parent, connect, watch_assignment};
 
+mod capture;
+#[cfg(test)]
+mod tests;
+
 const READ_LIMIT: usize = 2 * 1024 * 1024;
 const UNAVAILABLE: &str = "protected child journal unavailable";
 const CONFLICT: &str = "protected child journal or assignment changed before commit";
@@ -198,9 +202,19 @@ pub(super) fn reconcile(
     verify_native: impl FnOnce() -> Result<(), &'static str>,
 ) -> Result<(), String> {
     let (prefix, mut conn) = connect()?;
+    reconcile_on(&mut conn, &prefix, coverage, parent, verify_native)
+}
+
+fn reconcile_on(
+    conn: &mut redis::Connection,
+    prefix: &str,
+    coverage: &Coverage,
+    parent: &Parent,
+    verify_native: impl FnOnce() -> Result<(), &'static str>,
+) -> Result<(), String> {
     let cut = load(
-        &mut conn,
-        &prefix,
+        conn,
+        prefix,
         &coverage.program,
         &coverage.binding,
         &coverage.hook_digest,
@@ -213,7 +227,7 @@ pub(super) fn reconcile(
             .map_err(|error| error.to_string())?;
     }
     if changed {
-        cut.replace(&mut conn, &prefix, parent, &next, verify_native)?;
+        cut.replace(conn, prefix, parent, &next, verify_native)?;
     }
     Ok(())
 }

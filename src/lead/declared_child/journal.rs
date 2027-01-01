@@ -482,7 +482,7 @@ fn matches_operation(operation: &Operation, outcome: &Outcome) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use ix_trace_rs::trace;
 
     use super::*;
@@ -490,7 +490,7 @@ mod tests {
 
     const CHILD: &str = "01a2b3c4-d5e6-47f8-9012-3456789abcd0";
 
-    fn fixture() -> (Journal, Parent, Call, Operation) {
+    pub(in crate::lead::declared_child) fn fixture() -> (Journal, Parent, Call, Operation) {
         let parent = Parent {
             program: "FACTORY".into(),
             binding: Binding {
