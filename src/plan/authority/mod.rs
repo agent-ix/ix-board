@@ -18,10 +18,10 @@ pub(crate) mod grant;
 pub(crate) mod intake;
 pub(crate) mod program;
 pub(crate) mod readiness;
-#[allow(dead_code)] // Only the protected owner can compare the M06 cut and publish E326.
 pub(crate) mod satisfaction;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 pub(super) enum Terminal {
     Closed,
     Cancelled,
@@ -83,7 +83,8 @@ pub(super) fn terminal(
 
 /// An original is addressed in its issuer domain. Unqualified strings from
 /// logs or observations cannot be deserialized into protected input records.
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 struct Original {
     issuer: String,
     id: String,
@@ -95,7 +96,8 @@ impl Original {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 struct Case {
     program: String,
     ticket: String,

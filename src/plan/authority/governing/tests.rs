@@ -69,6 +69,8 @@ fn fixture() -> (Plan, Fixture) {
                     epoch: 1,
                 },
                 verification: id(&ticket),
+                tracker: id(&format!("tracker-{ticket}")),
+                blockers: BTreeMap::new(),
                 layer: 1,
             },
         );
@@ -148,4 +150,31 @@ fn governing_never_promotes_an_edit_or_unverified_declaration() {
         Err(Hold::Unverified(_))
     ));
     assert_eq!(owner.commits, 0);
+}
+
+#[test]
+#[trace("FR-097-AC-11")]
+fn missing_edges_cannot_hide_batch_radius_or_tracker_waits() {
+    let (_, f) = fixture();
+    let mut candidate = f.passed.clone();
+    assert!(candidate.valid());
+    let mut second = candidate.plan.batches[0].clone();
+    second.name = "B-2".into();
+    second.members = vec!["T-3".into()];
+    second.waits_on = vec!["B-1".into()];
+    candidate.plan.batches.push(second);
+    assert!(!candidate.valid());
+    assert!(pending(&candidate.plan).unwrap().contains("typed coverage"));
+    candidate = f.passed.clone();
+    candidate
+        .members
+        .get_mut("T-1")
+        .unwrap()
+        .blockers
+        .insert("E001-link".into(), "T-3".into());
+    assert!(!candidate.valid());
+    candidate = f.passed;
+    candidate.plan.changes[0].radius =
+        Some(serde_json::from_value(serde_json::json!({"depends_on":["T-3"]})).unwrap());
+    assert!(!candidate.valid());
 }

@@ -80,6 +80,9 @@ fn start(args: StartArgs) -> Result<Value, String> {
     )
     .map_err(|_| UNKNOWN)?;
     let program = program.ok_or(UNKNOWN)?;
+    if program.scope().protected() {
+        return Err("M06 requires the M12 assignment and M36 accepted build request".into());
+    }
     let caller = live::relay_time_and_caller(TIMEOUT)
         .map_err(|_| UNKNOWN)?
         .1

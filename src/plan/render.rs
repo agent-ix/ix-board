@@ -414,6 +414,9 @@ pub(super) fn changed(report: &Changed) -> String {
         "program {} is at revision {}",
         report.program, report.revision
     )];
+    if let Some(id) = &report.satisfaction {
+        lines.push(format!("Satisfied by {id}"));
+    }
     lines.extend(report.events.iter().map(event_text));
     lines.extend(report.cannot_tell.iter().map(|untold| {
         format!(

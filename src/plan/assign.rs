@@ -187,6 +187,11 @@ pub fn record(
             format!("{} changed during assignment", program.name()),
         ));
     }
+    if current.scope().protected() {
+        return Err(PlanError::refused(
+            "M04 governing plan and M12 original grant spend required",
+        ));
+    }
     if !configured(program, dirs) {
         return Err(PlanError::refused(
             "the program has no plan and no rule pack is named",

@@ -598,6 +598,8 @@ impl Fields for HandoffRecorded {
 pub enum Payload {
     /// `plan.activity_recorded`.
     PlanActivityRecorded(ActivityRecorded),
+    /// Typed original retained by the program owner, separate from plan history.
+    PlanOwnerRecorded(Box<OwnerRecorded>),
     /// `plan.handoff_recorded`.
     PlanHandoffRecorded(Box<HandoffRecorded>),
     /// `plan.item_added`.
@@ -734,6 +736,7 @@ impl Payload {
     pub fn kind(&self) -> EventKind {
         match self {
             Self::PlanActivityRecorded(_) => EventKind::PlanActivityRecorded,
+            Self::PlanOwnerRecorded(_) => EventKind::PlanOwnerRecorded,
             Self::PlanHandoffRecorded(_) => EventKind::PlanHandoffRecorded,
             Self::PlanItemAdded(_) => EventKind::PlanItemAdded,
             Self::PlanMoved(_) => EventKind::PlanMoved,
@@ -801,6 +804,7 @@ impl Payload {
     pub fn parse(kind: EventKind, value: Value) -> Result<Self, FactoryError> {
         Ok(match kind {
             EventKind::PlanActivityRecorded => Self::PlanActivityRecorded(typed(value)?),
+            EventKind::PlanOwnerRecorded => Self::PlanOwnerRecorded(Box::new(typed(value)?)),
             EventKind::PlanHandoffRecorded => Self::PlanHandoffRecorded(Box::new(typed(value)?)),
             EventKind::PlanItemAdded => Self::PlanItemAdded(typed(value)?),
             EventKind::PlanMoved => Self::PlanMoved(typed(value)?),
@@ -1215,4 +1219,23 @@ pub fn build_subject(store_id: &str, request_id: &str) -> Result<Subject, Factor
         store_id: StoreId::new(store_id)?,
         request_id: RequestId::new(request_id)?,
     }))
+}
+
+/// A protected original in the program stream, never recoverable from plan history.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerRecorded {
+    pub(crate) revision: u64,
+    pub(crate) issuer: String,
+    pub(crate) original: OwnerOriginal,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) enum OwnerOriginal {
+    Program(crate::program_registry::lifecycle::Receipt),
+    Plan(crate::plan::authority::satisfaction::Record),
+}
+impl Fields for OwnerRecorded {
+    const FIELDS: &'static [&'static str] = &["revision", "issuer", "original"];
 }

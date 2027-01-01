@@ -106,3 +106,77 @@ pub(super) fn predecessor(edge: &DependencyEdge) -> Option<First> {
             .map(|p| First::Ticket(p.id.clone())),
     }
 }
+
+/// Validate from declarations toward materialized edges as well as the reverse.
+/// An empty list of edges cannot hide a wait in a different part of the plan.
+#[implements("FR-097-AC-11")]
+pub(crate) fn complete(plan: &Plan) -> bool {
+    let edges = &plan.delivery.dependency_edges;
+    if !edges.iter().all(|edge| valid(plan, edge)) {
+        return false;
+    }
+    let pair = |edge: &DependencyEdge, w: &str, p: &str| {
+        edge.waiting_task.id == w && edge.producing_task.as_ref().is_some_and(|t| t.id == p)
+    };
+    for batch in &plan.batches {
+        for wait in &batch.waits_on {
+            let Some(before) = plan.batch(wait) else {
+                return false;
+            };
+            if batch.members.is_empty() || before.members.is_empty() {
+                return false;
+            }
+            for w in &batch.members {
+                for p in &before.members {
+                    if !edges.iter().any(|e|pair(e,w,p)&&matches!(&e.source,EdgeSource::Batch{waiting,producing} if waiting==&batch.name&&producing==wait)){return false}
+                }
+            }
+        }
+    }
+    for use_ in &plan.handoffs.uses {
+        if !edges.iter().any(|e| {
+            e.waiting_task.id == use_.operation.change
+                && matches!(&e.source,EdgeSource::Named{output,..} if output==&use_.input)
+        }) {
+            return false;
+        }
+    }
+    for change in &plan.changes {
+        for dep in change.radius.iter().flat_map(|r| &r.depends_on) {
+            if !edges
+                .iter()
+                .any(|e| pair(e, &change.ticket, dep) && matches!(&e.source, EdgeSource::Plan))
+            {
+                return false;
+            }
+        }
+    }
+    for need in &plan.delivery.needs {
+        let Some(why) = &need.why else { return false };
+        let mut producers = plan
+            .delivery
+            .delivers
+            .iter()
+            .filter(|d| {
+                !d.dropped
+                    && d.deliverable == need.deliverable
+                    && (need.part.is_none() || d.part.is_none() || d.part == need.part)
+            })
+            .peekable();
+        if producers.peek().is_none() {
+            return false;
+        }
+        for producer in producers {
+            if !edges.iter().any(|e| {
+                pair(e, &need.ticket, &producer.ticket)
+                    && matches!(e.source, EdgeSource::Plan)
+                    && e.why.kind == why.kind
+                    && e.why.kind_revision == why.kind_revision
+                    && matches!(&e.why.subject,Subject::Delivery(subject) if subject==&why.subject)
+            }) {
+                return false;
+            }
+        }
+    }
+    true
+}

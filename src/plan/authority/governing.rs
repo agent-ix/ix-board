@@ -12,6 +12,9 @@ struct Member {
     case: Case,
     layer: u64,
     verification: Original,
+    /// E001 observation for this exact member, including an explicit empty set.
+    tracker: Original,
+    blockers: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -35,6 +38,8 @@ impl Candidate {
                         && m.case.ticket == change.ticket
                         && m.case.program == self.program
                         && m.verification.valid()
+                        && m.tracker.valid()
+                        && m.blockers.iter().all(|(reference,producer)|plan.delivery.dependency_edges.iter().any(|e| e.waiting_task.id==change.ticket && e.producing_task.as_ref().is_some_and(|p|p.id==*producer) && matches!(&e.source,crate::factory::model::dependency::EdgeSource::Tracker{reference:r} if reference==r)))
                         && self.layers.contains_key(&m.layer)
                 })
             })
@@ -44,6 +49,7 @@ impl Candidate {
                 let Some(waiter) = self.members.get(&edge.waiting_task.id) else {
                     return false;
                 };
+                if let crate::factory::model::dependency::EdgeSource::Tracker{reference}=&edge.source && waiter.blockers.get(reference)!=edge.producing_task.as_ref().map(|t|&t.id){return false}
                 waiter.case.revision == edge.waiting_task.revision
                     && edge.producing_task.as_ref().is_none_or(|task| {
                         self.members.get(&task.id).is_some_and(|p| {
@@ -171,6 +177,9 @@ impl Owner for Unenrolled {
 pub(crate) fn pending(plan: &Plan) -> Option<String> {
     if plan.delivery.ticket_delivery.is_empty() {
         return None;
+    }
+    if !delivery::edges::complete(plan) {
+        return Some("M04 requires typed coverage of every declared dependency before E325".into());
     }
     publish(plan, &mut Unenrolled)
         .err()

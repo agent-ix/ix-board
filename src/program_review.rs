@@ -23,6 +23,8 @@ pub const PROGRAM_READER_CAPABILITIES: &[&str] = &[
     "delivery.typed-why",
     "delivery.dependency-edges",
     "delivery.ticket-delivery",
+    "program.lifecycle",
+    "plan.owner-recorded",
 ];
 
 /// How a program's lanes get work (FR-019-AC-10).
@@ -77,6 +79,12 @@ impl FactoryPolicy {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProgramScope {
+    /// Pinned journal keys only. The original records live in the owner stream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) originals: Option<crate::plan::authority::satisfaction::Index>,
+    /// Original program decisions. Legacy documents omit this key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifecycle: Option<crate::program_registry::lifecycle::Control>,
     /// Stored schema version. Readers accept the supported range; writes use
     /// [`PROGRAM_SCHEMA_VERSION`].
     pub version: i64,
@@ -247,6 +255,11 @@ impl From<ProgramReviewError> for Error {
 }
 
 impl ProgramScope {
+    /// Protected programs cannot use ordinary grants or provider effects.
+    #[must_use]
+    pub(crate) fn protected(&self) -> bool {
+        self.lifecycle.is_some() || self.originals.is_some()
+    }
     /// Reads and validates the body of the relay program document `name`.
     ///
     /// # Errors
@@ -418,6 +431,8 @@ impl ProgramScope {
     #[implements("FR-061-AC-1")]
     pub fn new(program: &str) -> Self {
         Self {
+            originals: None,
+            lifecycle: None,
             automation: Default::default(),
             factory: Default::default(),
             plan: Default::default(),

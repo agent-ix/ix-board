@@ -1252,6 +1252,8 @@ mod tests {
             initiatives: Vec::new(),
         };
         let scope = ProgramScope {
+            originals: None,
+            lifecycle: None,
             automation: Default::default(),
             factory: Default::default(),
             plan: Default::default(),

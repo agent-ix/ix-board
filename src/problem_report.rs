@@ -628,6 +628,12 @@ pub fn run(command: Command, json: bool) -> std::process::ExitCode {
 pub fn feedback_project(
     program: &crate::program_registry::ProgramDefinition,
 ) -> Result<&str, ProblemError> {
+    if program.scope().protected() {
+        return Err(ProblemError::new(
+            ProblemCode::Invalid,
+            "M01 requires original M31 filing authority and M69 scoped evidence".to_owned(),
+        ));
+    }
     program.scope().feedback_project.as_deref().ok_or_else(|| {
         ProblemError::new(
             ProblemCode::NoFeedbackProject,

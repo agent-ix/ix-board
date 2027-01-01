@@ -518,6 +518,7 @@ fn check_cycle(earlier: &Plan, plan: &Plan) -> Result<(), PlanError> {
 
 pub(crate) fn valid_candidate(plan: &Plan) -> bool {
     anchored(plan)
+        && super::edges::complete(plan)
         && check(plan).is_ok()
         && plan
             .delivery

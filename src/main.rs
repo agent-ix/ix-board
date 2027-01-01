@@ -8241,6 +8241,30 @@ mod source_command_tests {
             ix_board::quota::declares_linear(&matches, op)
         };
         assert!(allows("ix-board --json host check", "HostCheck"));
+        for mode in ["validate", "activate"] {
+            let matches = Cli::command()
+                .try_get_matches_from([
+                    "ix-board",
+                    "program",
+                    mode,
+                    "ABC",
+                    "--revision",
+                    "1",
+                    "--allow-incompatible-readers",
+                ])
+                .unwrap();
+            assert!(!ix_board::quota::declares_linear(
+                &matches,
+                "FactoryIssueHistories"
+            ));
+            assert!(
+                Cli::command()
+                    .try_get_matches_from([
+                        "ix-board", "program", mode, "ABC", "--owner", "somebody"
+                    ])
+                    .is_err()
+            );
+        }
         assert!(allows(
             "ix-board factory ingest --program ABC --source tracker",
             "FactoryIssueHistories"

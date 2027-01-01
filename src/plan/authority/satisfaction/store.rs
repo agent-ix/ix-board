@@ -1,0 +1,400 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! The program document only points at records written by their respective
+//! owners. Neither a plan edit nor replay can supply a terminal original.
+use super::*;
+use crate::{
+    factory::{
+        event::{Event, NewEvent, OwnerOriginal, OwnerRecorded, Payload},
+        log::candidate,
+        model::{ProgramId, Subject, Timestamp},
+        stream::EventBatch,
+    },
+    plan::{PlanError, document::Status},
+    program_registry::{ProgramDefinition, fetch},
+    program_store::ProgramStore,
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Index {
+    committed: String,
+    outcomes: BTreeMap<String, String>,
+    satisfied: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Record(Fact);
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+enum Fact {
+    E029 {
+        governing: Governing,
+        delivery_digest: String,
+    },
+    M06 {
+        plan_revision: u64,
+        commit: Original,
+        status: Status,
+        outcome: Outcome,
+    },
+    E326(Satisfied),
+}
+
+fn refusal(reason: impl std::fmt::Debug) -> PlanError {
+    PlanError::refused(format!("M04 original satisfaction readback: {reason:?}"))
+}
+
+fn digest(plan: &Plan) -> Result<String, PlanError> {
+    let data = serde_json::to_vec(&(
+        &plan.delivery,
+        &plan.handoffs.uses,
+        plan.batches
+            .iter()
+            .map(|b| (&b.name, &b.members, &b.waits_on))
+            .collect::<Vec<_>>(),
+        plan.changes
+            .iter()
+            .map(|c| (&c.ticket, &c.radius))
+            .collect::<Vec<_>>(),
+    ))
+    .map_err(refusal)?;
+    Ok(format!("{:x}", Sha256::digest(data)))
+}
+
+struct Journal {
+    entries: BTreeMap<String, (u64, String, Fact)>,
+    len: usize,
+}
+impl Journal {
+    fn read(store: &mut dyn ProgramStore, p: &ProgramDefinition) -> Result<Self, PlanError> {
+        let lines = store.event_lines(p.name()).map_err(refusal)?;
+        let mut entries = BTreeMap::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for line in &lines {
+            let event = Event::parse(line).map_err(refusal)?;
+            if !seen.insert(event.id.as_str().to_owned()) {
+                return Err(refusal("duplicate original identity"));
+            }
+            let Payload::PlanOwnerRecorded(owner) = &event.payload else {
+                continue;
+            };
+            let OwnerOriginal::Plan(Record(fact)) = &owner.original else {
+                continue;
+            };
+            if event.subject != Subject::Program(ProgramId::new(p.name()).map_err(refusal)?)
+                || owner.revision == 0
+                || owner.revision > p.revision()
+                || event.event_time.is_none()
+            {
+                return Err(refusal("owner program or revision mismatch"));
+            }
+            entries.insert(
+                event.id.as_str().to_owned(),
+                (owner.revision, owner.issuer.clone(), fact.clone()),
+            );
+        }
+        Ok(Self {
+            entries,
+            len: lines.len(),
+        })
+    }
+    fn get(&self, key: &str, issuer: &str) -> Result<(u64, &Fact), PlanError> {
+        let (revision, who, fact) = self
+            .entries
+            .get(key)
+            .ok_or_else(|| refusal("missing original"))?;
+        if who != issuer || !key.starts_with(&format!("plan:{issuer}:")) {
+            return Err(refusal("wrong issuer"));
+        }
+        Ok((*revision, fact))
+    }
+    fn cut(&self, p: &ProgramDefinition, index: &Index) -> Result<Cut, PlanError> {
+        let (
+            revision,
+            Fact::E029 {
+                governing,
+                delivery_digest,
+            },
+        ) = self.get(&index.committed, "M04")?
+        else {
+            return Err(refusal("missing E029"));
+        };
+        let plan = &p.scope().plan;
+        if governing.program != p.name()
+            || governing.revision == 0
+            || governing.committed.issuer != "M04"
+            || governing.committed.id != index.committed
+            || governing.members.len() != plan.changes.len()
+            || !governing.members.keys().eq(index.outcomes.keys())
+            || *delivery_digest != digest(plan)?
+            || !delivery::valid_candidate(plan)
+        {
+            return Err(refusal("governing E029 changed"));
+        }
+        let mut outcomes = BTreeMap::new();
+        for change in &plan.changes {
+            let key = index
+                .outcomes
+                .get(&change.ticket)
+                .ok_or_else(|| refusal("member not covered"))?;
+            let (
+                at,
+                Fact::M06 {
+                    plan_revision,
+                    commit,
+                    status,
+                    outcome,
+                },
+            ) = self.get(key, "M06")?
+            else {
+                return Err(refusal("missing M06"));
+            };
+            if at < revision
+                || *plan_revision != governing.revision
+                || commit != &governing.committed
+                || status != &change.status
+                || !status.ended
+                || outcome.receipt.issuer != "M06"
+                || outcome.receipt.id != *key
+                || governing.members.get(&change.ticket) != Some(&outcome.case)
+            {
+                return Err(refusal("M06 terminal cut changed"));
+            }
+            outcomes.insert(change.ticket.clone(), outcome.clone());
+        }
+        Ok(Cut {
+            governing: governing.clone(),
+            outcomes,
+        })
+    }
+    fn verify(&self, key: &str, expected: &Satisfied) -> Result<u64, PlanError> {
+        let (revision, Fact::E326(original)) = self.get(key, "M04")? else {
+            return Err(refusal("missing E326"));
+        };
+        if original != expected
+            || project(&expected.cut.governing, &expected.e326, Some(original)).map_err(refusal)?
+                != &expected.cut
+        {
+            return Err(refusal("conflicting E326"));
+        }
+        Ok(revision)
+    }
+}
+
+/// Only a program already carrying the reader-first owner index uses this route.
+/// Compare both the current program and stream before publishing the sole E326.
+#[implements("FR-097-AC-8")]
+pub(crate) fn controller(
+    store: &mut dyn ProgramStore,
+    p: &ProgramDefinition,
+    revision: Option<u64>,
+) -> Result<Option<(u64, String)>, PlanError> {
+    let Some(index) = &p.scope().originals else {
+        return Ok(None);
+    };
+    if index.satisfied.is_none() && !p.scope().plan.changes.iter().all(|c| c.status.ended) {
+        return Ok(None);
+    }
+    if revision.is_some_and(|r| r != p.revision())
+        || !super::super::program::same(p, &fetch(store, p.name())?)
+    {
+        return Err(refusal("stale program revision"));
+    }
+    let journal = Journal::read(store, p)?;
+    let cut = journal.cut(p, index)?;
+    let id = format!("M04:E326:{}:{}", p.name(), cut.governing.revision);
+    let event = Original {
+        issuer: "M04".into(),
+        id: format!("plan:{id}"),
+    };
+    let request = Original {
+        issuer: "Board".into(),
+        id: format!("satisfy:{}", index.committed),
+    };
+    let Decision::Commit(result) =
+        commit(&cut.governing, &request, &cut, &event, None).map_err(refusal)?
+    else {
+        return Err(refusal("unexpected decision"));
+    };
+    if let Some(key) = &index.satisfied {
+        if key != &event.id || journal.verify(key, &result)? > p.revision() {
+            return Err(refusal("wrong satisfaction identity"));
+        }
+        return Ok(Some((p.revision(), key.clone())));
+    }
+    let next = p
+        .revision()
+        .checked_add(1)
+        .ok_or_else(|| refusal("exhausted revision"))?;
+    let time = Timestamp::from_millis(crate::work_scope::now_ms()).map_err(refusal)?;
+    let fact = NewEvent::exact(
+        &id,
+        time,
+        Subject::Program(ProgramId::new(p.name()).map_err(refusal)?),
+        Payload::PlanOwnerRecorded(Box::new(OwnerRecorded {
+            revision: next,
+            issuer: "M04".into(),
+            original: OwnerOriginal::Plan(Record(Fact::E326(result.clone()))),
+        })),
+    )
+    .map_err(refusal)?;
+    let batch = EventBatch {
+        events: vec![candidate(&fact, time).map_err(refusal)?],
+        read_len: Some(journal.len),
+    };
+    let mut scope = p.scope().clone();
+    scope.originals = Some(Index {
+        satisfied: Some(event.id.clone()),
+        ..index.clone()
+    });
+    let write = store.put_with_events(
+        p.name(),
+        Some(p.revision()),
+        &scope.to_body().map_err(refusal)?,
+        "Board",
+        &batch,
+    );
+    let observed = fetch(store, p.name())?;
+    if !super::super::program::same(&ProgramDefinition::new(next, scope), &observed)
+        || Journal::read(store, &observed)?.verify(&event.id, &result)? != next
+    {
+        return Err(refusal(write.err()));
+    }
+    Ok(Some((next, event.id)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        plan::{
+            cli::{Write, controller_transaction},
+            rules::{Fsl, Rules},
+        },
+        program_review::ProgramScope,
+        program_store::MemoryStore,
+    };
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-097-AC-8")]
+    fn controller_pins_originals_and_projects_the_single_satisfaction_commit() {
+        let mut s = ProgramScope::new("DEMO");
+        let mut db = MemoryStore::default();
+        s.plan = crate::factory::tests::plan();
+        let mut members = BTreeMap::new();
+        for c in &mut s.plan.changes {
+            c.status.ended = true;
+            c.status.state = "Done".into();
+            members.insert(
+                c.ticket.clone(),
+                Case {
+                    program: "DEMO".into(),
+                    ticket: c.ticket.clone(),
+                    revision: 2,
+                    epoch: 5,
+                },
+            );
+            s.plan
+                .delivery
+                .ticket_delivery
+                .push(delivery::TicketDelivery {
+                    ticket: c.ticket.clone(),
+                    delivers: vec![],
+                    needs: vec![],
+                });
+        }
+        let key = |who: &str, id: &str| Original {
+            issuer: who.into(),
+            id: format!("plan:{who}:{id}"),
+        };
+        let governing = Governing {
+            program: "DEMO".into(),
+            revision: 9,
+            committed: key("M04", "E029"),
+            members,
+        };
+        let at = Timestamp::from_millis(1_700_000_000_000).unwrap();
+        let row = |id: &Original, fact: Fact| {
+            let event = NewEvent::exact(
+                id.id.strip_prefix("plan:").unwrap(),
+                at,
+                Subject::Program(ProgramId::new("DEMO").unwrap()),
+                Payload::PlanOwnerRecorded(Box::new(OwnerRecorded {
+                    revision: 1,
+                    issuer: id.issuer.clone(),
+                    original: OwnerOriginal::Plan(Record(fact)),
+                })),
+            )
+            .unwrap();
+            candidate(&event, at).unwrap()
+        };
+        let mut events = vec![row(
+            &governing.committed,
+            Fact::E029 {
+                governing: governing.clone(),
+                delivery_digest: digest(&s.plan).unwrap(),
+            },
+        )];
+        let mut outcomes = BTreeMap::new();
+        for c in &s.plan.changes {
+            let receipt = key("M06", &c.ticket);
+            outcomes.insert(c.ticket.clone(), receipt.id.clone());
+            events.push(row(
+                &receipt,
+                Fact::M06 {
+                    plan_revision: 9,
+                    commit: governing.committed.clone(),
+                    status: c.status.clone(),
+                    outcome: Outcome {
+                        case: governing.members[&c.ticket].clone(),
+                        terminal: Terminal::Closed,
+                        receipt: receipt.clone(),
+                    },
+                },
+            ));
+        }
+        s.originals = Some(Index {
+            committed: governing.committed.id,
+            outcomes,
+            satisfied: None,
+        });
+        let body = s.to_body().unwrap();
+        let run = |db: &mut MemoryStore| {
+            let p = fetch(db, "DEMO").unwrap();
+            let rules = Rules::from_kinds(BTreeMap::new(), Box::new(Fsl(Default::default())));
+            let write = Write {
+                program: "DEMO",
+                command: "controller",
+                revision: Some(p.revision()),
+                by: "Board",
+                events: true,
+            };
+            controller_transaction(db, &p, &rules, &write, &[])
+        };
+        let mut missing = MemoryStore::default();
+        missing.put("DEMO", None, &body, "fixture").unwrap();
+        assert!(run(&mut missing).is_err());
+        db.put_with_events("DEMO", None, &body, "fixture", &events.into())
+            .unwrap();
+        db.conflicts = 1;
+        assert!(run(&mut db).is_err());
+        let committed = run(&mut db).unwrap();
+        assert_eq!(committed.revision, 2);
+        assert_eq!(
+            committed.satisfaction.as_deref(),
+            Some("plan:M04:E326:DEMO:9")
+        );
+        let before = db.event_lines("DEMO").unwrap();
+        assert_eq!(before.len(), 5);
+        let replay = run(&mut db).unwrap();
+        assert_eq!(committed.satisfaction, replay.satisfaction);
+        assert_eq!(db.event_lines("DEMO").unwrap(), before);
+    }
+}

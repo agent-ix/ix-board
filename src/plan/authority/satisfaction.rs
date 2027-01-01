@@ -25,14 +25,16 @@ pub(crate) fn pending(plan: &Plan) -> Option<&'static str> {
     )
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 struct Outcome {
     case: Case,
     terminal: Terminal,
     receipt: Original,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 struct Governing {
     program: String,
     revision: u64,
@@ -40,13 +42,15 @@ struct Governing {
     members: BTreeMap<String, Case>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 struct Cut {
     governing: Governing,
     outcomes: BTreeMap<String, Outcome>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 struct Satisfied {
     request: Original,
     cut: Cut,
@@ -189,3 +193,6 @@ mod tests {
         assert!(project(&plan, &event, None).is_err());
     }
 }
+
+mod store;
+pub(crate) use store::{Index, Record, controller};

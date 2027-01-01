@@ -32,6 +32,9 @@ pub(super) fn recover(
     if !cases.cases.iter().any(needs_merge_proof) {
         return Ok(None);
     }
+    if program.scope().protected() {
+        return Err("M06 requires the original M47 decision and M48 delivery receipt");
+    }
     let binding = &cut.work.binding;
     if std::env::var("CODEX_THREAD_ID").as_deref() != Ok(binding.session.as_str()) {
         return Ok(None);

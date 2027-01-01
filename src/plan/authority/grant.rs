@@ -8,6 +8,10 @@ use crate::{automation::Queue, program_review::ProgramScope};
 
 #[implements("FR-061-AC-1", "FR-061-AC-2")]
 pub(crate) fn permits(program: &ProgramScope, proposed: &Queue, lane: &str) -> bool {
+    if program.protected() {
+        // A verified-empty activation carries no M04 commitment or M12 spend.
+        return false;
+    }
     let Some(planner) = program.planner.as_deref() else {
         return false;
     };

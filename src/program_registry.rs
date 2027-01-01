@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error as ThisError;
 
 use crate::factory::stream::EventBatch;
+pub mod lifecycle;
 use crate::program_review::ProgramScope;
 use crate::program_store::{BrokenRecord, ProgramRecord, ProgramStore, StoreError};
 
@@ -880,6 +881,11 @@ pub fn create(
         program: scope.program.clone(),
         message,
     };
+    if scope.protected() {
+        return Err(entry(
+            "ordinary creation cannot import owner records".into(),
+        ));
+    }
     let body = scope.to_body().map_err(|error| entry(error.to_string()))?;
     let names = Programs::read(store)?.names();
     if names.contains(&scope.program) {
@@ -993,6 +999,7 @@ fn try_edit(
     };
     let mut scope = current.scope().clone();
     let events = change(store, &mut scope, current.revision() + 1).map_err(entry)?;
+    lifecycle::ordinary_edit(store, &current, &scope).map_err(entry)?;
     let body = scope.to_body().map_err(|error| entry(error.to_string()))?;
     match store.put_with_events(&name, Some(current.revision()), &body, updated_by, &events) {
         Ok(record) => Ok(Some(ProgramDefinition::new(record.revision, scope))),
@@ -1035,6 +1042,14 @@ pub fn delete(
         program: program.to_owned(),
         message,
     };
+    if revision.is_some()
+        && let Ok(current) = fetch(store, program)
+        && current.scope().protected()
+    {
+        return Err(entry(
+            "retirement requires the original M03 custody disposition".into(),
+        ));
+    }
     let result = match revision {
         Some(revision) => store.delete(program, revision),
         None => store.delete_undecodable(program),
