@@ -234,7 +234,7 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
     let mut events = vec![];
     let mut refusal = None;
     let row = match &c.action {
-        Action::Assign
+        Action::Assign {}
             if matches!(
                 r.review_state,
                 ReviewState::Requested | ReviewState::Interrupted | ReviewState::FindingsOpen
@@ -280,7 +280,7 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
             }
             base
         }
-        Action::Start if r.review_state == ReviewState::Assigned => {
+        Action::Start {} if r.review_state == ReviewState::Assigned => {
             let a = actor(&r.scope, q, "review")?;
             if r.reviewer.as_ref() != Some(a)
                 || q.facts.native.ok_or(Refusal::UnknownEvidence)? != NativePhase::Started
@@ -290,7 +290,7 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
             next.review_state = ReviewState::Examining;
             3
         }
-        Action::ObservePosting
+        Action::ObservePosting {}
             if matches!(
                 r.review_state,
                 ReviewState::Examining | ReviewState::Recording
@@ -396,7 +396,7 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
             }
             row
         }
-        Action::AcceptReview if r.review_state == ReviewState::Recording => {
+        Action::AcceptReview {} if r.review_state == ReviewState::Recording => {
             current_reviewer(r, q)?;
             if q.facts.methods.as_ref().ok_or(Refusal::UnknownEvidence)? != &r.scope.methods {
                 return Err(Refusal::WrongScope);
@@ -426,7 +426,7 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
             };
             if p.findings.is_empty() { 6 } else { 7 }
         }
-        Action::Findings if r.review_state == ReviewState::FindingsOpen => {
+        Action::Findings {} if r.review_state == ReviewState::FindingsOpen => {
             if subject(q)? != r.verification_subject.as_ref().unwrap_or(&r.scope.subject) {
                 return Err(Refusal::WrongScope);
             }
@@ -441,7 +441,7 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
                 13
             }
         }
-        Action::MoveHead if r.review_state == ReviewState::FindingsOpen => {
+        Action::MoveHead {} if r.review_state == ReviewState::FindingsOpen => {
             if subject(q)? == &r.scope.subject || q.facts.correction.is_none() {
                 return Err(Refusal::WrongScope);
             }
@@ -453,7 +453,7 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
             next.verification_subject = Some(subject(q)?.clone());
             12
         }
-        Action::MoveHead if r.review_state == ReviewState::Resolved => {
+        Action::MoveHead {} if r.review_state == ReviewState::Resolved => {
             if subject(q)? == &r.scope.subject {
                 return Err(Refusal::WrongScope);
             }
@@ -523,7 +523,7 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
             events.push(Publication::E196 { body });
             base + u16::from(*design)
         }
-        Action::ApplySupersession => {
+        Action::ApplySupersession {} => {
             let base = exit_base(r.review_state)?;
             if q.facts.retirement_kind.ok_or(Refusal::UnknownEvidence)?
                 != RetirementKind::Supersession
@@ -539,7 +539,7 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
             next.applicable = false;
             base + 2
         }
-        Action::Withdraw => {
+        Action::Withdraw {} => {
             if r.review_state == ReviewState::Recording
                 && settled(r, q) == Err(Refusal::UnsettledCustody)
             {

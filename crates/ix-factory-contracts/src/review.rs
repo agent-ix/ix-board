@@ -419,21 +419,21 @@ pub struct Readback {
 pub enum Action {
     OpenFinding { assertion: Finding },
     Admit { delta: bool },
-    Assign,
-    Start,
-    ObservePosting,
-    AcceptReview,
-    Findings,
-    MoveHead,
+    Assign {},
+    Start {},
+    ObservePosting {},
+    AcceptReview {},
+    Findings {},
+    MoveHead {},
     Retire { design: bool },
-    ApplySupersession,
-    Withdraw,
+    ApplySupersession {},
+    Withdraw {},
     NativeEnded { interrupted: bool },
     Propose { proposal: Proposal },
-    RequestVerification,
+    RequestVerification {},
     Dispose { outcome: Disposition },
     Carry { withdrawal: bool },
-    ReadReceipt,
+    ReadReceipt {},
 }
 /// Immutable original command identity.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -666,6 +666,32 @@ mod tests {
         assert!(serde_json::from_str::<Facts>(r#"{"made_up":true}"#).is_err());
         assert!(serde_json::from_str::<FindingState>(r#""Acknowledged""#).is_err());
         assert!(serde_json::from_str::<Action>(r#"{"kind":"assign","row":"M45-T001"}"#).is_err());
+        assert_eq!(
+            serde_json::from_str::<Action>(r#"{"kind":"assign"}"#).unwrap(),
+            Action::Assign {}
+        );
+        for action in [
+            Action::Assign {},
+            Action::Start {},
+            Action::ObservePosting {},
+            Action::AcceptReview {},
+            Action::Findings {},
+            Action::MoveHead {},
+            Action::ApplySupersession {},
+            Action::Withdraw {},
+            Action::RequestVerification {},
+            Action::ReadReceipt {},
+        ] {
+            let mut wire = serde_json::to_value(&action).unwrap();
+            assert_eq!(
+                serde_json::from_value::<Action>(wire.clone()).unwrap(),
+                action
+            );
+            wire.as_object_mut()
+                .unwrap()
+                .insert("row".into(), "M45-T001".into());
+            assert!(serde_json::from_value::<Action>(wire).is_err());
+        }
         assert!(head(&"a".repeat(40)));
         assert!(!head(&"A".repeat(40)));
     }

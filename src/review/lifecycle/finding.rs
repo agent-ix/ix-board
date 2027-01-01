@@ -152,7 +152,7 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
                 row
             }
         }
-        Action::RequestVerification if kind(f.state).is_some() => {
+        Action::RequestVerification {} if kind(f.state).is_some() => {
             actor(&r.scope, q, "request_verification")?;
             let p = f.proposal.as_ref().ok_or(Refusal::UnknownEvidence)?;
             if q.facts.proposal.as_ref().ok_or(Refusal::UnknownEvidence)? != p {
@@ -254,7 +254,7 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
                 row
             }
         }
-        Action::MoveHead if f.state == FindingState::AwaitingVerification => {
+        Action::MoveHead {} if f.state == FindingState::AwaitingVerification => {
             let p = f.proposal.as_ref().ok_or(Refusal::UnknownEvidence)?;
             if p.kind != ProposalKind::Fix {
                 return Err(Refusal::WrongPhase);
@@ -289,7 +289,7 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
                 base + 1
             }
         }
-        Action::ReadReceipt => {
+        Action::ReadReceipt {} => {
             actor(&r.scope, q, "read_finding")?;
             let target = &mut next.findings[index];
             if !target.receipts.contains(&c.original) {

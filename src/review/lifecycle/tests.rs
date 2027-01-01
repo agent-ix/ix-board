@@ -132,7 +132,7 @@ fn fixture() -> (Record, Command, Qualified) {
         scope: s.clone(),
         revision: 1,
         finding: None,
-        action: Action::Assign,
+        action: Action::Assign {},
         original: evidence("canonical-input"),
         occurred_at: "2027-01-01T00:00:00Z".into(),
     };
@@ -205,25 +205,25 @@ fn review_case(n: u16, from: &str) -> (Record, Command, Qualified) {
         original.record = None;
     }
     c.action = match n {
-        1 | 2 | 11 | 73 => Action::Assign,
+        1 | 2 | 11 | 73 => Action::Assign {},
         3 => {
             q.facts.native = Some(NativePhase::Started);
-            Action::Start
+            Action::Start {}
         }
-        4 | 5 | 8 | 9 | 10 | 37 | 39 | 90 | 75 | 76 => Action::ObservePosting,
-        6 | 7 => Action::AcceptReview,
-        12 | 40 => Action::MoveHead,
-        13 | 14 => Action::Findings,
+        4 | 5 | 8 | 9 | 10 | 37 | 39 | 90 | 75 | 76 => Action::ObservePosting {},
+        6 | 7 => Action::AcceptReview {},
+        12 | 40 => Action::MoveHead {},
+        13 | 14 => Action::Findings {},
         41..=64 => match (n - 41) % 4 {
             0 => Action::Retire { design: false },
             1 => Action::Retire { design: true },
-            2 => Action::ApplySupersession,
-            _ => Action::Withdraw,
+            2 => Action::ApplySupersession {},
+            _ => Action::Withdraw {},
         },
         65..=72 => Action::NativeEnded {
             interrupted: n % 2 == 0,
         },
-        74 => Action::Withdraw,
+        74 => Action::Withdraw {},
         _ => panic!("unhandled oracle row {n}"),
     };
     if n == 2 {
@@ -249,10 +249,10 @@ fn review_case(n: u16, from: &str) -> (Record, Command, Qualified) {
             },
         });
     }
-    if matches!(c.action, Action::ApplySupersession) {
+    if matches!(c.action, Action::ApplySupersession {}) {
         r.supersession = q.facts.retirement.clone();
     }
-    if matches!(c.action, Action::Withdraw) {
+    if matches!(c.action, Action::Withdraw {}) {
         q.facts.retirement_kind = Some(RetirementKind::Withdrawal);
     }
     if n >= 65 && n <= 72 {
@@ -358,7 +358,7 @@ fn finding_case(n: u16, from: &str) -> (Record, Command, Qualified) {
         if n == 31 {
             q.facts.head = Some("c".repeat(40));
         }
-        Action::RequestVerification
+        Action::RequestVerification {}
     } else if n <= 37 {
         let (k, d) = match n {
             32 => (ProposalKind::Fix, Disposition::Fixed),
@@ -374,7 +374,7 @@ fn finding_case(n: u16, from: &str) -> (Record, Command, Qualified) {
     } else if n == 38 {
         q.facts.head = Some("b".repeat(40));
         q.facts.subject = Some(moved(&r.scope.subject));
-        Action::MoveHead
+        Action::MoveHead {}
     } else {
         if n % 2 == 0 {
             q.facts.inventory.as_mut().unwrap().carried.clear();
@@ -671,10 +671,10 @@ fn durable_route_recovers_original_receipt_without_dispatch_notification_and_pro
         let mut s = store::Store::open(&path).unwrap();
         let mut p = Synthetic::new(q);
         let a = s.execute(&admission, &mut p).unwrap();
-        let c = command(&a.next, "assign", Action::Assign);
+        let c = command(&a.next, "assign", Action::Assign {});
         let a = s.execute(&c, &mut p).unwrap();
         p.facts.native = Some(NativePhase::Started);
-        let c = command(&a.next, "start", Action::Start);
+        let c = command(&a.next, "start", Action::Start {});
         let a = s.execute(&c, &mut p).unwrap();
         let f = finding(&a.next.scope);
         if early {
@@ -692,12 +692,12 @@ fn durable_route_recovers_original_receipt_without_dispatch_notification_and_pro
             .unwrap();
         }
         p.facts.posting.as_mut().unwrap().disposition = PostingDisposition::AttemptRecovered;
-        let c = command(&a.next, "recover", Action::ObservePosting);
+        let c = command(&a.next, "recover", Action::ObservePosting {});
         let a = s.execute(&c, &mut p).unwrap();
         assert_eq!(a.row, "M45-T075");
         p.facts.posting.as_mut().unwrap().disposition = PostingDisposition::RecordedCurrent;
         p.facts.posting.as_mut().unwrap().findings = vec![f.clone()];
-        let c = command(&a.next, "record", Action::ObservePosting);
+        let c = command(&a.next, "record", Action::ObservePosting {});
         let a = s.execute(&c, &mut p).unwrap();
         assert_eq!(a.events.len(), 1);
         assert_eq!(a.next.findings[0].exposed, early);
@@ -720,14 +720,14 @@ fn durable_route_recovers_original_receipt_without_dispatch_notification_and_pro
         assert_eq!(s.execute(&c, &mut ports::Closed).unwrap(), a);
         assert_eq!(s.outbox().unwrap().len(), 2);
         let mut conflict = c.clone();
-        conflict.action = Action::Withdraw;
+        conflict.action = Action::Withdraw {};
         assert_eq!(
             s.execute(&conflict, &mut p).unwrap_err().code,
             ErrorCode::ConflictingOriginals
         );
         p.facts.inventory.as_mut().unwrap().findings = vec![(f.id.clone(), None)];
         let current = s.read(&c).unwrap().unwrap();
-        let accept = command(&current, "accept", Action::AcceptReview);
+        let accept = command(&current, "accept", Action::AcceptReview {});
         let accepted = s.execute(&accept, &mut p).unwrap();
         assert_eq!(accepted.next.review_state, ReviewState::FindingsOpen);
         assert!(accepted.next.findings[0].exposed);
@@ -784,7 +784,7 @@ fn actual_writer_pends_before_effective_change_and_recovers_lost_native_ack_unde
     s.enroll(&registration, &mut p).unwrap();
     s.enroll(&registration, &mut ports::Closed).unwrap();
     p.lose_reply = true;
-    let assign = command(&admitted.next, "assign", Action::Assign);
+    let assign = command(&admitted.next, "assign", Action::Assign {});
     assert_eq!(
         s.execute(&assign, &mut p).unwrap_err().code,
         ErrorCode::Unavailable
@@ -968,7 +968,7 @@ fn four_clock_rows_require_original_commits_preserve_deadlines_and_replay_once()
     c.id = id("lead-read");
     c.revision = d.next.revision;
     c.finding = Some(f.id);
-    c.action = Action::ReadReceipt;
+    c.action = Action::ReadReceipt {};
     let read = s.execute(&c, &mut p).unwrap();
     assert_eq!(read.next.findings[0].state, FindingState::Open);
     assert_eq!(read.next.revision, d.next.revision);

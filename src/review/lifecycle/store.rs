@@ -557,7 +557,7 @@ impl Store {
         if let Some(r) = &current
             && decision.next != *r
             && decision.refusal.is_none()
-            && !matches!(c.action, Action::ReadReceipt)
+            && !matches!(c.action, Action::ReadReceipt {})
         {
             self.pend(c, r, p)?;
         }
@@ -719,7 +719,7 @@ fn canonical(
                 supporting_evidence: proposal.evidence.clone(),
             },
         },
-        Action::RequestVerification => Publication::E194 {
+        Action::RequestVerification {} => Publication::E194 {
             body: VerificationRequested {
                 occurred_at: c.occurred_at.clone(),
                 finding: finding()?,
@@ -752,7 +752,7 @@ fn canonical(
                 },
             },
         },
-        Action::Withdraw => Publication::E420 {
+        Action::Withdraw {} => Publication::E420 {
             body: ReviewWithdrawn {
                 occurred_at: c.occurred_at.clone(),
                 review: c.scope.review.clone(),

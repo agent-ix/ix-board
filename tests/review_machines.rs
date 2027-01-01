@@ -210,10 +210,10 @@ fn review_publication_and_independent_nonfix_disposition_complete_without_a_push
     let path = dir.path().join("reviews.sqlite3");
     let mut s = Store::open(&path).unwrap();
     let d = s.execute(&admission, &mut p).unwrap();
-    let c = next(&d.next, "assign", Action::Assign);
+    let c = next(&d.next, "assign", Action::Assign {});
     let d = s.execute(&c, &mut p).unwrap();
     p.facts.native = Some(NativePhase::Started);
-    let c = next(&d.next, "start", Action::Start);
+    let c = next(&d.next, "start", Action::Start {});
     let d = s.execute(&c, &mut p).unwrap();
     let f = Finding {
         id: id("FND-001"),
@@ -247,14 +247,14 @@ fn review_publication_and_independent_nonfix_disposition_complete_without_a_push
         complete: true,
     });
     p.facts.custody = Some(Custody::Settled);
-    let c = next(&d.next, "recover-without-E005", Action::ObservePosting);
+    let c = next(&d.next, "recover-without-E005", Action::ObservePosting {});
     let d = s.execute(&c, &mut p).unwrap();
     p.facts.posting.as_mut().unwrap().disposition = PostingDisposition::RecordedCurrent;
-    let record = next(&d.next, "record-original", Action::ObservePosting);
+    let record = next(&d.next, "record-original", Action::ObservePosting {});
     let d = s.execute(&record, &mut p).unwrap();
     assert_eq!(d.events.len(), 1);
     p.facts.inventory.as_mut().unwrap().findings = vec![(f.id.clone(), None)];
-    let c = next(&d.next, "accept", Action::AcceptReview);
+    let c = next(&d.next, "accept", Action::AcceptReview {});
     let d = s.execute(&c, &mut p).unwrap();
     assert_eq!(d.next.review_state, ReviewState::FindingsOpen);
     let due = ClockRead {
@@ -325,7 +325,7 @@ fn review_publication_and_independent_nonfix_disposition_complete_without_a_push
     let mut c = next(
         &d.next,
         "request-independent-verification",
-        Action::RequestVerification,
+        Action::RequestVerification {},
     );
     c.finding = Some(f.id.clone());
     let d = s.execute(&c, &mut p).unwrap();
@@ -347,7 +347,7 @@ fn review_publication_and_independent_nonfix_disposition_complete_without_a_push
     );
     p.facts.inventory.as_mut().unwrap().findings =
         vec![(f.id.clone(), Some(Disposition::Rejected))];
-    let c = next(&d.next, "complete-inventory", Action::Findings);
+    let c = next(&d.next, "complete-inventory", Action::Findings {});
     let done = s.execute(&c, &mut p).unwrap();
     assert_eq!(done.next.review_state, ReviewState::Resolved);
     let outbox = s.outbox().unwrap();
