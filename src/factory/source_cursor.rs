@@ -28,6 +28,7 @@ pub(crate) struct RepoRequest {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RepairKey {
+    pub(crate) program_instance: String,
     pub(crate) request: RepoRequest,
     pub(crate) gap: EventId,
     pub(crate) repository: Repository,
@@ -193,7 +194,12 @@ pub(crate) struct NativeRead {
 /// Protected M54 composition port. Implementations resolve grants, coverage and
 /// canonical E239 from the independent owner sources. The caller supplies lookup
 /// coordinates only. No provider fetch or issuance is part of either read.
-pub(crate) trait ControllerEvidence {
+// Only this module can enroll an implementation. Production currently has no
+// authenticated adapter, so the sole production implementation holds.
+mod owner {
+    pub trait Sealed {}
+}
+pub(crate) trait ControllerEvidence: owner::Sealed {
     fn current_repair(&self, request: &OriginalResume<'_>) -> Result<QualifiedRepair, Hold>;
     fn native_read(&self, request: &OriginalResume<'_>) -> Result<NativeRead, Hold>;
 }
@@ -201,6 +207,7 @@ pub(crate) trait ControllerEvidence {
 /// The unenrolled route cannot resolve an M54 writer or native reader.
 #[derive(Default)]
 pub(crate) struct Unenrolled;
+impl owner::Sealed for Unenrolled {}
 
 impl ControllerEvidence for Unenrolled {
     fn current_repair(&self, _: &OriginalResume<'_>) -> Result<QualifiedRepair, Hold> {
@@ -232,7 +239,8 @@ impl<E: ControllerEvidence> SourceCursor<E> {
     /// The owner provisions `m54_cursor(stream, body)` and
     /// `m54_outbox(operation, event_ref, receipt)` with unique stream, operation
     /// and event keys, and serializes enrollment changes through the cursor CAS.
-    pub(crate) fn bind(ledger: Connection, evidence: E) -> Self {
+    #[cfg(test)]
+    fn bind(ledger: Connection, evidence: E) -> Self {
         Self {
             ledger: Some(ledger),
             evidence,
@@ -283,6 +291,7 @@ fn validate_receipt(receipt: &StoredReceipt) -> Result<(), Hold> {
     let request = &repair.request;
     if request.scope_revision == 0
         || repair.generation == 0
+        || repair.program_instance.trim().is_empty()
         || !request.repositories.contains(&repair.repository)
         || request
             .repositories
@@ -483,7 +492,7 @@ pub(crate) struct WorkProgress {
 
 /// Trusted controller store. Its compare commits the exact plan and optional original
 /// claim together, preserving immutable claim records. All reads use protected custody.
-pub(crate) trait WorkStore {
+pub(crate) trait WorkStore: owner::Sealed {
     fn plan(&self, cut: &WorkCut) -> Result<WorkPlan, Hold>;
     fn compare(
         &mut self,
@@ -497,11 +506,56 @@ pub(crate) trait WorkStore {
     fn authorize_release(&self, claim: &Claim) -> Result<(), Hold>;
 }
 
+impl WorkStore for Unenrolled {
+    fn plan(&self, _: &WorkCut) -> Result<WorkPlan, Hold> {
+        Err(Hold::AuthorityUnavailable)
+    }
+    fn compare(&mut self, _: &WorkPlan, _: &WorkPlan, _: Option<&Claim>) -> Result<(), Hold> {
+        Err(Hold::AuthorityUnavailable)
+    }
+    fn original_claim(&self, _: &WorkCut, _: u64) -> Result<Claim, Hold> {
+        Err(Hold::AuthorityUnavailable)
+    }
+    fn claim_for_operation(&self, _: &WorkCut, _: &str) -> Result<Option<Claim>, Hold> {
+        Err(Hold::AuthorityUnavailable)
+    }
+    fn checked_progress(&self, _: &Claim, _: &str) -> Result<WorkProgress, Hold> {
+        Err(Hold::AuthorityUnavailable)
+    }
+    fn authorize_release(&self, _: &Claim) -> Result<(), Hold> {
+        Err(Hold::AuthorityUnavailable)
+    }
+}
+
+/// Single-use permission to run the bounded read for a freshly admitted claim.
+#[derive(Debug)]
+pub(crate) struct RunnableClaim(Claim);
+
+impl RunnableClaim {
+    pub(crate) fn run<R>(self, read: impl FnOnce(&Claim) -> R) -> R {
+        read(&self.0)
+    }
+}
+
+/// Original replay reports history. Only Admitted can launch a provider read.
+#[derive(Debug)]
+pub(crate) enum ClaimOutcome {
+    Admitted(RunnableClaim),
+    Recorded(Claim),
+    NoWork,
+}
+
 /// Bound to the protected owner store by the controller, never by a Repo caller.
-pub(crate) struct WorkRotation<S>(S);
+pub(crate) struct WorkRotation<S = Unenrolled>(S);
+impl Default for WorkRotation {
+    fn default() -> Self {
+        Self(Unenrolled)
+    }
+}
 
 impl<S: WorkStore> WorkRotation<S> {
-    pub(crate) fn bind(owner: S) -> Self {
+    #[cfg(test)]
+    fn bind(owner: S) -> Self {
         Self(owner)
     }
 
@@ -512,19 +566,19 @@ impl<S: WorkStore> WorkRotation<S> {
         cut: &WorkCut,
         operation: &str,
         budget: &mut usize,
-    ) -> Result<Option<Claim>, Hold> {
+    ) -> Result<ClaimOutcome, Hold> {
         if operation.trim().is_empty() {
             return Err(Hold::WorkUnavailable);
         }
         if let Some(original) = self.0.claim_for_operation(cut, operation)? {
             return if &original.cut == cut && original.operation == operation {
-                Ok(Some(original))
+                Ok(ClaimOutcome::Recorded(original))
             } else {
                 Err(Hold::Conflict)
             };
         }
         if *budget == 0 {
-            return Ok(None);
+            return Ok(ClaimOutcome::NoWork);
         }
         let prior = self.plan(cut)?;
         let repositories = &prior.cut.request.repositories;
@@ -541,7 +595,7 @@ impl<S: WorkStore> WorkRotation<S> {
                 })
                 .map(|entry| (index, entry))
         }) else {
-            return Ok(None);
+            return Ok(ClaimOutcome::NoWork);
         };
 
         let mut next = prior.clone();
@@ -560,7 +614,7 @@ impl<S: WorkStore> WorkRotation<S> {
         next.entries.push(entry);
         *budget -= 1;
         self.0.compare(&prior, &next, Some(&claim))?;
-        Ok(Some(claim))
+        Ok(ClaimOutcome::Admitted(RunnableClaim(claim)))
     }
 
     /// Recover the exact original claim without claiming a new item or rereading a page.
@@ -640,4 +694,4 @@ impl<S: WorkStore> WorkRotation<S> {
 
 #[cfg(test)]
 #[path = "source_cursor/tests.rs"]
-mod tests;
+pub(super) mod tests;

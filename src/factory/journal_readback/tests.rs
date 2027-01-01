@@ -17,7 +17,10 @@ struct Sources {
     prior: Option<AdmissionCursor>,
     manifests: BTreeMap<String, StageAManifest>,
     publication: Option<PublicationRecord>,
+    tail: Option<AdmissionTail>,
 }
+
+impl owner::Sealed for Sources {}
 
 impl OriginalSources for Sources {
     fn authorize_reader(&self, stream: &StreamCut) -> Result<(), Hold> {
@@ -74,7 +77,11 @@ impl OriginalSources for Sources {
             .ok_or(Hold::ManifestUnavailable)
     }
 
-    fn publication(&self, _: &StreamCut, _: &str) -> Result<PublicationRecord, Hold> {
+    fn admitted_tail(&self, _: &StreamCut, _: &str) -> Result<AdmissionTail, Hold> {
+        self.tail.clone().ok_or(Hold::ManifestUnavailable)
+    }
+
+    fn publication(&self, _: &AdmissionTail) -> Result<PublicationRecord, Hold> {
         self.publication.clone().ok_or(Hold::PublicationUnavailable)
     }
 }
@@ -175,7 +182,8 @@ fn journal_readback_known_original_unknown_is_distinct_from_lookup_and_checkpoin
     manifest(&mut reader, std::slice::from_ref(&fact));
     let request = PrefixRequest {
         stream: &fact.stream,
-        batch: "batch",
+        original_cut: "original recovery cut",
+        batch_hint: Some("batch"),
     };
     assert_eq!(
         reader.durable_prefix(&request).unwrap_err(),
@@ -206,7 +214,8 @@ fn journal_readback_rejects_missing_sequence_changed_bytes_and_later_cut() {
     checkpoint(&mut reader, &first);
     let request = PrefixRequest {
         stream: &first.stream,
-        batch: "batch",
+        original_cut: "original recovery cut",
+        batch_hint: Some("batch"),
     };
     // A relevant fact dropped from both mutable lookup sets cannot escape the independent manifest.
     assert_eq!(
@@ -348,16 +357,33 @@ fn journal_readback_waits_for_original_m32_conflict_and_keeps_its_occurrence() {
 
 fn manifest(reader: &mut JournalReadback<Sources>, facts: &[FactKey]) {
     let end = facts.last().unwrap();
+    let scoped = scoped_receipt(end);
+    let cursor = AdmissionCursor {
+        batch: Some("batch".into()),
+        sequence: end.sequence,
+        position: Some(end.position),
+    };
+    reader.sources.tail = Some(AdmissionTail {
+        stream: end.stream.clone(),
+        original_cut: "original recovery cut".into(),
+        prior: reader.sources.prior.clone().unwrap(),
+        end: cursor.clone(),
+        required_repairs: vec![RequiredRepair {
+            repair: scoped.receipt.repair().clone(),
+            issuer: scoped.receipt.issuer().clone(),
+            event_ref: scoped.receipt.event_ref().into(),
+        }],
+        current: StoredValue {
+            identity: "control-instance".into(),
+            bytes: b"enrollment and checkpoint revision 1".to_vec(),
+        },
+    });
     reader.sources.manifests.insert(
         "batch".into(),
         StageAManifest {
             stream: end.stream.clone(),
             previous: reader.sources.prior.clone().unwrap(),
-            end: AdmissionCursor {
-                batch: Some("batch".into()),
-                sequence: end.sequence,
-                position: Some(end.position),
-            },
+            end: cursor,
             identity: "original-manifest-identity".into(),
             canonical: b"original manifest bytes".to_vec(),
             facts: facts.to_vec(),
@@ -382,30 +408,24 @@ fn journal_readback_publication_requires_exact_current_owner_in_the_same_domain(
     checkpoint(&mut reader, &fact);
     let request = PrefixRequest {
         stream: &fact.stream,
-        batch: "batch",
+        original_cut: "original recovery cut",
+        batch_hint: Some("batch"),
     };
     assert!(matches!(
         reader.publication_fence(&request, "relay-a"),
         Err(Hold::PublicationUnavailable)
     ));
-    let current = StoredValue {
-        identity: "control-instance".into(),
-        bytes: b"enrollment and checkpoint revision 1".to_vec(),
-    };
+    let tail = reader.sources.tail.clone().unwrap();
+    let current = tail.current.clone();
     reader.sources.publication = Some(PublicationRecord {
         relay_domain: "relay-a".into(),
-        batch: "batch".into(),
-        stream: fact.stream.clone(),
-        current: current.clone(),
+        tail,
         manifests: vec![StoredValue {
             identity: "original-manifest-identity".into(),
             bytes: b"original manifest bytes".to_vec(),
         }],
         checkpoints: vec![reader.sources.checkpoints[&10].value.clone()],
-        receipts: vec![StoredValue {
-            identity: "original-e239".into(),
-            bytes: b"sealed owner receipt bytes".to_vec(),
-        }],
+        receipts: vec![scoped_receipt(&fact)],
     });
     assert!(matches!(
         reader.publication_fence(&request, "relay-b"),
@@ -413,6 +433,40 @@ fn journal_readback_publication_requires_exact_current_owner_in_the_same_domain(
     ));
     let fence = reader.publication_fence(&request, "relay-a").unwrap();
     assert_eq!(fence.owner_values().count(), 4);
+    assert_eq!(
+        fence.receipts()[0].receipt.repair().program_instance,
+        fact.stream.program_instance
+    );
+    let original = reader.sources.publication.clone().unwrap();
+    reader
+        .sources
+        .publication
+        .as_mut()
+        .unwrap()
+        .receipts
+        .clear();
+    assert!(matches!(
+        reader.publication_fence(&request, "relay-a"),
+        Err(Hold::PublicationUnavailable)
+    ));
+    reader.sources.publication = Some(original.clone());
+    reader.sources.publication.as_mut().unwrap().receipts[0]
+        .value
+        .bytes
+        .push(0);
+    assert!(matches!(
+        reader.publication_fence(&request, "relay-a"),
+        Err(Hold::PublicationUnavailable)
+    ));
+    reader.sources.publication = Some(original.clone());
+    let mut other_instance = fact.clone();
+    other_instance.stream.program_instance = "recreated-program".into();
+    reader.sources.publication.as_mut().unwrap().receipts[0] = scoped_receipt(&other_instance);
+    assert!(matches!(
+        reader.publication_fence(&request, "relay-a"),
+        Err(Hold::PublicationUnavailable)
+    ));
+    reader.sources.publication = Some(original);
     assert_eq!(fence.check_current("relay-a", &current), Ok(()));
     let changed = StoredValue {
         bytes: b"enrollment and checkpoint revision 2".to_vec(),
@@ -427,4 +481,127 @@ fn journal_readback_publication_requires_exact_current_owner_in_the_same_domain(
         reader.durable_prefix(&request).unwrap().checkpoints().len(),
         1
     );
+}
+
+#[test]
+// M55-T13/T16 require the authoritative admitted tail, including later batch B.
+fn journal_readback_cannot_choose_completed_batch_a_to_hide_pending_batch_b() {
+    let first = fact(1, 10);
+    let second = fact(2, 13);
+    let raw_stream = BTreeMap::from([
+        (first.position, first.line.clone()),
+        (11, b"unrelated program record".to_vec()),
+        (second.position, second.line.clone()),
+    ]);
+    let mut reader = JournalReadback::bind(Sources {
+        prior: Some(AdmissionCursor {
+            batch: None,
+            sequence: 0,
+            position: None,
+        }),
+        ..Sources::default()
+    });
+    manifest(&mut reader, std::slice::from_ref(&first));
+    admit(&mut reader, &first, OwnerResult::Observed);
+    checkpoint(&mut reader, &first);
+    let hint_a = PrefixRequest {
+        stream: &first.stream,
+        original_cut: "original recovery cut",
+        batch_hint: Some("batch"),
+    };
+    let original_tail = reader.sources.tail.clone().unwrap();
+    let prefix_a = reader.durable_prefix(&hint_a).unwrap();
+    reader.sources.publication = Some(PublicationRecord {
+        relay_domain: "actual-relay".into(),
+        tail: original_tail.clone(),
+        manifests: prefix_a.manifests,
+        checkpoints: vec![reader.sources.checkpoints[&10].value.clone()],
+        receipts: vec![scoped_receipt(&first)],
+    });
+    let old_fence = reader.publication_fence(&hint_a, "actual-relay").unwrap();
+
+    let end_b = AdmissionCursor {
+        batch: Some("batch-b".into()),
+        sequence: 2,
+        position: Some(13),
+    };
+    reader.sources.manifests.insert(
+        "batch-b".into(),
+        StageAManifest {
+            stream: first.stream.clone(),
+            previous: original_tail.end.clone(),
+            end: end_b.clone(),
+            identity: "manifest-b".into(),
+            canonical: b"original manifest B bytes".to_vec(),
+            facts: vec![second.clone()],
+        },
+    );
+    admit(&mut reader, &second, OwnerResult::Observed);
+    let tail = reader.sources.tail.as_mut().unwrap();
+    tail.end = end_b;
+    tail.current.bytes = b"new admitted tail; same raw stream".to_vec();
+    assert_eq!(raw_stream[&13], reader.sources.admissions[&13].line);
+    assert_eq!(
+        old_fence.check_current("actual-relay", &tail.current),
+        Err(Hold::PublicationUnavailable)
+    );
+    assert!(matches!(
+        reader.publication_fence(&hint_a, "actual-relay"),
+        Err(Hold::Prefix)
+    ));
+    let through_tail = PrefixRequest {
+        batch_hint: None,
+        ..hint_a
+    };
+    assert!(matches!(
+        reader.publication_fence(&through_tail, "actual-relay"),
+        Err(Hold::CheckpointUnavailable)
+    ));
+    checkpoint(&mut reader, &second);
+    assert_eq!(
+        reader
+            .durable_prefix(&through_tail)
+            .unwrap()
+            .checkpoints()
+            .len(),
+        2
+    );
+    // A stale publication adapter still returning the batch A owner values cannot qualify.
+    assert!(matches!(
+        reader.publication_fence(&through_tail, "actual-relay"),
+        Err(Hold::PublicationUnavailable)
+    ));
+}
+
+fn scoped_receipt(fact: &FactKey) -> ScopedReceipt {
+    use crate::factory::{
+        model::{Repository, Timestamp},
+        source_cursor::{RepoRequest, tests::fixture_receipt},
+    };
+
+    let repository = Repository::new("owner/repo").unwrap();
+    let repair = RepairKey {
+        program_instance: fact.stream.program_instance.clone(),
+        request: RepoRequest {
+            program: fact.stream.program.clone(),
+            scope_revision: fact.stream.scope_revision,
+            repositories: vec![repository.clone()],
+            since: None,
+            through: Timestamp::from_millis(200).unwrap(),
+        },
+        repository,
+        gap: fact.fact.clone(),
+        stream: fact.stream.stream.clone(),
+        generation: fact.stream.generation,
+        model_revision: fact.model_revision.clone(),
+        cut: "original recovery cut".into(),
+    };
+    let receipt = fixture_receipt(repair);
+    ScopedReceipt {
+        value: StoredValue {
+            identity: "protected-E239-outbox-key".into(),
+            bytes: receipt.canonical_bytes().to_vec(),
+        },
+        receipt,
+    }
 }

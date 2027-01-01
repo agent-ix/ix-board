@@ -3,7 +3,11 @@
 
 //! M55 original owner dispositions and durable checkpoint readback.
 
-use super::{event::EventId, model::ProgramId};
+use super::{
+    event::EventId,
+    model::ProgramId,
+    source_cursor::{Issuer, RepairKey, ResumeReceipt},
+};
 
 /// Per-stream prefix identity, independent of the raw program stream CAS.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -46,10 +50,11 @@ pub(crate) struct FactKey {
     pub(crate) case: Option<CaseCut>,
 }
 
-/// Original Stage A batch lookup. Membership comes only from the protected journal.
+/// Recovery cut lookup. A batch hint can check the owner's tail but cannot select it.
 pub(crate) struct PrefixRequest<'a> {
     pub(crate) stream: &'a StreamCut,
-    pub(crate) batch: &'a str,
+    pub(crate) original_cut: &'a str,
+    pub(crate) batch_hint: Option<&'a str>,
 }
 
 /// Owner-persisted prior cursor and its original admission identity.
@@ -78,16 +83,40 @@ pub(crate) struct StoredValue {
     pub(crate) bytes: Vec<u8>,
 }
 
+/// Terminal Stage A position independently read from current owner state.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct AdmissionTail {
+    pub(crate) stream: StreamCut,
+    pub(crate) original_cut: String,
+    pub(crate) prior: AdmissionCursor,
+    pub(crate) end: AdmissionCursor,
+    pub(crate) current: StoredValue,
+    pub(crate) required_repairs: Vec<RequiredRepair>,
+}
+
+/// Original RepairKey and E239 identity named by the authoritative current owner.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct RequiredRepair {
+    pub(crate) repair: RepairKey,
+    pub(crate) issuer: Issuer,
+    pub(crate) event_ref: String,
+}
+
+/// A qualified scoped E239 and the protected key containing its canonical event bytes.
+#[derive(Clone)]
+pub(crate) struct ScopedReceipt {
+    pub(crate) receipt: ResumeReceipt,
+    pub(crate) value: StoredValue,
+}
+
 /// Original protected owner publication witness. No SQLite owner can supply this port.
 #[derive(Clone)]
 pub(crate) struct PublicationRecord {
     pub(crate) relay_domain: String,
-    pub(crate) batch: String,
-    pub(crate) stream: StreamCut,
-    pub(crate) current: StoredValue,
+    pub(crate) tail: AdmissionTail,
     pub(crate) manifests: Vec<StoredValue>,
     pub(crate) checkpoints: Vec<StoredValue>,
-    pub(crate) receipts: Vec<StoredValue>,
+    pub(crate) receipts: Vec<ScopedReceipt>,
 }
 
 /// Opaque expected owner values for Tools to compare with the program/raw stream atomically.
@@ -97,14 +126,20 @@ impl PublicationFence {
     pub(crate) fn relay_domain(&self) -> &str {
         &self.0.relay_domain
     }
+    pub(crate) fn admitted_tail(&self) -> &AdmissionTail {
+        &self.0.tail
+    }
     pub(crate) fn stream(&self) -> &StreamCut {
-        &self.0.stream
+        &self.0.tail.stream
+    }
+    pub(crate) fn receipts(&self) -> &[ScopedReceipt] {
+        &self.0.receipts
     }
     pub(crate) fn owner_values(&self) -> impl Iterator<Item = &StoredValue> {
-        std::iter::once(&self.0.current)
+        std::iter::once(&self.0.tail.current)
             .chain(&self.0.manifests)
             .chain(&self.0.checkpoints)
-            .chain(&self.0.receipts)
+            .chain(self.0.receipts.iter().map(|receipt| &receipt.value))
     }
 
     /// Called by the protected sink with its actual domain and current value.
@@ -115,7 +150,7 @@ impl PublicationFence {
         relay_domain: &str,
         current: &StoredValue,
     ) -> Result<(), Hold> {
-        if self.0.relay_domain == relay_domain && &self.0.current == current {
+        if self.0.relay_domain == relay_domain && &self.0.tail.current == current {
             Ok(())
         } else {
             Err(Hold::PublicationUnavailable)
@@ -287,6 +322,7 @@ impl Checkpoint {
 /// Validated durable Stage B prefix. Tools performs the Stage C compare-and-swap.
 #[derive(Debug)]
 pub(crate) struct DurablePrefix {
+    tail: AdmissionTail,
     manifests: Vec<StoredValue>,
     checkpoints: Vec<Checkpoint>,
 }
@@ -310,7 +346,12 @@ pub(crate) struct CheckpointRecord {
 /// Inputs are original lookup coordinates. Implementations resolve protected
 /// stores and validate their owner codec, identity, and authority before returning
 /// readback. They cannot accept a caller-provided checkpoint or decision as proof.
-pub(crate) trait OriginalSources {
+// The bootstrapped production adapter holds. Authentic owner integration belongs
+// inside this module; consumers cannot implement this bound to mint a fence.
+mod owner {
+    pub trait Sealed {}
+}
+pub(crate) trait OriginalSources: owner::Sealed {
     fn authorize_reader(&self, stream: &StreamCut) -> Result<(), Hold>;
     fn admitted(&self, stream: &StreamCut, position: u64) -> Result<FactKey, Hold>;
     fn owner(&self, original: &FactKey) -> Result<OwnerRecord, Hold>;
@@ -319,7 +360,8 @@ pub(crate) trait OriginalSources {
     fn checkpoint(&self, original: &FactKey) -> Result<CheckpointRecord, Hold>;
     fn prior_cursor(&self, stream: &StreamCut) -> Result<AdmissionCursor, Hold>;
     fn manifest(&self, stream: &StreamCut, batch: &str) -> Result<StageAManifest, Hold>;
-    fn publication(&self, _: &StreamCut, _: &str) -> Result<PublicationRecord, Hold> {
+    fn admitted_tail(&self, stream: &StreamCut, original_cut: &str) -> Result<AdmissionTail, Hold>;
+    fn publication(&self, _: &AdmissionTail) -> Result<PublicationRecord, Hold> {
         Err(Hold::PublicationUnavailable)
     }
 }
@@ -327,6 +369,7 @@ pub(crate) trait OriginalSources {
 /// Default adapter for an unenrolled journal.
 #[derive(Default)]
 pub(crate) struct Unenrolled;
+impl owner::Sealed for Unenrolled {}
 
 impl OriginalSources for Unenrolled {
     fn authorize_reader(&self, _: &StreamCut) -> Result<(), Hold> {
@@ -360,6 +403,10 @@ impl OriginalSources for Unenrolled {
     fn manifest(&self, _: &StreamCut, _: &str) -> Result<StageAManifest, Hold> {
         Err(Hold::ManifestUnavailable)
     }
+
+    fn admitted_tail(&self, _: &StreamCut, _: &str) -> Result<AdmissionTail, Hold> {
+        Err(Hold::ManifestUnavailable)
+    }
 }
 
 /// Read-only M55 transition adapter.
@@ -370,7 +417,8 @@ pub(crate) struct JournalReadback<S = Unenrolled> {
 
 impl<S: OriginalSources> JournalReadback<S> {
     /// Compose authenticated owner adapters. The consuming route receives opaque results.
-    pub(crate) fn bind(sources: S) -> Self {
+    #[cfg(test)]
+    fn bind(sources: S) -> Self {
         Self { sources }
     }
     /// M55-T11/T12. Read the same original disposition without making an owner decision.
@@ -483,8 +531,23 @@ impl<S: OriginalSources> JournalReadback<S> {
     ) -> Result<DurablePrefix, Hold> {
         self.sources.authorize_reader(request.stream)?;
         let prior = self.sources.prior_cursor(request.stream)?;
-        let mut chain = self.manifest_chain(request, &prior)?;
+        let tail = self
+            .sources
+            .admitted_tail(request.stream, request.original_cut)?;
+        if &tail.stream != request.stream
+            || tail.original_cut != request.original_cut
+            || tail.original_cut.trim().is_empty()
+            || tail.prior != prior
+            || tail.end.sequence <= prior.sequence
+            || request
+                .batch_hint
+                .is_some_and(|hint| tail.end.batch.as_deref() != Some(hint))
+        {
+            return Err(Hold::Prefix);
+        }
+        let mut chain = self.manifest_chain(&tail, &prior)?;
         let mut result = DurablePrefix {
+            tail,
             manifests: Vec::new(),
             checkpoints: Vec::new(),
         };
@@ -515,27 +578,23 @@ impl<S: OriginalSources> JournalReadback<S> {
 
     fn manifest_chain(
         &self,
-        request: &PrefixRequest<'_>,
+        tail: &AdmissionTail,
         prior: &AdmissionCursor,
     ) -> Result<Vec<StageAManifest>, Hold> {
-        let mut batch = request.batch.to_owned();
-        let mut expected = None;
+        let mut expected = tail.end.clone();
         let mut chain = Vec::new();
         loop {
-            let manifest = self.sources.manifest(request.stream, &batch)?;
-            if &manifest.stream != request.stream
-                || manifest.end.batch.as_deref() != Some(batch.as_str())
-                || expected.as_ref().is_some_and(|end| &manifest.end != end)
+            let batch = expected.batch.as_deref().ok_or(Hold::Prefix)?;
+            let manifest = self.sources.manifest(&tail.stream, batch)?;
+            if manifest.stream != tail.stream
+                || manifest.end != expected
                 || manifest.previous.sequence < prior.sequence
             {
                 return Err(Hold::Prefix);
             }
             validate_manifest(&manifest)?;
             let reached_prior = &manifest.previous == prior;
-            expected = Some(manifest.previous.clone());
-            if !reached_prior {
-                batch = manifest.previous.batch.clone().ok_or(Hold::Prefix)?;
-            }
+            expected = manifest.previous.clone();
             chain.push(manifest);
             if reached_prior {
                 return Ok(chain);
@@ -551,18 +610,17 @@ impl<S: OriginalSources> JournalReadback<S> {
         relay_domain: &str,
     ) -> Result<PublicationFence, Hold> {
         let prefix = self.durable_prefix(request)?;
-        let record = self.sources.publication(request.stream, request.batch)?;
+        let record = self.sources.publication(&prefix.tail)?;
         if record.relay_domain != relay_domain
-            || record.batch != request.batch
             || relay_domain.trim().is_empty()
-            || &record.stream != request.stream
+            || record.tail != prefix.tail
             || request.stream.program_instance.trim().is_empty()
             || record.manifests != prefix.manifests
             || record.checkpoints.iter().ne(prefix
                 .checkpoints
                 .iter()
                 .map(|checkpoint| &checkpoint.value))
-            || record.receipts.is_empty()
+            || !qualified_repairs(&record.tail, &record.receipts)
         {
             return Err(Hold::PublicationUnavailable);
         }
@@ -577,6 +635,37 @@ impl<S: OriginalSources> JournalReadback<S> {
         }
         Ok(fence)
     }
+}
+
+fn qualified_repairs(tail: &AdmissionTail, receipts: &[ScopedReceipt]) -> bool {
+    if tail.required_repairs.is_empty() || tail.required_repairs.len() != receipts.len() {
+        return false;
+    }
+    let mut originals = std::collections::BTreeMap::new();
+    for scoped in receipts {
+        let repair = scoped.receipt.repair();
+        if originals
+            .insert((&repair.gap, &repair.repository), scoped)
+            .is_some()
+        {
+            return false;
+        }
+    }
+    let mut events = std::collections::BTreeSet::new();
+    tail.required_repairs.iter().all(|expected| {
+        let repair = &expected.repair;
+        let Some(scoped) = originals.remove(&(&repair.gap, &repair.repository)) else {
+            return false;
+        };
+        let receipt = &scoped.receipt;
+        repair.request.program == tail.stream.program
+            && repair.program_instance == tail.stream.program_instance
+            && events.insert(&expected.event_ref)
+            && receipt.repair() == repair
+            && receipt.issuer() == &expected.issuer
+            && receipt.event_ref() == expected.event_ref
+            && receipt.canonical_bytes() == scoped.value.bytes.as_slice()
+    })
 }
 
 fn validate_manifest(manifest: &StageAManifest) -> Result<(), Hold> {

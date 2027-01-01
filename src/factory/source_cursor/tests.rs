@@ -13,6 +13,8 @@ struct Evidence {
     reader: Option<NativeRead>,
 }
 
+impl owner::Sealed for Evidence {}
+
 impl ControllerEvidence for Evidence {
     fn current_repair(&self, _: &OriginalResume<'_>) -> Result<QualifiedRepair, Hold> {
         self.enrollment.clone().ok_or(Hold::AuthorityUnavailable)
@@ -24,8 +26,13 @@ impl ControllerEvidence for Evidence {
 }
 
 fn fixture() -> (SourceCursor<Evidence>, RepairKey) {
+    fixture_for(None)
+}
+
+fn fixture_for(original: Option<RepairKey>) -> (SourceCursor<Evidence>, RepairKey) {
     let repository = Repository::new("owner/repo").unwrap();
-    let repair = RepairKey {
+    let repair = original.unwrap_or_else(|| RepairKey {
+        program_instance: "program-incarnation".into(),
         request: RepoRequest {
             program: ProgramId::new("program").unwrap(),
             scope_revision: 7,
@@ -39,7 +46,7 @@ fn fixture() -> (SourceCursor<Evidence>, RepairKey) {
         generation: 3,
         model_revision: "model".into(),
         cut: "before-reads".into(),
-    };
+    });
     let enrolled = Issuer {
         principal: "owner-enrollment".into(),
         account: "installation".into(),
@@ -74,8 +81,8 @@ fn fixture() -> (SourceCursor<Evidence>, RepairKey) {
         repair: repair.clone(),
         issuer: enrolled.clone(),
         event_ref: "original-issuer:event".into(),
-        watermark: time(200),
-        completed_observation: time(200),
+        watermark: repair.request.through,
+        completed_observation: repair.request.through,
         page_record: "original-page".into(),
         coverage_seal: "qualified-coverage-seal".into(),
         pulls: vec![PullCut {
@@ -101,6 +108,16 @@ fn fixture() -> (SourceCursor<Evidence>, RepairKey) {
         ),
         repair,
     )
+}
+
+pub(in crate::factory) fn fixture_receipt(repair: RepairKey) -> ResumeReceipt {
+    let (mut cursor, repair) = fixture_for(Some(repair));
+    cursor
+        .finish_repair(&OriginalResume {
+            operation: "original-operation",
+            repair: &repair,
+        })
+        .unwrap()
 }
 
 fn state(cursor: &SourceCursor<Evidence>, repair: &RepairKey) -> (Cursor, u32) {
@@ -293,6 +310,8 @@ struct WorkFixture {
     reject_compare: bool,
 }
 
+impl owner::Sealed for WorkFixture {}
+
 impl WorkStore for WorkFixture {
     fn plan(&self, _: &WorkCut) -> Result<WorkPlan, Hold> {
         Ok(self.plan.clone())
@@ -406,32 +425,43 @@ fn source_cursor_rotates_across_wakes_preserving_claim_cut_and_completed_detail(
     assert!(owner.0.claims.is_empty());
     owner.0.reject_compare = false;
     let mut first_budget = 1;
-    let first = owner
-        .claim(&cut, "first", &mut first_budget)
-        .unwrap()
-        .unwrap();
-    assert_eq!(first.item.repository, cut.request.repositories[0]);
+    let first = run(owner.claim(&cut, "first", &mut first_budget).unwrap());
+    assert_eq!(first_budget, 0);
+    let mut active_replay_budget = 3;
     assert!(
-        owner
-            .claim(&cut, "no-budget", &mut first_budget)
-            .unwrap()
-            .is_none()
+        matches!(owner.claim(&cut, "first", &mut active_replay_budget).unwrap(), ClaimOutcome::Recorded(original) if original == first)
     );
+    assert_eq!(active_replay_budget, 3);
+    assert_eq!(first.item.repository, cut.request.repositories[0]);
+    assert!(matches!(
+        owner.claim(&cut, "no-budget", &mut first_budget).unwrap(),
+        ClaimOutcome::NoWork
+    ));
 
     // The first repository stalled. On the next wake the persisted rotation
     // reaches the second without claiming the first again or redating the cut.
     let mut restarted = WorkRotation::bind(owner.0);
-    let second = restarted.claim(&cut, "second", &mut 1).unwrap().unwrap();
+    let second = run(restarted.claim(&cut, "second", &mut 1).unwrap());
     assert_eq!(second.item.repository, later);
     assert_eq!(second.cut.request.through, time(200));
     assert_eq!(restarted.original(&cut, first.revision).unwrap(), first);
+    let mut different_facet = first.clone();
+    different_facet.item.facet = Facet::Status;
     assert_eq!(
-        restarted.claim(&cut, "first", &mut 0).unwrap(),
-        Some(first.clone())
+        restarted.record(&different_facet, "partial"),
+        Err(Hold::Conflict)
+    );
+    assert!(
+        matches!(restarted.claim(&cut, "first", &mut 0).unwrap(), ClaimOutcome::Recorded(original) if original == first)
     );
     restarted.record(&second, "complete").unwrap();
     restarted.record(&first, "partial").unwrap();
-    let next = restarted.claim(&cut, "third", &mut 1).unwrap().unwrap();
+    let mut settled_replay_budget = 2;
+    assert!(
+        matches!(restarted.claim(&cut, "first", &mut settled_replay_budget).unwrap(), ClaimOutcome::Recorded(original) if original == first)
+    );
+    assert_eq!(settled_replay_budget, 2);
+    let next = run(restarted.claim(&cut, "third", &mut 1).unwrap());
     assert_eq!(next.item.repository, first.item.repository);
     assert!(next.details.contains("verified detail"));
     assert_eq!(
@@ -451,11 +481,14 @@ fn source_cursor_rotates_across_wakes_preserving_claim_cut_and_completed_detail(
         Err(Hold::Stale)
     ));
     assert_eq!(
-        restarted
-            .claim(&cut, "fourth", &mut 1)
-            .unwrap()
-            .unwrap()
-            .details,
+        run(restarted.claim(&cut, "fourth", &mut 1).unwrap()).details,
         next.details
     );
+}
+
+fn run(outcome: ClaimOutcome) -> Claim {
+    let ClaimOutcome::Admitted(permit) = outcome else {
+        panic!("expected a fresh runnable claim");
+    };
+    permit.run(Clone::clone)
 }
