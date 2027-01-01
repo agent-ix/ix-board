@@ -132,7 +132,6 @@ fn execute<T>(
 /// The installed boundary has no authenticated native claim context or local provider callback.
 pub(in crate::plan::authority) fn dispatch(
     journal: &mut journal::Journal<'_>,
-    _operation: &Original,
     request: &Dispatch,
     decision: &Record,
     ports: &impl NativeExecutor,
@@ -283,10 +282,6 @@ pub(in crate::plan::authority) fn scope(
     request: &Dispatch,
 ) -> &ix_factory_contracts::scope::CaseAuthorityCut {
     &request.identity.decision.scope
-}
-
-pub(in crate::plan::authority) fn attempt(request: &Dispatch) -> &QualifiedRef {
-    &request.identity.attempt
 }
 
 /// A resolved domain is authenticated by the native owner. Only a positive independent read
@@ -607,8 +602,9 @@ mod tests {
     }
 
     #[derive(Clone, Copy, Debug)]
-    enum Fault {
+    pub(super) enum Fault {
         None,
+        BeforeClaim,
         BeforeCallback,
         AfterProjection,
         LostReply,
@@ -628,7 +624,7 @@ mod tests {
             Self::new(claim, Fault::None)
         }
 
-        fn new(claim: NativeClaimRead, fault: Fault) -> Self {
+        pub(super) fn new(claim: NativeClaimRead, fault: Fault) -> Self {
             Self {
                 native: Native {
                     durable: Mutex::new(None),
@@ -668,12 +664,90 @@ mod tests {
             .arguments = request.identity.arguments.clone();
     }
 
+    pub(super) fn qualify_admission_fixture(
+        db: &mut crate::program_store::MemoryStore,
+        scope: &ix_factory_contracts::scope::CaseAuthorityCut,
+        provider: &str,
+    ) -> (Dispatch, NativeClaimRead, Vec<Input>) {
+        use crate::plan::authority::coordination::ingress;
+        use crate::program_registry::fetch;
+
+        let name = &scope.program.subject.issued_id;
+        let (mut request, attempt, mut native) = fixture_for(provider, scope.clone());
+        let (inputs, arguments) = if provider == "GitHub" {
+            let (inputs, arguments) = merge::protected_fixture(scope, &attempt);
+            (inputs.to_vec(), arguments)
+        } else {
+            let (inputs, arguments) = closure::protected_fixture(scope, &attempt);
+            (inputs.to_vec(), arguments)
+        };
+        for input in &inputs {
+            let machine = input.scope_machine();
+            let case = scope.case.issued_id.as_str();
+            let tracker = (machine == Machine::Closure).then_some((case, case));
+            let program = fetch(db, name).unwrap();
+            let operation = journal::key("Controller", input).unwrap();
+            ingress::stage_delivery(db, &operation, input.clone());
+            ingress::witness(db, name, &input.owners(), &(&operation, input));
+            if let Data::Merge(data) = &input.data {
+                merge::witness_cut(db, data, Some(merge::fixture_candidate(&inputs[0])));
+            }
+            assert_eq!(
+                advance(db, &program, None, &operation.id, &[machine], tracker),
+                Ok(program.revision() + 1),
+                "{provider} {}",
+                input.event,
+            );
+        }
+        request.decision = journal::key("Controller", inputs.last().unwrap()).unwrap();
+        bind_arguments(&mut request, &mut native, &arguments);
+        (request, native, inputs)
+    }
+
+    pub(super) fn submit_dispatch_fixture(
+        db: &mut crate::program_store::MemoryStore,
+        operation: &Original,
+        request: &Dispatch,
+        admitted: &Input,
+        ports: &mut (impl PermissionOwner + NativeExecutor),
+    ) -> Result<u64, Hold> {
+        use crate::plan::authority::coordination::ingress;
+        use crate::program_registry::fetch;
+
+        let scope = scope(request);
+        let name = &scope.program.subject.issued_id;
+        let case = scope.case.issued_id.as_str();
+        let machine = admitted.scope_machine();
+        let tracker = (machine == Machine::Closure).then_some((case, case));
+        let program = fetch(db, name).unwrap();
+        ingress::stage_delivery_dispatch(db, operation, request.clone());
+        ingress::witness(db, name, &admitted.owners(), request);
+        ingress::witness(db, name, &["Reconciliation"], request);
+        if let Data::Merge(data) = &admitted.data {
+            merge::witness_cut(db, data, None);
+        }
+        advance_with_ports(
+            db,
+            &program,
+            None,
+            &operation.id,
+            &[machine],
+            tracker,
+            ports,
+        )
+    }
+
     impl NativeExecutor for BoardPorts {
         fn with_protected_effect<T>(
             &self,
             request: &Dispatch,
             only_fresh: impl FnOnce(&NativeClaimRead) -> Result<T, Refusal>,
         ) -> Result<Outcome<T>, Refusal> {
+            if matches!(self.fault, Fault::BeforeClaim) {
+                return Err(Refusal::Reconcile(
+                    "fixture interrupted before native claim",
+                ));
+            }
             self.native.with_protected_effect(request, |read| {
                 self.entries.fetch_add(1, Ordering::Relaxed);
                 only_fresh(read)
@@ -745,8 +819,7 @@ mod tests {
         "FR-1592-AC-2"
     )]
     fn authenticated_board_dispatch_retains_native_spend_across_each_provider_failure_cut() {
-        use crate::plan::authority::coordination::{assignment, ingress};
-        use crate::program_registry::fetch;
+        use crate::plan::authority::coordination::assignment;
         use crate::program_store::ProgramStore;
 
         for provider in ["GitHub", "Linear"] {
@@ -758,64 +831,15 @@ mod tests {
             ] {
                 let (mut db, scope) = assignment::tests::issued_fixture();
                 let name = scope.program.subject.issued_id.clone();
-                let (mut request, attempt, mut native) = fixture_for(provider, scope.clone());
-                let (inputs, arguments) = if provider == "GitHub" {
-                    let (inputs, arguments) = merge::protected_fixture(&scope, &attempt);
-                    (inputs.to_vec(), arguments)
-                } else {
-                    let (inputs, arguments) = closure::protected_fixture(&scope, &attempt);
-                    (inputs.to_vec(), arguments)
-                };
-                let first = inputs.first().unwrap();
+                let (request, native, inputs) =
+                    qualify_admission_fixture(&mut db, &scope, provider);
                 let admitted = inputs.last().unwrap();
-                let machine = admitted.scope_machine();
-                let route_case = (provider == "Linear").then_some(("T-2", "T-2"));
-                for input in &inputs {
-                    let program = fetch(&mut db, &name).unwrap();
-                    let operation = journal::key("Controller", input).unwrap();
-                    ingress::stage_delivery(&mut db, &operation, input.clone());
-                    ingress::witness(&mut db, &name, &input.owners(), &(&operation, input));
-                    if let Data::Merge(data) = &input.data {
-                        merge::witness_cut(&mut db, data, Some(merge::fixture_candidate(first)));
-                    }
-                    assert_eq!(
-                        advance(
-                            &mut db,
-                            &program,
-                            None,
-                            &operation.id,
-                            &[machine],
-                            route_case
-                        ),
-                        Ok(program.revision() + 1),
-                        "{} {}",
-                        provider,
-                        input.event,
-                    );
-                }
-                request.decision = journal::key("Controller", admitted).unwrap();
-                bind_arguments(&mut request, &mut native, &arguments);
                 let mut ports = BoardPorts::new(native, fault);
                 let dispatch = |db: &mut crate::program_store::MemoryStore,
                                 request: &Dispatch,
                                 ports: &mut BoardPorts| {
                     let operation = journal::key("Controller", request).unwrap();
-                    let program = fetch(db, &name).unwrap();
-                    ingress::stage_delivery_dispatch(db, &operation, request.clone());
-                    ingress::witness(db, &name, &admitted.owners(), request);
-                    ingress::witness(db, &name, &["Reconciliation"], request);
-                    if let Data::Merge(data) = &admitted.data {
-                        merge::witness_cut(db, data, None);
-                    }
-                    advance_with_ports(
-                        db,
-                        &program,
-                        None,
-                        &operation.id,
-                        &[machine],
-                        route_case,
-                        ports,
-                    )
+                    submit_dispatch_fixture(db, &operation, request, admitted, ports)
                 };
                 if matches!(fault, Fault::None) {
                     let mut foreign = request.clone();
@@ -863,6 +887,44 @@ mod tests {
                 }));
             }
         }
+    }
+
+    #[test]
+    #[trace("FR-1690-AC-2", "FR-1691-AC-2")]
+    fn controller_original_cannot_dispatch_a_second_qualified_attempt() {
+        use crate::plan::authority::coordination::assignment;
+        use crate::program_store::ProgramStore;
+
+        let (mut db, scope) = assignment::tests::issued_fixture();
+        let (merge, merge_claim, merge_inputs) =
+            qualify_admission_fixture(&mut db, &scope, "GitHub");
+        let (close, close_claim, close_inputs) =
+            qualify_admission_fixture(&mut db, &scope, "Linear");
+        let original = journal::key("Controller", &merge).unwrap();
+        let mut merge_port = BoardPorts::healthy(merge_claim.clone());
+        let mut close_port = BoardPorts::healthy(close_claim.clone());
+        let merge_admitted = merge_inputs.last().unwrap();
+        let close_admitted = close_inputs.last().unwrap();
+        submit_dispatch_fixture(&mut db, &original, &merge, merge_admitted, &mut merge_port)
+            .unwrap();
+        let name = &scope.program.subject.issued_id;
+        let retained = db.event_lines(name).unwrap();
+        assert_eq!(
+            submit_dispatch_fixture(&mut db, &original, &close, close_admitted, &mut close_port),
+            Err(Hold::Conflict),
+        );
+        assert_eq!(close_port.custody(), (None, 0));
+        assert_eq!(close_port.entries.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            submit_dispatch_fixture(&mut db, &original, &merge, merge_admitted, &mut merge_port),
+            Err(Hold::Unverified("reconcile original provider effect")),
+        );
+        assert_eq!(merge_port.custody(), (Some(merge_claim), 1));
+        assert_eq!(db.event_lines(name).unwrap(), retained);
+        let separate = journal::key("Controller", &close).unwrap();
+        submit_dispatch_fixture(&mut db, &separate, &close, close_admitted, &mut close_port)
+            .unwrap();
+        assert_eq!(close_port.custody(), (Some(close_claim), 1));
     }
 
     #[test]
@@ -966,7 +1028,9 @@ mod tests {
 #[cfg(test)]
 pub(super) mod permission_tests {
     use super::super::tests::{original, reference, revision};
-    use super::tests::{BoardPorts, bind_arguments};
+    use super::tests::{
+        BoardPorts, Fault, bind_arguments, qualify_admission_fixture, submit_dispatch_fixture,
+    };
     use super::*;
     use ix_trace_rs::trace;
 
@@ -1103,6 +1167,111 @@ pub(super) mod permission_tests {
         fn project(&self, request: &Dispatch, claim: &NativeClaimRead) -> Result<(), Refusal> {
             self.provider.as_ref().unwrap().project(request, claim)
         }
+    }
+
+    pub(in crate::plan::authority::delivery) fn interrupt_before_claim(
+        db: &mut crate::program_store::MemoryStore,
+        scope: &ix_factory_contracts::scope::CaseAuthorityCut,
+    ) -> Input {
+        use crate::program_store::ProgramStore;
+
+        let (request, claim, inputs) = qualify_admission_fixture(db, scope, "GitHub");
+        let operation = journal::key("Controller", &request).unwrap();
+        let name = &scope.program.subject.issued_id;
+        let before = db.event_lines(name).unwrap().len();
+        let mut native = BoardPorts::new(claim.clone(), Fault::BeforeClaim);
+        let admitted = inputs.last().unwrap();
+        assert_eq!(
+            submit_dispatch_fixture(db, &operation, &request, admitted, &mut native),
+            Err(Hold::Unverified("fixture interrupted before native claim")),
+        );
+        assert_eq!(native.custody(), (None, 0));
+        let retained = db.event_lines(name).unwrap();
+        assert_eq!(retained.len(), before + 1);
+        let mut recovered = BoardPorts::healthy(claim);
+        assert_eq!(
+            submit_dispatch_fixture(db, &operation, &request, admitted, &mut recovered),
+            Err(Hold::Unverified("native protected effect boundary")),
+        );
+        assert_eq!(recovered.custody(), (None, 0));
+        assert_eq!(db.event_lines(name).unwrap(), retained);
+        merge::unused_expiry_fixture(&inputs)
+    }
+
+    pub(in crate::plan::authority::delivery) fn settle_unused(
+        db: &mut crate::program_store::MemoryStore,
+        name: &str,
+        expiry: Input,
+    ) {
+        use crate::plan::authority::coordination::ingress;
+        use crate::program_registry::fetch;
+        use crate::program_store::ProgramStore;
+
+        let mut native = Participant {
+            disposition: None,
+            pends: 0,
+            lose_reply: true,
+            populated: false,
+            enrolled: true,
+            handoff: None,
+            handoff_submissions: 0,
+            provider: None,
+        };
+        let mut foreign = expiry.clone();
+        let Data::Merge(data) = &mut foreign.data else {
+            panic!("M47 expiry fixture")
+        };
+        let merge::Input::Lapse {
+            custody: merge::Custody::FinalUnused { attempt, .. },
+            ..
+        } = data.as_mut()
+        else {
+            panic!("M47 unused custody fixture");
+        };
+        attempt.reservation.revision.push_str("-other");
+        let submit = |db: &mut crate::program_store::MemoryStore,
+                      proposal: &Input,
+                      native: &mut Participant| {
+            let operation = journal::key("Controller", proposal).unwrap();
+            let program = fetch(db, name).unwrap();
+            ingress::stage_delivery(db, &operation, proposal.clone());
+            ingress::witness(db, name, &["Clock", "Custody"], &(&operation, proposal));
+            advance_with_ports(
+                db,
+                &program,
+                None,
+                &operation.id,
+                &[Machine::Merge],
+                None,
+                native,
+            )
+        };
+        let before = db.event_lines(name).unwrap();
+        assert_eq!(
+            submit(db, &foreign, &mut native),
+            Err(Hold::Refused("delivery transition does not apply")),
+        );
+        assert_eq!(db.event_lines(name).unwrap(), before);
+        assert_eq!(native.pends, 0);
+        assert_eq!(
+            submit(db, &expiry, &mut native),
+            Err(Hold::Unverified("original native source pend"))
+        );
+        let revision = submit(db, &expiry, &mut native).unwrap();
+        let settled = db.event_lines(name).unwrap();
+        let publications = settled
+            .iter()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|line| line["payload"]["event"] == "E423")
+            .collect::<Vec<_>>();
+        assert_eq!(publications.len(), 1);
+        assert_eq!(
+            publications[0]["payload"]["source_input"],
+            serde_json::to_value(&expiry.occurrence).unwrap()
+        );
+        assert_eq!(submit(db, &expiry, &mut native), Ok(revision));
+        assert_eq!(db.event_lines(name).unwrap(), settled);
+        assert_eq!(native.pends, 1);
     }
 
     pub(in crate::plan::authority::delivery) fn assert_original_handoff(
@@ -1332,7 +1501,26 @@ pub(super) mod permission_tests {
                 submit(&mut db, &invalidation, &mut native),
                 Err(Hold::Unverified("original native source pend"))
             );
-            assert_eq!(db.event_lines(&name).unwrap().len(), before.len() + 1);
+            let pending = db.event_lines(&name).unwrap();
+            assert_eq!(pending.len(), before.len() + 1);
+            let changed = closure::open_fixture(release::tracker_fixture(&case));
+            let reused_id = journal::key("Controller", &invalidation).unwrap();
+            let program = fetch(&mut db, &name).unwrap();
+            ingress::stage_delivery(&mut db, &reused_id, changed.clone());
+            ingress::witness(&mut db, &name, &changed.owners(), &(&reused_id, &changed));
+            assert_eq!(
+                advance_with_ports(
+                    &mut db,
+                    &program,
+                    None,
+                    &reused_id.id,
+                    &[Machine::Closure],
+                    None,
+                    &mut native
+                ),
+                Err(Hold::Conflict),
+            );
+            assert_eq!(db.event_lines(&name).unwrap(), pending);
             let mut competitor = invalidation.clone();
             competitor.occurrence = original("E201", "other ambiguous merge");
             assert_eq!(

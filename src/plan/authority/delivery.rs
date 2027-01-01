@@ -387,10 +387,24 @@ pub(super) struct Record {
 }
 
 impl Record {
-    pub(super) fn settled_attempt(&self, attempt: &QualifiedRef) -> bool {
+    #[implements("FR-1690-AC-3", "FR-1692-AC-2")]
+    pub(super) fn settled_attempt(&self, admission: &Self, without_spend: bool) -> bool {
+        if self.input.scope.subject != admission.input.scope.subject
+            || !self.same_record_subject(admission)
+        {
+            return false;
+        }
+        let Some(attempt) = admission.effects.iter().find_map(|effect| match effect {
+            Effect::Invoke { attempt } => Some(attempt.as_ref()),
+            _ => None,
+        }) else {
+            return false;
+        };
         match &self.input.data {
-            Data::Merge(data) => merge::settled_attempt(data, attempt),
-            Data::Closure(data) => closure::settled_attempt(data, attempt),
+            Data::Merge(data) => {
+                merge::settled_attempt(data, attempt, without_spend && self.row == "M47-T156")
+            }
+            Data::Closure(data) => closure::settled_attempt(data, &attempt.attempt),
             _ => false,
         }
     }

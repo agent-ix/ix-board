@@ -1140,18 +1140,20 @@ pub(super) fn provider(state: &State) -> &QualifiedRef {
     &state.candidate.provider
 }
 
-pub(super) fn settled_attempt(input: &Input, wanted: &QualifiedRef) -> bool {
+#[implements("FR-1690-AC-3")]
+pub(super) fn settled_attempt(input: &Input, wanted: &Attempt, expired_unused: bool) -> bool {
     match input {
-        Input::Merged(receipt) => receipt
-            .attempt
-            .as_ref()
-            .is_some_and(|a| &a.attempt == wanted),
-        Input::Refused { attempt, finality } => &attempt.attempt == wanted && finality.is_some(),
+        Input::Merged(receipt) => receipt.attempt.as_ref() == Some(wanted),
+        Input::Refused { attempt, finality } => attempt == wanted && finality.is_some(),
         Input::Recovered {
             attempt,
             receipt,
             finality,
-        } => &attempt.attempt == wanted && (receipt.is_some() || finality.is_some()),
+        } => attempt == wanted && (receipt.is_some() || finality.is_some()),
+        Input::Lapse {
+            custody: Custody::FinalUnused { attempt, .. },
+            ..
+        } => expired_unused && attempt == wanted,
         _ => false,
     }
 }
@@ -1321,6 +1323,42 @@ pub(super) fn protected_fixture(
         }
     });
     ([open, check, authorize, reserve, admit], arguments)
+}
+
+#[cfg(test)]
+pub(super) fn unused_expiry_fixture(inputs: &[super::Input]) -> super::Input {
+    use super::tests::original;
+
+    let [_, _, authorized, _, admitted] = inputs else {
+        panic!("M47 admission fixture");
+    };
+    let (Data::Merge(authorized), Data::Merge(admission)) = (&authorized.data, &admitted.data)
+    else {
+        panic!("M47 admission fixture");
+    };
+    let (Input::Authorize(authorization), Input::Admit { attempt, .. }) =
+        (authorized.as_ref(), admission.as_ref())
+    else {
+        panic!("M47 authorized and admitted fixture");
+    };
+    let event = "M47-IntentExpiryElapsed";
+    super::Input {
+        scope: Scope {
+            revision: 5,
+            ..admitted.scope.clone()
+        },
+        event: format!("ix://agent-ix/ix-board/{event}"),
+        actor: "authorization_clock".into(),
+        occurrence: original(event, "original merge authorization expired"),
+        data: Data::Merge(Box::new(Input::Lapse {
+            clock: authorization.clock.clone(),
+            observed_at: authorization.clock.expires,
+            custody: Custody::FinalUnused {
+                attempt: attempt.clone(),
+                proof: original("E009", "native fence for exact unused allocation"),
+            },
+        })),
+    }
 }
 
 #[cfg(test)]

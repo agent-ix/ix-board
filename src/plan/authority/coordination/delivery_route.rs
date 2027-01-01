@@ -32,6 +32,7 @@ fn pending_for<'a>(journal: &'a Journal<'_>, predecessor: &Original) -> Option<&
     })
 }
 
+#[implements("FR-1690-AC-4")]
 pub(super) fn apply_delivery(
     journal: &mut Journal<'_>,
     operation: &Original,
@@ -85,9 +86,8 @@ pub(super) fn apply_delivery(
             None => {
                 let expected = effect::pending_with(ports, previous, &next, operation)
                     .map_err(delivery::Refusal::hold)?;
-                let command = journal.command.take();
                 let pending = journal::key("M47-pending", predecessor)?;
-                let result = commit(
+                commit(
                     journal,
                     &pending,
                     Movement::DeliveryPend(Box::new(PendingFence {
@@ -96,9 +96,7 @@ pub(super) fn apply_delivery(
                         proposal,
                         request: expected.clone(),
                     })),
-                );
-                journal.command = command;
-                result?;
+                )?;
                 expected
             }
         };
@@ -206,9 +204,9 @@ fn retained_request(
     Ok(None)
 }
 
+#[implements("FR-1690-AC-2", "FR-1691-AC-2")]
 pub(super) fn dispatch_delivery(
     journal: &mut Journal<'_>,
-    operation: &Original,
     request: &delivery::effect::Dispatch,
     ports: &impl NativeExecutor,
 ) -> Result<(), Hold> {
@@ -241,7 +239,7 @@ pub(super) fn dispatch_delivery(
         ingress::require_delivery(journal, owner, request)?;
     }
     decision.qualify_dispatch_cut(journal, request)?;
-    delivery::effect::dispatch(journal, operation, request, &decision, ports)
+    delivery::effect::dispatch(journal, request, &decision, ports)
 }
 
 fn handoff(
@@ -265,15 +263,20 @@ fn handoff(
 }
 
 /// Retain custody of the exact native claim request before entering the native port.
+#[implements("FR-1690-AC-2", "FR-1691-AC-2")]
 pub(in crate::plan::authority) fn record_handoff(
     journal: &mut Journal<'_>,
     handoff: effect::Handoff,
 ) -> Result<(), Hold> {
-    let operation = if handoff.claim.is_none() {
-        handoff.key.clone()
-    } else {
-        journal::key("M31-delivery-claim", &handoff.key)?
-    };
+    if handoff.claim.is_none() {
+        let (operation, _) = journal.command.clone().ok_or(Hold::Conflict)?;
+        return commit(
+            journal,
+            &operation,
+            Movement::DeliveryHandoff(Box::new(handoff)),
+        );
+    }
+    let operation = journal::key("M31-delivery-claim", &handoff.key)?;
     let command = journal.command.take();
     let result = commit(
         journal,
@@ -284,11 +287,13 @@ pub(in crate::plan::authority) fn record_handoff(
     result
 }
 
+#[implements("FR-1690-AC-3", "FR-1692-AC-2", "FR-1572-AC-3")]
 pub(super) fn unsettled(
     rows: &[journal::Record],
     cut: &ix_factory_contracts::scope::CaseAuthorityCut,
 ) -> bool {
-    records(rows).any(|(_, record)| {
+    let mut seen = BTreeSet::new();
+    records(rows).rev().any(|(_, record)| {
         let Movement::DeliveryHandoff(handoff) = &record.movement else {
             return false;
         };
@@ -296,16 +301,20 @@ pub(super) fn unsettled(
         if scope.case != cut.case
             || scope.assignment.subject != cut.assignment.subject
             || scope.assignment_epoch != cut.assignment_epoch
+            || !seen.insert(&handoff.key)
         {
             return false;
         }
-        !records(rows).any(|(_, movement)| {
-            matches!(
-                &movement.movement,
-                Movement::Delivery { record, .. }
-                    if record.settled_attempt(effect::attempt(&handoff.request))
-            )
-        })
+        let mut decisions = records(rows).filter_map(|(id, movement)| match &movement.movement {
+            Movement::Delivery { record, .. } => Some((id, record.as_ref())),
+            _ => None,
+        });
+        let Some((_, admission)) =
+            decisions.find(|(id, _)| *id == effect::decision(&handoff.request))
+        else {
+            return true;
+        };
+        !decisions.any(|(_, record)| record.settled_attempt(admission, handoff.claim.is_none()))
     })
 }
 

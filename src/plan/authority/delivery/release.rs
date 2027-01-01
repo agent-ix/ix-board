@@ -853,6 +853,7 @@ pub(super) fn joint_commit_fixture() {
     }
 
     let (mut db, member) = assignment::tests::issued_fixture();
+    let expiry = effect::permission_tests::interrupt_before_claim(&mut db, &member);
     let base = fetch(&mut db, &member.program.subject.issued_id).unwrap();
     let tracker = tracker_fixture(&member);
     let generic = opening_fixture(member.clone(), None);
@@ -957,6 +958,18 @@ pub(super) fn joint_commit_fixture() {
             arm: None,
         })),
     };
+    let program = fetch(&mut db, base.name()).unwrap();
+    let unresolved = db.event_lines(base.name()).unwrap();
+    assert_eq!(
+        drive(&mut db, &program, &commit),
+        Err(Hold::Unverified("M12 member release custody")),
+    );
+    assert_eq!(db.event_lines(base.name()).unwrap(), unresolved);
+    assert_eq!(
+        assignment::release_inventory(&mut db, &member),
+        (members.clone(), returned_before.clone())
+    );
+    effect::permission_tests::settle_unused(&mut db, base.name(), expiry);
     let program = fetch(&mut db, base.name()).unwrap();
     let before = db.event_lines(base.name()).unwrap();
     let mut foreign = commit.clone();

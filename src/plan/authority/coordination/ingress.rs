@@ -242,6 +242,7 @@ fn apply_selected(
     apply_with_ports(j, id, qualified, published, &mut Unavailable)
 }
 
+#[implements("FR-1690-AC-2", "FR-1690-AC-4", "FR-1691-AC-2")]
 fn apply_with_ports(
     j: &mut Journal<'_>,
     id: &str,
@@ -255,18 +256,23 @@ fn apply_with_ports(
         return Err(Hold::Conflict);
     }
     let fingerprint = digest(&envelope)?;
-    let prior = records(&j.rows)
-        .filter_map(|(_, r)| r.command.as_ref())
-        .find(|(id, _)| id == op);
-    if let Some((_, previous)) = prior {
+    let prior = records(&j.rows).rev().find_map(|(_, record)| {
+        let (id, previous) = record.command.as_ref()?;
+        (id == op).then_some((previous, &record.movement))
+    });
+    if let Some((previous, movement)) = prior {
         if previous != &fingerprint {
             return Err(Hold::Conflict);
         }
-        return match &envelope.command {
-            Command::Assignment(request) => assignment::recover_delivery(j, op, request),
-            Command::Handoff(request) => handoff::accept(j, op, *request.clone()),
-            _ => Ok(()),
-        };
+        match (&envelope.command, movement) {
+            (Command::Delivery(_), Movement::DeliveryPend(_))
+            | (Command::DeliveryDispatch(_), Movement::DeliveryHandoff(_)) => {}
+            (Command::Assignment(request), _) => {
+                return assignment::recover_delivery(j, op, request);
+            }
+            (Command::Handoff(request), _) => return handoff::accept(j, op, *request.clone()),
+            _ => return Ok(()),
+        }
     }
     j.command = Some((op.clone(), fingerprint));
     let disposition = matches!(j.phase, "Paused" | "Completing")
@@ -304,9 +310,7 @@ fn apply_with_ports(
         Command::Intervention(request) => intervention::accept(j, op, *request),
         Command::Handoff(request) => handoff::accept(j, op, *request),
         Command::Delivery(request) => delivery_route::apply_delivery(j, op, *request, ports),
-        Command::DeliveryDispatch(request) => {
-            delivery_route::dispatch_delivery(j, op, &request, ports)
-        }
+        Command::DeliveryDispatch(request) => delivery_route::dispatch_delivery(j, &request, ports),
         Command::DeliveryOwnerRequest { decision, request } => {
             delivery_route::owner_request(j, op, &decision, &request, ports)
         }
