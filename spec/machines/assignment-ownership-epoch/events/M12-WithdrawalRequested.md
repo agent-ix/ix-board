@@ -21,7 +21,7 @@ The member scope binds the immutable offer revision, original E076, exact case a
 | assignment_or_proposal | String | 1..1 | |
 | expected_revision | String | 1..1 | |
 | operation_ref | String | 1..1 | |
-| offer_member | JsonObject | 0..1 | Required for a member-scoped offer withdrawal |
+| offer_member | JsonObject | 0..1 | |
 
 ## Schema
 
