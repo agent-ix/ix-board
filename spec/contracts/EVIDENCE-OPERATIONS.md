@@ -313,7 +313,7 @@ For scope blocks the W profile additionally admits OpenPullRequests for the exac
 
 Source implementation: src/request_runs.rs controller8; plan/observe.rs::for_controller cached tracker; quota::govern already server-first per dimension; cache ordinary_ttl and refresh-lock120s (override1..600s); coordinator source/annotation/commit reserves derive from one deadline; tick45s/5s; shared GitHub15s; review GitHub30s; team guard40requests/1000cost/hour with900s cache; retro eval240s/200requests. Keep these measured mechanisms. A guaranteed durable source_runs row, before-send fence, typed source ports and new M57 claims/supervision still require implementation after this SPEC.
 
-No implementation deferral remains for enumerating parsed variants/aliases/native paths. Unknown join continues to refuse. Numerical owner policy, provider qualification and published schema/codec readiness are separately named prerequisites, never substitutes for local authoring.
+Unknown operation profiles refuse dispatch. Ordinary Board reads, cache publication and journal replay use the configured limiter, actual source evidence and stored continuation. They require no separate provider qualification, enrollment or activation. Existing protected operations retain their own authorization and schema requirements.
 
 ## Current decision adoption
 
