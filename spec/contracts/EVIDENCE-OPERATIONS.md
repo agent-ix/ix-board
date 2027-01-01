@@ -231,6 +231,7 @@ Every port's operation set is closed below; profile membership does not authoriz
 | Port | Closed operations | Unit/scope/page bounds |
 |---|---|---|
 | LinearSource.workspace | WorkspaceProjects, WorkspaceInitiatives, WorkspaceIssues, IssueAttachments, IssueRelations, IssueInverseRelations | exact workspace namespace/selected IDs; projects20/issues50/initiatives50/nested50/relations10 then50; attachment250×4; generic1000page maximum |
+| LinearSource.workspace | SummaryInitiatives, SummaryInitiativeMemberships | Initiative membership changes during incremental workspace refresh. Use the verified baseline's update boundary with the source overlap. Read 20 initiative records per page and 50 direct project memberships per continuation page, within the existing 1,000-page limits and workspace refresh deadline. |
 | LinearSource.summary | SummaryProjects, SummaryInitiatives, SummaryProjectMemberships, SummaryInitiativeMemberships | named selected catalog; PAGE_LIMIT1000; memberships50 |
 | LinearSource.history | IssueHistory, TicketIdentity, ApprovalHistory, IssueUpdates, LabeledIssues, OpenDecisionIssues, MarkerComments | exact requested tickets/filter/time interval; no unrequested repository/team expansion |
 | LinearSource.history | FactoryIssueHistories | Only factory ingest with tracker selected, including the default selection. Read the selected issue IDs in batches of eight with independent cursors, 100 history entries per page and at most 1,000 pages. Select immutable event ID, creation time, destination state and relation changes. |
