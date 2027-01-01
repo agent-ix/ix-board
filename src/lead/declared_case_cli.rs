@@ -261,7 +261,7 @@ fn governed_plan_close(
     use crate::{
         factory::{log::FactoryLog, model::ProgramId},
         plan::{
-            controller::protected_close_operation,
+            controller::governed_close_operation,
             rules::{Fsl, PackDirs, Rules},
         },
     };
@@ -295,7 +295,7 @@ fn governed_plan_close(
     };
     let rules =
         Rules::load(&dirs, Box::new(Fsl(dirs.fsl.clone()))).map_err(|error| error.to_string())?;
-    let Some(operation) = protected_close_operation(plan, &rules, &case.ticket)? else {
+    let Some(operation) = governed_close_operation(plan, &rules, &case.ticket)? else {
         return Ok(None);
     };
     let mut relay = connect_within(timeout).map_err(|error| error.to_string())?;

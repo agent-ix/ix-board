@@ -10,8 +10,6 @@ use super::{
     Output, OutputId, OutputProjection, Projection, Scope,
     bindings::{Bindings, Effect},
 };
-#[cfg(target_os = "linux")]
-use crate::plan::document::Status;
 use crate::plan::{
     delivery::First,
     document::{Batch, Plan},
@@ -378,48 +376,6 @@ impl<'a> Graph<'a> {
             }
         }
         current.ok_or(reason)
-    }
-
-    /// Every named output an operation of a declared path needs, directly or through its earlier
-    /// operations, with the observation that meets it or why none does.
-    #[cfg(target_os = "linux")]
-    #[implements("FR-094-AC-3", "FR-094-AC-4")]
-    pub(super) fn required<'b>(
-        &self,
-        op: &'b Operation,
-    ) -> Vec<(&'b OutputId, Result<&'a Observation, Missing>)>
-    where
-        'a: 'b,
-    {
-        self.ancestors(Node::Operation(op), |node| !self.finished_boundary(node))
-            .into_iter()
-            .filter_map(|need| match need {
-                Node::Output(id) => Some((id, self.accepted(id))),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// Whether the item that moves is in the source state of `op`, or in its target state, however
-    /// it got there. A member is in the target state only when the plan recorded its admission.
-    /// An ended or waiting change, and a member of an ended or waiting batch, is in neither.
-    #[cfg(target_os = "linux")]
-    #[implements("FR-094-AC-5")]
-    pub(super) fn current(&self, op: &Operation) -> bool {
-        let open = |status: &&Status| !status.ended && status.wait.is_none();
-        let Some(change) = self.plan.status(&op.change).filter(open) else {
-            return false;
-        };
-        if op.subject.is_change() {
-            return change.state == op.from || change.state == op.to;
-        }
-        self.live_batch(&op.change)
-            .map(|batch| &batch.status)
-            .filter(open)
-            .is_some_and(|batch| {
-                batch.state == op.from
-                    || batch.state == op.to && self.handoffs.admitted.contains(op)
-            })
     }
 
     /// The open batch that holds `ticket`.
