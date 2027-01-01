@@ -171,6 +171,10 @@ the original admission and provider outcome. Project committed receipts
 without granting a new effect. An exact pending PreToolUse replay still
 requires the original protected fence and absence of an outcome. A refused
 PreToolUse keeps its refusal, and an unmatched callback reports a diagnostic.
+When the protected journal records a PRE refusal because another operation
+is pending, the refusal is terminal for that exact original call. It occupies
+no child slot and has no provider outcome. A later callback cannot turn it
+into an admission after the other operation settles.
 Readback returns the stored phases or names an unknown attempt or unavailable
 store. Readback does not evaluate a rule or apply an effect.
 

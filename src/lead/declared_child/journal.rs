@@ -67,6 +67,7 @@ pub(super) struct Receipt {
     pub(super) parent: Parent,
     pub(super) call: Call,
     pub(super) operation: Operation,
+    // The first protected record time. For a terminal PRE denial this is the denial time.
     pub(super) reserved_at_ms: i64,
     pub(super) result: Option<Observation>,
     #[serde(default)]
@@ -87,6 +88,14 @@ pub(super) struct Observation {
 impl Receipt {
     pub(super) fn original_outcome(&self) -> Option<&Observation> {
         self.provider_outcome.as_ref()
+    }
+
+    pub(super) fn terminal_pre_refusal(&self) -> bool {
+        self.provider_outcome.is_none()
+            && self
+                .result
+                .as_ref()
+                .is_some_and(|result| result.outcome == Outcome::Rejected)
     }
 }
 
@@ -326,7 +335,9 @@ impl Journal {
             && self
                 .calls
                 .iter()
-                .filter(|r| matches!(r.operation, Operation::Spawn { .. }))
+                .filter(|r| {
+                    !r.terminal_pre_refusal() && matches!(r.operation, Operation::Spawn { .. })
+                })
                 .count()
                 >= MAX_BINDINGS
         {
@@ -346,6 +357,44 @@ impl Journal {
             recovered: false,
         });
         self.revision += 1;
+        Ok(())
+    }
+
+    /// Remember a current PRE denied by a different pending operation without admitting it.
+    #[implements("FR-057-AC-33")]
+    pub(super) fn retain_pending_refusal(
+        &mut self,
+        parent: Parent,
+        call: Call,
+        operation: Operation,
+        generation: u64,
+        now: i64,
+    ) -> Result<(), Error> {
+        self.check_parent(&parent, &call)?;
+        if self.conflicting
+            || generation == 0
+            || self.find(&call).is_some()
+            || !self.calls.iter().any(|receipt| receipt.result.is_none())
+        {
+            return Err(Error::Conflict);
+        }
+        if self.calls.len() >= MAX_CALLS {
+            return Err(Error::Capacity);
+        }
+        self.calls.push(Receipt {
+            parent,
+            call,
+            operation,
+            reserved_at_ms: now,
+            result: Some(Observation {
+                outcome: Outcome::Rejected,
+                observed_at_ms: now,
+            }),
+            process_generation: Some(generation),
+            provider_outcome: None,
+            recovered: false,
+        });
+        self.revision += 2;
         Ok(())
     }
 
@@ -371,6 +420,27 @@ impl Journal {
         }
         if original.result.is_some() || original.original_outcome().is_some() {
             return Err(Error::Replay);
+        }
+        Ok(())
+    }
+
+    #[implements("FR-057-AC-33")]
+    pub(super) fn verify_refused_replay(
+        &self,
+        parent: &Parent,
+        call: &Call,
+        operation: &Operation,
+        generation: u64,
+    ) -> Result<(), Error> {
+        let original = self.find(call).ok_or(Error::Conflict)?;
+        if self.conflicting
+            || !original.terminal_pre_refusal()
+            || original.parent != *parent
+            || original.operation != *operation
+            || original.process_generation != Some(generation)
+            || generation == 0
+        {
+            return Err(Error::Conflict);
         }
         Ok(())
     }

@@ -233,6 +233,7 @@ pub(in crate::lead) fn handle(
         }
         verify_call(&read_parent_records(&fresh.rollout)?, &event, &call)
     };
+    refuse_terminal_post(event.phase(), prior)?;
     if event.phase() == Phase::PostToolUse
         && event.tool_name == "multi_agent_v1resume_agent"
         && event
@@ -279,6 +280,14 @@ pub(in crate::lead) fn handle(
                 .as_ref()
                 .ok_or("native child admission requires current assignment")?;
             let original = if let Some(prior) = prior {
+                if prior.terminal_pre_refusal() {
+                    observed
+                        .journal
+                        .verify_refused_replay(parent, &call, &operation, callback.generation())
+                        .map_err(|error| error.to_string())?;
+                    observed.confirm(&mut conn, &prefix, parent, verify)?;
+                    return Err(refused_replay_reason(parent, &call));
+                }
                 observed
                     .journal
                     .verify_pending_replay(parent, &call, &operation, callback.generation())
@@ -286,8 +295,36 @@ pub(in crate::lead) fn handle(
                 observed.confirm(&mut conn, &prefix, parent, verify)?;
                 Some(prior)
             } else {
-                next.reserve(parent.clone(), call.clone(), operation, now)
-                    .map_err(|error| refuse(error.into()))?;
+                match next.reserve(parent.clone(), call.clone(), operation.clone(), now) {
+                    Ok(()) => {}
+                    Err(journal::Error::Pending) => {
+                        let retained = next
+                            .retain_pending_refusal(
+                                parent.clone(),
+                                call.clone(),
+                                operation,
+                                callback.generation(),
+                                now,
+                            )
+                            .map_err(|error| error.to_string())
+                            .and_then(|()| {
+                                observed.replace(&mut conn, &prefix, parent, &next, verify)
+                            });
+                        let pending = PreFailure::Journal(journal::Error::Pending);
+                        if let Err(reason) = retained {
+                            eprintln!("Native child PRE refusal could not be retained. {reason}");
+                        } else {
+                            project(
+                                parent,
+                                &call,
+                                "child-refusal",
+                                [(attempt::Phase::Admission, refusal_event(&event, &pending))],
+                            );
+                        }
+                        return Err(pending.decision().1);
+                    }
+                    Err(error) => return Err(refuse(error.into())),
+                }
                 next.bind_original_generation(&call, callback.generation())
                     .map_err(|error| refuse(error.into()))?;
                 observed.replace(&mut conn, &prefix, parent, &next, verify)?;
@@ -379,6 +416,43 @@ pub(in crate::lead) fn handle(
     }
 }
 
+#[implements("FR-057-AC-33")]
+fn refuse_terminal_post(phase: Phase, original: Option<&Receipt>) -> Result<(), &'static str> {
+    if phase == Phase::PostToolUse && original.is_some_and(Receipt::terminal_pre_refusal) {
+        return Err("native child outcome cannot apply to a refused admission");
+    }
+    Ok(())
+}
+
+fn refused_replay_reason(parent: &Parent, call: &Call) -> String {
+    const UNKNOWN: &str = "native child admission was refused; original reason unavailable";
+    let deadline = std::time::Instant::now() + attempt::SUPERVISOR_AUDIT_WINDOW;
+    attempt::connect_bounded(deadline)
+        .and_then(|(prefix, mut conn)| refusal_reason_on(&mut conn, &prefix, parent, call))
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| UNKNOWN.into())
+}
+
+fn refusal_reason_on(
+    conn: &mut redis::Connection,
+    prefix: &str,
+    parent: &Parent,
+    call: &Call,
+) -> Result<Option<String>, &'static str> {
+    let id = attempt_id(parent, call, "child-refusal")?;
+    let records = attempt::read(conn, prefix, &parent.program, &parent.binding.address, &id)?;
+    let pending = journal::Error::Pending.to_string();
+    Ok(records
+        .into_iter()
+        .find(|row| {
+            row.phase == attempt::Phase::Admission
+                && row.event["decision"]["missing_fact"] == "protected_child_journal"
+                && row.event["decision"]["resolution"] == pending
+        })
+        .map(|_| pending))
+}
+
 fn operation_for(
     event: &Event,
     prior: Option<&Receipt>,
@@ -462,20 +536,21 @@ fn project_pre_failure(
     verify: impl FnOnce(&Parent) -> bool,
     publish: impl FnOnce(&Parent, Value),
 ) -> String {
-    let (result, reason, missing_fact) = failure.decision();
     if event.phase() == Phase::PreToolUse
         && prior.is_none()
         && let Some(parent) = parent
         && verify(parent)
     {
         // A decision without a protected reservation never supplies an admission.
-        publish(
-            parent,
-            json!({"result":result, "resolution":reason,
-            "missing_fact":missing_fact, "tool":event.tool_name}),
-        );
+        publish(parent, refusal_event(event, &failure));
     }
-    reason
+    failure.decision().1
+}
+
+fn refusal_event(event: &Event, failure: &PreFailure) -> Value {
+    let (result, reason, missing_fact) = failure.decision();
+    json!({"result":result, "resolution":reason,
+        "missing_fact":missing_fact, "tool":event.tool_name})
 }
 
 #[implements("FR-057-AC-37", "FR-057-AC-36")]
@@ -727,6 +802,165 @@ mod tests {
             PreFailure::MissingReceipt,
             |_| panic!("unmatched POST must not enter admission verification"),
             |_, _| panic!("unmatched POST must not publish"),
+        );
+    }
+
+    #[test]
+    #[trace("FR-057-AC-33")]
+    fn terminal_pending_pre_refusal_survives_settlement_and_keeps_new_calls_eligible() {
+        let relay = TestRelay::with_programs([]);
+        let client = redis::Client::open(relay.url.as_str()).unwrap();
+        let mut conn = client.get_connection().unwrap();
+        let prefix = &relay.prefix;
+        let (mut journal, parent, first, operation) = fixture();
+        journal
+            .reserve(parent.clone(), first.clone(), operation.clone(), 2)
+            .unwrap();
+        journal.bind_original_generation(&first, 7).unwrap();
+        let original = journal.find(&first).unwrap().clone();
+        let coverage = journal.coverage.clone();
+        let key = store::journal_key(prefix, &parent.program, &parent.binding);
+        redis::cmd("SET")
+            .arg(&key)
+            .arg(journal.encode().unwrap())
+            .exec(&mut conn)
+            .unwrap();
+        let lane = &parent.binding.address;
+        redis::cmd("HSET")
+            .arg(crate::lead::epochs::scope_versions_key(prefix))
+            .arg(lane)
+            .arg(&parent.assignment.revision)
+            .arg(format!("epoch:{lane}"))
+            .arg(serde_json::to_string(&parent.assignment).unwrap())
+            .exec(&mut conn)
+            .unwrap();
+        let read_cut = |conn: &mut redis::Connection| {
+            store::load(
+                conn,
+                prefix,
+                &parent.program,
+                &parent.binding,
+                &coverage.hook_digest,
+            )
+            .unwrap()
+        };
+
+        let refused = Call {
+            tool_use_id: "second".into(),
+            ..first.clone()
+        };
+        let cut = read_cut(&mut conn);
+        let mut next = cut.journal.clone();
+        assert_eq!(
+            next.reserve(parent.clone(), refused.clone(), operation.clone(), 3),
+            Err(journal::Error::Pending)
+        );
+        next.retain_pending_refusal(parent.clone(), refused.clone(), operation.clone(), 7, 3)
+            .unwrap();
+        cut.replace(&mut conn, prefix, &parent, &next, || Ok(()))
+            .unwrap();
+        let cut = read_cut(&mut conn);
+        assert_eq!(cut.journal.find(&first), Some(&original));
+        assert_eq!(
+            refusal_reason_on(&mut conn, prefix, &parent, &refused).unwrap(),
+            None
+        );
+        let reason = journal::Error::Pending.to_string();
+        project_on(
+            &mut conn,
+            prefix,
+            &parent,
+            &refused,
+            "child-refusal",
+            [(
+                attempt::Phase::Admission,
+                json!({"result":"cannot_decide",
+                "resolution":reason, "missing_fact":"protected_child_journal"}),
+            )],
+        )
+        .unwrap();
+        assert_eq!(
+            refusal_reason_on(&mut conn, prefix, &parent, &refused).unwrap(),
+            Some(reason)
+        );
+
+        let mut paired = cut.journal.clone();
+        paired
+            .record_provider_outcome(
+                &parent,
+                &first,
+                &operation,
+                7,
+                Observation {
+                    outcome: Outcome::Spawned {
+                        child: "01a2b3c4-d5e6-47f8-9012-3456789abcd0".into(),
+                    },
+                    observed_at_ms: 4,
+                },
+            )
+            .unwrap();
+        cut.retain_original(
+            &mut conn,
+            prefix,
+            &parent.program,
+            &parent.binding,
+            &paired,
+            || Ok(()),
+        )
+        .unwrap();
+        let cut = read_cut(&mut conn);
+        let mut settled = cut.journal.clone();
+        assert!(settled.settle_provider_outcome(&first, false).unwrap());
+        cut.replace(&mut conn, prefix, &parent, &settled, || Ok(()))
+            .unwrap();
+
+        let cut = read_cut(&mut conn);
+        let denied = cut.journal.find(&refused).unwrap();
+        assert!(denied.terminal_pre_refusal());
+        assert_eq!(denied.result.as_ref().unwrap().observed_at_ms, 3);
+        assert!(denied.original_outcome().is_none());
+        assert_eq!(cut.occupancy().unwrap().len(), 1);
+        assert!(!cut.journal.find(&first).unwrap().terminal_pre_refusal());
+        assert!(
+            cut.journal
+                .find(&first)
+                .unwrap()
+                .original_outcome()
+                .is_some()
+        );
+        cut.journal
+            .verify_refused_replay(&parent, &refused, &operation, 7)
+            .unwrap();
+        assert!(
+            cut.journal
+                .verify_refused_replay(&parent, &refused, &operation, 8)
+                .is_err()
+        );
+        cut.confirm(&mut conn, prefix, &parent, || Ok(())).unwrap();
+        assert!(refuse_terminal_post(Phase::PostToolUse, Some(denied)).is_err());
+        assert_eq!(read_cut(&mut conn).raw(), cut.raw());
+
+        let mut next = cut.journal.clone();
+        assert_eq!(
+            next.reserve(parent.clone(), refused, operation.clone(), 5),
+            Err(journal::Error::Replay)
+        );
+        let distinct = Call {
+            tool_use_id: "third".into(),
+            ..first
+        };
+        next.reserve(parent.clone(), distinct.clone(), operation, 5)
+            .unwrap();
+        next.bind_original_generation(&distinct, 7).unwrap();
+        cut.replace(&mut conn, prefix, &parent, &next, || Ok(()))
+            .unwrap();
+        assert!(
+            read_cut(&mut conn)
+                .journal
+                .find(&distinct)
+                .unwrap()
+                .result
+                .is_none()
         );
     }
 }
