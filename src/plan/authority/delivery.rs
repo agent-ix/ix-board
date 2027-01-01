@@ -595,7 +595,7 @@ impl Record {
                 let key = journal::digest(&(operation, event, subject))?;
                 Ok(Publication {
                     event: event.clone(),
-                    occurrence: format!("plan:delivery:{key}"),
+                    occurrence: format!("delivery:{key}"),
                     subject: subject.clone(),
                     source_operation: operation.clone(),
                     source_input: self.input.occurrence.clone(),
@@ -691,4 +691,66 @@ impl<'de, V: Deserialize<'de>> Deserialize<'de> for QualifiedMap<V> {
         }
         Ok(Self(entries))
     }
+}
+
+impl Record {
+    pub(super) fn same_record_subject(&self, other: &Self) -> bool {
+        self.same_subject(other.input())
+    }
+
+    pub(super) fn verify_effect_owner(&self, latest: &[&Record]) -> Result<(), Hold> {
+        if let State::Merge(state) = &self.next
+            && let Some((group, member, attempt)) = merge::group_custody(state)
+        {
+            let current = latest.iter().rev().find_map(|record| {
+                (record.input.scope.subject.subject == group.subject && record.input.scope.machine == Machine::Landing)
+                    .then_some(&record.next)
+            });
+            if !matches!(current, Some(State::Landing(state)) if landing::holds_member(state, group, member, attempt)) {
+                return Err(Hold::Unverified("M44 original landing slot"));
+            }
+        }
+        Ok(())
+    }
+
+    fn provider_arguments(&self) -> Option<serde_json::Value> {
+        let arguments = match &self.next {
+            State::Merge(state) => merge::provider_arguments(state),
+            State::Closure(state) => closure::provider_arguments(state),
+            _ => None,
+        }?;
+        Some(serde_json::json!({
+            "original": self.input.occurrence,
+            "decision": self.input.scope,
+            "row": self.row,
+            "arguments": arguments,
+        }))
+    }
+}
+
+pub(super) fn verify_current_closure(
+    input: &Input,
+    originals: &[(&Original, &Record)],
+) -> Result<(), Hold> {
+    let Data::Release(data) = &input.data else { return Ok(()); };
+    let Some(State::Release(prior)) = originals.iter().rev().find(|(_, record)| record.same_subject(input))
+        .map(|(_, record)| &record.next) else { return Ok(()); };
+    let Some((member, ticket, tracker, closed)) = release::tracker_basis(prior, data) else { return Ok(()); };
+    let candidate = originals.iter().rev().find(|(_, record)| {
+        record.input.scope.machine == Machine::Closure && record.input.scope.subject.subject == member.case
+    });
+    let Some((operation, record @ Record { next: State::Closure(closure), .. })) = candidate else {
+        return Err(Hold::Unverified("M48 current tracker disposition"));
+    };
+    if record.phase != "Closed" || !closure::matches_closed(closure, member, ticket, tracker) {
+        return Err(Hold::Unverified("M48 current tracker disposition"));
+    }
+    let exact = record.publications(operation)?.iter().any(|publication| {
+        publication.event == "M48-ClosureFinalized"
+            && closed.source.subject.issued_id == format!("plan:{}", publication.occurrence)
+    });
+    if !exact {
+        return Err(Hold::Unverified("M48 original closure publication"));
+    }
+    Ok(())
 }

@@ -512,3 +512,12 @@ pub(in crate::plan::authority) fn delivery(
     }
     apply_selected(journal, id, Some(&envelope.original), |_| None)
 }
+
+#[cfg(test)]
+pub(in crate::plan::authority) fn stage_delivery(
+    db: &mut crate::program_store::MemoryStore,
+    operation: &Original,
+    input: super::super::delivery::Input,
+) {
+    stage(db, operation, Command::Delivery(Box::new(input)));
+}

@@ -536,7 +536,7 @@ fn commit(j: &mut Journal<'_>, operation: &Original, movement: Movement) -> Resu
 }
 
 #[cfg(test)]
-fn enrolled() -> (crate::program_store::MemoryStore, ProgramDefinition) {
+pub(in crate::plan::authority) fn enrolled() -> (crate::program_store::MemoryStore, ProgramDefinition) {
     let (mut db, p) = journal::active();
     enroll(&mut db, &p);
     (db, p)

@@ -369,7 +369,7 @@ pub(super) fn owners(input: &Input) -> Vec<&'static str> {
             vec![
                 "Case",
                 "Seat",
-                "Plan",
+                "Planner",
                 "Declaration",
                 "Review",
                 "Finding",
@@ -743,11 +743,9 @@ fn elapsed(state: &State, clock: &Clock, now: u64) -> bool {
 }
 
 pub(in crate::plan::authority) fn invalidates(record: &Record) -> bool {
-    matches!(&record.next, super::State::Merge(_))
-        && matches!(
-            record.phase.as_str(),
-            "Held" | "Superseded" | "CommitUnknown"
-        )
+    let Data::Merge(data) = &record.input.data else { return false; };
+    matches!(record.phase.as_str(), "Held" | "Superseded" | "CommitUnknown")
+        && matches!(data.as_ref(), Input::Hold { .. } | Input::RefMoved { .. } | Input::Withdraw { .. } | Input::Fence { .. } | Input::Lapse { .. })
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -892,4 +890,17 @@ pub(super) fn guard_fixture() {
     assert!(clock.validate(600_000).is_ok());
     assert!(clock.before(600_099));
     assert!(!clock.before(600_100));
+}
+
+pub(super) fn provider_arguments(state: &State) -> Option<serde_json::Value> {
+    Some(serde_json::json!({
+        "candidate": state.candidate,
+        "attempt": state.attempt.as_ref()?,
+        "authorization": state.authorization.as_ref()?,
+    }))
+}
+
+pub(super) fn group_custody(state: &State) -> Option<(&SubjectRevision, &Member, &Attempt)> {
+    let group = state.candidate.group.as_ref()?;
+    Some((&group.membership, &state.candidate.member, state.attempt.as_ref()?))
 }

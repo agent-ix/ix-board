@@ -22,6 +22,8 @@ pub(super) fn apply_delivery(
     if let Some(cut) = delivery::release::adopt_member(&input) {
         assignment::qualify(&journal.rows, cut, true)?;
     }
+    let retained: Vec<_> = originals(journal).collect();
+    delivery::verify_current_closure(&input, &retained)?;
     let prior: Vec<_> = originals(journal)
         .map(|(_, record)| record.clone())
         .collect();
@@ -100,6 +102,11 @@ pub(super) fn dispatch_delivery(
         .find(|(id, _)| *id == delivery::effect::decision(request))
         .map(|(_, record)| record.clone())
         .ok_or(Hold::Unverified("original Board delivery admission"))?;
+    let latest: Vec<_> = originals(journal).map(|(_, record)| record).collect();
+    if latest.iter().rev().find(|record| record.same_record_subject(&decision)).copied() != Some(&decision) {
+        return Err(Hold::Unverified("reconcile original delivery attempt"));
+    }
+    decision.verify_effect_owner(&latest)?;
     delivery::effect::dispatch(journal, request, &decision)
 }
 
@@ -128,83 +135,5 @@ pub(super) fn matches(
             })
         }
         _ => false,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::program_store::ProgramStore;
-    use ix_trace_rs::trace;
-
-    #[test]
-    #[trace("FR-1688-AC-1", "FR-1688-AC-4")]
-    fn authenticated_batch_route_commits_owner_and_event_and_replays() {
-        let (mut db, program) = enrolled();
-        let input = delivery::tests::batch();
-        let operation = journal::key("Controller", &"original-batch").unwrap();
-        ingress::stage(
-            &mut db,
-            &operation,
-            ingress::Command::Delivery(Box::new(input.clone())),
-        );
-        assert!(
-            delivery::advance(
-                &mut db,
-                &program,
-                None,
-                &operation.id,
-                &[delivery::Machine::Batch],
-                None
-            )
-            .is_err()
-        );
-        ingress::witness(
-            &mut db,
-            program.name(),
-            &["Plan", "Declaration"],
-            &(&operation, &input),
-        );
-        let revision = delivery::advance(
-            &mut db,
-            &program,
-            None,
-            &operation.id,
-            &[delivery::Machine::Batch],
-            None,
-        )
-        .unwrap();
-        assert_eq!(revision, program.revision() + 1);
-        let latest = crate::program_registry::fetch(&mut db, program.name()).unwrap();
-        let lines = db.event_lines(program.name()).unwrap();
-        assert_eq!(
-            lines
-                .iter()
-                .filter(|line| line.contains("plan:delivery:"))
-                .count(),
-            1
-        );
-        assert_eq!(
-            delivery::advance(
-                &mut db,
-                &latest,
-                None,
-                &operation.id,
-                &[delivery::Machine::Batch],
-                None
-            ),
-            Ok(revision)
-        );
-        assert!(
-            delivery::advance(
-                &mut db,
-                &latest,
-                None,
-                &operation.id,
-                &[delivery::Machine::Landing],
-                None
-            )
-            .is_err()
-        );
     }
 }

@@ -7,7 +7,7 @@ use super::*;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Settlement {
+pub(super) struct Settlement {
     member: CaseAuthorityCut,
     tracker: Option<QualifiedRef>,
     children: BTreeSet<QualifiedRef>,
@@ -18,7 +18,7 @@ struct Settlement {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Duty {
+pub(super) struct Duty {
     owner: QualifiedRef,
     session: Option<QualifiedRef>,
     original: OriginalEvidence,
@@ -26,7 +26,7 @@ struct Duty {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Capacity {
+pub(super) struct Capacity {
     release: OriginalEvidence,
     scope: CaseAuthorityCut,
     measurement: OriginalEvidence,
@@ -231,14 +231,13 @@ pub(super) fn apply(
             },
         ) if member == &state.scope.member => {
             valid(original)?;
-            if let Some(tracker) = &state.scope.tracker {
+            if state.scope.tracker.is_some() {
                 let Some(closed) = tracker_closed else {
                     return Err(Refusal::Unknown("M48 protected Closed".into()));
                 };
                 valid(closed)?;
                 if closed.source.subject.kind != "M48-ClosureFinalized"
                     || original.source.subject.kind != "E205"
-                    || original.source.subject.issued_id != tracker.issued_id
                 {
                     return Err(Refusal::Scope);
                 }
@@ -530,4 +529,16 @@ pub(super) fn capacity_fixture() {
             .effects,
         [publish("E208", &command.scope.subject.subject)]
     );
+}
+
+pub(super) fn tracker_basis<'a>(
+    state: &'a State,
+    input: &'a Input,
+) -> Option<(&'a CaseAuthorityCut, &'a QualifiedRef, &'a OriginalEvidence, &'a OriginalEvidence)> {
+    match input {
+        Input::CaseOutcome { member, original, tracker_closed: Some(closed) } => {
+            Some((member, state.scope.tracker.as_ref()?, original, closed))
+        }
+        _ => None,
+    }
 }

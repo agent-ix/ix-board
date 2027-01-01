@@ -23,6 +23,7 @@ pub(in crate::plan::authority) struct Dispatch {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(not(test), allow(dead_code))]
 enum Outcome<T> {
     Original(NativeClaimRead),
     Invoked(T),
@@ -109,6 +110,11 @@ pub(in crate::plan::authority) fn dispatch(
             _ => None,
         })
         .ok_or(Hold::Refused("no original delivery provider admission"))?;
+    let argument_bytes = serde_json::from_slice::<serde_json::Value>(&request.identity.arguments.bytes)
+        .map_err(|_| Hold::Refused("typed delivery provider arguments"))?;
+    if decision.provider_arguments().as_ref() != Some(&argument_bytes) {
+        return Err(Hold::Refused("original delivery provider arguments"));
+    }
     if request.claim.facts.current_case.as_ref() != Some(&request.identity.decision.scope) {
         return Err(Hold::Stale);
     }
@@ -140,6 +146,7 @@ pub(in crate::plan::authority) fn decision(request: &Dispatch) -> &Original {
 
 /// A resolved domain is authenticated by the native owner. Only a positive independent read
 /// can supply verified non-enrollment.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) enum Domain {
     Enrolled(Box<SourcePermissionDomain>),
     NotEnrolled(OriginalEvidence),
@@ -435,6 +442,7 @@ mod tests {
     fn concurrent_original_consumers_send_only_from_fresh_callback() {
         for provider in ["GitHub", "Linear"] {
             let (request, attempt, spend) = fixture(provider);
+            request.validate(&attempt).unwrap();
             let native = Native {
                 durable: Mutex::new(None),
                 claim: spend.clone(),
@@ -484,6 +492,7 @@ mod tests {
     fn lost_native_handoff_or_failed_projection_keeps_attempt_without_sending() {
         for provider in ["GitHub", "Linear"] {
             let (request, attempt, spend) = fixture(provider);
+            request.validate(&attempt).unwrap();
             for before_callback in [true, false] {
                 let native = Native {
                     durable: Mutex::new(None),

@@ -4,6 +4,7 @@
 use ix_trace_rs::trace;
 
 use super::*;
+use crate::{plan::authority::coordination::{enrolled, ingress}, program_store::ProgramStore};
 
 pub(crate) fn reference(kind: &str, name: &str) -> QualifiedRef {
     QualifiedRef {
@@ -186,4 +187,70 @@ fn rejected_part_and_retained_premature_close_produce_no_write() {
 #[trace("FR-1692-AC-1", "FR-1692-AC-3")]
 fn release_requires_complete_inventory_and_same_session_duty_holds_capacity() {
     release::capacity_fixture();
+}
+#[test]
+#[trace("FR-1688-AC-1", "FR-1688-AC-4")]
+fn authenticated_batch_route_commits_owner_and_event_and_replays() {
+    let (mut db, program) = enrolled();
+    let input = batch();
+    let operation = journal::key("Controller", &"original-batch").unwrap();
+    ingress::stage_delivery(&mut db, &operation, input.clone());
+    assert!(
+        advance(
+            &mut db,
+            &program,
+            None,
+            &operation.id,
+            &[Machine::Batch],
+            None
+        )
+        .is_err()
+    );
+    ingress::witness(
+        &mut db,
+        program.name(),
+        &["Planner", "Declaration"],
+        &(&operation, &input),
+    );
+    let revision = advance(
+        &mut db,
+        &program,
+        None,
+        &operation.id,
+        &[Machine::Batch],
+        None,
+    )
+    .unwrap();
+    assert_eq!(revision, program.revision() + 1);
+    let latest = crate::program_registry::fetch(&mut db, program.name()).unwrap();
+    let lines = db.event_lines(program.name()).unwrap();
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|line| line.contains("plan:delivery:"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        advance(
+            &mut db,
+            &latest,
+            None,
+            &operation.id,
+            &[Machine::Batch],
+            None
+        ),
+        Ok(revision)
+    );
+    assert!(
+        advance(
+            &mut db,
+            &latest,
+            None,
+            &operation.id,
+            &[Machine::Landing],
+            None
+        )
+        .is_err()
+    );
 }

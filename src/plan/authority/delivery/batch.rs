@@ -62,7 +62,7 @@ impl ReviewSubject {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-struct ReviewEvidence {
+pub(super) struct ReviewEvidence {
     subject: ReviewSubject,
     anchor_head: String,
     assessment: OriginalEvidence,
@@ -207,17 +207,17 @@ pub(super) fn found(command: &super::Input, data: &Input) -> Result<Step, Refusa
 
 pub(super) fn owners(input: &Input) -> Vec<&'static str> {
     match input {
-        Input::Form(_) | Input::DesignMissing(_) | Input::Amend(_) => vec!["Plan", "Declaration"],
-        Input::Dispatch { .. } => vec!["Plan", "Dispatch", "Case", "Declaration"],
+        Input::Form(_) | Input::DesignMissing(_) | Input::Amend(_) => vec!["Planner", "Declaration"],
+        Input::Dispatch { .. } => vec!["Planner", "Dispatch", "Case", "Declaration"],
         Input::Test(_) | Input::MemberTest(_) => vec!["Build"],
         Input::Review(_) | Input::MissingPass => vec!["Review", "Case", "Build"],
         Input::HeadChanged { .. } => vec!["Repository", "Custody"],
         Input::BeginLanding { .. } => vec!["Review", "Custody"],
         Input::Merge { .. } => vec!["Repository", "Custody", "Delivery"],
-        Input::Refusal { .. } | Input::ResolveHold { .. } => vec!["Custody", "Plan"],
+        Input::Refusal { .. } | Input::ResolveHold { .. } => vec!["Custody", "Planner"],
         Input::GroupReturned { .. } => vec!["Landing"],
-        Input::Hold { .. } | Input::Resume { .. } => vec!["Plan", "Custody"],
-        Input::Terminal { .. } | Input::Cancel { .. } => vec!["Plan", "Custody", "Delivery"],
+        Input::Hold { .. } | Input::Resume { .. } => vec!["Planner", "Custody"],
+        Input::Terminal { .. } | Input::Cancel { .. } => vec!["Planner", "Custody", "Delivery"],
     }
 }
 

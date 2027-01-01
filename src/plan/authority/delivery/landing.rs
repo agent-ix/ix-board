@@ -184,13 +184,13 @@ pub(super) fn found(command: &super::Input, data: &Input) -> Result<Step, Refusa
 
 pub(super) fn owners(input: &Input) -> Vec<&'static str> {
     match input {
-        Input::Form(_) => vec!["Plan", "Batch", "Review", "Repository"],
+        Input::Form(_) => vec!["Planner", "Batch", "Review", "Repository"],
         Input::Test(_) => vec!["Build", "Repository"],
         Input::Repin { .. } | Input::MemberChanged { .. } => vec!["Repository", "Custody"],
         Input::BatchHeld { .. } => vec!["Batch", "Custody"],
         Input::Begin { .. } => vec!["Merge", "Custody", "Repository"],
         Input::Merged(_) => vec!["Repository", "Merge", "Custody"],
-        Input::Dissolve { .. } | Input::PendingDissolution { .. } => vec!["Plan", "Custody"],
+        Input::Dissolve { .. } | Input::PendingDissolution { .. } => vec!["Planner", "Custody"],
         Input::ProjectDissolution(_) | Input::ProjectTerminal(_) => vec!["Landing"],
         Input::NotApplied { .. } | Input::Uncertain(_) => vec!["Merge", "Custody"],
         Input::Account { .. } => vec!["Batch", "Custody"],
@@ -489,7 +489,7 @@ pub(super) fn partial_fixture() {
     use super::tests::{member, member_two, original, reference, revision};
     let first = member();
     let second = member_two();
-    let wanted: BTreeMap<_, _> = [(reference("verify", "suite"), "r1".into())].into();
+    let wanted: QualifiedMap<_> = [(reference("verify", "suite"), "r1".into())].into();
     let definition = Definition {
         membership: revision("group", "g"),
         plan: revision("plan", "p"),
@@ -585,4 +585,16 @@ pub(super) fn partial_fixture() {
         [second.case.subject]
     );
     assert!(effects.contains(&publish("E429", &command.scope.subject.subject)));
+}
+
+pub(super) fn holds_member(
+    state: &State,
+    group: &SubjectRevision,
+    candidate: &Member,
+    attempt: &Attempt,
+) -> bool {
+    &state.definition.membership == group
+        && state.inflight.as_ref() == Some(attempt)
+        && state.next_member() == Some(candidate)
+        && state.test.as_ref().is_some_and(|test| test.verdict == Verdict::Passed)
 }

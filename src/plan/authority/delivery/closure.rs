@@ -37,7 +37,7 @@ pub(super) struct Part {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-enum PartProof {
+pub(super) enum PartProof {
     Merge {
         receipt: MergeReceipt,
         ancestry: OriginalEvidence,
@@ -75,7 +75,7 @@ impl CloseReceipt {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-struct CloseAuthorization {
+pub(super) struct CloseAuthorization {
     attempt: Attempt,
     revision: SubjectRevision,
     authority: OriginalEvidence,
@@ -723,4 +723,31 @@ pub(super) fn premature_fixture() {
             &revision("change", "SWM-1").subject
         )]
     );
+}
+
+pub(super) fn matches_closed(
+    state: &State,
+    member: &ix_factory_contracts::scope::CaseAuthorityCut,
+    ticket: &QualifiedRef,
+    tracker: &OriginalEvidence,
+) -> bool {
+    state.closed.as_ref().is_some_and(|closed| {
+        &closed.original == tracker
+            && &closed.ticket.issue == ticket
+            && closed.ticket.case.subject == member.case
+            && closed.ticket.case.revision == member.pre_revision
+            && state.delivered.is_some()
+    })
+}
+
+pub(super) fn provider_arguments(state: &State) -> Option<serde_json::Value> {
+    let authorization = state.authorization.as_ref()?;
+    Some(serde_json::json!({
+        "ticket": state.ticket,
+        "tracker_revision": authorization.revision,
+        "delivery": authorization.delivery,
+        "attempt": authorization.attempt,
+        "authorization": authorization.authority,
+        "deadline": authorization.deadline,
+    }))
 }
