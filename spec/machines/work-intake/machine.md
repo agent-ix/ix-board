@@ -353,6 +353,8 @@ self.m01_t10_ticket_readback_verified = true
 
 G01-ticket-readback and G01-delivery; current published plan membership resolves the exact intake ticket, its explicit delivers and needs sets, and the typed dependency edges recorded against that revision.
 
+The M01 owner retains the original Planned disposition against the exact WorkRequest, accepted linkage revision and original E026. The comparison includes the original E012 and tracker binding, exact case, current governing M04 commit and PlanItem, and explicit delivery and dependency declarations. An explicitly empty declaration qualifies when the original M04 publication records it. M69 reads this disposition and the governing membership independently. Rework may qualify a new accepted linkage revision on the same WorkRequest from its original protected planner decision and verified ticket binding, retaining the first intake and prior Planned dispositions. Only a qualified T12 for that new linkage supplies its current Planned receipt.
+
 ```filament
 self.m01_t12_verified = true
 ```

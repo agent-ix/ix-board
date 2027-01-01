@@ -72,6 +72,8 @@ Operator/background below is the existing explicit manual caller class for the r
 | lead resume-verify | LEAD | background | src/lead.rs::Command | all supported platforms |
 | lead stop | LEAD | background | src/lead.rs::Command | all supported platforms |
 | problem report | PROBLEM | operator | src/problem_report.rs::Command | all supported platforms |
+| problem feature status | BOARD-OWNER | operator | src/problem_report.rs::Command | all supported platforms |
+| problem feature reconcile | BOARD-OWNER | operator | src/problem_report.rs::Command | all supported platforms |
 | flow replay | LOCAL | background | src/flow/mod.rs::Command | all supported platforms |
 | flow check | FLOW | background | src/flow/mod.rs::Command | all supported platforms |
 | flow report | METRICS | background | src/flow/mod.rs::Command | all supported platforms |
@@ -82,8 +84,9 @@ Operator/background below is the existing explicit manual caller class for the r
 | flow snapshot | LOCAL | background | src/flow/mod.rs::Command | all supported platforms |
 | flow extract-traces | LOCAL | background | src/flow/mod.rs::Command | all supported platforms |
 | schedule reviews | LOCAL | background | src/schedule/mod.rs::Command | all supported platforms |
-| schedule obligations | LOCAL | background | src/schedule/mod.rs::Command | all supported platforms |
-| schedule record | LOCAL | background | src/schedule/mod.rs::Command | all supported platforms |
+| schedule obligations | BOARD-OWNER | background | src/schedule/mod.rs::Command | all supported platforms |
+| schedule record | BOARD-OWNER | background | src/schedule/mod.rs::Command | all supported platforms |
+| schedule reconcile | BOARD-OWNER | background | src/schedule/mod.rs::Command | all supported platforms |
 | factory ingest | INGEST | operator | src/factory/cli.rs::Action | all supported platforms |
 | factory log | PLAN | operator | src/factory/cli.rs::Action | all supported platforms |
 | factory replay | PLAN | operator | src/factory/cli.rs::Action | all supported platforms |
@@ -208,6 +211,7 @@ Operator/background below is the existing explicit manual caller class for the r
 | Profile | Permitted ports / operations | Request ceiling | Shared deadline | Evidence requirement |
 |---|---|---|---|---|
 | LOCAL | none | 0 | 0 external deadline | local file/record only |
+| BOARD-OWNER | RelaySource.BoardProgramRead, BoardOriginalRead, BoardCompareCommit, BoardCommitReadback. M55 alone uses BoardJournalAppend, BoardJournalCheckpoint or BoardJournalCursorAdvance | 16 read rounds and at most one protected write. Status and obligations query have zero writes. | 30s total, Relay calls at most 10s each and shortened by enclosing grant or run | One authorized program and exact selected subject/operation cut. A scoped duty list is bounded to the program and caller. Unknown or incomplete prefix cannot establish absence. |
 | W | LinearSource.workspace; RelaySource.program when scoped | Wdelta capped by source page limits; zero on valid cache hit | 30s × admitted Linear request ceiling + 10s × admitted Relay round ceiling | FreshComplete for decisions; DisplayWithin declared TTL only for display |
 | S | LinearSource.summary; RelaySource.program; GitHubSource.repository when validating | Sdelta + one changed-repository validation per named repository | 30s × Linear ceiling + 20s × repository count + 10s × Relay ceiling | Complete current catalog for validation; dated display otherwise |
 | PLAN | RelaySource.program/event; GitHubSource.guard; LinearSource.review/completion; BuildSource.declared | one document/log cut; exact guard batch/pages; only declared lifecycle effects | sum over permitted exact requests × source timeout; protected effect expiry caps further | Current pinned revision/head/typed receipt; historical replay retains original cut |
@@ -291,7 +295,8 @@ For scope blocks the W profile additionally admits OpenPullRequests for the exac
 - program validate and program activate resolve the pinned selectors against a verified complete workspace snapshot before the original program write. Require live Relay roster readback including the configured assignment role. Unavailable scope or roster evidence holds publication.
 - program lane/repo and ordinary program edits use exact Relay records only; program check is S. approve-queue/revoke-queue/approve-start/revoke-start are flattened program leaves; start approvals admit exact15s bounded snapshot and protected project version/readback. They are not generic project mutation grants.
 - review native protected-provider exists only on Linux and requires exact authenticated configuration/peer/intents. lead Linux case-close/case-start-build similarly bind provider/case/epoch/head; resume/child/halt modes bind exact native identity and registered authority, never another lane.
-- hygiene check/clean are HOST; only clean --apply may request verified-idle resource deletion. scope hygiene is W. skills check/failures cluster/schedule reviews/obligations/record/cache status/requests have no external data permission merely because their labels resemble other families.
+- hygiene check/clean are HOST; only clean --apply may request verified-idle resource deletion. scope hygiene is W. skills check/failures cluster/schedule reviews/cache status/requests have no external data permission merely because their labels resemble other families.
+- Schedule record and obligations with explicit historical files are LOCAL. With --program they use BOARD-OWNER and reject mixed file mode, including explicit --declared. The native schedule reconcile and problem feature leaves use BOARD-OWNER; feature leaves grant no tracker call. Factory forecast --issue and factory advance --owner-step (forecast or improvement) select the scoped Board owner permission. A recorded flow round with --intervene needs the scoped Board owner permission for its intervention step in addition to any separately admitted source reads. A background invocation retains the background class. Count pages, retries and readbacks before dispatch; read-only operations and local archive replay acquire no Board write.
 - ix-team-exporter --check-config is LOCAL; normal --config mode resolves explicit configured scopes and METRICS/HISTORY/LEAD ports with30s activity/300s tracker/3600s minimumGitHub/300s tick intervals, current configuration revision and selected keys. Exact internal argv __agent-probe is HOST.
 - cadence run ID joins an actual manifest ID/kind/argv to one listed leaf+mode; after_success only exact retro delta --config/--program. FleetTick replaces --scheduled-job with actual ID; every child remains background, shares original job/run deadlines and never receives new budget from a relabelled caller. Unknown argv/mode refuses. cadence due may generate the three source defaults when no manifest exists; this is a local declaration write, not job execution.
 

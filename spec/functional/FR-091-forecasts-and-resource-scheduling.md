@@ -71,10 +71,10 @@ Place typed operations using the scheduler's full dependency graph, comparable s
 | FR-091-AC-7 | The binding chain lists the constraints that decided the median finish of the last item, each with its kind. | Test |
 | FR-091-AC-8 | `--issue` appends one `forecast_issued` event with plan revision, cut-off, assumptions, ranges and chain; a later plan change or log event leaves it unchanged. | Test |
 | FR-091-AC-9 | A matured forecast is scored from its unchanged range: signed and absolute error, inside or outside the range, lead time; the scoreboard gives the sample count, median absolute error and coverage against 80 percent. | Test |
-| FR-091-AC-10 | A cancelled item voids its forecast and is not scored; a band with too few matured items says `not enough scored`. | Test |
+| FR-091-AC-10 | Historical replay retains recorded forecast voiding. An M63 cancellation excludes its item from scoring, and the forecast voids only under M63's whole-population or declared supersession guard. A band with too few matured items says `not enough scored`. | Test |
 | FR-091-AC-11 | A forecast is never scored from evidence later than its cut-off, and no leave-one-out backtest exists. | Test |
 | FR-091-AC-12 | Alternative orders are replayed without issuing, and issue nothing. | Test |
-| FR-091-AC-13 | The command changes neither the plan, the program nor the tracker. | Inspection |
+| FR-091-AC-13 | Forecast calculations leave the plan, program business definition and tracker unchanged. Authoritative issue can advance Board owner-journal metadata in the protected commit. | Inspection |
 | FR-091-AC-14 | Alternative compatible slot counts, occupied windows and unknown resources affect placement at the same plan revision and evidence cut. A mandatory external handoff without a qualifying release stays undated under every scenario. | Test |
 | FR-091-AC-15 | The record gives the 10th, 50th and 90th percentile of the start of each item with a range: the placement of its first remaining stage in which it is worked on, not of a stage in a queue, and for a batch or a ticket with named steps the earliest of its open parts. A record without starts is read as before. | Test |
 

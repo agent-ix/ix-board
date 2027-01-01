@@ -38,4 +38,8 @@ The specifications use the shared [factory operating contract](ix://agent-ix/dev
 - [M47 Merge authorization and execution](./merge/machine.md)
 - [M48 Delivery and tracker closure](./closure/machine.md)
 - [M49 Assignment release and lane availability](./assignment-release/machine.md)
+- [M63 Forecast](./M63-forecast.md) and [implementation criteria](./FR-1696.md)
+- [M66 Improvement intervention](./M66-improvement-intervention.md) and [implementation criteria](./FR-1698.md)
+- [M68 Scheduled program obligation](./M68-scheduled-program-obligation.md) and [implementation criteria](./FR-1700.md)
 - [M69 Tool request and feature acceptance](./tool-request/machine.md)
+- [M69 implementation criteria](./tool-request/FR-1701.md)
