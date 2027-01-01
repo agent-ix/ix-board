@@ -188,8 +188,8 @@ pub(crate) fn pending(plan: &Plan) -> Option<String> {
     if plan.delivery.ticket_delivery.is_empty() {
         return None;
     }
-    if !delivery::edges::complete(plan) {
-        return Some("M04 requires typed coverage of every declared dependency before E325".into());
+    if !delivery::valid_candidate(plan) {
+        return Some("M04 requires an acyclic delivery plan with exact declarations, owners and typed coverage of every declared dependency before E325".into());
     }
     publish(plan, &mut Unenrolled)
         .err()

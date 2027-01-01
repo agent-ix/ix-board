@@ -1724,6 +1724,38 @@ fn ticket_delivery_declares_empty_sets_and_replays_one_ticket_atomically() {
 }
 
 #[test]
+#[trace("FR-097-AC-11")]
+fn controller_checks_local_declarations_before_requesting_e325() {
+    let mut desk = Desk::with_jobs(1);
+    desk.rules = cancelling();
+    desk.give(
+        &json!({"ticket_delivery":[{"ticket":"EX-1","delivers":[],"needs":[]}],
+        "deliverables":[{"name":"guide","title":"Guide","done_when":"published"}]}),
+    )
+    .unwrap();
+    let reason = |desk: &Desk| {
+        let mut editor = Editor::new(
+            desk.plan.clone(),
+            &desk.rules,
+            "controller",
+            "fixture",
+            desk.now_ms,
+        );
+        editor.controller().unwrap();
+        editor
+            .skipped
+            .iter()
+            .find(|s| s.operation == "commit_governing_plan")
+            .unwrap()
+            .reason
+            .clone()
+    };
+    assert!(reason(&desk).contains("owners"));
+    desk.plan.delivery.deliverables[0].owner = Some("team".into());
+    assert!(reason(&desk).contains("planning-controller"));
+}
+
+#[test]
 #[trace("FR-097-AC-8")]
 fn controller_keeps_terminal_projection_separate_from_original_satisfaction() {
     let mut desk = Desk::with_jobs(2);
