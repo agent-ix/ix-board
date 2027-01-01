@@ -320,6 +320,10 @@ pub(super) fn exercise(
     });
     assert_eq!(send(relay), RecoveryOutcome::Queued);
     assert_eq!(send(relay), RecoveryOutcome::Duplicate);
-    assert!(relay.recovery_spent(LANE).unwrap().contains(&wake.claim));
+    let claim = match &rebound {
+        Lease::V1(_) => &wake.claim,
+        Lease::V2(lease) => &lease.claim,
+    };
+    assert!(relay.recovery_spent(LANE).unwrap().contains(claim));
     assert_eq!(mailbox.inbox_len(&recipient).unwrap(), 1);
 }
