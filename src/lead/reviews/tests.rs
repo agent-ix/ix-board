@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Agent-IX
 
 use super::super::{
-    decide_with_workers,
+    StopReviews, decide_with_workers, project_halt_facts,
     tests::{LANE, NOW, pr_fixture},
 };
 use super::*;
@@ -42,6 +42,101 @@ fn real_review_and_disposition_layout_supersede_on_the_same_head_only() {
     }
     pulls.values_mut().next().unwrap().head = "b".repeat(40);
     assert_eq!(review(i, &[(1, &first)], &pulls, NOW), None);
+}
+
+#[test]
+#[trace("FR-057-AC-18")]
+fn ordinary_stop_uses_the_exact_cached_review_without_replacing_protected_authority() {
+    let (program, work, mut data, mut pulls) = pr_fixture(5769);
+    let ticket = "QSL-2";
+    let mut report = decide_with_workers(
+        LANE,
+        &program,
+        &work,
+        &data,
+        NOW,
+        (&pulls, &Records::default()),
+        None,
+    )
+    .unwrap();
+    report.assigned.retain(|assigned| assigned == ticket);
+    data.issues[1].state_type = WorkflowStateType::Completed;
+    data.issues[1].pull_requests[0].status = PullRequestStatus::Merged;
+    pulls.values_mut().next().unwrap().state = "MERGED".into();
+    let issue = &data.issues[1];
+    let pr = &issue.pull_requests[0];
+    let epoch = report.scope_set_at_ms;
+    let comment = |body| Comment {
+        id: "review-1".into(),
+        created_at: chrono::DateTime::from_timestamp_millis(NOW - 1)
+            .unwrap()
+            .to_rfc3339(),
+        issue: Ticket {
+            id: issue.id.0.clone(),
+            identifier: ticket.into(),
+        },
+        body,
+    };
+    let record = |body, at, since| Observation {
+        at,
+        session: work.binding.session.clone(),
+        binding: json!(null),
+        entries: signals(&[comment(body)], &[(issue, since)], false, &pulls, NOW),
+        links: vec![],
+    };
+    let input: crate::halt::Input = serde_json::from_value(json!({
+        "last_assistant_message":format!("HALT {}", json!({
+            "ticket":ticket,"state":"done","evidence":format!("{}@{}",pr.url,"a".repeat(40))
+        }))
+    }))
+    .unwrap();
+    let context = crate::halt::Context {
+        program: "QSL",
+        lane: LANE,
+        session: &work.binding.session,
+        child: None,
+    };
+    let pass = initial().replace("FAIL", "PASS");
+    for (review, answer) in [
+        (
+            StopReviews::Ordinary(Some(record(pass.clone(), NOW, epoch))),
+            "allow",
+        ),
+        (
+            StopReviews::Ordinary(Some(record(
+                pass.replace(&"a".repeat(40), &"b".repeat(40)),
+                NOW,
+                epoch,
+            ))),
+            "refuse",
+        ),
+        (
+            StopReviews::Ordinary(Some(record(pass.clone(), NOW - 60_000, epoch))),
+            "refuse",
+        ),
+        (
+            StopReviews::Ordinary(Some(record(pass.clone(), NOW, epoch - 1))),
+            "refuse",
+        ),
+        (
+            StopReviews::Ordinary(Some(record(pass.replace("#5769", "#5770"), NOW, epoch))),
+            "refuse",
+        ),
+        (
+            StopReviews::Ordinary(Some(record(initial(), NOW, epoch))),
+            "refuse",
+        ),
+        (StopReviews::Ordinary(None), "refuse"),
+        (StopReviews::Protected(None), "refuse"),
+    ] {
+        let facts = project_halt_facts(&program, &work, &data, &report, &review, &pulls, NOW);
+        let reason = input.check_with_journal(&context, Ok(&facts), None, |events| {
+            assert_eq!(events.last().unwrap()["answer"], answer);
+            assert_eq!(events[0]["source_evidence"]["kind"], "completion");
+            Ok(())
+        });
+        assert_eq!(reason.is_none(), answer == "allow");
+    }
 }
 
 #[test]

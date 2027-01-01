@@ -1321,16 +1321,16 @@ pub(super) fn inspect_with_native_mode(
                     native.is_some(),
                     now,
                 );
-                let authority =
-                    read_halt_authority(halt_mode.as_ref(), event.as_ref(), &work, current.role);
-                let mut other = halt_facts(
+                let review = read_stop_reviews(
                     program.scope(),
                     &work,
-                    &snapshot,
                     &current,
-                    authority.as_ref(),
+                    (halt_mode.as_ref(), event.as_ref()),
+                    declared,
                     now,
                 );
+                let mut other =
+                    halt_facts(program.scope(), &work, &snapshot, &current, &review, now);
                 other.tickets.remove(&waiting);
                 facts.tickets.append(&mut other.tickets);
                 facts.dependency_held_request = current.dependency_held_request;
@@ -1379,14 +1379,21 @@ pub(super) fn inspect_with_native_mode(
             }
             report.role = child.child_role().ok_or("child role unavailable")?;
         }
-        let authority = read_halt_authority(halt_mode.as_ref(), event.as_ref(), &work, report.role);
         let decided_at = crate::work_scope::now_ms();
+        let review = read_stop_reviews(
+            program.scope(),
+            &work,
+            &report,
+            (halt_mode.as_ref(), event.as_ref()),
+            declared,
+            decided_at,
+        );
         report.halt = Some(halt_facts(
             program.scope(),
             &work,
             &snapshot,
             &report,
-            authority.as_ref(),
+            &review,
             decided_at,
         ));
     }
@@ -1405,6 +1412,7 @@ pub(super) fn inspect_with_native_mode(
     Ok(report)
 }
 
+#[implements("FR-057-AC-18")]
 fn sample_native_source(
     target: &Target,
     work: &Snapshot,
@@ -1431,9 +1439,15 @@ fn sample_native_source(
     {
         sample.guarded = ids;
     }
-    if work.binding.kind == "codex"
-        && let Some(mode) = halt_mode
-        && event.is_some_and(|event| event.halt.requests_codex_wake())
+    if let Some(mode) = halt_mode
+        && event.is_some_and(|event| {
+            work.binding.kind == "codex" && event.halt.requests_codex_wake()
+                || work.binding.kind == "claude"
+                    && !declared
+                    && mode.authority.is_none()
+                    && event.main_stop()
+                    && event.halt.requests_wait()
+        })
     {
         sample.builds = sources::local_builds(&work.binding.address, mode.deadline);
     }
@@ -1539,14 +1553,36 @@ fn inspect_build_wake(target: &Target, wake: &str) -> Result<Report, &'static st
     Ok(report)
 }
 
-fn read_halt_authority(
-    mode: Option<&HaltMode<'_>>,
-    event: Option<&Event>,
+enum StopReviews {
+    Protected(Option<review_authority::Projection>),
+    Ordinary(Option<reviews::Observation>),
+}
+
+#[implements("FR-057-AC-18")]
+fn read_stop_reviews(
+    program: &ProgramScope,
     work: &Snapshot,
-    role: &str,
-) -> Option<review_authority::Projection> {
-    let mode = mode.filter(|_| matches!(role, "code-lead" | "reviewer"))?;
-    review_authority::read(mode.authority?, event?, work, mode.raw_event, mode.deadline)
+    report: &Report,
+    (mode, event): (Option<&HaltMode<'_>>, Option<&Event>),
+    declared: bool,
+    now: i64,
+) -> StopReviews {
+    let review_role = matches!(report.role, "code-lead" | "reviewer");
+    if declared
+        || mode.is_some_and(|mode| mode.authority.is_some())
+        || event.is_some_and(|event| event.agent_id.is_some())
+    {
+        let projection = mode.filter(|_| review_role).and_then(|mode| {
+            review_authority::read(mode.authority?, event?, work, mode.raw_event, mode.deadline)
+        });
+        StopReviews::Protected(projection)
+    } else {
+        StopReviews::Ordinary(
+            review_role
+                .then(|| reviews::cached_for_stop(program, work, now))
+                .flatten(),
+        )
+    }
 }
 
 #[implements("FR-057-AC-18", "FR-057-AC-22")]
@@ -1940,7 +1976,7 @@ fn build_wait_facts(
     now: i64,
 ) -> crate::halt::Facts {
     let mut item = crate::halt::TicketFacts::default();
-    record_build_facts(&mut item, report, ticket, true, now);
+    record_build_facts(&mut item, report, ticket, true, false, now);
     crate::halt::Facts {
         since_ms: report.scope_set_at_ms,
         tickets: [(ticket.to_owned(), item)].into(),
@@ -1953,11 +1989,13 @@ fn build_wait_facts(
     }
 }
 
+#[implements("FR-057-AC-18")]
 fn record_build_facts(
     facts: &mut crate::halt::TicketFacts,
     report: &Report,
     ticket: &str,
     codex: bool,
+    ordinary_wait: bool,
     now: i64,
 ) {
     let builds = report
@@ -1965,15 +2003,23 @@ fn record_build_facts(
         .iter()
         .flatten()
         .filter(|build| build.ticket == ticket);
-    facts.builds.extend(
-        builds
-            .clone()
-            .filter(|build| build.finished.is_none())
-            .map(|build| build.attempt().to_owned()),
-    );
+    let epoch = report.epochs.since(ticket, report.scope_set_at_ms);
+    for build in builds.clone() {
+        if ordinary_wait {
+            if build.request_evidence.is_none() || !(epoch..=now).contains(&build.queued) {
+                continue;
+            }
+            if build.finished.is_some() {
+                facts.finished_builds.insert(build.attempt().to_owned());
+            } else if build.running_attempt(epoch, now).is_some() {
+                facts.builds.insert(build.attempt().to_owned());
+            }
+        } else if build.finished.is_none() {
+            facts.builds.insert(build.attempt().to_owned());
+        }
+    }
     facts.builds_available = report.builds.is_some();
     if codex {
-        let epoch = report.epochs.since(ticket, report.scope_set_at_ms);
         facts.codex_epoch_ms = Some(epoch);
         facts.running_attempts = builds
             .filter_map(|build| build.running_attempt(epoch, now))
@@ -1987,11 +2033,24 @@ fn halt_facts(
     work: &Snapshot,
     snapshot: &WorkspaceSnapshot,
     report: &Report,
-    authority: Option<&review_authority::Projection>,
+    review: &StopReviews,
     now: i64,
 ) -> crate::halt::Facts {
     let candidates = evidence::candidates(program, work, snapshot, now, None);
     let pulls = evidence::batch(candidates, now, Freshness::Decision);
+    project_halt_facts(program, work, snapshot, report, review, &pulls, now)
+}
+
+#[implements("FR-057-AC-18")]
+fn project_halt_facts(
+    program: &ProgramScope,
+    work: &Snapshot,
+    snapshot: &WorkspaceSnapshot,
+    report: &Report,
+    review: &StopReviews,
+    pulls: &evidence::Pulls,
+    now: i64,
+) -> crate::halt::Facts {
     let issues = snapshot
         .issues
         .iter()
@@ -1999,6 +2058,7 @@ fn halt_facts(
         .collect();
     let mut facts = crate::halt::Facts {
         since_ms: report.scope_set_at_ms,
+        ordinary_wait: matches!(review, StopReviews::Ordinary(_)) && work.binding.kind == "claude",
         dependency_held_request: report.dependency_held_request.clone(),
         codex: (work.binding.kind == "codex").then(|| crate::halt::CodexStop {
             recipient: work.binding.clone(),
@@ -2030,7 +2090,14 @@ fn halt_facts(
             item.blockers
                 .insert("OPERATOR-PAUSE".into(), format!("pause:{}", pause.at_ms));
         }
-        record_build_facts(item, report, ticket, facts.codex.is_some(), now);
+        record_build_facts(
+            item,
+            report,
+            ticket,
+            facts.codex.is_some(),
+            facts.ordinary_wait,
+            now,
+        );
         if !issue.attachments_complete {
             item.completion_unavailable = matches!(report.role, "code-lead" | "reviewer");
             continue;
@@ -2044,6 +2111,11 @@ fn halt_facts(
                 let valid = pulls
                     .get(&pr.url)
                     .filter(|pull| pull.fresh(now) && pull.draft == pr.draft);
+                let epoch = report.epochs.since(ticket, report.scope_set_at_ms);
+                let ordinary_review = |pull: &evidence::Pull, require_clean| {
+                    matches!(review, StopReviews::Ordinary(Some(records))
+                        if records.verifies_stop(ticket, pr, pull, epoch, now, require_clean))
+                };
                 let completed = match (role, valid) {
                     ("coder", Some(pull)) => {
                         pull.state == "OPEN"
@@ -2054,11 +2126,23 @@ fn halt_facts(
                             )
                     }
                     ("reviewer", Some(pull)) => {
-                        item.reviewer_turns = authority.and_then(|authority| {
-                            authority.reviewer_turns(ticket, pr, pull, report.scope_set_at_ms, now)
-                        });
-                        item.completion_unavailable = item.reviewer_turns.is_none();
-                        item.reviewer_turns.is_some()
+                        let reviewed = match review {
+                            StopReviews::Protected(authority) => {
+                                item.reviewer_turns = authority.as_ref().and_then(|authority| {
+                                    authority.reviewer_turns(
+                                        ticket,
+                                        pr,
+                                        pull,
+                                        report.scope_set_at_ms,
+                                        now,
+                                    )
+                                });
+                                item.completion_unavailable = item.reviewer_turns.is_none();
+                                item.reviewer_turns.is_some()
+                            }
+                            StopReviews::Ordinary(_) => ordinary_review(pull, false),
+                        };
+                        reviewed
                             && pull.state == "OPEN"
                             && matches!(
                                 pr.status,
@@ -2066,19 +2150,24 @@ fn halt_facts(
                             )
                     }
                     ("code-lead", Some(pull)) => {
-                        let review = authority.and_then(|authority| {
-                            authority.completion(
-                                role,
-                                ticket,
-                                pr,
-                                pull,
-                                report.scope_set_at_ms,
-                                now,
-                            )
-                        });
-                        item.completion_unavailable = review.is_none();
-                        item.review = review;
-                        item.review.is_some()
+                        let reviewed = match review {
+                            StopReviews::Protected(authority) => {
+                                item.review = authority.as_ref().and_then(|authority| {
+                                    authority.completion(
+                                        role,
+                                        ticket,
+                                        pr,
+                                        pull,
+                                        report.scope_set_at_ms,
+                                        now,
+                                    )
+                                });
+                                item.completion_unavailable = item.review.is_none();
+                                item.review.is_some()
+                            }
+                            StopReviews::Ordinary(_) => ordinary_review(pull, true),
+                        };
+                        reviewed
                             && terminal
                             && pull.state == "MERGED"
                             && pr.status == crate::PullRequestStatus::Merged
