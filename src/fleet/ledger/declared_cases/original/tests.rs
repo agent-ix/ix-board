@@ -39,7 +39,7 @@ fn fixture_store() -> (tempfile::TempDir, CaseStore, CaseRecord) {
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir()
         .unwrap();
-    let mut store = CaseStore::open(&directory.path().join("cases.sqlite3"), true).unwrap();
+    let store = CaseStore::open(&directory.path().join("cases.sqlite3"), true).unwrap();
     let case = CaseRecord {
         schema: 1,
         case_id: "case-1".into(),
