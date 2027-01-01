@@ -2096,6 +2096,27 @@ fn operating_original_pend_recovers_with_current_handler_after_originating_grant
         s.execute(&control, &mut p).unwrap_err().code,
         ErrorCode::Unavailable
     );
+    let before = s.outbox().unwrap();
+    let captured: Vec<u8> = s
+        .connection
+        .query_row(
+            "SELECT result FROM operating_prepared WHERE id=?1",
+            [serde_json::to_vec(&control.id).unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let captured: Decision = serde_json::from_slice(&captured).unwrap();
+    assert_eq!(captured.publications.len(), 1);
+    assert_eq!(captured.publications[0].kind, "E461");
+    assert_eq!(captured.publications[0].cause, control.id);
+    assert_eq!(captured.publications[0].subject, control.subject);
+    assert!(
+        !before
+            .iter()
+            .any(|publication| publication.id == captured.publications[0].id),
+        "the captured E461 must wait for original native pend readback"
+    );
+    assert!(captured.effects.is_empty());
     let native_original = p.pending.clone().unwrap();
     assert_eq!(p.pend_calls, 1);
     p.inputs.remove(&control.id);
@@ -2119,6 +2140,10 @@ fn operating_original_pend_recovers_with_current_handler_after_originating_grant
     drop(s);
     let mut s = store::Store::open(&path).unwrap();
     let done = s.recover_original(&recovery, &mut p).unwrap();
+    assert_eq!(
+        done, captured,
+        "recovery commits the complete original prepared disposition"
+    );
     assert_eq!(done.row, "M57-T23");
     assert_eq!(done.revision, 2);
     let Some(Record::Cadence(after)) = &done.next else {
@@ -2131,13 +2156,34 @@ fn operating_original_pend_recovers_with_current_handler_after_originating_grant
         p.pend_calls, 1,
         "recovery must only read the original native operation"
     );
-    assert!(done.publications.is_empty());
-    assert!(s.outbox().unwrap().is_empty());
+    // M57-T23 emits E461. Recovery commits that captured publication once under its original cause.
+    let expected_outbox: BTreeMap<_, _> = before
+        .into_iter()
+        .chain(captured.publications)
+        .map(|publication| (publication.id.clone(), publication))
+        .collect();
+    let actual_outbox = |store: &store::Store| {
+        store
+            .outbox()
+            .unwrap()
+            .into_iter()
+            .map(|publication| (publication.id.clone(), publication))
+            .collect::<BTreeMap<_, _>>()
+    };
+    assert_eq!(actual_outbox(&s), expected_outbox);
     assert_eq!(
         s.recover_original(&recovery, &mut ports::Closed).unwrap(),
         done
     );
     assert_eq!(s.execute(&control, &mut ports::Closed).unwrap(), done);
+    assert_eq!(
+        actual_outbox(&s),
+        expected_outbox,
+        "both original replays preserve the exact outbox"
+    );
+    assert_eq!(p.pend_calls, 1);
+    assert_eq!(p.register_calls, 1);
+    assert_eq!(p.pending.as_ref(), Some(&native_original));
     let authorization: Vec<u8> = s
         .connection
         .query_row("SELECT authorization FROM operating_recovery", [], |row| {
