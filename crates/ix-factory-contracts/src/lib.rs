@@ -9,6 +9,7 @@
 
 pub mod codec;
 pub mod error;
+pub mod event;
 pub mod identity;
 pub mod machine;
 pub mod permission;

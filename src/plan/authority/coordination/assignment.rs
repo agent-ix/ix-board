@@ -1522,12 +1522,27 @@ impl Move {
 
     #[implements("FR-1584-AC-4")]
     fn withdraw_offer(
-        self,
+        mut self,
         j: &mut Journal<'_>,
         op: &Original,
         withdrawal: &OfferWithdrawal,
     ) -> Result<(), Hold> {
+        if op.issuer != "M49"
+            || !op.valid()
+            || current(&j.rows, &self.proposal.id) != Some(&self)
+            || !matches!(
+                self.phase,
+                Phase::Committed
+                    | Phase::DispatchPending
+                    | Phase::Delivered
+                    | Phase::Adopted
+                    | Phase::Active
+            )
+        {
+            return Err(Hold::Stale);
+        }
         let (origin, issued) = handoff::withdrawable(&j.rows, &withdrawal.offer)?;
+        let id = &withdrawal.case.subject.issued_id;
         let member = self
             .proposal
             .members
@@ -1568,15 +1583,27 @@ impl Move {
             || self.proposal.id != withdrawal.assignment
             || self.order != withdrawal.order
             || case_revision != withdrawal.case.revision
+            || self.fenced.contains(id)
+            || self.transferred.contains(id)
+            || self.returned.contains(id)
         {
             return Err(Hold::Unverified("M12 exact offered withdrawal"));
         }
-        self.update(
-            j,
-            op,
-            Disposition::WithdrawOffer(Box::new(withdrawal.clone())),
-        )
-        .map(|_| ())
+        if protection::busy(
+            &j.rows,
+            &self.proposal.id,
+            Some(&BTreeSet::from([id.clone()])),
+        ) {
+            return Err(Hold::Unverified("M31 member custody"));
+        }
+        self.active.remove(id);
+        self.returned.insert(id.clone());
+        if self.returned.len() + self.transferred.len() == self.proposal.members.len() {
+            self.phase = Phase::Cancelled;
+        }
+        self.offer_withdrawal = Some(Box::new(withdrawal.clone()));
+        self.save(j, op, Some(journal::key("E078", &(op, withdrawal))?))?;
+        Ok(())
     }
 
     #[implements("FR-1572-AC-1", "FR-1572-AC-3", "FR-1572-AC-5")]
@@ -1753,10 +1780,7 @@ impl Move {
             {
                 return Err(Hold::Unverified("M31 transfer custody"));
             }
-            Disposition::Release
-            | Disposition::Withdraw
-            | Disposition::WithdrawOffer(_)
-            | Disposition::Elapsed(_)
+            Disposition::Release | Disposition::Withdraw | Disposition::Elapsed(_)
                 if protection::busy(&j.rows, &self.proposal.id, None) =>
             {
                 return Err(Hold::Unverified("M31 release custody"));
@@ -1894,18 +1918,13 @@ impl Move {
             {
                 self.phase = Phase::Released
             }
-            action @ (Disposition::Withdraw | Disposition::WithdrawOffer(_))
+            Disposition::Withdraw
                 if op.issuer == "M49"
                     && !matches!(self.phase, Phase::TransferPending | Phase::Proposed) =>
             {
                 self.phase = Phase::Cancelled;
-                if let Disposition::WithdrawOffer(withdrawal) = action {
-                    self.offer_withdrawal = Some(withdrawal);
-                }
-                emit = Some(match self.offer_withdrawal.as_deref() {
-                    Some(binding) => journal::key("E078", &(op, binding))?,
-                    None => journal::key("E078", op)?,
-                });
+                self.offer_withdrawal = None;
+                emit = Some(journal::key("E078", op)?);
             }
             _ => return Err(Hold::Unverified("M12 case, fence or custody settlement")),
         }
@@ -2253,7 +2272,10 @@ pub(crate) mod tests {
         }
     }
     fn scope(m: &Move, n: &Native) -> CaseAuthorityCut {
-        let member = &m.proposal.members[0];
+        member_scope(m, n, &m.proposal.members[0])
+    }
+
+    fn member_scope(m: &Move, n: &Native, member: &Member) -> CaseAuthorityCut {
         CaseAuthorityCut {
             program: m.proposal.program.clone(),
             case: member.case.subject.clone(),
@@ -2853,19 +2875,28 @@ pub(crate) mod tests {
 
     impl HandoffFixture {
         fn new(standalone: bool, route: Route) -> Self {
+            Self::with_source(standalone, route, 1, "Committed")
+        }
+
+        fn with_source(standalone: bool, route: Route, members: usize, phase: &str) -> Self {
             let (mut db, p) = governing::Record::ready_fixture();
             enroll(&mut db, &p);
             let name = p.name().to_owned();
             let mut j = Journal::open(&mut db, &p).unwrap();
-            let mut proposal = setup(&mut j, Route::Native);
-            proposal.members.truncate(1);
+            let source_route = if matches!(phase, "DispatchPending" | "Delivered") {
+                Route::Relay
+            } else {
+                Route::Native
+            };
+            let mut proposal = setup(&mut j, source_route);
+            proposal.members.truncate(members);
             if standalone {
                 proposal.members[0].case = version("standalone");
                 proposal.members[0].change = None;
             }
             set_kind(&mut proposal);
-            let source = reach(&mut j, proposal, "Committed");
-            let mut target = transfer_target(&mut j, &source, true);
+            let source = reach(&mut j, proposal, phase);
+            let mut target = transfer_target(&mut j, &source, false);
             target.route = route;
             if let Some((_, claim)) = &mut target.members[0].change {
                 *claim = source
@@ -3307,10 +3338,19 @@ pub(crate) mod tests {
         }
 
         fn withdraw_predecessor(&mut self) -> Original {
+            self.rollback_offer();
+            let (op, binding) = self.stage_predecessor_withdrawal();
+            self.run(&op).unwrap();
+            let event = journal::key("E078", &(&op, &binding)).unwrap();
+            self.run(&event).unwrap();
+            event
+        }
+
+        fn rollback_offer(&mut self) {
             let p = self.fetch();
             let j = Journal::open(&mut self.db, &p).unwrap();
             let fenced = current(&j.rows, &self.source.proposal.id).unwrap().clone();
-            let roll_back = journal::key("M21", &"cancel-fence").unwrap();
+            let roll_back = journal::key("M21", &("cancel-fence", &self.original)).unwrap();
             let request = Request {
                 assignment: fenced.proposal.id.clone(),
                 revision: fenced.revision,
@@ -3318,25 +3358,28 @@ pub(crate) mod tests {
             };
             self.stage_assignment(&roll_back, request, &["Custody", "Relay"]);
             self.run(&roll_back).unwrap();
-            let op = journal::key("M49", &"withdraw").unwrap();
+        }
+
+        fn stage_predecessor_withdrawal(&mut self) -> (Original, OfferWithdrawal) {
+            let p = self.fetch();
+            let j = Journal::open(&mut self.db, &p).unwrap();
+            let current = current(&j.rows, &self.source.proposal.id).unwrap().clone();
+            let op = journal::key("M49", &("withdraw", &self.original)).unwrap();
             let binding = OfferWithdrawal {
                 offer: self.request.offer.clone(),
                 transfer: self.original.clone(),
                 case: self.request.member.clone(),
                 epoch: self.request.epoch,
-                assignment: fenced.proposal.id.clone(),
-                order: fenced.order,
+                assignment: current.proposal.id.clone(),
+                order: current.order,
             };
             let request = Request {
-                assignment: fenced.proposal.id,
-                revision: fenced.revision + 1,
+                assignment: current.proposal.id,
+                revision: current.revision,
                 input: Input::Update(Disposition::WithdrawOffer(Box::new(binding.clone()))),
             };
             self.stage_assignment(&op, request, &["Custody", "Case"]);
-            self.run(&op).unwrap();
-            let event = journal::key("E078", &(&op, &binding)).unwrap();
-            self.run(&event).unwrap();
-            event
+            (op, binding)
         }
 
         fn issue_competitor(&mut self) -> Original {
@@ -3692,16 +3735,30 @@ pub(crate) mod tests {
     #[test]
     #[trace("FR-1584-AC-4", "FR-1584-AC-7")]
     fn m21_m17_reads_and_recovers_the_canonical_request_until_exact_settlement() {
+        use crate::factory::model::Timestamp;
+        use ix_factory_contracts::event::{MessageRequestedEnvelope, MessageRequestedKind};
+
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Readback<'a> {
+            #[serde(borrow)]
+            request: &'a serde_json::value::RawValue,
+            settlement: Option<Original>,
+            pending: bool,
+        }
+
         let mut f = HandoffFixture::new(true, Route::Native);
         f.upgrade();
-        f.fence_and_open();
         let original = f.original.clone();
+        f.stage_fence();
+        f.run(&original).unwrap();
+        let decision_revision = f.fetch().revision().to_string();
+        f.run(&original).unwrap();
         let caller = "host:work:m17";
         let read = |f: &mut HandoffFixture, caller| {
             let p = f.fetch();
             let mut j = Journal::open(&mut f.db, &p).unwrap();
             handoff::read_send_original(&mut j, &original, caller)
-                .map(|result| serde_json::from_str::<serde_json::Value>(&result).unwrap())
         };
         assert_eq!(read(&mut f, caller), Err(Hold::Unverified("Relay")));
         ingress::witness(
@@ -3717,17 +3774,83 @@ pub(crate) mod tests {
         let first = read(&mut f, caller).unwrap();
         f.db.owner_sources.remove("Controller");
         assert_eq!(read(&mut f, caller), Ok(first.clone()));
-        assert_eq!(first["request"]["kind"], "ix://agent-ix/dev-team/E093");
-        assert_eq!(first["request"]["version"], 1);
-        let payload = &first["request"]["payload"];
-        assert_eq!(payload.as_object().unwrap().len(), 5);
-        assert!(payload["message"].is_object());
-        assert_eq!(payload["destination"]["tab"], "second");
-        assert_eq!(payload["intent"]["kind"], "assignment_offer");
-        assert!(payload["occurred_at"].is_string());
+        let first: Readback<'_> = serde_json::from_str(&first).unwrap();
+        let event =
+            MessageRequestedEnvelope::<Timestamp>::decode(first.request.get().as_bytes()).unwrap();
         let send = f.send_link();
-        assert_eq!(payload["deduplication_key"], send.deduplication_key);
-        assert_eq!(first["pending"], true);
+        assert_eq!(event.event_kind, MessageRequestedKind::E093);
+        assert_eq!(event.event_id.kind, "event");
+        assert_eq!(event.event_id.issuer, "M21");
+        assert_eq!(event.event_id.issued_id, send.operation.id);
+        assert_eq!(event.subject_id.kind, "message_request");
+        assert_eq!(event.subject_id.issuer, send.request.issuer);
+        assert_eq!(event.subject_id.issued_id, send.request.id);
+        assert_eq!(event.subject_revision.revision, f.request.offer.revision);
+        assert_eq!(event.producer_identity.issuer, "Relay");
+        assert_eq!(event.producer_identity.issued_id, f.request.sender);
+        assert_eq!(event.occurred_at.clock_domain, "Board.utc");
+        assert_eq!(event.occurred_at.timestamp, event.observed_at);
+        assert_eq!(event.causation_event_id.issuer, "M12");
+        assert_eq!(event.causation_event_id.issued_id, original.id);
+        assert_eq!(
+            event.authority_reference.reference,
+            event.causation_event_id
+        );
+        assert_eq!(event.authority_reference.scope, event.subject_revision);
+        assert_eq!(
+            event.model_revision.issuer,
+            "ix://agent-ix/ix-board/machine_m21"
+        );
+        assert_eq!(event.correlation_id, f.request.offer.id.id);
+        let program = event.program_revision.as_ref().unwrap();
+        assert_eq!(program.subject.issued_id, f.name);
+        assert_eq!(program.revision, decision_revision);
+        assert_eq!(event.case_revision, Some(f.request.member.clone()));
+        let epoch = event.assignment_epoch.as_ref().unwrap();
+        assert_eq!(epoch.assignment.issued_id, f.source.proposal.id.id);
+        assert_eq!(epoch.epoch, f.request.epoch);
+        assert_eq!(event.payload.occurred_at, event.occurred_at.timestamp);
+        assert_eq!(event.payload.destination.tab, "second");
+        assert_eq!(event.payload.deduplication_key, send.deduplication_key);
+        let p = f.fetch();
+        let j = Journal::open(&mut f.db, &p).unwrap();
+        let origin = offer_origin(&j.rows, &original).unwrap();
+        assert_eq!(
+            serde_json::Value::Object(event.payload.message.clone()),
+            serde_json::to_value(origin).unwrap()
+        );
+        assert_eq!(
+            event
+                .evidence_references
+                .iter()
+                .map(|e| (&e.reference.issuer, &e.reference.issued_id))
+                .collect::<Vec<_>>(),
+            [
+                &origin.authorization.coordinator,
+                &origin.authorization.declaration,
+                &origin.authorization.case,
+                &origin.authorization.registration
+            ]
+            .map(|e| (&e.issuer, &e.id)),
+        );
+        drop(j);
+        let mut wire: serde_json::Value = serde_json::from_str(first.request.get()).unwrap();
+        assert_eq!(wire["schema_version"], "1");
+        assert_eq!(wire["payload"].as_object().unwrap().len(), 5);
+        assert_eq!(wire["payload"]["intent"]["kind"], "assignment_offer");
+        wire["schema_version"] = serde_json::json!(1);
+        assert!(
+            MessageRequestedEnvelope::<Timestamp>::decode(&serde_json::to_vec(&wire).unwrap())
+                .is_err()
+        );
+        wire["schema_version"] = serde_json::json!("1");
+        wire["authority_reference"]["scope"]["revision"] = serde_json::json!("other-revision");
+        assert!(
+            MessageRequestedEnvelope::<Timestamp>::decode(&serde_json::to_vec(&wire).unwrap())
+                .is_err()
+        );
+        assert!(first.pending);
+        assert_eq!(first.settlement, None);
         let response = key("E094");
         let mut wrong = send.clone();
         wrong.operation = key("E093");
@@ -3747,12 +3870,15 @@ pub(crate) mod tests {
             &("M17.read_e093", &original, caller),
         );
         let recovered = read(&mut f, caller).unwrap();
-        assert_eq!(recovered["request"], first["request"]);
+        let recovered: Readback<'_> = serde_json::from_str(&recovered).unwrap();
+        assert_eq!(recovered.request.get(), first.request.get());
         assert_eq!(
-            recovered["settlement"],
-            serde_json::to_value(response).unwrap()
+            MessageRequestedEnvelope::<Timestamp>::decode(recovered.request.get().as_bytes())
+                .unwrap(),
+            event
         );
-        assert_eq!(recovered["pending"], false);
+        assert_eq!(recovered.settlement, Some(response));
+        assert!(!recovered.pending);
         assert_eq!(
             f.projection()
                 .iter()
@@ -4916,6 +5042,135 @@ pub(crate) mod tests {
         );
     }
 
+    fn witness_partial_offer_withdrawal(from: &str, to: &str) {
+        let mut f = HandoffFixture::with_source(false, Route::Native, 2, from);
+        f.upgrade();
+        let assignment = f.source.proposal.id.clone();
+        let removed = f.source.proposal.members[0].clone();
+        let retained = f.source.proposal.members[1].clone();
+        let mut custody = None;
+        if from == "Active" {
+            let id = retained.case.subject.issued_id.clone();
+            let op = journal::key("E040", &id).unwrap();
+            let request = Request {
+                assignment: assignment.clone(),
+                revision: f.source.revision,
+                input: Input::Update(Disposition::Activate(id)),
+            };
+            f.stage_assignment(&op, request, &["Case"]);
+            f.run(&op).unwrap();
+        }
+
+        let first = f.request.clone();
+        let first_original = f.original.clone();
+        let p = f.fetch();
+        let j = Journal::open(&mut f.db, &p).unwrap();
+        f.request.member = retained.case.clone();
+        let retained_case = &retained.change.as_ref().unwrap().0;
+        f.request.member.revision = f
+            .source
+            .assigned(&j, &retained_case.ticket)
+            .unwrap()
+            .revision
+            .to_string();
+        f.request.epoch = retained.epoch;
+        f.request.offer.id = journal::key("M21", &"other-member-offer").unwrap();
+        f.request.send = journal::key("M17", &"other-member-send").unwrap();
+        f.original = journal::key("E076", &(&assignment, f.source.order, &f.request)).unwrap();
+        f.source = current(&j.rows, &assignment).unwrap().clone();
+        let unrelated = f.request.offer.clone();
+        let unrelated_original = f.original.clone();
+        f.fence_and_open();
+        f.rollback_offer();
+
+        f.request = first;
+        f.original = first_original;
+        let p = f.fetch();
+        let j = Journal::open(&mut f.db, &p).unwrap();
+        f.source = current(&j.rows, &assignment).unwrap().clone();
+        f.fence_and_open();
+        f.rollback_offer();
+        let p = f.fetch();
+        let j = Journal::open(&mut f.db, &p).unwrap();
+        let before = current(&j.rows, &assignment).unwrap().clone();
+        assert_eq!(format!("{:?}", before.phase), from);
+        if let Some(adopted) = &before.adopted
+            && from == "Active"
+        {
+            let kept = member_scope(&before, &adopted.native, &retained);
+            let removed = member_scope(&before, &adopted.native, &removed);
+            let action = "qualify only the second member's pending local write";
+            ingress::witness(
+                &mut f.db,
+                &f.name,
+                &["Seat", "Dispatch", "Declaration", "Case", "Custody"],
+                &(&kept, action),
+            );
+            protection::Owner::open(&mut f.db, &kept)
+                .unwrap()
+                .reserve_write(&kept, &action)
+                .unwrap();
+            custody = Some((kept, removed));
+        }
+        let before_index: Index =
+            serde_json::from_str(f.db.custody_index.as_deref().unwrap()).unwrap();
+        let (op, binding) = f.stage_predecessor_withdrawal();
+        f.run(&op).unwrap();
+        let event = journal::key("E078", &(&op, &binding)).unwrap();
+        f.run(&event).unwrap();
+
+        let after_revision = f.fetch().revision();
+        f.run(&op).unwrap();
+        f.run(&event).unwrap();
+        assert_eq!(f.fetch().revision(), after_revision);
+        let after_index: Index =
+            serde_json::from_str(f.db.custody_index.as_deref().unwrap()).unwrap();
+        let (removed_case, claim) = removed.change.as_ref().unwrap();
+        let removed_claims = [
+            digest(&("case", &removed.case.subject)).unwrap(),
+            digest(&("ticket", &removed_case.ticket)).unwrap(),
+            digest(&("reservation", &claim.reservation)).unwrap(),
+            digest(&("grant", &claim.grant.approval, &removed_case.ticket)).unwrap(),
+        ];
+        let mut expected = before_index.claims;
+        for claim in removed_claims {
+            assert_eq!(expected.remove(&claim), Some(assignment.clone()));
+        }
+        assert_eq!(after_index.claims, expected);
+        assert_eq!(after_index.epochs, before_index.epochs);
+        let p = f.fetch();
+        let j = Journal::open(&mut f.db, &p).unwrap();
+        let after = current(&j.rows, &assignment).unwrap();
+        assert_eq!(format!("{:?}", after.phase), to);
+        assert_eq!(after.order, before.order);
+        assert_eq!(after.proposal, before.proposal);
+        assert_eq!(
+            after.returned,
+            BTreeSet::from([removed.case.subject.issued_id.clone()])
+        );
+        assert_eq!(spends(&j.rows).count(), 2);
+        if let Some((kept, removed)) = &custody {
+            assert_eq!(qualify(&j.rows, kept, true), Ok(after));
+            assert_eq!(
+                qualify(&j.rows, removed, true),
+                Err(Hold::Refused("M12 current custody"))
+            );
+            assert!(protection::busy(
+                &j.rows,
+                &assignment,
+                Some(&BTreeSet::from([kept.case.issued_id.clone()]))
+            ));
+        }
+        assert_eq!(
+            handoff::witness_rows(&j.rows, &unrelated),
+            [("T01", unrelated_original)]
+        );
+        assert_eq!(
+            handoff::witness_rows(&j.rows, &f.request.offer).last(),
+            Some(&("T12", event))
+        );
+    }
+
     fn receipt(m: &Move, event: &str) -> Receipt {
         Receipt {
             message: key("message"),
@@ -5398,6 +5653,9 @@ pub(crate) mod tests {
             match row[3] {
                 "m12_t15r_refused" => handoff_case_mismatch(false, Route::Relay),
                 "m12_t15n_refused" => handoff_case_mismatch(true, Route::Native),
+                operation if operation.ends_with("_partial_offer") => {
+                    witness_partial_offer_withdrawal(row[1], row[2]);
+                }
                 _ => witness_row(row[1], row[2], row[3]),
             }
             assert!(!row[4].is_empty());
@@ -5406,7 +5664,7 @@ pub(crate) mod tests {
             }
             edges.push((row[1], row[2]));
         }
-        assert_eq!(triggers.len(), 71);
+        assert_eq!(triggers.len(), 76);
         for _ in 0..phases.len() {
             for &(from, to) in &edges {
                 if reachable.contains(from) {
@@ -5964,18 +6222,21 @@ pub(super) fn withdrew(
     origin: &handoff::Origin,
     issued: Option<&handoff::Issued>,
 ) -> bool {
-    records(rows).any(|(_, record)| {
+    records(rows).any(|(operation, record)| {
         let Movement::Assignment(movement) = &record.movement else {
             return false;
         };
         movement.event.as_ref() == Some(original)
             && original.issuer == "E078"
-            && movement.phase == Phase::Cancelled
             && movement
                 .offer_withdrawal
                 .as_deref()
                 .is_some_and(|withdrawal| {
-                    withdrawal.offer == origin.request.offer
+                    journal::key("E078", &(operation, withdrawal)).as_ref() == Ok(original)
+                        && movement
+                            .returned
+                            .contains(&withdrawal.case.subject.issued_id)
+                        && withdrawal.offer == origin.request.offer
                         && withdrawal.transfer == origin.operation
                         && withdrawal.assignment == movement.proposal.id
                         && withdrawal.order == movement.order

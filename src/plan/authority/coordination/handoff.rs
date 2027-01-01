@@ -4,12 +4,18 @@
 //! M21 offer decisions and their immutable Board owner records (FR-1584).
 use ix_factory_contracts::{
     Validate,
+    event::{
+        AssignmentEpoch, EvidenceReference, LaneAddress, MessageIntent, MessageRequested,
+        MessageRequestedEnvelope, MessageRequestedKind, MessageRequestedProducer,
+        MessageRequestedSubject, MessageRequestedVersion, Occurrence,
+    },
     identity::{QualifiedRef, SubjectRevision},
     scope::DeclarationBinding,
 };
 use ix_trace_rs::implements;
 
 use super::*;
+use crate::factory::model::Timestamp;
 
 const OFFER_DEADLINE_MS: Option<i64> = None;
 
@@ -313,30 +319,6 @@ enum Intent {
     },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct MessageRequested {
-    occurred_at: crate::factory::model::Timestamp,
-    message: Origin,
-    destination: LaneAddress,
-    intent: MessageIntent,
-    deduplication_key: String,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-enum MessageIntent {
-    AssignmentOffer,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LaneAddress {
-    server: String,
-    workspace: String,
-    tab: String,
-}
-
 /// The same M17 request identity must accompany either queued or refused
 /// settlement, even after M17 recovers a lost reply.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -347,21 +329,7 @@ pub(super) struct SendLink {
     pub(super) deduplication_key: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SendEnvelope {
-    kind: SendKind,
-    version: u8,
-    original: Original,
-    issuer: String,
-    payload: MessageRequested,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-enum SendKind {
-    #[serde(rename = "ix://agent-ix/dev-team/E093")]
-    MessageRequested,
-}
+type SendEnvelope = MessageRequestedEnvelope<Timestamp>;
 
 #[derive(Serialize)]
 struct SendReadback<'a> {
@@ -592,6 +560,115 @@ pub(super) fn send_link(origin: &Origin) -> Result<SendLink, Hold> {
     })
 }
 
+fn send_envelope(
+    program: &ProgramDefinition,
+    origin: &Origin,
+    send: &SendLink,
+    now: i64,
+) -> Result<SendEnvelope, Hold> {
+    let request = &origin.request;
+    if !request
+        .sender
+        .parse::<relay_core::Address>()
+        .is_ok_and(|sender| sender.tab().is_some())
+    {
+        return Err(Hold::Unverified("M17 exact sender lane"));
+    }
+    let destination = request
+        .recipient
+        .lane
+        .parse::<relay_core::Address>()
+        .map_err(|_| Hold::Unverified("M17 exact destination"))?;
+    let timestamp = Timestamp::from_millis(now).map_err(|_| Hold::Stale)?;
+    let reference = |kind: &str, issuer: &str, id: &str| QualifiedRef {
+        kind: kind.into(),
+        issuer: issuer.into(),
+        issued_id: id.into(),
+    };
+    let subject_id = reference("message_request", &send.request.issuer, &send.request.id);
+    let subject_revision = SubjectRevision {
+        subject: subject_id.clone(),
+        revision: request.offer.revision.clone(),
+    };
+    let causation_event_id = reference("event", "M12", &origin.operation.id);
+    let authorities = &origin.authorization;
+    let evidence_references = [
+        &authorities.coordinator,
+        &authorities.declaration,
+        &authorities.case,
+        &authorities.registration,
+    ]
+    .into_iter()
+    .map(|evidence| EvidenceReference {
+        reference: reference("observation", &evidence.issuer, &evidence.id),
+        scope: subject_revision.clone(),
+    })
+    .collect();
+    let serde_json::Value::Object(message) =
+        serde_json::to_value(origin).map_err(|_| Hold::Conflict)?
+    else {
+        return Err(Hold::Conflict);
+    };
+    let model_revision = digest(&(
+        include_str!("../../../../spec/machines/machine_m21.md"),
+        include_str!("../../../../spec/machines/FR-1584.md"),
+    ))?;
+    let envelope = SendEnvelope {
+        event_id: reference("event", "M21", &send.operation.id),
+        event_kind: MessageRequestedKind::E093,
+        schema_version: MessageRequestedVersion::V1,
+        producer: MessageRequestedProducer::AuthorizedSender,
+        producer_identity: reference("lane_address", "Relay", &request.sender),
+        subject_kind: MessageRequestedSubject::MessageRequest,
+        subject_id,
+        authority_reference: EvidenceReference {
+            reference: causation_event_id.clone(),
+            scope: subject_revision.clone(),
+        },
+        subject_revision,
+        occurred_at: Occurrence {
+            timestamp,
+            clock_domain: "Board.utc".into(),
+        },
+        observed_at: timestamp,
+        model_revision: reference(
+            "model_revision",
+            "ix://agent-ix/ix-board/machine_m21",
+            &model_revision,
+        ),
+        correlation_id: request.offer.id.id.clone(),
+        causation_event_id,
+        evidence_references,
+        program_revision: Some(SubjectRevision {
+            subject: reference("program", "Board", program.name()),
+            revision: program.revision().to_string(),
+        }),
+        case_revision: Some(request.member.clone()),
+        assignment_epoch: Some(AssignmentEpoch {
+            assignment: reference("assignment", "Board", &origin.predecessor.id),
+            epoch: request.epoch,
+        }),
+        payload: MessageRequested {
+            occurred_at: timestamp,
+            message,
+            destination: LaneAddress {
+                server: destination.server().into(),
+                workspace: destination.workspace().into(),
+                tab: destination
+                    .tab()
+                    .ok_or(Hold::Unverified("M17 exact destination tab"))?
+                    .into(),
+            },
+            intent: MessageIntent::AssignmentOffer,
+            deduplication_key: send.deduplication_key.clone(),
+        },
+    };
+    envelope
+        .validate()
+        .map_err(|_| Hold::Unverified("E093 envelope coordinates"))?;
+    Ok(envelope)
+}
+
 /// Read the original E093 as a locally authenticated, Relay-delegated M17
 /// consumer. The selector alone cannot read another program's send intent.
 #[implements("FR-1584-AC-4", "FR-1584-AC-7")]
@@ -629,6 +706,9 @@ pub(super) fn read_send_original(
     let Some(Intent::Send(envelope)) = &step.intent else {
         return Err(Hold::Conflict);
     };
+    envelope
+        .validate()
+        .map_err(|_| Hold::Unverified("E093 envelope coordinates"))?;
     let head = current(&j.rows, &step.offer.origin.request.offer)?;
     let settlement = transitions(&j.rows)
         .find(|item| {
@@ -645,35 +725,15 @@ pub(super) fn read_send_original(
 
 impl Offer {
     #[implements("FR-1584-AC-2", "FR-1584-AC-7")]
-    fn open(origin: Origin, now: i64, duration: Option<i64>) -> Result<Transition, Hold> {
+    fn open(
+        program: &ProgramDefinition,
+        origin: Origin,
+        now: i64,
+        duration: Option<i64>,
+    ) -> Result<Transition, Hold> {
         let request = &origin.request;
         let send = send_link(&origin)?;
-        let destination = request
-            .recipient
-            .lane
-            .parse::<relay_core::Address>()
-            .map_err(|_| Hold::Unverified("M17 exact destination"))?;
-        let intent = Intent::Send(Box::new(SendEnvelope {
-            kind: SendKind::MessageRequested,
-            version: 1,
-            original: send.operation.clone(),
-            issuer: request.sender.clone(),
-            payload: MessageRequested {
-                occurred_at: crate::factory::model::Timestamp::from_millis(now)
-                    .map_err(|_| Hold::Stale)?,
-                message: origin.clone(),
-                destination: LaneAddress {
-                    server: destination.server().into(),
-                    workspace: destination.workspace().into(),
-                    tab: destination
-                        .tab()
-                        .ok_or(Hold::Unverified("M17 exact destination tab"))?
-                        .into(),
-                },
-                intent: MessageIntent::AssignmentOffer,
-                deduplication_key: send.deduplication_key.clone(),
-            },
-        }));
+        let intent = Intent::Send(Box::new(send_envelope(program, &origin, &send, now)?));
         let deadline = duration
             .map(|ms| {
                 Ok(Deadline {
@@ -1111,7 +1171,7 @@ pub(super) fn witness_approval(
 #[cfg(test)]
 pub(super) fn open_with_test_deadline(j: &mut Journal<'_>, operation: &Original) -> Original {
     let origin = assignment::offer_origin(&j.rows, operation).unwrap();
-    let step = Offer::open(origin.clone(), 10, Some(10)).unwrap();
+    let step = Offer::open(&j.program, origin.clone(), 10, Some(10)).unwrap();
     let instance = step.offer.deadline.as_ref().unwrap().instance.clone();
     save(j, step).unwrap();
     instance
@@ -1175,7 +1235,9 @@ pub(super) fn projected_witness(rows: &[journal::Record], binding: &Binding) -> 
             | Some(Intent::Divergence { operation, cause }) => {
                 Some((operation.clone(), cause.clone()))
             }
-            Some(Intent::Send(request)) => Some((request.original.clone(), step.original.clone())),
+            Some(Intent::Send(_)) => {
+                Some((step.offer.send.operation.clone(), step.original.clone()))
+            }
             None => None,
         },
         clock: step
@@ -1269,6 +1331,7 @@ fn open(j: &mut Journal<'_>, original: &Original) -> Result<(), Hold> {
         return Err(Hold::Unverified("M12 original predecessor fence"));
     }
     let step = Offer::open(
+        &j.program,
         origin.clone(),
         crate::work_scope::now_ms(),
         OFFER_DEADLINE_MS,
