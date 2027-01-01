@@ -7,6 +7,7 @@ use ix_factory_contracts::{
     identity::{QualifiedRef, SubjectRevision},
     scope::DeclarationBinding,
 };
+use ix_trace_rs::implements;
 
 use super::*;
 
@@ -426,6 +427,7 @@ enum DefiningEventKind {
 }
 
 impl Expiry {
+    #[implements("FR-1584-AC-2")]
     fn original(&self) -> Result<Original, Hold> {
         let payload = &self.payload;
         let clock = &payload.deadline;
@@ -475,6 +477,7 @@ fn current<'a>(rows: &'a [journal::Record], binding: &Binding) -> Result<&'a Off
 }
 
 impl Offer {
+    #[implements("FR-1584-AC-2", "FR-1584-AC-7")]
     fn open(origin: Origin, now: i64, duration: Option<i64>) -> Result<Transition, Hold> {
         let request = &origin.request;
         let stable = (
@@ -563,6 +566,7 @@ impl Offer {
         })
     }
 
+    #[implements("FR-1584-AC-1", "FR-1584-AC-3", "FR-1584-AC-4", "FR-1584-AC-8")]
     fn observe(&self, original: &Original, observation: &Observation) -> Result<Transition, Hold> {
         use Observation as Input;
         use Phase::*;
@@ -733,6 +737,7 @@ fn save(j: &mut Journal<'_>, step: Transition) -> Result<(), Hold> {
 
 /// Resolve a successor and its registration from the same owner cut as the
 /// transfer write. The accepted receipt cannot authorize a different proposal.
+#[implements("FR-1584-AC-5", "FR-1584-AC-6", "FR-1584-AC-8", "FR-1584-AC-9")]
 pub(super) fn qualify_issue(
     j: &mut Journal<'_>,
     op: &Original,
@@ -888,6 +893,7 @@ pub(super) fn witness_rows(
 
 /// Resolve Board originals or prior handoff dispositions without using the
 /// mutable Controller slot. A fresh external input still needs its owner.
+#[implements("FR-1584-AC-4", "FR-1584-AC-6")]
 pub(super) fn advance_retained(
     j: &mut Journal<'_>,
     original: &Original,
@@ -920,6 +926,7 @@ pub(super) fn advance_retained(
         .map(|step| replay(j, step))
 }
 
+#[implements("FR-1584-AC-2", "FR-1584-AC-4", "FR-1584-AC-6")]
 fn replay(j: &Journal<'_>, step: &Transition) -> Result<(), Hold> {
     if let Some(expiry) = &step.expiry
         && (expiry.original()? != step.original
@@ -950,6 +957,7 @@ pub(super) fn has_external_input(rows: &[journal::Record], original: &Original) 
     transitions(rows).any(|step| &step.original == original && step.input.is_some())
 }
 
+#[implements("FR-1584-AC-7")]
 fn open(j: &mut Journal<'_>, original: &Original) -> Result<(), Hold> {
     let origin = assignment::offer_origin(&j.rows, original)
         .ok_or(Hold::Unverified("M12 authenticated E076"))?;
@@ -973,6 +981,7 @@ fn open(j: &mut Journal<'_>, original: &Original) -> Result<(), Hold> {
     save(j, step)
 }
 
+#[implements("FR-1584-AC-2", "FR-1584-AC-3", "FR-1584-AC-8")]
 fn project_m12(j: &mut Journal<'_>, original: &Original) -> Result<(), Hold> {
     let mut candidates = BTreeMap::new();
     for step in transitions(&j.rows) {
@@ -1023,6 +1032,7 @@ fn project_m12(j: &mut Journal<'_>, original: &Original) -> Result<(), Hold> {
     Ok(())
 }
 
+#[implements("FR-1584-AC-4", "FR-1584-AC-6")]
 fn project_adoption(j: &mut Journal<'_>, original: &Original) -> Result<(), Hold> {
     if transitions(&j.rows).any(|step| step.row == Row::T09 && &step.original == original) {
         return Ok(());
@@ -1047,6 +1057,7 @@ fn project_adoption(j: &mut Journal<'_>, original: &Original) -> Result<(), Hold
     save(j, step)
 }
 
+#[implements("FR-1584-AC-3", "FR-1584-AC-4", "FR-1584-AC-5")]
 fn project_refusal(j: &mut Journal<'_>, original: &Original) -> Result<(), Hold> {
     if transitions(&j.rows).any(|step| step.row == Row::T10 && &step.original == original) {
         return result(Row::T10, Phase::Accepted);
@@ -1074,6 +1085,7 @@ fn project_refusal(j: &mut Journal<'_>, original: &Original) -> Result<(), Hold>
 
 /// Only the watched Board owner cut can prove that the exact predecessor
 /// remains unissued. A retained issue has already consumed this fence.
+#[implements("FR-1584-AC-9")]
 fn require_unissued(j: &mut Journal<'_>, offer: &Offer) -> Result<(), Hold> {
     j.pin()?;
     if offer.issued.is_some() || !assignment::fences_offer(&j.rows, &offer.origin) {
@@ -1082,6 +1094,7 @@ fn require_unissued(j: &mut Journal<'_>, offer: &Offer) -> Result<(), Hold> {
     Ok(())
 }
 
+#[implements("FR-1584-AC-2", "FR-1584-AC-9")]
 fn expire(
     j: &mut Journal<'_>,
     original: &Original,
@@ -1143,6 +1156,7 @@ fn expire(
     Ok(step)
 }
 
+#[implements("FR-1584-AC-5", "FR-1584-AC-8", "FR-1584-AC-9")]
 fn observe(
     j: &mut Journal<'_>,
     original: &Original,
@@ -1217,6 +1231,7 @@ fn observe(
 }
 
 /// Commit a new original or compare a repeated externally supplied body.
+#[implements("FR-1584-AC-4")]
 pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Result<(), Hold> {
     let prior = transitions(&j.rows).find(|step| &step.original == op);
     if let Some(prior) = prior {
@@ -1288,8 +1303,10 @@ fn result(row: Row, phase: Phase) -> Result<(), Hold> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ix_trace_rs::trace;
 
     #[test]
+    #[trace("FR-1584-AC-2", "FR-1584-AC-7")]
     fn m21_e373_v1_decodes_legacy_origins_and_only_e076_can_be_live() {
         let timestamp = crate::factory::model::Timestamp::from_millis(30).unwrap();
         let instance = journal::key("P20", &"offer-one").unwrap();

@@ -729,6 +729,7 @@ impl Move {
         self.save(j, &op, None)
     }
     #[implements("FR-1572-AC-2")]
+    #[implements("FR-1584-AC-6")]
     fn adoption_guards(&self, j: &Journal<'_>, native: &Native) -> Result<(), Hold> {
         if native.order != self.proposal.id
             || native.revision != self.order
@@ -769,6 +770,7 @@ impl Move {
         self.adopt_with_case(j, native, None)
     }
 
+    #[implements("FR-1584-AC-5", "FR-1584-AC-6")]
     fn adopt_with_case(
         mut self,
         j: &mut Journal<'_>,
@@ -920,7 +922,7 @@ fn authorize(j: &mut Journal<'_>, p: &Proposal) -> Result<(), Hold> {
     Ok(())
 }
 
-#[implements("FR-1572-AC-1", "FR-1572-AC-2", "FR-1572-AC-5")]
+#[implements("FR-1572-AC-1", "FR-1572-AC-2", "FR-1572-AC-5", "FR-1584-AC-7")]
 pub(super) fn accept(j: &mut Journal<'_>, op: &Original, request: Request) -> Result<(), Hold> {
     let prior = current(&j.rows, &request.assignment).cloned();
     if prior.as_ref().map_or(0, |m| m.revision) != request.revision {
@@ -1222,6 +1224,7 @@ pub(in crate::plan::authority) fn assign(
 }
 
 impl Move {
+    #[implements("FR-1584-AC-7")]
     fn fence_offer(
         mut self,
         j: &mut Journal<'_>,
@@ -1302,6 +1305,7 @@ impl Move {
         self.save(j, op, None)
     }
 
+    #[implements("FR-1584-AC-3", "FR-1584-AC-5", "FR-1584-AC-6")]
     fn adopt_offered(
         self,
         j: &mut Journal<'_>,
@@ -1409,6 +1413,7 @@ impl Move {
         self.transfer_with_basis(j, op, settled, proposal, offer, None)
     }
 
+    #[implements("FR-1584-AC-6", "FR-1584-AC-8")]
     fn transfer_with_basis(
         mut self,
         j: &mut Journal<'_>,
@@ -3059,12 +3064,14 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[trace("FR-1584-AC-3", "FR-1584-AC-4", "FR-1584-AC-5")]
     fn m21_exact_case_mismatch_is_one_owner_refusal_for_ticket_and_standalone() {
         handoff_case_mismatch(false, Route::Relay);
         handoff_case_mismatch(true, Route::Native);
     }
 
     #[test]
+    #[trace("FR-1584-AC-4", "FR-1584-AC-6", "FR-1584-AC-7", "FR-1584-AC-8")]
     fn m21_ticket_offer_retains_grant_and_replays_adoption_with_no_controller_slot() {
         let mut f = HandoffFixture::new(false, Route::Native);
         let raw = f.db.enrollments.get_mut(&f.name).unwrap();
@@ -3182,6 +3189,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[trace("FR-1584-AC-4", "FR-1584-AC-6")]
     fn m21_distinct_approval_is_qualified_and_settled_once_at_issue() {
         let mut f = HandoffFixture::new(false, Route::Relay);
         let mut approval = version("distinct-transfer-approval");
@@ -3237,6 +3245,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[trace("FR-1584-AC-7")]
     fn m21_direct_orders_require_overdue_authoritative_uptake_absence() {
         for standalone in [false, true] {
             for deadline in [None, Some(i64::MAX), Some(1)] {
@@ -3395,6 +3404,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[trace("FR-1584-AC-2", "FR-1584-AC-9")]
     fn m21_board_compare_excludes_issuance_and_expiry_in_both_orders() {
         for issue_first in [true, false] {
             let mut f = HandoffFixture::new(true, Route::Native);
@@ -3466,6 +3476,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[trace("FR-1584-AC-3", "FR-1584-AC-4", "FR-1584-AC-8")]
     fn m21_transport_receipts_progress_independently_and_decline_refuses_late_action() {
         let mut f = HandoffFixture::new(true, Route::Native);
         f.upgrade();
@@ -3576,6 +3587,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[trace("FR-1584-AC-3", "FR-1584-AC-8")]
     fn m21_only_an_independent_committed_competitor_supersedes_the_other_offer() {
         let mut f = HandoffFixture::new(true, Route::Native);
         f.upgrade();
@@ -3615,6 +3627,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[trace("FR-1584-AC-8", "FR-1584-AC-9")]
     fn m21_rebind_and_issue_race_against_the_same_owner_prefix() {
         for issue_first in [true, false] {
             let mut f = HandoffFixture::new(true, Route::Native);
@@ -3696,6 +3709,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[trace("FR-1584-AC-4", "FR-1584-AC-7")]
     fn m21_legacy_fence_has_no_opening_authority_and_exact_withdrawal_closes() {
         let mut legacy = HandoffFixture::new(true, Route::Native);
         let original = key("E076");
@@ -4648,6 +4662,7 @@ pub(super) fn offer_origin<'a>(
 }
 
 /// The owner cut has a current fence for the exact source member and order.
+#[implements("FR-1584-AC-7", "FR-1584-AC-9")]
 pub(super) fn fences_offer(rows: &[journal::Record], origin: &handoff::Origin) -> bool {
     offer_origin(rows, &origin.operation) == Some(origin)
         && current(rows, &origin.predecessor).is_some_and(|movement| {
@@ -4733,6 +4748,7 @@ pub(super) fn displaced(
 
 /// Look up only the original E075, including the independently verified
 /// offered basis in the immutable M12 commit.
+#[implements("FR-1584-AC-6")]
 pub(super) fn original_adoption<'a>(
     rows: &'a [journal::Record],
     original: &Original,

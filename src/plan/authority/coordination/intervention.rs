@@ -419,7 +419,7 @@ pub(super) enum Request {
     },
 }
 
-#[implements("FR-1572-AC-6")]
+#[implements("FR-1572-AC-6", "FR-1584-AC-7")]
 pub(super) fn missed_uptake(
     j: &mut Journal<'_>,
     condition: &Original,

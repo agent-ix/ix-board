@@ -44,6 +44,7 @@ impl Request {
         })
     }
 
+    #[implements("FR-1584-AC-6")]
     pub(in crate::plan::authority) fn offered(
         case: &Case,
         lane: &str,
@@ -90,7 +91,7 @@ fn original<'a>(j: &'a Journal<'_>, req: &Request) -> Result<Option<&'a Outcome>
     Ok(found)
 }
 
-#[implements("FR-1572-AC-2", "FR-1572-AC-5")]
+#[implements("FR-1572-AC-2", "FR-1572-AC-5", "FR-1584-AC-6")]
 pub(in crate::plan::authority) fn apply(j: &mut Journal<'_>, req: &Request) -> Result<(), Hold> {
     if let Some(result) = original(j, req)? {
         return if result.successor.is_some() {
@@ -216,6 +217,7 @@ pub(in crate::plan::authority) fn historical(
 }
 
 /// Read the exact current M06 revision on the same Board journal cut.
+#[implements("FR-1584-AC-5")]
 pub(in crate::plan::authority) fn current_case(
     j: &Journal<'_>,
     expected: &Case,

@@ -113,6 +113,7 @@ pub(super) fn apply_with(
     apply_selected(j, id, None, published)
 }
 
+#[implements("FR-1584-AC-4", "FR-1584-AC-6")]
 pub(super) fn apply_qualified(
     j: &mut Journal<'_>,
     original: &Original,

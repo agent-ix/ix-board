@@ -212,7 +212,7 @@ impl<'a> Journal<'a> {
     pub(super) fn append(&mut self, op: &Original, stage: &str, fact: Fact) -> Result<(), Hold> {
         self.commit(op, stage, fact, |_, _| Ok(vec![]))
     }
-    #[implements("FR-055-AC-29")]
+    #[implements("FR-055-AC-29", "FR-1584-AC-9")]
     pub(super) fn commit(
         &mut self,
         op: &Original,
