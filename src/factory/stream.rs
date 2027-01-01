@@ -352,20 +352,32 @@ impl RelayStream {
 
     // Deployment alone may write the readers key. Board reads it and
     // updates custody under the same WATCH as the program and its stream.
-    fn coordination_keys(&self, program: &str) -> [String; 2] {
-        [
+    fn coordination_keys(&self, program: &str) -> Vec<String> {
+        let mut keys = vec![
             format!("{}board:readers:{program}", self.prefix),
             format!("{}board:custody:v1", self.prefix),
-        ]
+        ];
+        keys.extend(crate::program_store::COORDINATION_OWNERS.iter().map(|owner| format!("{}board:original:{owner}:{program}",self.prefix)));
+        keys
     }
 
     pub(crate) fn coordination_snapshot(&self, name: &str) -> Result<CoordinationSnapshot, String> {
         let keys = self.coordination_keys(name);
-        let (enrollment, index): (String, String) = self
+        let values: Vec<Option<String>> = self
             .connection()
             .and_then(|mut conn| conn.get(&keys[..]))
             .map_err(|error| error.to_string())?;
-        Ok(CoordinationSnapshot { enrollment, index })
+        Self::owner_snapshot(values).ok_or_else(|| "missing enrollment or custody index".to_owned())
+    }
+
+    fn owner_snapshot(values: Vec<Option<String>>) -> Option<CoordinationSnapshot> {
+        let mut values = values.into_iter();
+        let enrollment = values.next()??;
+        let index = values.next()??;
+        if values.len() != crate::program_store::COORDINATION_OWNERS.len() { return None; }
+        let sources = crate::program_store::COORDINATION_OWNERS.iter().zip(values)
+            .filter_map(|(owner,value)|value.map(|raw|(owner.to_string(),raw))).collect();
+        Some(CoordinationSnapshot { enrollment, index, sources })
     }
 
     /// Every line of the program's stream.
@@ -666,10 +678,8 @@ impl RelayStream {
         let mut conn = self.connection().map_err(|error| error.to_string())?;
         let result = redis::transaction(&mut conn, &watched, |conn, pipe| {
             if let Some(write) = fence {
-                let enrollment: Option<String> = conn.get(&protected[0])?;
-                let custody: Option<String> = conn.get(&protected[1])?;
-                if enrollment.as_ref() != Some(&write.snapshot.enrollment)
-                    || custody.as_ref() != Some(&write.snapshot.index)
+                let snapshot = Self::owner_snapshot(conn.get(&protected[..])?);
+                if snapshot.as_ref() != Some(write.snapshot)
                     || conn.lrange::<_, Vec<String>>(&keys[0], 0, -1)? != write.prefix
                 {
                     return Ok(Some(Put::StreamChanged));

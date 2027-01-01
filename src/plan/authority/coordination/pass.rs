@@ -104,7 +104,7 @@ enum Action {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Request {
+pub(super) struct Request {
     pass: Original,
     expected: u64,
     holder: Holder,
@@ -343,6 +343,46 @@ fn recover(j: &Journal<'_>) -> Result<Option<Pass>, Hold> {
         current = Some(movement.next.clone());
     }
     Ok(current)
+}
+
+pub(super) fn accept(j:&mut Journal<'_>,op:&Original,request:&Request)->Result<(),Hold>{
+    if j.get(op,"coordination.v1").is_some(){return apply(j,op,request).map(drop);}
+    let subject=(op,request);
+    ingress::require(j,"Seat",&subject)?;
+    match &request.action{
+        Action::Begin{plan,obligations,observation}=>{
+            let report=crate::coordinator::cli::published(j.program.name()).ok_or(Hold::Unverified("sealed M08 observation"))?;
+            let originals=j.program.scope().originals.as_ref().ok_or(Hold::Unverified("M04 governing publication"))?;
+            if originals.finished() || originals.governing_id()!=plan.id || report.coordinator!=request.holder.coordinator
+                || report.binding.as_ref().is_none_or(|b|b.session_id!=request.holder.session)
+                || journal::key("E059",&report)?!=*observation
+                || report.findings.iter().map(|f|f.id.clone()).collect::<BTreeSet<_>>()!=*obligations{
+                return Err(Hold::Stale);
+            }
+        },
+        Action::Settle{..}=>{
+            ingress::require(j,"Runtime",&subject)?;
+            ingress::require(j,"Custody",&subject)?;
+            assignment::settled(&j.rows)?;
+            let report=crate::coordinator::cli::published(j.program.name()).ok_or(Hold::Unverified("M08 settlement coverage"))?;
+            if !report.evidence_complete || !report.inventory.evidence_complete || !report.findings.is_empty()
+                || !matches!(report.result,crate::coordinator::ResultKind::Clear|crate::coordinator::ResultKind::NoReadyWork){
+                return Err(Hold::Unverified("M07 open obligations"));
+            }
+        },
+        Action::Wait{registration,..}|Action::Rebind{next:registration,..}=>{
+            ingress::require(j,"Runtime",&subject)?;
+            if registration.custody.is_some(){ingress::require(j,"Relay",&subject)?;}
+        },
+        Action::End{..}=>{
+            ingress::require(j,"Runtime",&subject)?;
+            if recover(j)?.is_some_and(|p|matches!(p.phase,Phase::Waiting(w) if w.custody.is_some())){ingress::require(j,"Relay",&subject)?;}
+        },
+        Action::Progress{..}=>{ingress::require(j,"Case",&subject)?;},
+        Action::Pause(_)|Action::Retire(_)=>{ingress::require(j,"Operator",&subject)?;},
+        Action::Create=>{}
+    }
+    apply(j,op,request).map(drop)
 }
 
 fn apply(j: &mut Journal<'_>, op: &Original, request: &Request) -> Result<Pass, Hold> {

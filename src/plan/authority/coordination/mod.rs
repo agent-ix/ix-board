@@ -17,6 +17,7 @@ pub(crate) mod assignment;
 pub(crate) mod capacity;
 pub(crate) mod control;
 pub(crate) mod intervention;
+pub(crate) mod ingress;
 pub(crate) mod obligation;
 pub(crate) mod observation;
 pub(crate) mod pass;
@@ -66,7 +67,7 @@ enum Movement {
     Change(Box<super::change::assignment::Outcome>),
 }
 
-fn activation(p: &ProgramDefinition) -> Result<String, Hold> {
+pub(super) fn activation(p: &ProgramDefinition) -> Result<String, Hold> {
     digest(&(
         p.name(),
         p.scope()
@@ -100,6 +101,18 @@ fn records(rows: &[journal::Record]) -> impl DoubleEndedIterator<Item = (&Origin
         Fact::Coordination(record) => Some((&r.operation, record.as_ref())),
         _ => None,
     })
+}
+
+pub(super) fn verify_head(p:&ProgramDefinition, rows:&[journal::Record], raw:&CoordinationSnapshot)->Result<(),Hold>{
+    let index:Index=serde_json::from_str(&raw.index).map_err(|_|Hold::Unverified("custody index"))?;
+    let active=activation(p)?;
+    let mut head=None;
+    for (_,record) in records(rows){
+        if record.activation!=active {return Err(Hold::Stale);}
+        head=Some(digest(record)?);
+    }
+    if index.revision==0 || index.heads.get(&active)!=head.as_ref(){return Err(Hold::Conflict);}
+    assignment::verify_claims(&index,rows)
 }
 
 impl Record {
@@ -138,13 +151,7 @@ impl Record {
         {
             return Err(Hold::Unverified("installed coordination readers"));
         }
-        let prior = records(rows)
-            .next_back()
-            .map(|(_, r)| digest(r))
-            .transpose()?;
-        if index.revision == 0 || index.heads.get(&self.activation) != prior.as_ref() {
-            return Err(Hold::Conflict);
-        }
+        verify_head(p,rows,raw)?;
         if let Movement::Assignment(move_record) = &self.movement {
             move_record.fence(&mut index, rows)?;
         }

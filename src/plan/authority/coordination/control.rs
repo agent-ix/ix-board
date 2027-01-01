@@ -261,6 +261,29 @@ pub(super) fn enabled(j: &mut Journal<'_>, lane: &str) -> Result<u64, Hold> {
     Ok(1)
 }
 
+#[derive(Clone,Debug,Eq,PartialEq,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Request{
+    lane:String, revision:u64, action:Action, at:i64,
+}
+
+pub(super) fn accept(j:&mut Journal<'_>,op:&Original,request:Request)->Result<(),Hold>{
+    let source=match request.action{
+        Action::Expire(_)|Action::Due(_)=>"Relay",
+        Action::Complete{..}=>"Custody",
+        Action::Create=>{return enabled(j,&request.lane).map(drop);}
+        _=>"Operator",
+    };
+    ingress::require(j,source,&(op,&request))?;
+    if matches!(request.action,Action::Retire{..}){ingress::require(j,"Custody",&(op,&request))?;}
+    let prior=current(j,&request.lane)?.ok_or(Hold::Unverified("M09 published roster"))?;
+    if prior.revision!=request.revision || request.at<prior.now || request.at>crate::work_scope::now_ms(){return Err(Hold::Stale);}
+    let (state,event)=transition(&prior.state,&request.action,op,request.at)?;
+    let movement=Move{lane:request.lane,revision:prior.revision.checked_add(1).ok_or(Hold::Stale)?,state,
+        action:request.action,authority:op.clone(),now:request.at,event:event.map(String::from)};
+    commit(j,op,Movement::Control(movement))
+}
+
 pub(super) fn drain(
     j: &mut Journal<'_>,
     lane: &str,

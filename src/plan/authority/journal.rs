@@ -66,6 +66,7 @@ pub(super) struct Journal<'a> {
     pub(super) rows: Vec<Record>,
     pub(super) length: usize,
     prefix: Vec<String>,
+    pinned: Option<crate::program_store::CoordinationSnapshot>,
 }
 
 pub(super) fn owner_event(
@@ -112,6 +113,7 @@ impl<'a> Journal<'a> {
             rows: Vec::new(),
             length: 0,
             prefix: Vec::new(),
+            pinned: None,
         };
         journal.read()?;
         Ok(journal)
@@ -152,10 +154,20 @@ impl<'a> Journal<'a> {
         if tip != self.program.scope().owner_tip {
             return Err(Hold::Unverified("original operation chain"));
         }
+        if rows.iter().any(|r| matches!(r.fact,Fact::Coordination(_))){
+            let snapshot = self.store.coordination_snapshot(name).map_err(|_|Hold::Unverified("custody readback"))?;
+            coordination::verify_head(&self.program,&rows,&snapshot)?;
+        }
         self.length = lines.len();
         self.prefix = lines;
         self.rows = rows;
         Ok(())
+    }
+    pub(super) fn pin(&mut self) -> Result<&crate::program_store::CoordinationSnapshot,Hold> {
+        if self.pinned.is_none(){
+            self.pinned=Some(self.store.coordination_snapshot(self.program.name()).map_err(|_| Hold::Unverified("operator deployment and custody"))?);
+        }
+        self.pinned.as_ref().ok_or(Hold::Stale)
     }
     pub(super) fn get(&self, op: &Original, stage: &str) -> Option<&Fact> {
         self.rows
@@ -183,17 +195,14 @@ impl<'a> Journal<'a> {
                 Err(Hold::Conflict)
             };
         }
-        let p = &self.program;
         let fence = if let Fact::Coordination(record) = &fact {
-            let snapshot = self
-                .store
-                .coordination_snapshot(p.name())
-                .map_err(|_| Hold::Unverified("operator deployment and custody"))?;
-            let index = record.admit(p, &self.rows, &snapshot)?;
+            let snapshot = self.pin()?.clone();
+            let index = record.admit(&self.program, &self.rows, &snapshot)?;
             Some((snapshot, index))
         } else {
             None
         };
+        let p = &self.program;
         if fence.is_none() && p.scope().owner_tip.is_none() {
             let readers = self.store.confirmed_readers(p.name());
             if !["program.owner-tip", "plan.owner-recorded.board"]
@@ -244,7 +253,11 @@ impl<'a> Journal<'a> {
         };
         let read =
             fetch(self.store, p.name()).map_err(|_| Hold::Unverified("owner commit readback"))?;
-        if !program::same(&read, &ProgramDefinition::new(next, scope)) {
+        // A competing writer may already have advanced the tip after a
+        // lost reply. The exact batch and every subsequent link must agree.
+        let advanced = fence.is_some() && read.revision() > next
+            && coordination::activation(&read)? == coordination::activation(p)?;
+        if !advanced && !program::same(&read, &ProgramDefinition::new(next, scope)) {
             return Err(if write.is_err() {
                 Hold::Stale
             } else {
@@ -259,6 +272,10 @@ impl<'a> Journal<'a> {
             if lines.get(self.length + i) != Some(&row.line) {
                 return Err(Hold::Conflict);
             }
+        }
+        if let Some((mut snapshot,index))=fence {
+            snapshot.index=index;
+            self.pinned=Some(snapshot);
         }
         self.program = read;
         self.read()?;

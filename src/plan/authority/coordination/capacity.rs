@@ -35,6 +35,9 @@ pub(super) struct Capacity {
     pub(super) inventory: Original,
     pub(super) status: Status,
     pub(super) retired: bool,
+    pub(super) complete:bool,
+    pub(super) overload:Option<bool>,
+    pub(super) recovered:bool,
 }
 
 impl Capacity {
@@ -342,6 +345,7 @@ mod tests {
             inventory: key("E130"),
             status: Status::Unmeasured,
             retired: false,
+            complete:true,overload:Some(false),recovered:false,
         };
         sample.classify("delivery", 11, true, Some(false), false);
         assert_eq!(sample.room("delivery", 11), Some(1));

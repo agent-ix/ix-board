@@ -159,10 +159,18 @@ pub(crate) struct RepoStream {
     pub(crate) generation: u64,
 }
 
+/// Each of these original interfaces has its own writer. A program writer
+/// cannot choose an issuer by including a field in an operation.
+pub(crate) const COORDINATION_OWNERS: &[&str] = &[
+    "Operator", "Relay", "Runtime", "Seat", "Dispatch", "Resource", "Custody",
+    "Controller", "Reconciliation", "Declaration", "Case", "Planner",
+];
+
 /// Raw operator-owned enrollment and the shared Board custody index, both
 /// retained byte-for-byte so a retry cannot silently use a newer admission.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CoordinationSnapshot {
+    pub(crate) sources: std::collections::BTreeMap<String, String>,
     pub(crate) enrollment: String,
     pub(crate) index: String,
 }
@@ -652,6 +660,7 @@ impl ProgramStore for RelayStore {
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Debug, Default)]
 pub struct MemoryStore {
+    pub(crate) owner_sources: std::collections::BTreeMap<String, String>,
     pub(crate) enrollments: std::collections::BTreeMap<String, String>,
     pub(crate) custody_index: Option<String>,
     #[cfg(test)]
@@ -698,6 +707,7 @@ impl MemoryStore {
 impl ProgramStore for MemoryStore {
     fn coordination_snapshot(&mut self, name: &str) -> Result<CoordinationSnapshot, StoreError> {
         Ok(CoordinationSnapshot {
+            sources: self.owner_sources.clone(),
             enrollment: self
                 .enrollments
                 .get(name)
