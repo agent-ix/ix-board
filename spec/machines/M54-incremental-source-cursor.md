@@ -1298,6 +1298,8 @@ stateDiagram-v2
 
 M54 alone issues E239 for the repaired source stream and interval under T15 and G54.3. Its proof covers that stream’s original missing facets.
 
+Under FR-088-AC-32, a verified operator disposition for a legacy Repo marker lacking both original scope and repair receipt can precede a new prospective cut. Establish its own scope, identity, lower bound and observations strictly after the recorded action. Apply the full provider coverage and commit gates. Never derive a watermark from the disposition, adopt the missing interval into the new cut or issue E239 for the legacy marker. Preserve every scoped repair obligation.
+
 For factory ingest, list and probe calls, timeline, checks and statuses, mergeability and push reads across all repositories share the same absolute ten-second deadline through the bounded GitHub runner. Stop at expiry without renewing the budget. A bounded read can establish individual facts even when G54.2 or G54.3 remains unknown.
 
 The ingestion controller durably records the original canonical program and scope revision, provider and credential namespace, immutable repository and pull identities, exact head and base, requested interval and observation bound. Track remaining work and evidence by facet at this cut, separately from the committed watermark. Reuse verified detail only where its identity and proof still apply. Resume unfinished work fairly. A changed binding invalidates reuse under T17 and preserves the original gap and dated history.

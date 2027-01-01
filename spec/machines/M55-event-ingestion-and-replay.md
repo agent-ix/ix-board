@@ -3462,6 +3462,8 @@ Confirm stage A against the complete admitted batch, including derived markers. 
 
 T14 and T24 recover missing stages. T15 can begin repair while dispositions are incomplete. Require verified stage A and durable original T11/T12 owner dispositions for the contiguous admitted prefix before T13 advances the cursor or T16 publishes recovery. A recorded owner unknown differs from an unreadable disposition. Atomically compare the current program scope revision, cut, stream and prior checkpoint with expected values at commit. On contention reread and revalidate. Consume M54’s E239 only for its authenticated stream and repaired interval.
 
+For FR-088-AC-32, authenticate the protected operator disposition and exact legacy marker as separate inputs to prospective publication. T16 never consumes either as a repair receipt. Verify the new post-action cut through the same stages and compare the original records and current authority in the atomic publication transaction. Retain the boundary on replay and leave the historical gap incomplete.
+
 ## Append receipt input
 
 | Row | From | Event | Actor | Guard | To | Permitted effects | Emitted events |
