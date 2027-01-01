@@ -69,6 +69,12 @@ pub(super) struct Receipt {
     pub(super) operation: Operation,
     pub(super) reserved_at_ms: i64,
     pub(super) result: Option<Observation>,
+    #[serde(default)]
+    pub(super) process_generation: Option<u64>,
+    #[serde(default)]
+    provider_outcome: Option<Observation>,
+    #[serde(default)]
+    pub(super) recovered: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -159,6 +165,23 @@ impl Journal {
                 return Err(Error::Conflict);
             }
             revision += 1;
+            if let Some(provider) = &receipt.provider_outcome {
+                if receipt.process_generation.is_none_or(|value| value == 0)
+                    || provider.observed_at_ms < receipt.reserved_at_ms
+                    || !matches_operation(&receipt.operation, &provider.outcome)
+                    || receipt
+                        .result
+                        .as_ref()
+                        .is_some_and(|result| result != provider)
+                {
+                    return Err(Error::Conflict);
+                }
+                revision += 1;
+            }
+            if receipt.recovered && (receipt.result.is_none() || receipt.provider_outcome.is_none())
+            {
+                return Err(Error::Conflict);
+            }
             if let Some(observation) = &receipt.result {
                 if observation.observed_at_ms < receipt.reserved_at_ms
                     || !matches_operation(&receipt.operation, &observation.outcome)
@@ -312,6 +335,9 @@ impl Journal {
             operation,
             reserved_at_ms: now,
             result: None,
+            process_generation: None,
+            provider_outcome: None,
+            recovered: false,
         });
         self.revision += 1;
         Ok(())
@@ -321,9 +347,91 @@ impl Journal {
         self.calls.iter().find(|receipt| receipt.call == *call)
     }
 
+    pub(super) fn bind_original_generation(
+        &mut self,
+        call: &Call,
+        generation: u64,
+    ) -> Result<(), Error> {
+        let admission = self.calls.last_mut().ok_or(Error::Conflict)?;
+        if admission.call != *call || admission.process_generation.is_some() || generation == 0 {
+            return Err(Error::Conflict);
+        }
+        admission.process_generation = Some(generation);
+        Ok(())
+    }
+
+    #[implements("FR-057-AC-30", "FR-057-AC-31")]
+    pub(super) fn record_provider_outcome(
+        &mut self,
+        original: &Parent,
+        call: &Call,
+        operation: &Operation,
+        generation: u64,
+        observation: Observation,
+    ) -> Result<(), Error> {
+        let admission = self
+            .calls
+            .iter_mut()
+            .find(|receipt| receipt.call == *call)
+            .ok_or(Error::Conflict)?;
+        if admission.parent != *original
+            || admission.operation != *operation
+            || admission.process_generation != Some(generation)
+            || observation.observed_at_ms < admission.reserved_at_ms
+            || !matches_operation(operation, &observation.outcome)
+        {
+            return Err(Error::Conflict);
+        }
+        if let Some(existing) = &admission.provider_outcome {
+            return (existing.outcome == observation.outcome)
+                .then_some(())
+                .ok_or(Error::Conflict);
+        }
+        if admission.result.is_some() {
+            return Err(Error::Conflict);
+        }
+        admission.provider_outcome = Some(observation);
+        self.revision += 1;
+        Ok(())
+    }
+
+    #[implements("FR-057-AC-30", "FR-057-AC-31")]
+    pub(super) fn settle_provider_outcome(
+        &mut self,
+        call: &Call,
+        recovered: bool,
+    ) -> Result<bool, Error> {
+        let admission = self
+            .calls
+            .iter_mut()
+            .find(|receipt| receipt.call == *call)
+            .ok_or(Error::Conflict)?;
+        if self.conflicting {
+            return Err(Error::Conflict);
+        }
+        let observation = admission.provider_outcome.as_ref().ok_or(Error::Pending)?;
+        if let Some(result) = &admission.result {
+            return (result == observation)
+                .then_some(false)
+                .ok_or(Error::Conflict);
+        }
+        admission.result = Some(observation.clone());
+        admission.recovered = recovered;
+        self.revision += 1;
+        Ok(true)
+    }
+
+    pub(super) fn unsettled_provider_calls(&self) -> impl Iterator<Item = &Call> {
+        self.calls
+            .iter()
+            .filter(|receipt| receipt.result.is_none() && receipt.provider_outcome.is_some())
+            .map(|receipt| &receipt.call)
+    }
+
     /// A verified late observation carries the original parent separately from the
     /// current assignment fence used by the caller to commit the journal.
     #[implements("FR-057-AC-30")]
+    #[cfg(test)]
     pub(super) fn complete(
         &mut self,
         original: &Parent,
@@ -418,6 +526,39 @@ mod tests {
             envelope_digest: "b".repeat(64),
         };
         (journal, parent, call, operation)
+    }
+
+    #[test]
+    #[trace("FR-057-AC-30", "FR-057-AC-31")]
+    fn durable_original_receipt_settles_once_without_binding() {
+        let (mut journal, parent, call, operation) = fixture();
+        journal
+            .reserve(parent.clone(), call.clone(), operation.clone(), 2)
+            .unwrap();
+        journal.bind_original_generation(&call, 7).unwrap();
+        let observation = Observation {
+            outcome: Outcome::Spawned {
+                child: CHILD.into(),
+            },
+            observed_at_ms: 3,
+        };
+        assert_eq!(
+            journal.record_provider_outcome(&parent, &call, &operation, 8, observation.clone()),
+            Err(Error::Conflict)
+        );
+        assert_eq!(
+            journal.settle_provider_outcome(&call, true),
+            Err(Error::Pending)
+        );
+        journal
+            .record_provider_outcome(&parent, &call, &operation, 7, observation)
+            .unwrap();
+        let mut recovered = Journal::decode(&journal.encode().unwrap()).unwrap();
+        assert_eq!(recovered.occupancy(), Err(Error::Pending));
+        assert_eq!(recovered.settle_provider_outcome(&call, true), Ok(true));
+        assert_eq!(recovered.settle_provider_outcome(&call, false), Ok(false));
+        let final_cut = Journal::decode(&recovered.encode().unwrap()).unwrap();
+        assert!(final_cut.occupancy().unwrap()[CHILD].recovered);
     }
 
     #[test]

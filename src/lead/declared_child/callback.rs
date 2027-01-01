@@ -261,9 +261,12 @@ pub(in crate::lead) fn handle(
         _ => return Err("native child operation is not authorized".into()),
     };
     match event.phase() {
-        Phase::PreToolUse => next
-            .reserve(parent.clone(), call.clone(), operation, now)
-            .map_err(|error| error.to_string())?,
+        Phase::PreToolUse => {
+            next.reserve(parent.clone(), call.clone(), operation, now)
+                .map_err(|error| error.to_string())?;
+            next.bind_original_generation(&call, callback.generation())
+                .map_err(|error| error.to_string())?;
+        }
         Phase::PostToolUse => {
             let original =
                 prior.ok_or("native child outcome has no matching protected reservation")?;
@@ -289,10 +292,11 @@ pub(in crate::lead) fn handle(
                     Outcome::Closed
                 }
             };
-            if let Err(error) = next.complete(
+            if let Err(error) = next.record_provider_outcome(
                 &original.parent,
                 &call,
                 &operation,
+                callback.generation(),
                 Observation {
                     outcome,
                     observed_at_ms: now,
@@ -302,6 +306,16 @@ pub(in crate::lead) fn handle(
                 observed.replace(&mut conn, &prefix, &parent, &next, verify)?;
                 return Err(error.to_string());
             }
+            observed.replace(&mut conn, &prefix, &parent, &next, verify)?;
+            let durable = store::load(&mut conn, &prefix, program, &work.binding, &role.digest)?;
+            let mut settled = durable.journal.clone();
+            if settled
+                .settle_provider_outcome(&call, original.parent.assignment != parent.assignment)
+                .map_err(|error| error.to_string())?
+            {
+                durable.replace(&mut conn, &prefix, &parent, &settled, verify)?;
+            }
+            return Ok(());
         }
     }
     observed.replace(&mut conn, &prefix, &parent, &next, verify)

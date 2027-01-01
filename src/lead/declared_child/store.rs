@@ -190,3 +190,30 @@ pub(super) fn resume(coverage: &Coverage) -> Result<(), String> {
     )
     .map(|_| ())
 }
+
+#[implements("FR-057-AC-30", "FR-057-AC-31")]
+pub(super) fn reconcile(
+    coverage: &Coverage,
+    parent: &Parent,
+    verify_native: impl FnOnce() -> Result<(), &'static str>,
+) -> Result<(), String> {
+    let (prefix, mut conn) = connect()?;
+    let cut = load(
+        &mut conn,
+        &prefix,
+        &coverage.program,
+        &coverage.binding,
+        &coverage.hook_digest,
+    )?;
+    let mut next = cut.journal.clone();
+    let mut changed = false;
+    for call in cut.journal.unsettled_provider_calls() {
+        changed |= next
+            .settle_provider_outcome(call, true)
+            .map_err(|error| error.to_string())?;
+    }
+    if changed {
+        cut.replace(&mut conn, &prefix, parent, &next, verify_native)?;
+    }
+    Ok(())
+}

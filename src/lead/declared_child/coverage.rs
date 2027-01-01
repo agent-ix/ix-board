@@ -221,6 +221,23 @@ pub(in crate::lead) fn session_start(
                 Ok(())
             })
         }
-        StartSource::Resume => store::resume(&coverage),
+        StartSource::Resume => {
+            store::resume(&coverage)?;
+            if work.scope.is_none() {
+                return Ok(());
+            }
+            let epochs = super::Epochs::read(work)
+                .ok_or("current reconciliation assignment is unavailable")?;
+            let (parent, _) = super::verified_parent(program, work, &epochs, true)?;
+            store::reconcile(&coverage, &parent, || {
+                callback.check_current()?;
+                let current = role(program, &work.binding)
+                    .map_err(|_| "native reconciliation role is unavailable")?;
+                if current.digest != verified.digest || current.rollout != verified.rollout {
+                    return Err("native reconciliation role changed");
+                }
+                Ok(())
+            })
+        }
     }
 }

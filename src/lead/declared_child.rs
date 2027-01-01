@@ -436,6 +436,10 @@ pub(crate) fn project(
     }
     let records = read_parent_records(&role.rollout)?;
     for (id, receipt) in live {
+        if receipt.recovered {
+            projection.unbound_child_ids.push(id.to_owned());
+            continue;
+        }
         let binding = native_spawn_binding(id, receipt)?;
         if !confirmed_original(&binding, &records)? {
             projection.provisional = true;
