@@ -783,3 +783,135 @@ fn relay_time(conn: &mut Connection) -> RedisResult<i64> {
     let (seconds, micros): (i64, i64) = redis::cmd("TIME").query(conn)?;
     Ok(seconds * 1000 + micros / 1000)
 }
+
+#[cfg(all(test, unix))]
+mod repo_publication_tests {
+    use super::*;
+    use ix_trace_rs::trace;
+    use std::process::{Child, Command, Stdio};
+    use std::time::Instant;
+
+    struct Redis(Child);
+    impl Drop for Redis {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[test]
+    #[trace("FR-088-AC-31")]
+    fn private_relay_compares_owner_fields_incarnation_revision_and_exact_prefix() {
+        let directory = tempfile::tempdir().unwrap();
+        let socket = directory.path().join("private.sock");
+        let mut server = Redis(
+            Command::new("redis-server")
+                .args(["--port", "0", "--unixsocket"])
+                .arg(&socket)
+                .args([
+                    "--unixsocketperm",
+                    "700",
+                    "--save",
+                    "",
+                    "--appendonly",
+                    "no",
+                ])
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let mut stream = RelayStream::open(
+            &format!("redis+unix://{}", socket.display()),
+            "test:",
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        assert!(stream.repo.is_none());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut conn = loop {
+            if let Ok(conn) = stream.connection() {
+                break conn;
+            }
+            assert!(server.0.try_wait().unwrap().is_none() && Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let current = StoredValue {
+            identity: "current".into(),
+            bytes: b"incarnation-1:authority".to_vec(),
+        };
+        let checkpoint = StoredValue {
+            identity: "checkpoint".into(),
+            bytes: vec![0, 255, 7],
+        };
+        let values = [current.clone(), checkpoint.clone()];
+        let mut selector = RepoSelector {
+            program: "p".into(),
+            instance: "incarnation-1".into(),
+            domain: "private".into(),
+            current,
+            locations: BTreeMap::from([
+                (
+                    "current".into(),
+                    Location {
+                        key: "owner".into(),
+                        field: Some("active".into()),
+                    },
+                ),
+                (
+                    "checkpoint".into(),
+                    Location {
+                        key: "owner".into(),
+                        field: Some("active".into()),
+                    },
+                ),
+            ]),
+        };
+        let keys = stream.keys("p");
+        let prefix = vec!["legacy".to_owned()];
+        let candidate = Candidate {
+            id: "id".into(),
+            payload: "payload".into(),
+            line: "marker".into(),
+        };
+        let publish = |selector: &RepoSelector| {
+            stream.publish_selected(selector, 1, &values, &prefix, &candidate)
+        };
+        assert!(selector.resolve(&values, &keys).is_err());
+        selector.locations.insert(
+            "checkpoint".into(),
+            Location {
+                key: keys[0].clone(),
+                field: None,
+            },
+        );
+        assert!(selector.resolve(&values, &keys).is_err());
+        selector.locations.insert(
+            "checkpoint".into(),
+            Location {
+                key: "proof".into(),
+                field: None,
+            },
+        );
+        let _: () = conn.hset("test:program:p", "revision", 1).unwrap();
+        let _: () = conn.rpush(&keys[0], "legacy").unwrap();
+        let _: () = conn.hset("owner", "active", &values[0].bytes).unwrap();
+        assert_eq!(publish(&selector), Err(StoreError::Changed));
+        let _: () = conn.set("proof", vec![0u8, 255, 8]).unwrap();
+        assert_eq!(publish(&selector), Err(StoreError::Changed));
+        let _: () = conn.set("proof", &checkpoint.bytes).unwrap();
+        let _: () = conn
+            .hset("owner", "active", "incarnation-2:authority")
+            .unwrap();
+        assert_eq!(publish(&selector), Err(StoreError::Changed));
+        let _: () = conn.hset("owner", "active", &values[0].bytes).unwrap();
+        let _: () = conn.hset("test:program:p", "revision", 2).unwrap();
+        assert_eq!(publish(&selector), Err(StoreError::Changed));
+        let _: () = conn.hset("test:program:p", "revision", 1).unwrap();
+        let _: () = conn.lset(&keys[0], 0, "mutated").unwrap();
+        assert_eq!(publish(&selector), Err(StoreError::StreamChanged));
+        let _: () = conn.lset(&keys[0], 0, "legacy").unwrap();
+        publish(&selector).unwrap();
+        assert_eq!(publish(&selector), Err(StoreError::Changed));
+        assert_eq!(stream.lines("p").unwrap(), ["legacy", "marker"]);
+    }
+}
