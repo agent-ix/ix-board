@@ -325,6 +325,11 @@ impl Validate for M29ReadResponse {
                 "original decision bytes exceed their bound",
             ));
         }
+        if crate::codec::decode::<OriginalDecisionRecord>(&self.decision_bytes)? != self.decision {
+            return Err(ContractError::invalid(
+                "decision value differs from its original bytes",
+            ));
+        }
         match (&self.commit, &self.commit_bytes) {
             (None, None) => Ok(()),
             (Some(commit), Some(bytes))
@@ -334,6 +339,11 @@ impl Validate for M29ReadResponse {
                 if commit.key != self.decision.key || commit.decision != self.decision.decision {
                     return Err(ContractError::invalid(
                         "readback commit and decision differ",
+                    ));
+                }
+                if crate::codec::decode::<OriginalMoveCommit>(bytes)? != *commit {
+                    return Err(ContractError::invalid(
+                        "commit value differs from its original bytes",
                     ));
                 }
                 Ok(())

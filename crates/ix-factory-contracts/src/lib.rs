@@ -26,7 +26,7 @@ pub trait Validate {
 }
 
 pub(crate) fn text(value: &str) -> Result<(), ContractError> {
-    if value.is_empty() || value.len() > 4096 || value.chars().any(char::is_control) {
+    if value.trim().is_empty() || value.len() > 4096 || value.chars().any(char::is_control) {
         return Err(ContractError::invalid(
             "invalid bounded reference component",
         ));
