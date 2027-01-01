@@ -770,8 +770,9 @@ mod tests {
         let name = p.name();
         let mut connection = redis::Client::open(URL).unwrap().get_connection().unwrap();
         let readers = format!("{PREFIX}board:readers:{name}");
-        let enrollment = seed.enrollments.get(name).unwrap();
-        let _: () = connection.set(&readers, enrollment).unwrap();
+        let enrollment = seed.enrollments.remove(name).unwrap();
+        let proposed = format!("{PREFIX}board:deployment:{name}");
+        let _: () = connection.set(&proposed, &enrollment).unwrap();
         let _: () = connection
             .set(
                 format!("{PREFIX}board:custody:v1"),
@@ -784,6 +785,13 @@ mod tests {
                 .put(name, (revision != 0).then_some(revision), &body, "Board")
                 .unwrap();
         }
+        let active = activation(&p).unwrap();
+        let proposal: Deployment = serde_json::from_str(&enrollment).unwrap();
+        primary
+            .install_readers(name, p.revision(), |prior, raw| {
+                verify_enrollment(name, &active, &proposal.operator.id, prior, raw)
+            })
+            .unwrap();
         let events = seed
             .event_lines(name)
             .unwrap()
@@ -819,7 +827,7 @@ mod tests {
         let mut j = Journal::open(&mut competitor, &p).unwrap();
         assert_eq!(recover(&j), Ok(Some(opened)));
         j.pin().unwrap();
-        let mut changed: Deployment = serde_json::from_str(enrollment).unwrap();
+        let mut changed: Deployment = serde_json::from_str(&enrollment).unwrap();
         changed.revoked = true;
         changed.revision = 2;
         let _: () = connection
