@@ -51,8 +51,15 @@ fn refusal(reason: impl std::fmt::Debug) -> PlanError {
 }
 
 fn digest(plan: &Plan) -> Result<String, PlanError> {
+    // Only declarations belong to the governing cut. Marks and drops
+    // are subsequent observations, never evidence of terminal authority.
+    let mut declarations = plan.delivery.clone();
+    declarations.marks.clear();
+    for row in &mut declarations.delivers {
+        row.dropped = false;
+    }
     let data = serde_json::to_vec(&(
-        &plan.delivery,
+        &declarations,
         &plan.handoffs.uses,
         plan.batches
             .iter()
@@ -133,7 +140,7 @@ impl Journal {
             || governing.members.len() != plan.changes.len()
             || !governing.members.keys().eq(index.outcomes.keys())
             || *delivery_digest != digest(plan)?
-            || (index.satisfied.is_none() && !delivery::valid_candidate(plan))
+            || !delivery::anchored(plan)
         {
             return Err(refusal("governing E029 changed"));
         }
@@ -293,13 +300,12 @@ mod tests {
     #[test]
     #[trace("FR-097-AC-8")]
     fn controller_pins_originals_and_projects_the_single_satisfaction_commit() {
+        use serde_json::json;
         let mut s = ProgramScope::new("DEMO");
         let mut db = MemoryStore::default();
         s.plan = crate::factory::tests::plan();
         let mut members = BTreeMap::new();
         for c in &mut s.plan.changes {
-            c.status.ended = true;
-            c.status.state = "Done".into();
             members.insert(
                 c.ticket.clone(),
                 Case {
@@ -318,6 +324,26 @@ mod tests {
                     needs: vec![],
                 });
         }
+        let why = json!({"kind":"deliverable","kind_revision":1,"subject":{"deliverable":"guide","level":"in_place"}});
+        let d = &mut s.plan.delivery;
+        d.deliverables = serde_json::from_value(
+            json!([{"name":"guide","title":"Guide","owner":"team","done_when":"published"}]),
+        )
+        .unwrap();
+        d.delivers =
+            serde_json::from_value(json!([{"ticket":"T-1","deliverable":"guide"}])).unwrap();
+        d.needs = serde_json::from_value(json!([{"ticket":"T-3","deliverable":"guide","why":why}]))
+            .unwrap();
+        d.ticket_delivery[0].delivers =
+            serde_json::from_value(json!([{"ticket":"T-1","deliverable":"guide"}])).unwrap();
+        d.ticket_delivery[2].needs =
+            serde_json::from_value(json!([{"ticket":"T-3","deliverable":"guide"}])).unwrap();
+        d.dependency_edges =
+            serde_json::from_value(json!([{"id":"guide-edge","source":{"type":"plan"},
+            "waiting_task":{"kind":"change","id":"T-3","revision":2},
+            "producing_task":{"kind":"change","id":"T-1","revision":2},"why":why}]))
+            .unwrap();
+        assert!(delivery::valid_candidate(&s.plan));
         let key = |who: &str, id: &str| Original {
             issuer: who.into(),
             id: format!("plan:{who}:{id}"),
@@ -335,7 +361,7 @@ mod tests {
                 at,
                 Subject::Program(ProgramId::new("DEMO").unwrap()),
                 Payload::PlanOwnerRecorded(Box::new(OwnerRecorded {
-                    revision: 1,
+                    revision: if id.issuer == "M04" { 1 } else { 2 },
                     issuer: id.issuer.clone(),
                     original: OwnerOriginal::Plan(Record(fact)),
                 })),
@@ -343,15 +369,40 @@ mod tests {
             .unwrap();
             candidate(&event, at).unwrap()
         };
-        let mut events = vec![row(
+        let events = vec![row(
             &governing.committed,
             Fact::E029 {
                 governing: governing.clone(),
                 delivery_digest: digest(&s.plan).unwrap(),
             },
         )];
+        s.originals = Some(Index {
+            committed: governing.committed.id.clone(),
+            outcomes: BTreeMap::new(),
+            satisfied: None,
+        });
+        db.put_with_events(
+            "DEMO",
+            None,
+            &s.to_body().unwrap(),
+            "fixture",
+            &events.into(),
+        )
+        .unwrap();
+        let mut events = vec![];
+        let before_cancel = digest(&s.plan).unwrap();
+        s.plan.delivery.delivers[0].dropped = true;
+        assert_eq!(digest(&s.plan).unwrap(), before_cancel);
+        assert!(delivery::edges::complete(&s.plan));
+        let mut removed = s.plan.clone();
+        removed.delivery.delivers.clear();
+        assert_ne!(digest(&removed).unwrap(), before_cancel);
+        assert!(!delivery::edges::complete(&removed));
         let mut outcomes = BTreeMap::new();
-        for c in &s.plan.changes {
+        for c in &mut s.plan.changes {
+            let cancelled = c.ticket == "T-1";
+            c.status.ended = true;
+            c.status.state = if cancelled { "Cancelled" } else { "Done" }.into();
             let receipt = key("M06", &c.ticket);
             outcomes.insert(c.ticket.clone(), receipt.id.clone());
             events.push(row(
@@ -362,7 +413,11 @@ mod tests {
                     status: c.status.clone(),
                     outcome: Outcome {
                         case: governing.members[&c.ticket].clone(),
-                        terminal: Terminal::Closed,
+                        terminal: if cancelled {
+                            Terminal::Cancelled
+                        } else {
+                            Terminal::Closed
+                        },
                         receipt: receipt.clone(),
                     },
                 },
@@ -389,14 +444,14 @@ mod tests {
         let mut missing = MemoryStore::default();
         missing.put("DEMO", None, &body, "fixture").unwrap();
         assert!(run(&mut missing).is_err());
-        db.put_with_events("DEMO", None, &body, "fixture", &events.into())
+        db.put_with_events("DEMO", Some(1), &body, "fixture", &events.into())
             .unwrap();
         db.conflicts = 1;
         assert!(run(&mut db).is_err());
-        assert_eq!(fetch(&mut db, "DEMO").unwrap().revision(), 2);
+        assert_eq!(fetch(&mut db, "DEMO").unwrap().revision(), 3);
         assert_eq!(db.event_lines("DEMO").unwrap().len(), 4);
         let committed = run(&mut db).unwrap();
-        assert_eq!(committed.revision, 3);
+        assert_eq!(committed.revision, 4);
         assert_eq!(
             committed.satisfaction.as_deref(),
             Some("plan:M04:E326:DEMO:9")
@@ -406,5 +461,8 @@ mod tests {
         let replay = run(&mut db).unwrap();
         assert_eq!(committed.satisfaction, replay.satisfaction);
         assert_eq!(db.event_lines("DEMO").unwrap(), before);
+        let result = fetch(&mut db, "DEMO").unwrap();
+        let holds = delivery::State::new(&result.scope().plan, None).holds("T-3");
+        assert!(holds.iter().any(|hold|matches!(hold,delivery::Held::Need(need) if need.missing.iter().any(|gap|matches!(&gap.cause,delivery::Cause::Cancelled{ticket} if ticket=="T-1")))));
     }
 }

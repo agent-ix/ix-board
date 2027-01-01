@@ -158,8 +158,9 @@ pub(crate) fn complete(plan: &Plan) -> bool {
             .delivers
             .iter()
             .filter(|d| {
-                !d.dropped
-                    && d.deliverable == need.deliverable
+                // A cancelled producer still belongs to the declaration.
+                // State::unmet owns the separate delivery result.
+                d.deliverable == need.deliverable
                     && (need.part.is_none() || d.part.is_none() || d.part == need.part)
             })
             .peekable();
