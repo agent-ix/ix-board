@@ -39,6 +39,9 @@ const MAX_TRANSCRIPT_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_BINDINGS: usize = 512;
 const RECORD_TTL_SECONDS: usize = 7 * 24 * 60 * 60;
 
+#[cfg(test)]
+mod journal;
+
 /// The bounded declaration passed to a native `spawn_agent` call.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
