@@ -1321,16 +1321,21 @@ pub(super) fn inspect_with_native_mode(
                     native.is_some(),
                     now,
                 );
-                let review = read_stop_reviews(
+                let (review, decided_at) = read_stop_reviews(
                     program.scope(),
                     &work,
                     &current,
                     (halt_mode.as_ref(), event.as_ref()),
                     declared,
-                    now,
                 );
-                let mut other =
-                    halt_facts(program.scope(), &work, &snapshot, &current, &review, now);
+                let mut other = halt_facts(
+                    program.scope(),
+                    &work,
+                    &snapshot,
+                    &current,
+                    &review,
+                    decided_at,
+                );
                 other.tickets.remove(&waiting);
                 facts.tickets.append(&mut other.tickets);
                 facts.dependency_held_request = current.dependency_held_request;
@@ -1379,14 +1384,12 @@ pub(super) fn inspect_with_native_mode(
             }
             report.role = child.child_role().ok_or("child role unavailable")?;
         }
-        let decided_at = crate::work_scope::now_ms();
-        let review = read_stop_reviews(
+        let (review, decided_at) = read_stop_reviews(
             program.scope(),
             &work,
             &report,
             (halt_mode.as_ref(), event.as_ref()),
             declared,
-            decided_at,
         );
         report.halt = Some(halt_facts(
             program.scope(),
@@ -1563,26 +1566,56 @@ fn read_stop_reviews(
     program: &ProgramScope,
     work: &Snapshot,
     report: &Report,
+    native: (Option<&HaltMode<'_>>, Option<&Event>),
+    declared: bool,
+) -> (StopReviews, i64) {
+    read_stop_reviews_with(
+        program,
+        work,
+        report,
+        native,
+        declared,
+        reviews::load_cached,
+        |mode, event, work| {
+            review_authority::read(mode.authority?, event, work, mode.raw_event, mode.deadline)
+        },
+        crate::work_scope::now_ms,
+    )
+}
+
+#[implements("FR-057-AC-18")]
+fn read_stop_reviews_with(
+    program: &ProgramScope,
+    work: &Snapshot,
+    report: &Report,
     (mode, event): (Option<&HaltMode<'_>>, Option<&Event>),
     declared: bool,
-    now: i64,
-) -> StopReviews {
+    load_cached: impl FnOnce(&str) -> Option<String>,
+    load_protected: impl FnOnce(
+        &HaltMode<'_>,
+        &Event,
+        &Snapshot,
+    ) -> Option<review_authority::Projection>,
+    clock: impl Fn() -> i64,
+) -> (StopReviews, i64) {
     let review_role = matches!(report.role, "code-lead" | "reviewer");
-    if declared
+    let review = if declared
         || mode.is_some_and(|mode| mode.authority.is_some())
         || event.is_some_and(|event| event.agent_id.is_some())
     {
-        let projection = mode.filter(|_| review_role).and_then(|mode| {
-            review_authority::read(mode.authority?, event?, work, mode.raw_event, mode.deadline)
-        });
+        let projection = mode
+            .filter(|mode| review_role && mode.authority.is_some())
+            .and_then(|mode| load_protected(mode, event?, work));
         StopReviews::Protected(projection.map(Box::new))
     } else {
         StopReviews::Ordinary(
             review_role
-                .then(|| reviews::cached_for_stop(program, work, now))
+                .then(|| reviews::cached_for_stop(program, work, clock(), load_cached))
                 .flatten(),
         )
-    }
+    };
+    // A protected read produces its placement observation during the read.
+    (review, clock())
 }
 
 #[implements("FR-057-AC-18", "FR-057-AC-22")]

@@ -190,13 +190,13 @@ fn review(
         return None;
     }
     let failed = latest.values().any(|(_, a)| *a == "RESOLVE_FINDINGS");
-    if !failed
-        && (current.review.as_deref() == Some("CHANGES_REQUESTED")
-            || matches!(current.checks.as_deref(), Some("FAILURE" | "ERROR")))
-    {
-        return None;
-    }
-    Some(failed)
+    (failed || clean_review_compatible(current)).then_some(failed)
+}
+
+#[implements("FR-057-AC-18", "FR-064-AC-1")]
+fn clean_review_compatible(pull: &evidence::Pull) -> bool {
+    pull.review.as_deref() != Some("CHANGES_REQUESTED")
+        && !matches!(pull.checks.as_deref(), Some("FAILURE" | "ERROR"))
 }
 
 #[implements("FR-064-AC-2")]
@@ -283,14 +283,29 @@ fn key(prefix: &str, program: &str, lane: &str, scope: i64) -> String {
 
 #[implements("FR-064-AC-4")]
 fn cached(program: &str, lane: &str, scope: i64, now: i64) -> Option<Observation> {
+    cached_with(program, lane, scope, now, load_cached)
+}
+
+pub(super) fn load_cached(key: &str) -> Option<String> {
     let (prefix, mut conn) = super::sources::journal::connect()?;
-    let data: String = redis::Commands::get(&mut conn, key(&prefix, program, lane, scope)).ok()?;
+    redis::Commands::get(&mut conn, format!("{prefix}{key}")).ok()
+}
+
+#[implements("FR-064-AC-4")]
+fn cached_with(
+    program: &str,
+    lane: &str,
+    scope: i64,
+    now: i64,
+    load: impl FnOnce(&str) -> Option<String>,
+) -> Option<Observation> {
+    let data = load(&key("", program, lane, scope))?;
     let observation: Observation = serde_json::from_str(&data).ok()?;
     fresh_ms(now, observation.at, 59_999).then_some(observation)
 }
 
 impl Observation {
-    #[implements("FR-057-AC-18")]
+    #[implements("FR-057-AC-18", "FR-064-AC-4")]
     pub(super) fn verifies_stop(
         &self,
         ticket: &str,
@@ -301,7 +316,8 @@ impl Observation {
         require_clean: bool,
     ) -> bool {
         matches!(self.entries.get(ticket), Some(Signal::Review { since, url, head, failed })
-            if *since == epoch && *url == pr.url && *head == pull.head && (!require_clean || !failed))
+            if *since == epoch && *url == pr.url && *head == pull.head
+                && (!require_clean || !failed) && (*failed || clean_review_compatible(pull)))
             && fresh_ms(now, self.at, 59_999)
             && pull.fresh(now)
     }
@@ -312,6 +328,7 @@ pub(super) fn cached_for_stop(
     program: &ProgramScope,
     work: &Snapshot,
     now: i64,
+    load: impl FnOnce(&str) -> Option<String>,
 ) -> Option<Observation> {
     let lane = &work.binding.address;
     let entry = program
@@ -319,7 +336,7 @@ pub(super) fn cached_for_stop(
         .iter()
         .find(|entry| entry.address.eq_ignore_ascii_case(lane))?;
     let scope = work.scope.as_ref()?;
-    cached(&program.program, lane, scope.set_at_ms, now).filter(|observation| {
+    cached_with(&program.program, lane, scope.set_at_ms, now, load).filter(|observation| {
         observation.session == work.binding.session && observation.binding == json!(entry.binding)
     })
 }
@@ -383,9 +400,7 @@ fn review_label(
         )
         && p.head == head
         && p.draft == pr.draft
-        && (failed
-            || (p.review.as_deref() != Some("CHANGES_REQUESTED")
-                && !matches!(p.checks.as_deref(), Some("FAILURE" | "ERROR")))))
+        && (failed || clean_review_compatible(p)))
     .then(|| {
         format!(
             "Review {} #{}",

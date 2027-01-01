@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Agent-IX
 
 use super::super::{
-    StopReviews, decide_with_workers, project_halt_facts,
+    Event, HaltMode, decide_with_workers, project_halt_facts, read_stop_reviews_with,
     tests::{LANE, NOW, pr_fixture},
 };
 use super::*;
@@ -45,7 +45,7 @@ fn real_review_and_disposition_layout_supersede_on_the_same_head_only() {
 }
 
 #[test]
-#[trace("FR-057-AC-18")]
+#[trace("FR-057-AC-18", "FR-064-AC-4")]
 fn ordinary_stop_uses_the_exact_cached_review_without_replacing_protected_authority() {
     let (program, work, mut data, mut pulls) = pr_fixture(5769);
     let ticket = "QSL-2";
@@ -84,58 +84,144 @@ fn ordinary_stop_uses_the_exact_cached_review_without_replacing_protected_author
         entries: signals(&[comment(body)], &[(issue, since)], false, &pulls, NOW),
         links: vec![],
     };
-    let input: crate::halt::Input = serde_json::from_value(json!({
+    let raw_event = json!({
+        "hook_event_name":"Stop","session_id":work.binding.session,"stop_hook_active":false,
         "last_assistant_message":format!("HALT {}", json!({
             "ticket":ticket,"state":"done","evidence":format!("{}@{}",pr.url,"a".repeat(40))
         }))
-    }))
-    .unwrap();
+    });
+    let event: Event = serde_json::from_value(raw_event.clone()).unwrap();
+    let raw_event = serde_json::to_vec(&raw_event).unwrap();
+    let mode = HaltMode {
+        authority: Some(std::path::Path::new("fixture-controller")),
+        deadline: std::time::Instant::now(),
+        raw_event: &raw_event,
+        managed_code_lead: false,
+    };
     let context = crate::halt::Context {
         program: "QSL",
         lane: LANE,
         session: &work.binding.session,
         child: None,
     };
+    let cache_key = format!("board:lead:records:v1:QSL:draco:qsl:code:{epoch}");
+    let check = |current_work: &Snapshot,
+                 current_pulls: &evidence::Pulls,
+                 row: Option<Observation>,
+                 protected: bool,
+                 answer: &str| {
+        let cached = row.map(|record| serde_json::to_string(&record).unwrap());
+        let (review, decided_at) = read_stop_reviews_with(
+            &program,
+            current_work,
+            &report,
+            (protected.then_some(&mode), Some(&event)),
+            false,
+            |requested_key| {
+                assert!(
+                    !protected,
+                    "selected protected authority may not read ordinary evidence"
+                );
+                assert_eq!(
+                    requested_key,
+                    format!(
+                        "board:lead:records:v1:QSL:draco:qsl:code:{}",
+                        current_work.scope.as_ref().unwrap().set_at_ms
+                    )
+                );
+                (requested_key == cache_key).then_some(cached).flatten()
+            },
+            |_, _, _| {
+                assert!(
+                    protected,
+                    "ordinary Stop may not read the protected controller"
+                );
+                None
+            },
+            || NOW,
+        );
+        let facts = project_halt_facts(
+            &program,
+            current_work,
+            &data,
+            &report,
+            &review,
+            current_pulls,
+            decided_at,
+        );
+        let reason = event
+            .halt
+            .check_with_journal(&context, Ok(&facts), None, |events| {
+                assert_eq!(events.last().unwrap()["answer"], answer);
+                assert_eq!(events[0]["source_evidence"]["kind"], "completion");
+                Ok(())
+            });
+        assert_eq!(reason.is_none(), answer == "allow");
+    };
     let pass = initial().replace("FAIL", "PASS");
-    for (review, answer) in [
+    for (row, answer) in [
+        (Some(record(pass.clone(), NOW, epoch)), "allow"),
         (
-            StopReviews::Ordinary(Some(record(pass.clone(), NOW, epoch))),
-            "allow",
-        ),
-        (
-            StopReviews::Ordinary(Some(record(
+            Some(record(
                 pass.replace(&"a".repeat(40), &"b".repeat(40)),
                 NOW,
                 epoch,
-            ))),
+            )),
             "refuse",
         ),
+        (Some(record(pass.clone(), NOW - 60_000, epoch)), "refuse"),
+        (Some(record(pass.clone(), NOW, epoch - 1)), "refuse"),
         (
-            StopReviews::Ordinary(Some(record(pass.clone(), NOW - 60_000, epoch))),
+            Some(record(pass.replace("#5769", "#5770"), NOW, epoch)),
             "refuse",
         ),
-        (
-            StopReviews::Ordinary(Some(record(pass.clone(), NOW, epoch - 1))),
-            "refuse",
-        ),
-        (
-            StopReviews::Ordinary(Some(record(pass.replace("#5769", "#5770"), NOW, epoch))),
-            "refuse",
-        ),
-        (
-            StopReviews::Ordinary(Some(record(initial(), NOW, epoch))),
-            "refuse",
-        ),
-        (StopReviews::Ordinary(None), "refuse"),
-        (StopReviews::Protected(None), "refuse"),
+        (Some(record(initial(), NOW, epoch)), "refuse"),
+        (None, "refuse"),
     ] {
-        let facts = project_halt_facts(&program, &work, &data, &report, &review, &pulls, NOW);
-        let reason = input.check_with_journal(&context, Ok(&facts), None, |events| {
-            assert_eq!(events.last().unwrap()["answer"], answer);
-            assert_eq!(events[0]["source_evidence"]["kind"], "completion");
-            Ok(())
-        });
-        assert_eq!(reason.is_none(), answer == "allow");
+        check(&work, &pulls, row, false, answer);
+    }
+
+    let mut foreign_session = record(pass.clone(), NOW, epoch);
+    foreign_session.session = "replaced-session".into();
+    check(&work, &pulls, Some(foreign_session), false, "refuse");
+    let mut foreign_binding = record(pass.clone(), NOW, epoch);
+    foreign_binding.binding = json!({"role":"reviewer"});
+    check(&work, &pulls, Some(foreign_binding), false, "refuse");
+    let mut changed_scope = work.clone();
+    changed_scope.scope.as_mut().unwrap().set_at_ms += 1;
+    check(
+        &changed_scope,
+        &pulls,
+        Some(record(pass.clone(), NOW, epoch)),
+        false,
+        "refuse",
+    );
+    check(
+        &work,
+        &pulls,
+        Some(record(pass.clone(), NOW, epoch)),
+        true,
+        "refuse",
+    );
+
+    let (_, _, _, mut contradictory) = pr_fixture(5769);
+    let pull = contradictory.values_mut().next().unwrap();
+    pull.state = "MERGED".into();
+    for (checks, review) in [
+        ("FAILURE", "APPROVED"),
+        ("ERROR", "APPROVED"),
+        ("SUCCESS", "CHANGES_REQUESTED"),
+    ] {
+        let pull = contradictory.values_mut().next().unwrap();
+        pull.checks = Some(checks.into());
+        pull.review = Some(review.into());
+        check(
+            &work,
+            &contradictory,
+            Some(record(pass.clone(), NOW - 1, epoch)),
+            false,
+            "refuse",
+        );
     }
 }
 
