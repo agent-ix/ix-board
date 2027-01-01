@@ -13,6 +13,7 @@ use super::{
 };
 use crate::{program_registry::ProgramDefinition, program_store::CoordinationSnapshot};
 
+pub(crate) mod observation;
 pub(crate) mod pass;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

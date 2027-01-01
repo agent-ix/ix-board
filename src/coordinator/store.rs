@@ -381,6 +381,9 @@ impl Store {
                     && old.unavailable.is_none()
                     && old.idle_epoch.is_some()
                     && old.idle_epoch == lane.idle_epoch
+                    && old.assignments == lane.assignments
+                    && old.scope.as_ref().map(|scope|scope.set_at_ms) == lane.scope.as_ref().map(|scope|scope.set_at_ms)
+                    && old.signals.as_ref().and_then(|s|s.scope_set_at_ms) == lane.signals.as_ref().and_then(|s|s.scope_set_at_ms)
             });
             let remaining = remaining_assignments(&observation, lane);
             let assignments = remaining.as_deref();
@@ -444,6 +447,8 @@ impl Store {
                 } else {
                     sampled_since
                 };
+                let since = since.max(lane.scope.as_ref().map_or(0,|s|s.set_at_ms))
+                    .max(lane.signals.as_ref().and_then(|s|s.scope_set_at_ms).unwrap_or_default());
                 // Outside the ready queue an idle unassigned lane needs work whatever the queue holds.
                 if first_ticket.is_some() || !ready_queue || !observation.inventory.ready.is_empty()
                 {
@@ -632,47 +637,24 @@ impl Store {
         let actionable = findings.iter().any(|finding| {
             finding.kind != ConditionKind::SourceFault && (finding.eligible || finding.escalated)
         });
-        let mut active = observation
-            .lanes
-            .iter()
-            .filter(|lane| lane.pause.is_none())
-            .peekable();
-        let waiting = active.peek().is_some()
-            && active.all(|lane| matches!(lane.class, ClassKind::Working | ClassKind::Waiting));
-        let result = if observation.binding.is_none() || observation.lanes.is_empty() {
-            ResultKind::Unknown
-        } else if actionable {
-            ResultKind::ActionRequired
-        } else if !complete
-            // Lanes that are all working or waiting take no unowned ready work, and one unread
-            // lane leaves the others verified.
-            && !(waiting
-                && observation.inventory.membership_read
-                && only_contained_faults(&observation.faults, &observation.lanes)
-                && observation
-                    .lanes
-                    .iter()
-                    .all(|lane| lane.pause.is_some() || lane.unavailable.is_none()))
-        {
-            ResultKind::Unknown
-        } else if waiting {
-            ResultKind::Waiting
-        } else if ready_queue
-            && observation.inventory.ready.is_empty()
-            && observation
-                .lanes
-                .iter()
-                .filter(|lane| lane.class == ClassKind::Idle)
-                .all(|lane| {
-                    remaining_assignments(&observation, lane)
-                        .as_ref()
-                        .is_some_and(Vec::is_empty)
-                })
-        {
-            ResultKind::NoReadyWork
-        } else {
-            ResultKind::Clear
+        let exhausted = ready_queue && observation.inventory.ready.is_empty()
+            && observation.lanes.iter().filter(|lane| lane.class == ClassKind::Idle).all(|lane|
+                remaining_assignments(&observation,lane).as_ref().is_some_and(Vec::is_empty));
+        let cut = crate::plan::authority::coordination::observation::Cut {
+            roster: !observation.lanes.is_empty() && observation.lanes.len() == entry.scope.lanes.len(),
+            plan: inventory_fresh && members_known,
+            readable: observation.lanes.iter().any(|lane| lane.pause.is_some() ||
+                lane.class != ClassKind::Unknown),
+            due: actionable,
+            pending: !complete || !findings.is_empty() || observation.lanes.iter().any(|lane|
+                lane.pause.is_some() || matches!(lane.class,ClassKind::Working|ClassKind::Waiting|ClassKind::Unknown)),
+            exhausted,
         };
+        let (result,global_gap) = cut.evaluate();
+        if let Some(gap) = global_gap {
+            observation.inventory.unavailable.insert(0,format!("{gap:?}"));
+            observation.inventory.evidence_complete = false;
+        }
         let report = Report {
             schema_version: SCHEMA_VERSION,
             generation: attempt.map(str::to_owned),
@@ -680,7 +662,7 @@ impl Store {
             coordinator: entry.coordinator.clone(),
             scope_revision: observation.scope_revision,
             observed_ms: observation.observed_ms,
-            evidence_complete: complete,
+            evidence_complete: complete && global_gap.is_none(),
             assignment: observation.assignment,
             result,
             binding: observation.binding,
@@ -694,9 +676,7 @@ impl Store {
                 .as_ref()
                 .is_some_and(|prior| prior.observed_ms > report.observed_ms)
                 || current_generation(&self.1, &entry.coordinator, program)?.as_deref() != attempt;
-            if let Err(failure) = collection::publish(transaction, &report, older) {
-                eprintln!("E447 observation publication failed: {failure}");
-            }
+            collection::publish(transaction, &report, older)?;
             return Ok(report);
         }
         save(&transaction, &report)?;
@@ -907,20 +887,6 @@ fn condition_id(
 enum FaultGroup<'a> {
     Lane(Vec<(&'a str, &'a str)>),
     Source(&'a str),
-}
-
-/// Whether there are faults and each is contained: a gap in GitHub ownership evidence, or one
-/// lane whose continuation could not be read.
-#[implements("FR-054-AC-24", "FR-054-AC-27")]
-fn only_contained_faults(
-    faults: &BTreeMap<String, String>,
-    lanes: &[super::LaneObservation],
-) -> bool {
-    !faults.is_empty()
-        && faults.keys().all(|source| {
-            source.starts_with("github.")
-                || (source.starts_with("annotation:") && fault_lane(source, lanes).is_some())
-        })
 }
 
 #[implements("FR-054-AC-13")]

@@ -73,6 +73,9 @@ impl Store {
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
                 .map_err(error)?;
+            if decision.as_deref() == Some("failed") {
+                return Err(error("collector or publication failed"));
+            }
             if let Some(body) = result {
                 let report: Report = serde_json::from_str(&body).map_err(error)?;
                 if report.generation.as_deref() != Some(generation)
@@ -140,7 +143,7 @@ impl Store {
             return Err(error("incomplete roster or scope changed before sealing"));
         }
         let body = serde_json::to_string(cut).map_err(error)?;
-        let count=self.0.execute("UPDATE guard_collections SET sealed=?1 WHERE generation=?2 AND coordinator=?3 AND program=?4 AND revision=?5 AND started<=?6 AND deadline>?6 AND collecting=1 AND sealed IS NULL AND decision IS NULL",params![body,generation,entry.coordinator,program,cut.scope_revision,now_ms()]).map_err(error)?;
+        let count=self.0.execute("UPDATE guard_collections SET sealed=?1 WHERE generation=?2 AND coordinator=?3 AND program=?4 AND revision=?5 AND started<=?7 AND ?7<=?6 AND deadline>?6 AND collecting=1 AND sealed IS NULL AND decision IS NULL",params![body,generation,entry.coordinator,program,cut.scope_revision,now_ms(),cut.observed_ms]).map_err(error)?;
         if count == 1 {
             Ok(())
         } else {
@@ -149,7 +152,7 @@ impl Store {
     }
 
     pub(in crate::coordinator) fn failed(&self, generation: &str) -> Result<(), GuardError> {
-        self.0.execute("UPDATE guard_collections SET decision='failed' WHERE generation=?1 AND decision IS NULL",[generation]).map_err(error)?;
+        self.0.execute("UPDATE guard_collections SET decision='failed' WHERE generation=?1 AND sealed IS NULL AND decision IS NULL",[generation]).map_err(error)?;
         Ok(())
     }
 }
@@ -177,8 +180,7 @@ pub(super) fn publish(tx: Transaction<'_>, report: &Report, older: bool) -> Resu
         "older"
     } else if let Err(failure) = save(&tx, report) {
         tx.execute_batch("ROLLBACK TO evaluation").map_err(error)?;
-        eprintln!("E447 observation publication failed: {failure}");
-        "failed"
+        return Err(error(format!("E447 observation publication failed: {failure}")));
     } else {
         "published"
     };
