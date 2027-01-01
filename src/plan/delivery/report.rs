@@ -339,7 +339,7 @@ impl Reader<'_> {
             status.ended
                 && self
                     .rules
-                    .and_then(|rules| cancelled(rules, status))
+                    .and_then(|rules| cancelled(rules, status, ticket, &self.plan.history))
                     .unwrap_or_else(dropped)
         })
     }

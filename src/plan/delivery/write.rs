@@ -718,7 +718,12 @@ fn mark(
 /// Whether a ticket in this final state was cancelled; `None` where the lifecycle reaches the state
 /// by cancelling and by other moves or not at all, so that the state alone does not say.
 #[implements("FR-097-AC-8")]
-pub(super) fn cancelled(rules: &KindRules, status: &Status) -> Option<bool> {
+pub(super) fn cancelled(
+    rules: &KindRules,
+    status: &Status,
+    ticket: &str,
+    history: &[crate::plan::document::Event],
+) -> Option<bool> {
     if !status.ended {
         return Some(false);
     }
@@ -728,15 +733,8 @@ pub(super) fn cancelled(rules: &KindRules, status: &Status) -> Option<bool> {
     {
         return None;
     }
-    let cancels: BTreeSet<_> = rules
-        .lifecycle
-        .operations_into(&status.state)
-        .map(|operation| {
-            let declared = rules.pack.operations.get(operation);
-            declared.is_some_and(|declared| declared.cancels)
-        })
-        .collect();
-    (cancels.len() == 1).then(|| cancels.contains(&true))
+    crate::plan::authority::terminal(rules, status, ticket, history)
+        .map(|outcome| outcome == crate::plan::authority::Terminal::Cancelled)
 }
 
 /// Why the pack cannot tell a cancelled ticket from a done one, when it cannot.
@@ -771,10 +769,9 @@ fn check_endings(editor: &Editor<'_>, given: &[Delivers]) -> Result<(), PlanErro
         return Err(error);
     }
     for entry in given {
-        let unknown = editor
-            .plan
-            .status(&entry.ticket)
-            .is_some_and(|status| cancelled(rules, status).is_none());
+        let unknown = editor.plan.status(&entry.ticket).is_some_and(|status| {
+            cancelled(rules, status, &entry.ticket, &editor.plan.history).is_none()
+        });
         if unknown {
             return Err(PlanError::refused(format!(
                 "{} is over, and lifecycle {} does not say whether it was done or cancelled",
@@ -807,7 +804,9 @@ fn drop_cancelled(editor: &mut Editor<'_>, before: &Delivery, now: &BTreeSet<Str
                 || rules
                     .as_ref()
                     .zip(status)
-                    .and_then(|(rules, status)| cancelled(rules, status))
+                    .and_then(|(rules, status)| {
+                        cancelled(rules, status, &entry.ticket, &plan.history)
+                    })
                     .unwrap_or_else(was));
     }
 }

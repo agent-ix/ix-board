@@ -263,8 +263,10 @@ impl<'a> State<'a> {
             return self.observed(output);
         }
         let status = &self.plan.change(&entry.ticket)?.status;
-        (status.ended && super::write::cancelled(self.rules?, status) == Some(false))
-            .then_some(status.since_ms)
+        (status.ended
+            && super::write::cancelled(self.rules?, status, &entry.ticket, &self.plan.history)
+                == Some(false))
+        .then_some(status.since_ms)
     }
 
     fn entries(&self, piece: Piece<'_>, level: Level) -> Vec<&'a Delivers> {

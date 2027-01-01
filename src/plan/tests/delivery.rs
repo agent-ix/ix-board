@@ -1549,3 +1549,24 @@ fn reason_definition_and_subject_are_pinned_and_replayed() {
     desk.plan.delivery.reason_kinds.clear();
     assert!(desk.gates().contains_key("EX-4"));
 }
+
+#[test]
+#[trace("FR-097-AC-8")]
+fn conflicting_current_terminal_operation_holds_the_contribution() {
+    let mut desk = planned();
+    desk.end("EX-3");
+    assert_eq!(desk.reached("guide"), Some(Level::InPlace));
+    let time = desk.plan.status("EX-3").unwrap().since_ms;
+    let mut move_record = desk
+        .plan
+        .history
+        .iter()
+        .find(|event| event.item == "EX-3" && event.operation.is_some())
+        .unwrap()
+        .clone();
+    move_record.operation = Some("drop".into());
+    move_record.at_ms = time;
+    move_record.to = Some("Done".into());
+    desk.plan.history.push(move_record);
+    assert_eq!(desk.reached("guide"), None);
+}
