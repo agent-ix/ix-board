@@ -29,6 +29,19 @@ pub enum Command {
     Obligations(ObligationArgs),
     /// Record that a declared obligation was acted on.
     Record(RecordArgs),
+    /// Advance one original authorized obligation decision.
+    Reconcile(ReconcileArgs),
+}
+
+/// Identifies an original duty instance under its program.
+#[derive(Args, Debug)]
+pub struct ReconcileArgs {
+    /// Registered program.
+    #[arg(long)]
+    program: String,
+    /// Exact original instance or request key.
+    #[arg(long)]
+    instance: String,
 }
 
 /// `schedule reviews` inputs.
@@ -46,11 +59,11 @@ pub struct ReviewArgs {
 #[derive(Args, Debug)]
 pub struct ObligationArgs {
     /// The kb note that declares the obligations: its `## Obligations` table.
-    #[arg(long, value_name = "FILE", env = "IX_BOARD_OBLIGATIONS")]
-    pub declared: PathBuf,
+    #[arg(long, value_name = "FILE", conflicts_with = "program")]
+    pub declared: Option<PathBuf>,
     /// Recorded actions, one JSON line each: `{"obligation": id, "at": RFC 3339}`. A file that
     /// does not exist holds none. Without it, the program's own file is read (`--program`).
-    #[arg(long, value_name = "FILE")]
+    #[arg(long, value_name = "FILE", conflicts_with = "program")]
     pub actions: Option<PathBuf>,
     /// The program whose recorded actions are read when `--actions` is not given.
     #[arg(long)]
@@ -61,6 +74,9 @@ pub struct ObligationArgs {
     /// Only the obligations of this role.
     #[arg(long)]
     pub role: Option<String>,
+    /// Limit live readback to one exact obligation instance.
+    #[arg(long, requires = "program")]
+    pub instance: Option<String>,
 }
 
 #[implements("FR-079-AC-1")]
@@ -83,14 +99,19 @@ fn reviews(args: &ReviewArgs, json: bool) -> Result<bool, String> {
 }
 
 fn obligations(args: &ObligationArgs, json: bool) -> Result<bool, String> {
+    if let Some(program) = &args.program {
+        use crate::plan::authority::outcomes::{self, Machine};
+        let instance = args.instance.as_deref().ok_or("supply exact --instance")?;
+        let report = outcomes::inspect(program, Machine::Obligation, instance)
+            .map_err(|error| format!("Obligation held ({error:?})"))?;
+        println!("{report}");
+        return Ok(true);
+    }
     let now = time_arg(args.at.as_deref())?;
-    let actions = match (&args.actions, &args.program) {
-        (None, Some(program)) => Some(program_actions(program)?),
-        (actions, _) => actions.clone(),
-    };
+    let declared = historical_declaration(args.declared.as_ref())?;
     let report = obligations::check(
-        &args.declared,
-        actions.as_deref(),
+        &declared,
+        args.actions.as_deref(),
         now,
         args.role.as_deref(),
     )?;
@@ -102,10 +123,10 @@ fn obligations(args: &ObligationArgs, json: bool) -> Result<bool, String> {
 #[derive(Args, Debug)]
 pub struct RecordArgs {
     /// The kb note that declares the obligations.
-    #[arg(long, value_name = "FILE", env = "IX_BOARD_OBLIGATIONS")]
-    pub declared: PathBuf,
+    #[arg(long, value_name = "FILE", conflicts_with = "program")]
+    pub declared: Option<PathBuf>,
     /// The actions file the line is appended to; created when missing.
-    #[arg(long, value_name = "FILE")]
+    #[arg(long, value_name = "FILE", conflicts_with = "program")]
     pub actions: Option<PathBuf>,
     /// The program whose own actions file is used when `--actions` is not given.
     #[arg(long)]
@@ -118,13 +139,29 @@ pub struct RecordArgs {
 }
 
 fn record(args: &RecordArgs) -> Result<(), String> {
+    if let Some(program) = &args.program {
+        if args.at.is_some() {
+            return Err("live submission uses the original artifact time".into());
+        }
+        return reconcile(program, &args.obligation);
+    }
     let at = time_arg(args.at.as_deref())?;
-    let actions = match (&args.actions, &args.program) {
-        (Some(path), _) => path.clone(),
-        (None, Some(program)) => program_actions(program)?,
-        (None, None) => return Err("name --actions or --program".to_owned()),
-    };
-    obligations::record(&args.declared, &actions, &args.obligation, at)
+    let actions = args.actions.as_deref().ok_or("name --actions or --program")?;
+    let declared = historical_declaration(args.declared.as_ref())?;
+    obligations::record(&declared, actions, &args.obligation, at)
+}
+
+fn historical_declaration(declared: Option<&PathBuf>) -> Result<PathBuf, String> {
+    declared.cloned().or_else(|| std::env::var_os("IX_BOARD_OBLIGATIONS").map(PathBuf::from))
+        .ok_or_else(|| "historical mode needs --declared".into())
+}
+
+fn reconcile(program: &str, instance: &str) -> Result<(), String> {
+    use crate::plan::authority::outcomes::{self, Machine};
+    let report = outcomes::advance(program, Machine::Obligation, instance)
+        .map_err(|error| format!("Obligation held ({error:?})"))?;
+    println!("{report}");
+    Ok(())
 }
 
 fn time_arg(text: Option<&str>) -> Result<i64, String> {
@@ -153,6 +190,7 @@ pub fn run(command: Command, json: bool) -> ExitCode {
         Command::Reviews(args) => reviews(&args, json),
         Command::Obligations(args) => obligations(&args, json),
         Command::Record(args) => record(&args).map(|()| true),
+        Command::Reconcile(args) => reconcile(&args.program, &args.instance).map(|()| true),
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,

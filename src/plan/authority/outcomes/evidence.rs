@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2027 Agent IX
+
+//! Original source evidence enters through enrolled owner ports.
+
+use ix_factory_contracts::{Validate, identity::QualifiedRef};
+use serde::{Deserialize, Serialize};
+
+use super::{Command, Data, Hold, journal::Journal};
+use crate::plan::authority::{Original, coordination::ingress};
+
+#[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Witness {
+    /// This owner has signed the exact command evidence and scope.
+    record: QualifiedRef,
+    /// Exact original attributable fact being evaluated.
+    original: QualifiedRef,
+    /// Exact scoped subject of the owner's authority.
+    subject: QualifiedRef,
+}
+
+fn ports(command: &Command) -> &'static [&'static str] {
+    use super::{feature, forecast, improvement, obligation, one_shot};
+    match &command.data {
+        Data::Forecast(event) => match event.as_ref() {
+            forecast::Event::Issue(_) => &["Planner", "Declaration"],
+            forecast::Event::Item(_) | forecast::Event::ItemUnknown => &["Case"],
+            forecast::Event::Mature | forecast::Event::MatureUnknown => &["Case", "Declaration"],
+            forecast::Event::Void(_) | forecast::Event::VoidUnknown => &["Case", "Declaration"],
+            forecast::Event::Horizon(_) => &["Clock"],
+            forecast::Event::Interrupted(_) | forecast::Event::Replay { .. } => &["Reconciliation"],
+        },
+        Data::Improvement(event) => match event.as_ref() {
+            improvement::Event::Propose(_) => &["Declaration"],
+            improvement::Event::Apply(_) | improvement::Event::MissingBaseline | improvement::Event::ApplyRefused => &["Operator", "Capacity", "Declaration"],
+            improvement::Event::Samples(_) => &["Capacity"],
+            improvement::Event::Verdict(_) => &["Review", "Declaration"],
+            improvement::Event::WindowElapsed { .. } => &["Clock"],
+            improvement::Event::IssueJudgement(_) => &["Declaration", "Obligation"],
+            improvement::Event::ReadJudgement | improvement::Event::Interrupted => &["Reconciliation"],
+        },
+        Data::Obligation(event) => match event.as_ref() {
+            obligation::Event::Declare { .. } | obligation::Event::StaleDeclaration | obligation::Event::UnknownMissPolicy => &["Declaration"],
+            obligation::Event::Due { .. } | obligation::Event::Overdue { .. } => &["Clock"],
+            obligation::Event::Assign { .. } | obligation::Event::Unstaffed => &["Declaration", "Obligation"],
+            obligation::Event::Wait { .. } | obligation::Event::UnregisteredWait => &["Runtime"],
+            obligation::Event::Accept(_) | obligation::Event::UnverifiedAcceptance | obligation::Event::Return { .. } => &["Review", "Obligation"],
+            obligation::Event::Close { .. } | obligation::Event::Lapse { .. } | obligation::Event::Retire { .. } => &["Obligation", "Custody"],
+            obligation::Event::Waive(_) => &["Operator", "Custody"],
+            obligation::Event::Assessment(_) => &["Review"],
+            obligation::Event::OneShot(event) => match (&event.command, event.request.method.is_some()) {
+                (one_shot::Command::Admit { .. }, true) => &["Methods", "Clock", "Declaration", "Obligation"],
+                (one_shot::Command::Admit { .. }, false) => &["Clock", "Declaration", "Obligation"],
+                (one_shot::Command::Cancel { .. }, _) => &["Operator", "Custody", "Clock"],
+                (one_shot::Command::Deadline { .. }, _) => &["Clock", "Obligation"],
+                (one_shot::Command::Read { .. }, _) => &["Obligation"],
+                _ => &["Obligation", "Custody"],
+            },
+            _ => &["Obligation"],
+        },
+        Data::Feature(event) => match event.as_ref() {
+            feature::Event::Found(_) | feature::Event::Rework { .. } => &["Planner", "Tracker"],
+            feature::Event::Delivered { .. } | feature::Event::Cancelled { .. } => &["Tracker", "Delivery", "Case"],
+            feature::Event::Prepare { .. } => &["Delivery", "Declaration"],
+            feature::Event::Duty(_) | feature::Event::Waive { .. } | feature::Event::SettleClock { .. } => &["Obligation"],
+            feature::Event::Arm(_) | feature::Event::Due { .. } => &["Obligation", "Clock"],
+            feature::Event::Open(_) | feature::Event::Evidence { .. } | feature::Event::Check { .. } => &["Review"],
+            feature::Event::CloseAccepted { .. } | feature::Event::CloseRejected { .. } => &["Operator", "Review"],
+        },
+    }
+}
+
+pub(super) fn owner_read(journal: &mut Journal<'_>, command: &Command) -> Result<Vec<Original>, Hold> {
+    let mut evidence = Vec::new();
+    for owner in ports(command) {
+        let witness: Witness = ingress::attestation(journal, owner, command)?;
+        if witness.record.validate().is_err() || witness.record.issuer != *owner
+            || witness.subject != command.subject || witness.original != command.original.source.subject
+        {
+            return Err(Hold::Unverified(owner));
+        }
+        evidence.push(ingress::require_delivery(journal, owner, command)?);
+    }
+    Ok(evidence)
+}
+
+pub(in crate::plan::authority) fn publication(owner: &str, command: &Command) -> bool {
+    ports(command).contains(&owner)
+}

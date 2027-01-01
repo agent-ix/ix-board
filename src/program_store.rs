@@ -450,6 +450,7 @@ pub struct RelayStore {
     pub(crate) lose_coordination_reply: bool,
     relay: relay_core::Relay,
     stream: RelayStream,
+    board_program: Option<String>,
 }
 
 impl RelayStore {
@@ -510,9 +511,25 @@ impl RelayStore {
         Ok(Self {
             relay,
             stream,
+            board_program: None,
             #[cfg(test)]
             lose_coordination_reply: false,
         })
+    }
+
+    pub(crate) fn for_board(mut self, program: &str) -> Self {
+        self.board_program = Some(program.to_owned());
+        self
+    }
+
+    fn board_port(&self, program: &str, port: crate::source::operation::Port) -> Result<(), StoreError> {
+        if let Some(bound) = &self.board_program {
+            if program != bound {
+                return Err(StoreError::Changed);
+            }
+            crate::source::operation::board_timeout(port).map_err(StoreError::Relay)?;
+        }
+        Ok(())
     }
 }
 
@@ -571,6 +588,7 @@ impl RelayStore {
 impl ProgramStore for RelayStore {
     #[implements("FR-055-AC-19")]
     fn get(&mut self, name: &str) -> Result<Option<ProgramRecord>, StoreError> {
+        self.board_port(name, crate::source::operation::Port::BoardProgramRead)?;
         self.relay
             .program_doc(name)
             .map(|doc| doc.map(record))
@@ -624,6 +642,7 @@ impl ProgramStore for RelayStore {
 
     #[implements("FR-055-AC-28")]
     fn coordination_snapshot(&mut self, name: &str) -> Result<CoordinationSnapshot, StoreError> {
+        self.board_port(name, crate::source::operation::Port::BoardOriginalRead)?;
         self.stream
             .coordination_snapshot(name)
             .map_err(StoreError::Relay)
@@ -634,6 +653,7 @@ impl ProgramStore for RelayStore {
         &mut self,
         write: &CoordinationWrite<'_>,
     ) -> Result<ProgramRecord, StoreError> {
+        self.board_port(write.name, crate::source::operation::Port::BoardCompareCommit)?;
         let result = self.write_batch(
             write.name,
             Some(write.revision),
@@ -650,6 +670,10 @@ impl ProgramStore for RelayStore {
     }
 
     fn event_lines(&mut self, program: &str) -> Result<Vec<String>, StoreError> {
+        self.board_port(program, crate::source::operation::Port::BoardOriginalRead)?;
+        if self.board_program.is_some() {
+            return self.stream.board_lines(program).map_err(StoreError::Relay);
+        }
         self.stream.lines(program).map_err(StoreError::Relay)
     }
 

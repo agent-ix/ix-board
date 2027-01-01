@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 mod ports;
 pub use ports::Port;
 pub(crate) use ports::github_timeout;
+pub(crate) use ports::board_timeout;
 
 use crate::{Error, quota::RequestClass};
 use clap::ArgMatches;
@@ -15,6 +16,7 @@ use ix_trace_rs::implements;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Profile {
     Local,
+    BoardOwner,
     Workspace,
     Summary,
     Plan,
@@ -37,6 +39,9 @@ include!(concat!(env!("OUT_DIR"), "/source_commands.rs"));
 struct Run {
     started: std::time::Instant,
     github_sends: std::sync::atomic::AtomicUsize,
+    board_reads: std::sync::atomic::AtomicUsize,
+    board_writes: std::sync::atomic::AtomicUsize,
+    board_write: bool,
     snapshot_timeout: Option<u64>,
     leaf: String,
     profile: Profile,
@@ -78,6 +83,11 @@ impl Run {
             class = RequestClass::Background;
         }
         match leaf.as_str() {
+            "schedule obligations" | "schedule record" if !supplied(matches, "program") => {
+                profile = Profile::Local;
+            }
+            "factory forecast" if flag(matches, "issue") => profile = Profile::BoardOwner,
+            "factory advance" if supplied(matches, "owner_step") => profile = Profile::BoardOwner,
             "drift" if supplied(matches, "evidence") => profile = Profile::Local,
             "coordinator retry" | "plan queue" | "plan delivery show" | "plan radius show"
             | "factory replay" | "factory log" | "factory forecast" => profile = Profile::Local,
@@ -96,6 +106,11 @@ impl Run {
         Ok(Self {
             started: std::time::Instant::now(),
             github_sends: std::sync::atomic::AtomicUsize::new(0),
+            board_reads: std::sync::atomic::AtomicUsize::new(0),
+            board_writes: std::sync::atomic::AtomicUsize::new(0),
+            board_write: matches!(leaf.as_str(), "schedule record" | "schedule reconcile"
+                | "problem feature reconcile" | "factory forecast" | "factory advance")
+                || leaf == "flow round" && flag(matches, "record") && supplied(matches, "intervene"),
             snapshot_timeout: matches
                 .try_get_one::<u64>("timeout")
                 .ok()
@@ -184,7 +199,7 @@ impl Run {
         );
         let completion = matches!(operation, "CompleteStates" | "CompleteIssue");
         match self.profile {
-            Local | Cadence => false,
+            Local | Cadence | BoardOwner => false,
             Host => self.leaf == "host check" && operation == "HostCheck",
             Problem => matches!(
                 operation,

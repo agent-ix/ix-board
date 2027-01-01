@@ -39,6 +39,7 @@ pub(super) enum Command {
     Handoff(Box<handoff::Request>),
     ChangeRevision(Box<super::super::change::assignment::PrematureClosure>),
     Delivery(Box<super::super::delivery::Input>),
+    Outcome(Box<super::super::outcomes::Command>),
     DeliveryDispatch(Box<super::super::delivery::effect::Dispatch>),
     DeliveryOwnerRequest {
         decision: Original,
@@ -233,6 +234,19 @@ fn controller(j: &mut Journal<'_>) -> Result<Envelope, Hold> {
     serde_json::from_str(raw).map_err(|_| Hold::Unverified("controller original"))
 }
 
+pub(in crate::plan::authority) fn outcome_command(
+    journal: &mut Journal<'_>,
+    machine: super::super::outcomes::Machine,
+    selector: &str,
+) -> Result<(Original, super::super::outcomes::Command), Hold> {
+    let envelope = controller(journal)?;
+    match envelope.command {
+        Command::Outcome(command) if envelope.original.valid() && command.selects(machine, selector) =>
+            Ok((envelope.original, *command)),
+        _ => Err(Hold::Refused("scoped Board outcome command")),
+    }
+}
+
 fn apply_selected(
     j: &mut Journal<'_>,
     id: &str,
@@ -310,6 +324,7 @@ fn apply_with_ports(
         Command::Intervention(request) => intervention::accept(j, op, *request),
         Command::Handoff(request) => handoff::accept(j, op, *request),
         Command::Delivery(request) => delivery_route::apply_delivery(j, op, *request, ports),
+        Command::Outcome(_) => Err(Hold::Refused("use the declared outcome owner command")),
         Command::DeliveryDispatch(request) => delivery_route::dispatch_delivery(j, &request, ports),
         Command::DeliveryOwnerRequest { decision, request } => {
             delivery_route::owner_request(j, op, &decision, &request, ports)
@@ -539,7 +554,9 @@ pub(crate) fn publish(name: &str, input: &str) -> Result<(), Hold> {
     let scoped_delivery = publication.payload.is_some()
         && crate::program_store::COORDINATION_OWNERS.contains(&owner)
         && owner != "Controller"
-        && delivery_subject(&publication.subject);
+        && (delivery_subject(&publication.subject)
+            || serde_json::from_value::<super::super::outcomes::Command>(publication.subject.clone())
+                .is_ok_and(|command| super::super::outcomes::publication(owner, &command)));
     if publication.payload.is_some() && !scoped_delivery {
         return Err(Hold::Refused("delivery evidence subject"));
     }

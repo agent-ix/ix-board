@@ -544,6 +544,16 @@ impl RelayStream {
             .map_err(|error| error.to_string())
     }
 
+    /// Reads a complete bounded prefix from one server-side snapshot.
+    pub(crate) fn board_lines(&self, program: &str) -> Result<Vec<String>, String> {
+        let script = redis::Script::new(
+            "local n = redis.call('LLEN', KEYS[1]); if n > 16384 then return redis.error_reply('Board owner prefix exceeds record bound') end; local rows = redis.call('LRANGE', KEYS[1], 0, -1); local size = 0; for _, row in ipairs(rows) do size = size + string.len(row); if size > 33554432 then return redis.error_reply('Board owner prefix exceeds byte bound') end end; return rows",
+        );
+        self.connection()
+            .and_then(|mut conn| script.key(&self.keys(program)[0]).invoke(&mut conn))
+            .map_err(|error| error.to_string())
+    }
+
     #[implements("FR-088-AC-30")]
     pub(crate) fn verify_positions(
         &self,

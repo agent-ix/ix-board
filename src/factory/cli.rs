@@ -172,10 +172,22 @@ pub(super) struct AdvanceArgs {
     /// The program.
     #[arg(long)]
     pub(super) program: String,
+    /// Advance an original forecast or improvement owner decision.
+    #[arg(long, value_enum, requires = "subject")]
+    pub(super) owner_step: Option<OwnerStep>,
+    /// Exact forecast or intervention subject for the owner decision.
+    #[arg(long, requires = "owner_step")]
+    pub(super) subject: Option<String>,
     #[command(flatten)]
     pub(super) packs: PackDirs,
     #[command(flatten)]
     pub(super) more: FactoryPacks,
+}
+
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+pub(super) enum OwnerStep {
+    Forecast,
+    Improvement,
 }
 
 #[derive(Args, Debug)]
@@ -260,6 +272,14 @@ fn execute(command: &Command, json: bool) -> Result<u8, Failure> {
         Action::Log(args) => log_command(args),
         Action::Replay(args) => replay_command(args),
         Action::Advance(args) => {
+            if let (Some(owner), Some(subject)) = (args.owner_step, args.subject.as_deref()) {
+                use crate::plan::authority::outcomes::Machine;
+                let machine = match owner {
+                    OwnerStep::Forecast => Machine::Forecast,
+                    OwnerStep::Improvement => Machine::Improvement,
+                };
+                return advance_owner(&args.program, machine, subject);
+            }
             let changed = super::advance::run(&mut relay()?, args)?;
             if let Some(report) = changed {
                 if json {
@@ -285,6 +305,17 @@ fn execute(command: &Command, json: bool) -> Result<u8, Failure> {
         Action::View(args) => view_command(args, json),
         Action::Forecast(args) => forecast_command(args, json),
     }
+}
+
+fn advance_owner(
+    program: &str,
+    machine: crate::plan::authority::outcomes::Machine,
+    subject: &str,
+) -> Result<u8, Failure> {
+    let report = crate::plan::authority::outcomes::advance(program, machine, subject)
+        .map_err(|error| Failure::unknown(format!("Board outcome held ({error:?})")))?;
+    println!("{report}");
+    Ok(0)
 }
 
 /// The relay the log is in; when it cannot be reached the command changes nothing and exits 4.

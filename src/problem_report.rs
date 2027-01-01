@@ -533,7 +533,10 @@ pub fn file(
     Ok(outcome(Filing::Filed, issue))
 }
 
-/// `problem report`.
+mod feature;
+pub use feature::FeatureCommand;
+
+/// `problem` commands.
 #[derive(clap::Subcommand, Debug)]
 pub enum Command {
     /// Report a broken tool, credential or host, or tool output that contradicts an artifact.
@@ -552,6 +555,9 @@ pub enum Command {
     /// 4 tracker failure, nothing filed; 5 filed or linked but the ledger row was not written (the
     /// message names the ticket).
     Report(ReportArgs),
+    /// Read or reconcile the exact feature verification request.
+    #[command(subcommand)]
+    Feature(FeatureCommand),
 }
 
 /// Inputs of `problem report`.
@@ -599,7 +605,10 @@ impl ProblemCode {
 /// Runs `problem report` against the live program registry, tracker, relay and ledger, prints
 /// the outcome (JSON with `json`) and returns the exit status.
 pub fn run(command: Command, json: bool) -> std::process::ExitCode {
-    let Command::Report(args) = command;
+    let args = match command {
+        Command::Report(args) => args,
+        Command::Feature(command) => return feature::run(command, json),
+    };
     match report_live(args) {
         Ok(outcome) => {
             if json {

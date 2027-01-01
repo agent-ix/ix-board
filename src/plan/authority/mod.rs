@@ -18,6 +18,7 @@ pub(crate) mod governing;
 pub(crate) mod grant;
 pub(crate) mod intake;
 pub(crate) mod journal;
+pub(crate) mod outcomes;
 pub(crate) mod program;
 pub(crate) mod readiness;
 pub(crate) mod satisfaction;

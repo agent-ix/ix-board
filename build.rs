@@ -144,6 +144,7 @@ fn source_registry() {
             "W" => "Workspace",
             "S" => "Summary",
             "LOCAL" => "Local",
+            "BOARD-OWNER" => "BoardOwner",
             "HOST" => "Host",
             "PROBLEM" => "Problem",
             "PROJECT" => "Project",

@@ -1,0 +1,277 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2027 Agent IX
+
+//! Reopen the exact owner chain for each admitted stage of a Board decision.
+
+use serde::{Deserialize, Serialize};
+
+use super::*;
+use crate::{plan::authority::coordination, program_registry};
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+enum Stage {
+    Prepared,
+    Appended(crate::factory::log::board_facts::AppendReceipt),
+    Committed,
+    Checkpointed,
+    Cursor,
+}
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::plan::authority) struct Record {
+    operation: Original,
+    command: Command,
+    decision: Decision,
+    authorities: Vec<Original>,
+    stage: Stage,
+}
+
+impl Record {
+    fn accepts(&self, machine: Machine, selector: &str) -> bool {
+        self.command.data.machine() == machine && self.command.subject.issued_id == selector
+    }
+
+    fn id(&self) -> Result<Original, Hold> {
+        journal::key("Board-outcome", &(&self.operation, &self.stage))
+    }
+}
+
+pub(in crate::plan::authority) fn apply(
+    journal: &mut journal::Journal<'_>,
+    operation: &Original,
+    command: Command,
+) -> Result<(), Hold> {
+    command.check()?;
+    if command.program != journal.program.name() {
+        return Err(Hold::Conflict);
+    }
+    let originals = coordination::outcome_records(&journal.rows);
+    let same = |record: &&Record| record.command.original.source.subject == command.original.source.subject;
+    if let Some(prior) = originals.rev().find(same) {
+        if prior.command != command || prior.operation != *operation {
+            return Err(Hold::Conflict);
+        }
+        return return_or_resume(journal, prior.clone());
+    }
+    if journal.phase != "Active" {
+        return Err(Hold::Refused("active program required"));
+    }
+    let prior = current(&journal.rows, command.data.machine(), &command.subject)?;
+    let (revision, state) = prior;
+    if command.expected_revision != revision {
+        return Err(Hold::Stale);
+    }
+    let authorities = evidence::owner_read(journal, &command)?;
+    validate_local(journal, &command)?;
+    let decision = decide(state.as_ref(), &command)?;
+    let stage = if decision.effects.iter().any(|effect| matches!(effect, Effect::Append | Effect::Issue(_))) {
+        Stage::Prepared
+    } else {
+        Stage::Committed
+    };
+    let record = Record { operation: operation.clone(), command, authorities, decision, stage };
+    persist(journal, record)
+}
+
+fn current(
+    rows: &[journal::Record],
+    machine: Machine,
+    subject: &QualifiedRef,
+) -> Result<(u64, Option<State>), Hold> {
+    let qualifying = coordination::outcome_records(rows).filter(|record|
+        record.command.data.machine() == machine && record.command.subject == *subject
+            && record.stage == Stage::Committed);
+    let mut revision = 0u64;
+    let mut state = None;
+    for record in qualifying {
+        if record.command.expected_revision != revision {
+            return Err(Hold::Conflict);
+        }
+        if let Some(next) = &record.decision.next {
+            state = Some(next.clone());
+            revision = revision.checked_add(1).ok_or(Hold::Stale)?;
+        }
+    }
+    Ok((revision, state))
+}
+
+fn validate_local(journal: &journal::Journal<'_>, command: &Command) -> Result<(), Hold> {
+    if let Data::Obligation(event) = &command.data
+        && let obligation::Event::OneShot(event) = event.as_ref()
+    {
+        let key = journal::key("M68", &(&event.request.owner, &event.request.key))?;
+        if command.subject.kind != "scheduled_obligation" || command.subject.issued_id != key.id {
+            return Err(Hold::Refused("exact original duty key"));
+        }
+        if matches!(event.command, one_shot::Command::Admit { .. }) {
+            if event.request.method.is_some() {
+                return Err(Hold::Unverified("same-boundary M70 agreement reservation"));
+            }
+            let duplicate = coordination::outcome_records(&journal.rows).any(|record|
+                record.command.subject == command.subject && record.stage == Stage::Prepared);
+            if duplicate {
+                return Err(Hold::Refused("original one-shot command pending"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn persist(journal: &mut journal::Journal<'_>, record: Record) -> Result<(), Hold> {
+    let id = record.id()?;
+    coordination::append_outcome(journal, &id, record)
+}
+
+fn return_or_resume(journal: &mut journal::Journal<'_>, mut record: Record) -> Result<(), Hold> {
+    record.stage = match &record.stage {
+        Stage::Prepared => {
+            let sequence = u64::try_from(journal.length).map_err(|_| Hold::Conflict)?;
+            let receipt = crate::factory::log::board_facts::receipt(
+                &record.command.original, sequence, &record.command.common_revision, &record.id()?,
+            )?;
+            Stage::Appended(receipt)
+        }
+        Stage::Appended(append) => {
+            append.compare(&record.command.original, &record.command.common_revision)?;
+            let (revision, _) = current(&journal.rows, record.command.data.machine(), &record.command.subject)?;
+            if revision != record.command.expected_revision {
+                return Err(Hold::Stale);
+            }
+            Stage::Committed
+        }
+        Stage::Committed if record.decision.effects.iter().any(|effect| matches!(effect, Effect::Append | Effect::Issue(_))) =>
+            Stage::Checkpointed,
+        Stage::Checkpointed => {
+            let pending = coordination::outcome_records(&journal.rows).any(|previous|
+                matches!(&previous.stage, Stage::Appended(_))
+                    && !coordination::outcome_records(&journal.rows).any(|candidate|
+                        candidate.operation == previous.operation
+                            && matches!(&candidate.stage, Stage::Checkpointed | Stage::Cursor)));
+            if pending {
+                return Err(Hold::Unverified("contiguous M55 disposition prefix"));
+            }
+            Stage::Cursor
+        }
+        Stage::Committed | Stage::Cursor => return Ok(()),
+    };
+    persist(journal, record)
+}
+
+fn convert_forecast(effect: forecast::Effect) -> Effect {
+    match effect {
+        forecast::Effect::Append => Effect::Append,
+        forecast::Effect::Conflict => Effect::Conflict,
+        forecast::Effect::Divergence => Effect::Reconcile,
+        forecast::Effect::HorizonMiss => Effect::ObserveMiss,
+        forecast::Effect::Resume(cut) => Effect::Resume(cut),
+        forecast::Effect::Late => Effect::Late,
+        forecast::Effect::Missing(reason) => Effect::Held(reason.into()),
+    }
+}
+
+fn convert_improvement(effect: improvement::Effect) -> Effect {
+    match effect {
+        improvement::Effect::Append => Effect::Append,
+        improvement::Effect::Conflict => Effect::Conflict,
+        improvement::Effect::Issue(request) => Effect::Issue(request),
+        improvement::Effect::Refused(reason) => Effect::Held(reason.into()),
+        improvement::Effect::Late => Effect::Late,
+        improvement::Effect::Recover => Effect::Reconcile,
+    }
+}
+
+fn convert_duty(effect: obligation::Effect) -> Effect {
+    match effect {
+        obligation::Effect::Assign(principal) => Effect::Assign(principal),
+        obligation::Effect::Miss(source) => Effect::Miss(source),
+        obligation::Effect::WithdrawMiss(source) => Effect::WithdrawMiss(source),
+        obligation::Effect::Successor(source) => Effect::EnsureSuccessor(source),
+        obligation::Effect::BindExistingSuccessor(source) => Effect::ReuseSuccessor(source),
+        obligation::Effect::RetireClock(source) => Effect::RetireClock(source),
+        obligation::Effect::Settle(source) => Effect::Settle(source),
+        obligation::Effect::Refused(reason) => Effect::Held(reason.into()),
+        obligation::Effect::Late => Effect::Late,
+    }
+}
+
+fn decide(prior: Option<&State>, command: &Command) -> Result<Decision, Hold> {
+    let source = &command.original.source;
+    let (rule, next, effects) = match (prior, &command.data) {
+        (None | Some(State::Forecast(_)), Data::Forecast(event)) => {
+            let state = prior.and_then(|value| if let State::Forecast(state) = value { Some(state.as_ref()) } else { None });
+            let step = forecast::transition(state, event, &command.original)?;
+            (step.rule, step.state.map(|next| State::Forecast(Box::new(next))),
+                step.effect.into_iter().map(convert_forecast).collect())
+        }
+        (None | Some(State::Improvement(_)), Data::Improvement(event)) => {
+            let state = prior.and_then(|value| if let State::Improvement(state) = value { Some(state.as_ref()) } else { None });
+            let step = improvement::transition(state, event, source)?;
+            (step.rule, step.state.map(|next| State::Improvement(Box::new(next))),
+                step.effect.into_iter().map(convert_improvement).collect())
+        }
+        (None | Some(State::Obligation(_)), Data::Obligation(event)) => {
+            let state = prior.and_then(|value| if let State::Obligation(state) = value { Some(state.as_ref()) } else { None });
+            let step = obligation::transition(state, event, source)?;
+            (step.rule, step.state.map(|next| State::Obligation(Box::new(next))),
+                step.effects.into_iter().map(convert_duty).collect())
+        }
+        (None | Some(State::Feature(_)), Data::Feature(event)) => {
+            let state = prior.and_then(|value| if let State::Feature(state) = value { Some(state.as_ref()) } else { None });
+            let step = feature::transition(state, event, source)?;
+            (step.rule, Some(State::Feature(Box::new(step.next))), Vec::new())
+        }
+        _ => return Err(Hold::Conflict),
+    };
+    if matches!(rule, "found" | "settle-clock") {
+        return Ok(Decision { row: rule.into(), next, effects, emitted: Vec::new() });
+    }
+    let row = model::select(command.data.machine(), prior.map(State::name), next.as_ref().map(State::name),
+        &command.event(), &command.actor, rule)?;
+    let emitted = row.binding.emitted_events.iter()
+        .filter(|name| !name.ends_with("/E211") || effects.contains(&Effect::Reconcile))
+        .map(|kind| Ok(Emission {
+            kind: kind.clone(),
+            original: journal::key("Board-outbox", &(&source.subject, kind, &command.subject))?,
+        })).collect::<Result<_, Hold>>()?;
+    Ok(Decision { row: row.binding.id.clone(), next, effects, emitted })
+}
+
+#[derive(Serialize)]
+struct Status {
+    revision: u64,
+    phase: Option<&'static str>,
+    stage: Stage,
+    row: String,
+}
+
+/// Advance one original command selected by its exact Board subject.
+pub(crate) fn advance(program: &str, machine: Machine, selector: &str) -> Result<String, Hold> {
+    let mut store = program_registry::connect().map_err(|_| Hold::Unverified("Board program store"))?.for_board(program);
+    let selected = program_registry::fetch(&mut store, program).map_err(|_| Hold::Unverified("original program scope"))?;
+    let mut journal = journal::Journal::recover(&mut store, &selected)?;
+    if let Some(record) = coordination::outcome_records(&journal.rows).rev().find(|record|
+        record.accepts(machine, selector) && !matches!(record.stage, Stage::Committed | Stage::Cursor)).cloned() {
+        return_or_resume(&mut journal, record)?;
+    } else {
+        let (operation, command) = coordination::ingress::outcome_command(&mut journal, machine, selector)?;
+        apply(&mut journal, &operation, command)?;
+    }
+    status(&journal.rows, machine, selector)
+}
+
+/// Read one retained outcome without changing its authority or custody.
+pub(crate) fn inspect(program: &str, machine: Machine, selector: &str) -> Result<String, Hold> {
+    let mut store = program_registry::connect().map_err(|_| Hold::Unverified("Board program store"))?.for_board(program);
+    let selected = program_registry::fetch(&mut store, program).map_err(|_| Hold::Unverified("original program scope"))?;
+    let journal = journal::Journal::recover(&mut store, &selected)?;
+    status(&journal.rows, machine, selector)
+}
+
+fn status(rows: &[journal::Record], machine: Machine, selector: &str) -> Result<String, Hold> {
+    let record = coordination::outcome_records(rows).rev().find(|record| record.accepts(machine, selector))
+        .ok_or(Hold::Unverified("exact original Board decision"))?;
+    let (revision, phase) = current(rows, machine, &record.command.subject)?;
+    serde_json::to_string(&Status { revision, phase: phase.as_ref().map(State::name),
+        stage: record.stage.clone(), row: record.decision.row.clone() }).map_err(|_| Hold::Conflict)
+}

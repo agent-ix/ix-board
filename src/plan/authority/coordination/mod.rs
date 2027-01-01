@@ -23,6 +23,7 @@ pub(crate) fn install_readers(name: &str, operation: &str) -> Result<(), Hold> {
     let (rows, _) = journal::retained_prefix(&mut store, &p)?;
     let handoff = requires_handoff_codec(&rows);
     let delivery = records(&rows).any(|(_, record)| record.movement.delivery_codec());
+    let outcomes = records(&rows).any(|(_, record)| record.movement.outcomes_codec());
     let divergence = records(&rows).any(|(_, r)| {
         matches!(
             r.movement,
@@ -46,6 +47,9 @@ pub(crate) fn install_readers(name: &str, operation: &str) -> Result<(), Hold> {
                 && (!delivery
                     || serde_json::from_str::<Deployment>(raw)
                         .is_ok_and(|d| d.revoked || d.supports(&[super::delivery::CODEC])))
+                && (!outcomes
+                    || serde_json::from_str::<Deployment>(raw)
+                        .is_ok_and(|d| d.revoked || d.supports(&[super::outcomes::CODEC])))
         })
         .map_err(|_| Hold::Unverified("operator enrollment"))
 }
@@ -195,6 +199,7 @@ enum Movement {
     DeliveryPend(Box<super::delivery::effect::PendingFence>),
     DeliveryHandoff(Box<super::delivery::effect::Handoff>),
     DeliveryOwnerReceipt(Box<super::delivery::OwnerReceipt>),
+    Outcome(Box<super::outcomes::Record>),
     Investigation(Box<intervention::Investigation>),
     InvestigationDeadline {
         investigation: Original,
@@ -217,6 +222,10 @@ fn requires_handoff_codec(rows: &[journal::Record]) -> bool {
 }
 
 impl Movement {
+    fn outcomes_codec(&self) -> bool {
+        matches!(self, Self::Outcome(_))
+    }
+
     fn delivery_codec(&self) -> bool {
         matches!(
             self,
@@ -306,6 +315,23 @@ fn records(rows: &[journal::Record]) -> impl DoubleEndedIterator<Item = (&Origin
         Fact::Coordination(record) => Some((&r.operation, record.as_ref())),
         _ => None,
     })
+}
+
+pub(super) fn outcome_records(
+    rows: &[journal::Record],
+) -> impl DoubleEndedIterator<Item = &super::outcomes::Record> {
+    records(rows).filter_map(|(_, record)| match &record.movement {
+        Movement::Outcome(outcome) => Some(outcome.as_ref()),
+        _ => None,
+    })
+}
+
+pub(super) fn append_outcome(
+    journal: &mut Journal<'_>,
+    operation: &Original,
+    outcome: super::outcomes::Record,
+) -> Result<(), Hold> {
+    commit(journal, operation, Movement::Outcome(Box::new(outcome)))
 }
 
 #[implements("FR-055-AC-29")]
@@ -472,6 +498,8 @@ impl Record {
         let handoff_codec = self.movement.handoff_codec() || requires_handoff_codec(rows);
         let delivery_codec = self.movement.delivery_codec()
             || records(rows).any(|(_, record)| record.movement.delivery_codec());
+        let outcomes_codec = self.movement.outcomes_codec()
+            || records(rows).any(|(_, record)| record.movement.outcomes_codec());
         let divergence_codec = matches!(
             self.movement,
             Movement::Divergence(_)
@@ -500,6 +528,7 @@ impl Record {
             || handoff_codec && !deployment.supports(&[HANDOFF_CODEC])
             || divergence_codec && !deployment.supports(&[divergence::CODEC])
             || delivery_codec && !deployment.supports(&[super::delivery::CODEC])
+            || outcomes_codec && !deployment.supports(&[super::outcomes::CODEC])
         {
             return Err(Hold::Unverified("installed coordination readers"));
         }
@@ -566,6 +595,7 @@ pub(in crate::plan::authority) fn enroll(
             "board.coordination.v1",
             divergence::CODEC,
             super::delivery::CODEC,
+            super::outcomes::CODEC,
         ]
         .map(String::from)
         .into(),
