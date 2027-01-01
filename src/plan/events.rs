@@ -16,13 +16,13 @@ use super::{
 use crate::factory::{
     error::FactoryError,
     event::{
-        ActivityRecorded, Assigned, DispatchRecorded, EventId, ForecastVoided, HoldReleased,
+        ActivityRecorded, Assigned, DispatchRecorded, EventId, HoldReleased,
         HoldSet, ItemAdded, Moved, NewEvent, OrderSet, Origin, Payload, RadiusSet, Reconciled,
         TakenBack, VerifySet, WaitsSet,
     },
     log::candidate,
     model::{
-        BatchName, ForecastId, GroupName, ItemId, LaneName, ProgramId, Source, Subject, Ticket,
+        BatchName, GroupName, ItemId, LaneName, ProgramId, Source, Subject, Ticket,
         Timestamp,
     },
     stream::Candidate,
@@ -68,13 +68,12 @@ pub(super) fn plan_candidates(
     plan: &Plan,
     rules: &Rules,
     (history, marks): (&[Event], &[(usize, Mark)]),
-    open: &[(ForecastId, Vec<ItemId>)],
     legacy_history: &[Event],
     recorded_activities: &[Event],
 ) -> Result<Vec<Candidate>, PlanError> {
     let mut facts = legacy_events(program, revision, plan, legacy_history, recorded_activities)?;
     facts.extend(
-        plan_events(program, revision, plan, rules, history, marks, open)
+        plan_events(program, revision, plan, rules, history, marks)
             .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?,
     );
     candidates_of(&facts)
@@ -212,32 +211,6 @@ fn subject_of(plan: &Plan, item: &str) -> Result<Subject, FactoryError> {
     })
 }
 
-/// The forecasts of `events` that are open for an item: issued and not voided for it.
-pub(super) fn open_forecasts(
-    events: &[crate::factory::event::Event],
-) -> Vec<(ForecastId, Vec<ItemId>)> {
-    let mut open: std::collections::BTreeMap<ForecastId, Vec<ItemId>> =
-        std::collections::BTreeMap::new();
-    for event in events {
-        match (&event.payload, &event.subject) {
-            (
-                Payload::FactoryForecastIssued(issued)
-                | Payload::FactoryOperationForecastIssued(issued),
-                Subject::Forecast(forecast),
-            ) => {
-                open.insert(forecast.clone(), issued.items.clone());
-            }
-            (Payload::FactoryForecastVoided(voided), Subject::Forecast(forecast)) => {
-                if let Some(items) = open.get_mut(forecast) {
-                    items.retain(|item| *item != voided.item);
-                }
-            }
-            _ => {}
-        }
-    }
-    open.into_iter().collect()
-}
-
 /// The events of a command's history entries, in order. An entry the plan no longer holds an
 /// item for is not an event of the log.
 #[implements("FR-088-AC-18", "FR-088-AC-21")]
@@ -248,11 +221,9 @@ fn plan_events(
     rules: &Rules,
     history: &[Event],
     marks: &[(usize, Mark)],
-    open: &[(ForecastId, Vec<ItemId>)],
 ) -> Result<Vec<NewEvent>, FactoryError> {
     let program = ProgramId::new(program)?;
     let mut out = Vec::new();
-    let mut voided = Vec::new();
     for (at, entry) in history.iter().enumerate() {
         let subject = if super::handoff::is_activity(entry) {
             Subject::Program(program.clone())
@@ -277,34 +248,6 @@ fn plan_events(
                     .of(kind)
                     .is_ok_and(|rules| rules.lifecycle.is_final(to))
             });
-            let cancels = plan.kind(&entry.item).is_some_and(|kind| {
-                rules.of(kind).is_ok_and(|rules| {
-                    rules
-                        .pack
-                        .operations
-                        .get(operation)
-                        .is_some_and(|declared| declared.cancels)
-                })
-            });
-            if cancels {
-                for (forecast, items) in open.iter().filter(|(_, items)| items.contains(&item)) {
-                    let _ = items;
-                    voided.push(NewEvent {
-                        id: EventId::new(
-                            Source::Factory,
-                            &format!("{}:voided:{}", forecast.as_str(), item.as_str()),
-                        )?,
-                        host: None,
-                        subject: Subject::Forecast(forecast.clone()),
-                        related: vec![subject.clone()],
-                        event_time: Some(Timestamp::from_millis(entry.at_ms)?),
-                        time_quality: crate::factory::model::TimeQuality::Exact,
-                        payload: Payload::FactoryForecastVoided(ForecastVoided {
-                            item: item.clone(),
-                        }),
-                    });
-                }
-            }
             payloads.push(Payload::PlanMoved(Moved {
                 revision,
                 item: item.clone(),
@@ -449,6 +392,5 @@ fn plan_events(
             },
         });
     }
-    out.extend(voided);
     Ok(out)
 }

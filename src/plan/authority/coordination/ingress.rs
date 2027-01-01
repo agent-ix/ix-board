@@ -247,6 +247,16 @@ pub(in crate::plan::authority) fn outcome_command(
     }
 }
 
+pub(in crate::plan::authority) fn outcome_subject(
+    journal: &mut Journal<'_>,
+    machine: super::super::outcomes::Machine,
+) -> Result<String, Hold> {
+    match controller(journal)?.command {
+        Command::Outcome(command) => command.subject_for(machine),
+        _ => Err(Hold::Refused("scoped Board outcome command")),
+    }
+}
+
 fn apply_selected(
     j: &mut Journal<'_>,
     id: &str,
@@ -556,7 +566,9 @@ pub(crate) fn publish(name: &str, input: &str) -> Result<(), Hold> {
         && owner != "Controller"
         && (delivery_subject(&publication.subject)
             || serde_json::from_value::<super::super::outcomes::Command>(publication.subject.clone())
-                .is_ok_and(|command| super::super::outcomes::publication(owner, &command)));
+                .is_ok_and(|command| super::super::outcomes::publication(owner, &command))
+            || owner == "Relay" && serde_json::from_value::<super::super::outcomes::ReadScope>(
+                publication.subject.clone()).is_ok_and(|scope| scope.program == name));
     if publication.payload.is_some() && !scoped_delivery {
         return Err(Hold::Refused("delivery evidence subject"));
     }

@@ -21,9 +21,10 @@ mod one_shot;
 #[cfg(test)]
 mod forecast_cases;
 
-pub(crate) use driver::{advance, inspect};
+pub(crate) use driver::{advance, advance_declared, inspect};
 pub(in crate::plan::authority) use driver::Record;
-pub(in crate::plan::authority) use evidence::publication;
+pub(in crate::plan::authority) use evidence::{ReadScope, publication};
+pub(in crate::plan::authority) use feature::Planned;
 
 pub(super) const CODEC: &str = "board.coordination.outcomes.v1";
 
@@ -111,6 +112,14 @@ pub(in crate::plan::authority) struct Command {
     data: Data,
 }
 impl Command {
+    pub(in crate::plan::authority) fn subject_for(&self, machine: Machine) -> Result<String, Hold> {
+        if self.data.machine() == machine {
+            Ok(self.subject.issued_id.clone())
+        } else {
+            Err(Hold::Refused("scoped Board outcome machine"))
+        }
+    }
+
     pub(in crate::plan::authority) fn selects(&self, machine: Machine, selector: &str) -> bool {
         self.data.machine() == machine && self.subject.issued_id == selector
     }
@@ -176,6 +185,7 @@ enum Effect {
     ReuseSuccessor(ix_factory_contracts::identity::SubjectRevision),
     RetireClock(ix_factory_contracts::identity::SubjectRevision),
     Settle(ix_factory_contracts::identity::SubjectRevision),
+    FinalNonAdmission(Box<obligation::Request>),
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -192,3 +202,6 @@ struct Decision {
     effects: Vec<Effect>,
     emitted: Vec<Emission>,
 }
+
+#[cfg(test)]
+mod tests;

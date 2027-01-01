@@ -201,6 +201,7 @@ pub(crate) fn pending(plan: &Plan) -> Option<String> {
 mod tests;
 
 mod route;
+pub(in crate::plan::authority) use route::planned_member;
 #[cfg(test)]
 pub(super) use route::finish;
 #[cfg(test)]

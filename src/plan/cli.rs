@@ -16,7 +16,7 @@ use super::{
         Event, Kind, Plan, Radius, ReleaseActivity, ReleaseActivityKind, Risk, Verification,
     },
     edit::{Editor, Hold, Mark, Place, RADIUS_SET, RadiusEdit},
-    events::{open_forecasts, plan_candidates},
+    events::plan_candidates,
     landing_test,
     observe::Live,
     queue::{Queue, next_with_factory_events},
@@ -1080,7 +1080,6 @@ pub(crate) fn write_plan_checked(
                     &scope.plan,
                     rules,
                     (&activities, &applied.marks),
-                    &open_forecasts(&log),
                     &applied.legacy_history,
                     &super::events::activities(&log),
                 )?;

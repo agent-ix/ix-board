@@ -637,6 +637,7 @@ impl ProgramStore for RelayStore {
         updated_by: &str,
         batch: &EventBatch,
     ) -> Result<ProgramRecord, StoreError> {
+        self.board_port(name, crate::source::operation::Port::BoardCompareCommit)?;
         self.write_batch(name, expected, body, updated_by, batch, None)
     }
 

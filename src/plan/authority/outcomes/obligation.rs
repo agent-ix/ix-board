@@ -112,6 +112,7 @@ pub(super) struct Waiver {
 pub(super) struct Duty {
     pub(super) mode: Mode,
     pub(super) phase: Phase,
+    pub(super) admission: Option<SubjectRevision>,
     pub(super) principal: Option<Principal>,
     pub(super) wait: Option<SubjectRevision>,
     pub(super) submission: Option<Submission>,
@@ -125,7 +126,7 @@ pub(super) struct Duty {
 impl Duty {
     pub(super) fn new(mode: Mode, phase: Phase) -> Self {
         Self {
-            mode, phase, principal: None, wait: None, submission: None, acceptance: None,
+            mode, phase, admission: None, principal: None, wait: None, submission: None, acceptance: None,
             waiver: None, miss: None, dispatch: None, terminal: None, assessment: None,
         }
     }
@@ -191,6 +192,7 @@ pub(super) enum Effect {
     BindExistingSuccessor(SubjectRevision),
     RetireClock(SubjectRevision),
     Settle(SubjectRevision),
+    FinalNonAdmission(Box<Request>),
     Refused(&'static str),
     Late,
 }

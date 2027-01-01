@@ -20,6 +20,27 @@ struct Witness {
     subject: QualifiedRef,
 }
 
+/// Native handler permission for one scoped owner read or recovery.
+#[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::plan::authority) struct ReadScope {
+    pub program: String,
+    pub machine: super::Machine,
+    pub subject: String,
+    pub caller: String,
+}
+
+pub(super) fn native_read(
+    journal: &mut Journal<'_>,
+    scope: &ReadScope,
+) -> Result<(), Hold> {
+    if journal.program.name() != scope.program || scope.subject.is_empty() {
+        return Err(Hold::Conflict);
+    }
+    ingress::require_delivery(journal, "Relay", scope)?;
+    Ok(())
+}
+
 fn ports(command: &Command) -> &'static [&'static str] {
     use super::{feature, forecast, improvement, obligation, one_shot};
     match &command.data {
@@ -50,7 +71,8 @@ fn ports(command: &Command) -> &'static [&'static str] {
             obligation::Event::Waive(_) => &["Operator", "Custody"],
             obligation::Event::Assessment(_) => &["Review"],
             obligation::Event::OneShot(event) => match (&event.command, event.request.method.is_some()) {
-                (one_shot::Command::Admit { .. }, true) => &["Methods", "Clock", "Declaration", "Obligation"],
+                (one_shot::Command::Admit { .. }, true) => &["Clock", "Declaration", "Obligation"],
+                (one_shot::Command::RetireUnadmitted, true) => &["Obligation"],
                 (one_shot::Command::Admit { .. }, false) => &["Clock", "Declaration", "Obligation"],
                 (one_shot::Command::Cancel { .. }, _) => &["Operator", "Custody", "Clock"],
                 (one_shot::Command::Deadline { .. }, _) => &["Clock", "Obligation"],
@@ -86,5 +108,8 @@ pub(super) fn owner_read(journal: &mut Journal<'_>, command: &Command) -> Result
 }
 
 pub(in crate::plan::authority) fn publication(owner: &str, command: &Command) -> bool {
-    ports(command).contains(&owner)
+    ports(command).contains(&owner) || owner == "Methods" && matches!(&command.data,
+        Data::Obligation(event) if matches!(event.as_ref(),
+            obligation::Event::OneShot(event) if event.request.method.is_some()
+                && matches!(event.command, one_shot::Command::Admit { .. } | one_shot::Command::RetireUnadmitted)))
 }

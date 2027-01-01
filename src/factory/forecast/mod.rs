@@ -9,6 +9,7 @@ mod compare;
 mod correct;
 mod durations;
 mod goals;
+#[cfg(test)]
 mod issue;
 mod measured;
 mod operations;
@@ -23,6 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub use compare::{Column, Comparison, Question, compare};
 pub use correct::Track;
 pub use goals::{DeliveryForecast, GoalForecast, GoalKind, TargetForecast};
+#[cfg(test)]
 pub(super) use issue::issue;
 use ix_trace_rs::implements;
 pub use measured::{BuildTime, Workers};

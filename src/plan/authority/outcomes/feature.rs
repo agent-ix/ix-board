@@ -32,7 +32,7 @@ impl Phase {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Planned {
+pub(in crate::plan::authority) struct Planned {
     pub(super) binding: RequestBinding,
     pub(super) planned: SubjectRevision,
     pub(super) accepted: SubjectRevision,
@@ -187,7 +187,8 @@ impl Feature {
 
 fn unique(values: &[SubjectRevision]) -> bool {
     !values.is_empty() && values.len() <= 128 && values.iter().all(|value| value.validate().is_ok())
-        && values.iter().collect::<BTreeSet<_>>().len() == values.len()
+        && values.iter().map(|criterion| (&criterion.subject, &criterion.revision))
+            .collect::<BTreeSet<_>>().len() == values.len()
 }
 
 #[implements("FR-1701-AC-1", "FR-1701-AC-2", "FR-1701-AC-3", "FR-1701-AC-4")]
@@ -261,9 +262,12 @@ pub(super) fn transition(
         }
         Check { assessment, verdict, missing } if checking && feature.assessment.as_ref() == Some(assessment)
             && feature.assessment_scope(assessment) => {
-            let actual_missing: BTreeSet<_> = feature.criteria.iter().filter(|criterion|
+            let actual_missing: Vec<_> = feature.criteria.iter().filter(|criterion|
                 !feature.results.iter().any(|result| &result.criterion == *criterion)).collect();
-            if actual_missing != missing.iter().collect() || missing.len() != actual_missing.len() {
+            if missing.len() != actual_missing.len()
+                || actual_missing.iter().any(|criterion| !missing.contains(criterion))
+                || !missing.is_empty() && !unique(missing)
+            {
                 return Err(Hold::Conflict);
             }
             let actual = if !actual_missing.is_empty() { Verdict::Incomplete }

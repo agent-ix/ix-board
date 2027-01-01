@@ -18,11 +18,28 @@ use super::{Hold, obligation::{Duty, Effect, Mode, Phase, Request, Step, Submiss
 pub(super) enum Command {
     Admit { observed: ClockInstant },
     Read { supplied_admission: Option<SubjectRevision> },
+    RetireUnadmitted,
     Outcome(Submission),
     Cancel { waiver: Waiver, committed_at: ClockInstant, clock: SubjectRevision },
     Deadline { clock: SubjectRevision, elapsed_at: ClockInstant },
     Start { actor: Principal, claim: SubjectRevision },
     AttemptEnded { actor: Principal, claim: SubjectRevision, custody: SubjectRevision },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(in crate::plan::authority) enum FenceAction {
+    Admit,
+    Retire,
+}
+
+/// Owner's admission/retirement compare under the same watched Relay source key.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::plan::authority) struct MethodFence {
+    pub(super) scope: ix_factory_contracts::machine::obligation::AgreedMethod,
+    pub(super) original_cut: SubjectRevision,
+    pub(super) action: FenceAction,
 }
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -67,10 +84,13 @@ pub(super) fn transition(
     let Some(duty) = previous else {
         return Ok(match &event.command {
             Command::Admit { observed } if observed.domain == request.deadline.domain => {
-                let enabled = Duty::new(Mode::OneShot(Box::new(request.clone())), Phase::Due);
+                let mut enabled = Duty::new(Mode::OneShot(Box::new(request.clone())), Phase::Due);
+                enabled.admission = Some(original.clone());
                 changed("M68_T34", enabled, Vec::new())
             }
             Command::Read { supplied_admission: None } => kept("M68_T35", Vec::new()),
+            Command::RetireUnadmitted if request.method.is_some() =>
+                kept("M68_T35", vec![Effect::FinalNonAdmission(Box::new(request.clone()))]),
             _ => refused("original admission or actual deadline clock"),
         });
     };
@@ -82,7 +102,7 @@ pub(super) fn transition(
         Command::Read { supplied_admission: None } | Command::Admit { .. } =>
             return Ok(kept("M68_T35", Vec::new())),
         Command::Read { supplied_admission: Some(supplied) } => {
-            if *supplied != request.original {
+            if duty.admission.as_ref() != Some(supplied) {
                 return Ok(refused("supplied admission differs from original"));
             }
             return Ok(kept("M68_T35", Vec::new()));

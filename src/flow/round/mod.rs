@@ -21,7 +21,9 @@ use super::ticket_report::{Figure, SourceArgs, duration};
 use super::{FlowCode, FlowError, Unavailable, print, resolve_program};
 use crate::factory::event::{EventId, InterventionVerdict, NewEvent, Payload};
 use crate::factory::log::FactoryLog;
-use crate::factory::model::{InterventionId, ProgramId, Subject, TimeQuality, Timestamp};
+use crate::factory::model::{ProgramId, Subject, TimeQuality, Timestamp};
+#[cfg(test)]
+use crate::factory::model::InterventionId;
 use crate::factory::view::stalls::Stall;
 use crate::plan::document::Plan;
 
@@ -1215,7 +1217,7 @@ pub(super) fn run(args: &RoundArgs, json: bool) -> Result<bool, FlowError> {
     if args.record
         && let Some(last) = history.last()
     {
-        append_intervention_events(&args.program, last, history.iter().rev().nth(1))?;
+        append_round(&args.program, last)?;
     }
     // A round reads the tracker always: the pull requests of a ticket and its review records are
     // what its risk figures are made of.
@@ -1256,34 +1258,24 @@ pub(super) fn run(args: &RoundArgs, json: bool) -> Result<bool, FlowError> {
         now.saturating_mul(1000),
     )
     .map_err(|error| FlowError::new(FlowCode::Pack, error))?;
+    save(&args.store, args.record, &round)?;
     if args.record {
-        let mut event_store = crate::program_registry::connect()
-            .map_err(|error| FlowError::new(FlowCode::Log, error.to_string()))?;
-        crate::program_registry::fetch(&mut event_store, &args.program)
-            .map_err(|error| FlowError::new(FlowCode::Log, error.to_string()))?;
-        save_and_append_intervention_events(
-            &args.store,
-            true,
-            &args.program,
-            &round,
-            history.last(),
-            Some(&mut event_store),
-        )?;
-    } else {
-        save_and_append_intervention_events(
-            &args.store,
-            false,
-            &args.program,
-            &round,
-            history.last(),
-            None,
-        )?;
+        append_round(&args.program, &round)?;
+        if args.intervention.intervene.is_some() {
+            let report = crate::plan::authority::outcomes::advance_declared(
+                &args.program,
+                crate::plan::authority::outcomes::Machine::Improvement,
+            ).map_err(|error| FlowError::new(FlowCode::Log,
+                format!("Intervention held ({error:?})")))?;
+            eprintln!("{report}");
+        }
     }
     print(&round, round.render_text(), json);
     Ok(round.unavailable.is_empty())
 }
 
 #[implements("FR-092-AC-5", "FR-092-AC-6")]
+#[cfg(test)]
 fn intervention_events(
     program: &str,
     round: &Round,
@@ -1370,20 +1362,33 @@ fn intervention_events(
     Ok((program_id, at, events))
 }
 
-fn append_intervention_events(
-    program: &str,
-    round: &Round,
-    previous: Option<&Round>,
-) -> Result<(), FlowError> {
+fn append_round(program: &str, round: &Round) -> Result<(), FlowError> {
     let mut store = crate::program_registry::connect()
         .map_err(|error| FlowError::new(FlowCode::Log, error.to_string()))?;
     crate::program_registry::fetch(&mut store, program)
         .map_err(|error| FlowError::new(FlowCode::Log, error.to_string()))?;
-    append_intervention_events_to(&mut store, program, round, previous)
+    let program_id = ProgramId::new(program)
+        .map_err(|error| FlowError::new(FlowCode::Log, error.to_string()))?;
+    let at = Timestamp::parse(&round.at)
+        .map_err(|error| FlowError::new(FlowCode::Log, error.to_string()))?;
+    let number = u32::try_from(round.number)
+        .map_err(|_| FlowError::new(FlowCode::Log, "round number exceeds event range"))?;
+    let fact = NewEvent {
+        id: EventId::round_recorded(&format!("{program}:r{}", round.number))
+            .map_err(|error| FlowError::new(FlowCode::Log, error.to_string()))?,
+        host: None,
+        subject: Subject::Program(program_id.clone()),
+        related: Vec::new(),
+        event_time: Some(at),
+        time_quality: TimeQuality::Exact,
+        payload: Payload::FactoryRoundRecorded(crate::factory::event::RoundRecorded { round: number }),
+    };
+    append_round_facts(&mut store, program, round, &program_id, vec![fact])
 }
 
 /// Persist a round before publishing its intervention events. A retry uses the saved round and
 /// the event store's idempotency key, so a failed append can safely be retried from history.
+#[cfg(test)]
 fn save_and_append_intervention_events(
     path: &Path,
     record: bool,
@@ -1402,6 +1407,7 @@ fn save_and_append_intervention_events(
     Ok(())
 }
 
+#[cfg(test)]
 fn append_intervention_events_to(
     store: &mut dyn crate::program_store::ProgramStore,
     program: &str,
@@ -1409,6 +1415,16 @@ fn append_intervention_events_to(
     previous: Option<&Round>,
 ) -> Result<(), FlowError> {
     let (program_id, _, events) = intervention_events(program, round, previous)?;
+    append_round_facts(store, program, round, &program_id, events)
+}
+
+fn append_round_facts(
+    store: &mut dyn crate::program_store::ProgramStore,
+    program: &str,
+    round: &Round,
+    program_id: &ProgramId,
+    events: Vec<NewEvent>,
+) -> Result<(), FlowError> {
     let body = serde_json::to_string(round)
         .map_err(|error| FlowError::new(FlowCode::Log, error.to_string()))?;
     store
@@ -1416,13 +1432,13 @@ fn append_intervention_events_to(
         .map_err(|error| FlowError::new(FlowCode::Log, error.to_string()))?;
     let observed = Timestamp::from_millis(crate::work_scope::now_ms())
         .map_err(|error| FlowError::new(FlowCode::Log, error.to_string()))?;
-    let appended = FactoryLog::new(store, &program_id)
+    let appended = FactoryLog::new(store, program_id)
         .append(events, observed)
         .map_err(|error| FlowError::new(FlowCode::Log, error.to_string()))?;
     if !appended.conflicts.is_empty() || !appended.refused.is_empty() {
         return Err(FlowError::new(
             FlowCode::Log,
-            format!("factory log refused intervention events: {:?}", appended),
+            format!("factory log refused round events: {appended:?}"),
         ));
     }
     Ok(())

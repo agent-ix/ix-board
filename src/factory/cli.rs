@@ -821,19 +821,21 @@ fn json_file<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Result<T
 
 #[implements("FR-091-AC-8", "FR-091-AC-12", "FR-091-AC-13")]
 fn forecast_command(args: &ForecastArgs, json: bool) -> Result<u8, Failure> {
+    use crate::plan::authority::outcomes::{self, Machine};
+    if args.issue {
+        let status = outcomes::advance_declared(&args.program, Machine::Forecast)
+            .map_err(|error| Failure::unknown(format!("Board forecast held ({error:?})")))?;
+        println!("{status}");
+        return Ok(0);
+    }
     use super::{
-        forecast::{ForecastModel, archive_store, forecast_for_model, issue},
+        forecast::{ForecastModel, archive_store, forecast_for_model},
         model::ItemId,
     };
     let rules = rules_of(&args.packs, &args.more, true)?;
     let program_id = ProgramId::new(args.program.as_str())?;
     let mut store = relay()?;
     let program = program_registry::fetch(&mut store, &args.program).map_err(lookup_failure)?;
-    if args.issue && args.operation_model && !program.scope().plan.handoffs.operation_model {
-        return Err(Failure::unknown(
-            "enable the program operation model before issuing version 2 forecasts",
-        ));
-    }
     let runner = Fsl(args.packs.fsl.clone());
     let input = Replay {
         rules: &rules,
@@ -850,13 +852,12 @@ fn forecast_command(args: &ForecastArgs, json: bool) -> Result<u8, Failure> {
         .map(|event| event.observed_time)
         .max()
         .unwrap_or(Timestamp::EPOCH);
-    let now = Timestamp::from_millis(now_ms())?;
     let archive = if args.operation_model {
         archive_store::operation_path()
     } else {
         archive_store::default_path()
     };
-    let (earlier, archive) = earlier_forecasts(archive, args.issue)?;
+    let (earlier, _) = earlier_forecasts(archive, false)?;
     if let Some(path) = &args.compare {
         let comparison = super::forecast::compare(
             &input,
@@ -908,9 +909,6 @@ fn forecast_command(args: &ForecastArgs, json: bool) -> Result<u8, Failure> {
             },
             &earlier,
         )?;
-        if let Some(archive) = archive.as_ref().filter(|_| args.issue) {
-            issue(&mut log, archive, &record, now)?;
-        }
         records.push(record);
     }
     let output = match records.as_slice() {

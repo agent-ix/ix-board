@@ -51,6 +51,8 @@ fn fixture(enabled: bool) -> (tempfile::TempDir, AdvanceArgs, MemoryStore) {
     program_registry::create(&mut store, &scope, "test").unwrap();
     let args = AdvanceArgs {
         program: "p".to_owned(),
+        owner_step: None,
+        subject: None,
         packs: PackDirs {
             change_pack: Some(change),
             batch_pack: None,

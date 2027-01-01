@@ -5678,8 +5678,8 @@ fn an_ingest_on_one_host_and_a_plan_command_on_another_land_in_one_log() {
 }
 
 #[test]
-#[trace("FR-088-AC-21")]
-fn a_plan_command_that_cancels_an_item_voids_each_open_forecast_naming_it_once() {
+#[trace("FR-088-AC-21", "FR-1696-AC-3")]
+fn a_plan_command_records_the_move_without_voiding_open_forecasts() {
     use crate::factory::event::{ForecastIssued, NewEvent, Payload};
     use crate::factory::model::{ForecastId, ItemId, Subject, Timestamp};
     // The pack marks `clear` as cancelling, in a copy of the fixture.
@@ -5728,16 +5728,13 @@ fn a_plan_command_that_cancels_an_item_voids_each_open_forecast_naming_it_once()
         e.move_item("EX-1", "clear", None)
     })
     .unwrap();
-    let voided = |store: &mut MemoryStore| {
-        plan_ids(store)
-            .into_iter()
-            .filter(|id| id.contains(":voided:"))
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        voided(&mut store),
-        ["factory:f1:voided:EX-1", "factory:f2:voided:EX-1"]
-    );
+    let lines = store.event_lines(PROGRAM).unwrap();
+    assert!(!lines.iter().any(|line| line.contains(":voided:")));
+    assert!(lines.iter().any(|line| {
+        let event = crate::factory::event::Event::parse(line).unwrap();
+        matches!(event.payload, Payload::PlanMoved(move_event)
+            if move_event.item.as_str() == "EX-1" && move_event.operation == "clear")
+    }));
 }
 
 #[test]
