@@ -18,6 +18,18 @@ struct Witness {
     original: QualifiedRef,
     /// Exact scoped subject of the owner's authority.
     subject: QualifiedRef,
+    #[serde(default)]
+    overdue: Option<SchedulerOverdue>,
+}
+
+#[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SchedulerOverdue {
+    original: ix_factory_contracts::scope::OriginalEvidence,
+    period: obligation::Period,
+    occurred: ix_factory_contracts::machine::forecast::ClockInstant,
+    due_original: ix_factory_contracts::identity::SubjectRevision,
+    missing_receipt: QualifiedRef,
 }
 
 /// Native handler permission for one scoped owner read or recovery.
@@ -58,7 +70,7 @@ fn ports(command: &Command) -> &'static [&'static str] {
             improvement::Event::Verdict(_) => &["Review", "Declaration"],
             improvement::Event::WindowElapsed { .. } => &["Clock"],
             improvement::Event::IssueJudgement(_) => &["Declaration", "Obligation"],
-            improvement::Event::ReadJudgement | improvement::Event::Interrupted => {
+            improvement::Event::ReadJudgement { .. } | improvement::Event::Interrupted => {
                 &["Reconciliation"]
             }
         },
@@ -130,9 +142,36 @@ pub(super) fn owner_read(
         {
             return Err(Hold::Unverified(owner));
         }
+        if *owner == "Clock"
+            && let Data::Obligation(event) = &command.data
+            && let obligation::Event::Overdue { period, at, .. } = event.as_ref()
+            && witness.overdue.as_ref().is_none_or(|readback| {
+                readback.original != command.original
+                    || &readback.period != period
+                    || &readback.occurred != at
+                    || readback.due_original.subject.kind != "E244"
+                    || readback.due_original.validate().is_err()
+                    || readback.missing_receipt.validate().is_err()
+            })
+        {
+            return Err(Hold::Unverified(
+                "original Scheduler E248 projection and due fence",
+            ));
+        }
         evidence.push(ingress::require_delivery(journal, owner, command)?);
     }
     Ok(evidence)
+}
+
+pub(super) fn due_original(
+    journal: &mut Journal<'_>,
+    command: &Command,
+) -> Result<ix_factory_contracts::identity::SubjectRevision, Hold> {
+    let witness: Witness = ingress::attestation(journal, "Clock", command)?;
+    witness
+        .overdue
+        .map(|readback| readback.due_original)
+        .ok_or(Hold::Unverified("independent E248 due original"))
 }
 
 pub(in crate::plan::authority) fn publication(owner: &str, command: &Command) -> bool {
@@ -142,4 +181,7 @@ pub(in crate::plan::authority) fn publication(owner: &str, command: &Command) ->
         Data::Obligation(event) if matches!(event.as_ref(),
             obligation::Event::OneShot(event) if event.request.method.is_some()
                 && matches!(event.command, one_shot::Command::Admit { .. } | one_shot::Command::RetireUnadmitted)))
+        || owner == "Declaration"
+            && matches!(&command.data, Data::Obligation(event)
+                if matches!(event.as_ref(), obligation::Event::Close { .. } | obligation::Event::Waive(_)))
 }

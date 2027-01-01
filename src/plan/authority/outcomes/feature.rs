@@ -83,6 +83,7 @@ pub(super) struct Timer {
     pub(super) period: SubjectRevision,
     pub(super) clock: SubjectRevision,
     pub(super) policy: SubjectRevision,
+    pub(super) criteria: Vec<SubjectRevision>,
     pub(super) start: ClockInstant,
     pub(super) deadline: ClockInstant,
 }
@@ -281,7 +282,7 @@ impl Feature {
     }
 }
 
-fn unique(values: &[SubjectRevision]) -> bool {
+pub(super) fn unique(values: &[SubjectRevision]) -> bool {
     !values.is_empty()
         && values.len() <= 128
         && values.iter().all(|value| value.validate().is_ok())
@@ -368,6 +369,7 @@ pub(super) fn transition(
             if feature.open_phase()
                 && feature.timer.is_none()
                 && feature.duty.as_ref() == Some(&timer.binding)
+                && timer.criteria == feature.criteria
                 && timer.start.domain == timer.deadline.domain
                 && timer.start.milliseconds < timer.deadline.milliseconds
                 && [&timer.job, &timer.period, &timer.clock, &timer.policy]

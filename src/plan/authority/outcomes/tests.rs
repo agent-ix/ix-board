@@ -60,10 +60,9 @@ fn recovers_each_owner_and_journal_commit_under_the_same_original() {
             }],
         })))),
     };
-    let operation = journal::key("M63", &command.original).unwrap();
     let first = {
         let mut journal = journal::Journal::recover(&mut store, &p).unwrap();
-        driver::apply(&mut journal, &operation, command.clone())
+        driver::apply(&mut journal, command.clone())
     };
     assert_eq!(first, Err(Hold::Unverified("Planner")));
     coordination::ingress::witness(&mut store, p.name(), &["Planner", "Declaration"], &command);
@@ -90,7 +89,7 @@ fn recovers_each_owner_and_journal_commit_under_the_same_original() {
         let p = program_registry::fetch(&mut store, &command.program).unwrap();
         store.lose_owner_reply = matches!(index, 1 | 2);
         let mut journal = journal::Journal::recover(&mut store, &p).unwrap();
-        driver::apply(&mut journal, &operation, command.clone()).unwrap();
+        driver::apply(&mut journal, command.clone()).unwrap();
         let status = driver::status(&journal.rows, Machine::Forecast, "forecast-1").unwrap();
         let answer: serde_json::Value = serde_json::from_str(&status).unwrap();
         let recorded = &answer["stage"];
@@ -106,7 +105,7 @@ fn recovers_each_owner_and_journal_commit_under_the_same_original() {
     let p = program_registry::fetch(&mut store, &command.program).unwrap();
     let mut journal = journal::Journal::recover(&mut store, &p).unwrap();
     assert_eq!(
-        driver::apply(&mut journal, &operation, substituted),
+        driver::apply(&mut journal, substituted),
         Err(Hold::Conflict)
     );
     assert_eq!(store.event_lines(&command.program).unwrap().len(), count);

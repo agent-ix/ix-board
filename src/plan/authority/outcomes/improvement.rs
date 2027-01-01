@@ -98,7 +98,9 @@ pub(super) enum Event {
         purpose: SubjectRevision,
     },
     IssueJudgement(Box<DutyRequest>),
-    ReadJudgement,
+    ReadJudgement {
+        expiry: SubjectRevision,
+    },
     Interrupted,
 }
 
@@ -426,12 +428,19 @@ pub(super) fn transition(
             intent.issued = Some(*duty.clone());
             changed(rule, next, Some(Effect::Issue(duty.clone())))
         }
-        Event::ReadJudgement if previous.intent.is_some() => kept("M66_T19", None),
+        Event::ReadJudgement { expiry }
+            if previous
+                .intent
+                .as_ref()
+                .is_some_and(|intent| &intent.original_expiry == expiry) =>
+        {
+            kept("M66_T19", None)
+        }
         Event::Interrupted if previous.phase.active() || previous.phase == Phase::Proposed => {
             kept("M66_T23", Some(Effect::Recover))
         }
         Event::IssueJudgement(_)
-        | Event::ReadJudgement
+        | Event::ReadJudgement { .. }
         | Event::Interrupted
         | Event::Propose(_) => return Err(Hold::Refused("intervention decision does not apply")),
     };

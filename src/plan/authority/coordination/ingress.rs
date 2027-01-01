@@ -247,13 +247,13 @@ pub(in crate::plan::authority) fn outcome_command(
     journal: &mut Journal<'_>,
     machine: super::super::outcomes::Machine,
     selector: &str,
-) -> Result<(Original, super::super::outcomes::Command), Hold> {
+) -> Result<super::super::outcomes::Command, Hold> {
     let envelope = controller(journal)?;
     match envelope.command {
         Command::Outcome(command)
             if envelope.original.valid() && command.selects(machine, selector) =>
         {
-            Ok((envelope.original, *command))
+            Ok(*command)
         }
         _ => Err(Hold::Refused("scoped Board outcome command")),
     }

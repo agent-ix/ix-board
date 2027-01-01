@@ -94,6 +94,7 @@ fn actor_scoped_criteria_and_waiver_are_independent_of_an_optional_timer() {
         period: reference("period", "M57", "original-period"),
         clock: reference("timer", "M68", "arm"),
         policy: reference("policy", "Clock", "declared"),
+        criteria: criteria.clone(),
         start: ClockInstant {
             domain: domain.clone(),
             milliseconds: 0,

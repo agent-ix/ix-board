@@ -14,7 +14,7 @@ use ix_factory_contracts::{
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
-use super::{Hold, one_shot};
+use super::{Hold, feature, one_shot};
 pub(super) use ix_factory_contracts::machine::obligation::Request;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -105,9 +105,43 @@ pub(super) struct Declaration {
 #[serde(deny_unknown_fields)]
 pub(super) struct Period {
     pub(super) identity: SubjectRevision,
+    pub(super) job: SubjectRevision,
     pub(super) start: ClockInstant,
     pub(super) deadline: ClockInstant,
     pub(super) clock: SubjectRevision,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) feature_check: Option<Box<FeatureCheck>>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FeatureCheck {
+    pub(super) request: SubjectRevision,
+    pub(super) delivered: SubjectRevision,
+    pub(super) criteria: Vec<SubjectRevision>,
+    pub(super) policy: SubjectRevision,
+}
+
+/// The declaration owner names the exact current successor or proves retirement.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+pub(super) enum Recurrence {
+    Next {
+        declaration: SubjectRevision,
+        period: Box<Period>,
+    },
+    Disabled {
+        original: SubjectRevision,
+        replacement: Box<Declaration>,
+    },
+}
+impl FeatureCheck {
+    pub(super) fn matches(&self, timer: &feature::Timer) -> bool {
+        self.request == timer.binding.request
+            && self.delivered == timer.binding.delivered
+            && self.policy == timer.policy
+            && self.criteria == timer.criteria
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -315,16 +349,23 @@ pub(super) fn changed(rule: &'static str, state: Duty, effects: Vec<Effect>) -> 
     }
 }
 
-fn declared(declaration: &Declaration, period: &Period) -> bool {
+pub(super) fn declared(declaration: &Declaration, period: &Period) -> bool {
     declaration.enabled
         && declaration.original.validate().is_ok()
         && declaration.timing.valid()
         && definition_valid(&declaration.definition)
         && period.identity.validate().is_ok()
+        && period.job.validate().is_ok()
         && period.clock.validate().is_ok()
         && period.start.domain == period.deadline.domain
         && period.start.domain.validate().is_ok()
         && period.start.milliseconds <= period.deadline.milliseconds
+        && period.feature_check.as_ref().is_none_or(|check| {
+            check.request.validate().is_ok()
+                && check.delivered.validate().is_ok()
+                && check.policy.validate().is_ok()
+                && feature::unique(&check.criteria)
+        })
 }
 pub(super) fn definition_valid(definition: &DutyDefinition) -> bool {
     [
@@ -410,7 +451,8 @@ impl Duty {
                 period,
             } = &self.mode
             && matches!(declaration.timing, Timing::At { .. })
-            && submission.done.milliseconds < period.start.milliseconds
+            && !(period.start.milliseconds..=period.deadline.milliseconds)
+                .contains(&submission.done.milliseconds)
         {
             return Ok(kept(
                 outside,
@@ -679,14 +721,10 @@ pub(super) fn transition(
         {
             next.phase = Phase::Closed;
             next.terminal = Some(terminal.clone());
-            let mut effects: Vec<_> = duty
-                .miss
-                .iter()
-                .cloned()
-                .map(Effect::WithdrawMiss)
-                .collect();
-            effects.push(Effect::BindExistingSuccessor(successor.identity.clone()));
-            ("M68_T22", effects)
+            (
+                "M68_T22",
+                vec![Effect::BindExistingSuccessor(successor.identity.clone())],
+            )
         }
         Waive(_) if matches!(duty.phase, Phase::Submitted | Phase::Accepted) => {
             return Ok(kept(

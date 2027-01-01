@@ -35,6 +35,17 @@ pub(crate) enum Machine {
     Feature,
 }
 
+impl Machine {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Forecast => "M63",
+            Self::Improvement => "M66",
+            Self::Obligation => "M68",
+            Self::Feature => "M69",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "snake_case")]
 enum Data {
@@ -75,7 +86,7 @@ impl Data {
                 I::Samples(_) => "E269",
                 I::Verdict(_) => "E270",
                 I::WindowElapsed { .. } => "E488",
-                I::IssueJudgement(_) | I::ReadJudgement => "M66-internal",
+                I::IssueJudgement(_) | I::ReadJudgement { .. } => "M66-internal",
                 I::Interrupted => "E228",
             },
             Self::Obligation(event) => match event.as_ref() {
