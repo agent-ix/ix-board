@@ -44,6 +44,22 @@ fn refused(reason: &'static str) -> Error {
     Error::InvalidQuotaReservation { reason }
 }
 
+/// An older draft could record a second liability before local admission.
+/// Never send or refund it from the ordinary ledger, even if the local row
+/// looks confirmed. New ledgers have no such table.
+fn external_liability(db: &Connection, key: &str) -> Result<bool, Error> {
+    let exists:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='source_shared_attempts')", [], |row|row.get(0)).map_err(Error::Cache)?;
+    if !exists {
+        return Ok(false);
+    }
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM source_shared_attempts WHERE attempt=?1)",
+        [key],
+        |row| row.get(0),
+    )
+    .map_err(Error::Cache)
+}
+
 impl<'a> Proposal<'a> {
     /// A new physical attempt has its own invocation identity, even on retry.
     #[implements("FR-031-AC-8")]
@@ -144,6 +160,11 @@ impl<'a> Proposal<'a> {
         reservation: i64,
         now: i64,
     ) -> Result<(), Error> {
+        if external_liability(tx, &self.key)? {
+            return Err(refused(
+                "attempt carries an unresolved external reservation",
+            ));
+        }
         let changed = tx.execute(
             "UPDATE source_attempts SET dispatched=?6
              WHERE attempt=?1 AND run_id=?2 AND namespace=?3 AND request_hash=?4 AND reservation=?5
@@ -210,6 +231,7 @@ pub(crate) fn recover_ended(tx: &Connection, now: i64) -> Result<(), Error> {
          JOIN linear_quota_reservations q ON q.id=a.reservation AND q.generation=a.generation
              AND q.estimate=a.estimate AND q.paired_owner=1
          WHERE r.finished_at IS NOT NULL AND a.dispatched IS NULL AND a.expired IS NULL
+             AND EXISTS(SELECT 1 FROM source_attempt_events e WHERE e.attempt=a.attempt AND e.kind='E232')
              AND a.settled IS NULL AND NOT EXISTS(SELECT 1 FROM source_attempt_events e
                  WHERE e.attempt=a.attempt AND e.kind='E224')",
         )
@@ -227,6 +249,9 @@ pub(crate) fn recover_ended(tx: &Connection, now: i64) -> Result<(), Error> {
         .map_err(Error::Cache)?;
     drop(query);
     for (key, id, generation, cost) in pending {
+        if external_liability(tx, &key)? {
+            continue;
+        }
         let changed = tx.execute("UPDATE source_attempts SET expired=?2 WHERE attempt=?1 AND dispatched IS NULL AND expired IS NULL",params![key,now]).map_err(Error::Cache)?;
         if changed != 1 {
             return Err(refused("M53 reservation changed during recovery"));
@@ -262,6 +287,55 @@ mod tests {
         request_runs::{self, RequestLabel},
     };
     use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-031-AC-8", "FR-076-AC-30")]
+    fn prior_external_and_unadmitted_attempts_neither_send_nor_refund() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("quota.db");
+        let caller = RequestCaller {
+            command: "plan.controller".into(),
+            program: None,
+            lane: None,
+        };
+        request_runs::begin(&path, &caller, 2).unwrap();
+        let gate = QuotaGate::open(&path, &QuotaConfig::default()).unwrap();
+        let db = Connection::open(&path).unwrap();
+        db.execute(
+            "CREATE TABLE source_shared_attempts(attempt TEXT PRIMARY KEY)",
+            [],
+        )
+        .unwrap();
+        for external in [true, false] {
+            let attempt = Proposal::linear("fixture", b"body", RequestClass::Background).unwrap();
+            let reserved = gate
+                .reserve_attempt(
+                    50,
+                    &caller,
+                    RequestLabel::of("query Fixture { a }", false),
+                    None,
+                    Some(&attempt),
+                )
+                .unwrap();
+            if external {
+                db.execute(
+                    "INSERT INTO source_shared_attempts VALUES(?1)",
+                    [&attempt.key],
+                )
+                .unwrap();
+            } else {
+                db.execute(
+                    "DELETE FROM source_attempt_events WHERE attempt=?1 AND kind='E232'",
+                    [&attempt.key],
+                )
+                .unwrap();
+            }
+            assert!(gate.dispatch(&attempt, &reserved, None).is_err());
+        }
+        request_runs::finish(&path, None).unwrap();
+        assert_eq!(gate.status().unwrap().requests_used, 2);
+        assert_eq!(gate.status().unwrap().complexity_used, 100);
+    }
 
     #[test]
     #[trace("FR-031-AC-8", "FR-076-AC-30")]
