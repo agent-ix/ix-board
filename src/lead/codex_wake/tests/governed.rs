@@ -92,38 +92,20 @@ fn governed_replacement_and_terminal_selectors_require_exact_protected_inventory
         },
         ..running.clone()
     };
-    let v1_rebind = |report, assignment| {
-        replacement_rebind_eligibility(&waiting, report, &lease, Some(assignment), NOW).is_ok()
-    };
-    let v2_rebind = |row, report, source, assignment| {
-        request::replacement_request_eligibility(
-            row,
-            report,
-            &lease.recipient,
-            source,
-            assignment,
-            NOW,
-        )
-        .is_ok()
-    };
-    let delivery = |row, report, assignment| {
-        governed_idle_delivery(row, report, &lease.recipient, assignment, NOW)
-    };
-    let assert_refused = |report, assignment| {
-        assert!(!v1_rebind(report, assignment));
-        assert!(!v2_rebind(&waiting, report, &running, assignment));
-        assert!(!v2_rebind(&idle, report, &terminal, assignment));
-        assert!(!delivery(&idle, report, assignment));
-    };
-
-    assert_refused(&report, &assignment);
-    for (journal, allowed) in [(&occupied, false), (&empty, true)] {
-        redis::cmd("SET")
-            .arg(&key)
-            .arg(journal)
-            .exec(&mut raw)
-            .unwrap();
-        report.child_journal_fence = Some(
+    let mut changed = assignment.clone();
+    *changed.tickets.get_mut(TICKET).unwrap() += 1;
+    for (journal, current, allowed) in [
+        (None, &assignment, false),
+        (Some(&occupied), &assignment, false),
+        (Some(&empty), &changed, false),
+        (Some(&empty), &assignment, true),
+    ] {
+        report.child_journal_fence = journal.map(|journal| {
+            redis::cmd("SET")
+                .arg(&key)
+                .arg(journal)
+                .exec(&mut raw)
+                .unwrap();
             load_wake_fence_fixture(
                 &mut raw,
                 &prefix,
@@ -132,18 +114,39 @@ fn governed_replacement_and_terminal_selectors_require_exact_protected_inventory
                 &assignment,
                 &hook_digest,
             )
-            .unwrap(),
+            .unwrap()
+        });
+        assert_eq!(
+            replacement_rebind_eligibility(&waiting, &report, &lease, Some(current), NOW).is_ok(),
+            allowed
         );
-        assert_eq!(v1_rebind(&report, &assignment), allowed);
-        assert_eq!(v2_rebind(&waiting, &report, &running, &assignment), allowed);
-        assert_eq!(v2_rebind(&idle, &report, &terminal, &assignment), allowed);
-        assert_eq!(delivery(&idle, &report, &assignment), allowed);
+        for (row, source) in [(&waiting, &running), (&idle, &terminal)] {
+            assert_eq!(
+                request::replacement_request_eligibility(
+                    row,
+                    &report,
+                    &lease.recipient,
+                    source,
+                    current,
+                    NOW
+                )
+                .is_ok(),
+                allowed
+            );
+        }
+        assert_eq!(
+            governed_idle_delivery(&idle, &report, &lease.recipient, current, NOW),
+            allowed
+        );
     }
-    let mut changed = assignment.clone();
-    *changed.tickets.get_mut(TICKET).unwrap() += 1;
-    assert_refused(&report, &changed);
     assert!(!recovery::eligible_row(&idle, &report));
-    assert!(!delivery(&waiting, &report, &assignment));
+    assert!(!governed_idle_delivery(
+        &waiting,
+        &report,
+        &lease.recipient,
+        &assignment,
+        NOW
+    ));
     idle.activity
         .as_mut()
         .unwrap()
