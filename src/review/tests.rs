@@ -1214,6 +1214,48 @@ fn other_pr_review(method: &str) -> String {
 
 #[test]
 #[trace("FR-066-AC-9", "FR-067-AC-7")]
+fn design_note_keeps_sr_ownership_without_binding_pr_evidence() {
+    let marker = "<!-- reviewer repo=example-org/example-repo id=SR-001 method=design-note pr=none head=none model=test run=note-1 -->\n\nDesign prose.";
+    let mut comments = recorded_review(Some('b'));
+    let review_id = comments[0].id.clone().unwrap();
+    comments.push(comment("later-note", 3, marker));
+    let parsed = record::read(&comments);
+    assert_eq!(parsed.losers["later-note"], review_id);
+    assert_eq!(parsed.reviews.len(), 1);
+    comments.pop();
+    comments.push(comment("earlier-note", 0, marker));
+    comments.push(comment(
+        "higher-note",
+        4,
+        &marker.replace("SR-001", "SR-005"),
+    ));
+    let parsed = record::read(&comments);
+    assert_eq!(parsed.max_sr, Some(5));
+    assert_eq!(parsed.losers[&review_id], "earlier-note");
+    assert!(parsed.reviews.is_empty());
+    assert!(parsed.invalid.is_empty());
+    assert_eq!(parsed.dispositions.len(), 1);
+    assert!(record::candidates(&parsed, &parsed.dispositions[0]).is_empty());
+
+    for (field, bad) in [
+        (" pr=none", ""),
+        ("pr=none", "pr=invalid"),
+        ("pr=none", "pr=example-repo#42 pr=none"),
+        (" head=none", ""),
+        ("head=none", "head=wrong"),
+        ("repo=example-org/example-repo", "repo=bad"),
+        ("id=SR-001", "id=bad"),
+        (" run=note-1", ""),
+    ] {
+        let parsed = record::read(&[comment("bad-note", 0, &marker.replace(field, bad))]);
+        assert_eq!(parsed.invalid.len(), 1, "{field}");
+        assert_eq!(parsed.invalid[0].missing_run, field.starts_with(" run="));
+        assert!(parsed.reviews.is_empty());
+    }
+}
+
+#[test]
+#[trace("FR-066-AC-9", "FR-067-AC-7")]
 fn the_first_record_owns_an_sr_id_and_a_same_method_loser_is_ignored() {
     let fake = Fake::default();
     // The same PR and method, posted concurrently at the same head, took SR-001 first.

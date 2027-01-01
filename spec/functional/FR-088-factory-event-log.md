@@ -77,6 +77,7 @@ An event with a field the format does not name, a kind it does not know, a paylo
 
 
 A source's facts are read by an adapter that ix-board owns and that defines no state of its own. `--since` makes an adapter read a source's history as well as its new facts. A fact the source gives a time for is appended with that time and `exact`, so a rebuilt past is not a guess.
+A stamped `reviewer` marker with a valid repository, SR id and run, and the exact fields `method=design-note pr=none head=none`, participates in the existing SR ownership and numbering rules. It supplies no pull-request review or disposition evidence. The adapter emits neither a fact nor a refusal for this design note.
 
 The `id` is `<source>:<source_id>`. A source that gives its records an id (a build's `event_id`, a token record's `series`, `born` and end, a review's record id) gives it. For one that does not, the adapter forms it from the subject, the kind and the fact's own discriminator, so that two different facts differ and one fact read twice does not: `repo:<repository>#<number>:pushed:<head>`, `repo:<repository>#<number>:draft_changed:<draft>:<updated_at>`, `repo:<repository>#<number>:checks_changed:<head>:<state>:<completed_at>`, `repo:<repository>#<number>:pull_merged:<merge_commit>`, `tracker:<ticket>:ticket_state_changed:<state>:<at>`, `tracker:<ticket>:blocker_added:<blocker>:<at>`, `plan:<program>:<revision>:<sequence>` for a plan command (the revision its write produces), and for the factory's own events `factory:<forecast_id>:issued`, `factory:<forecast_id>:voided:<item>`, `factory:<intervention_id>:applied`, `factory:<intervention_id>:outcome:<round>` (the round that judged it, so a `not_yet_measurable` judged again by a later round is a new event) and `factory:<round_id>:round_recorded`. A change of the same record is a new fact, so it has a new `id`, and is not a `source_conflict`.
 
@@ -180,6 +181,7 @@ The forecast issuance kind names the archive contract for that record. Both issu
 | FR-088-AC-24 | With the relay down, ingest, `factory log`, `factory replay`, `plan next`, `plan show` and every plan command exit 4 with `FE_STORE` and change or show nothing partial; ingest appends nothing and the next ingest appends what it missed. | Test |
 | FR-088-AC-25 | Replay evaluates typed handoffs at the revision and observation cut for each operation, including late discovery. A reported effect whose mandatory handoff is unmet is visible as a disagreement and never advances plan state. A later replacement or withdrawal does not change the decision at an earlier cut. | Test |
 | FR-088-AC-26 | Typed handoff journal records and their legacy equivalents replay to the same declarations and evidence at a common cut. A premature provider effect is retained as an observation with the exact withheld move. | Test |
+| FR-088-AC-27 | With a valid design note, a pull-request review and a malformed review marker in one source, ingest emits the dated pull-request review and reports the malformed marker. The design note adds no event, refusal, or source gap. | Test |
 
 ## Dependencies
 
