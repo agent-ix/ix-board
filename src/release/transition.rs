@@ -304,6 +304,7 @@ pub(crate) fn select(
                 duty_request: duty.clone(),
                 duty: None,
                 hold: None,
+                terminal: None,
                 observations: vec![],
             }),
             None,
@@ -355,7 +356,7 @@ pub(crate) fn select(
             }
             r.candidate = candidate.clone();
             r.state = State::GatheringEvidence;
-            result(c, q, 5, Some(r), None, &["E300"], vec![])
+            result(c, q, 5, Some(r), None, &[], vec![])
         }
         Action::ObserveSource => {
             q.native(c, Capability::NativeHandle)?;
@@ -385,7 +386,7 @@ pub(crate) fn select(
             }
             r.assessment = Some(a.clone());
             r.state = State::Accepted;
-            result(c, q, 7, Some(r), None, &["E301"], vec![])
+            result(c, q, 7, Some(r), None, &[], vec![])
         }
         Action::Hold => {
             q.authority(c, Capability::AuthorizeRelease)?;
@@ -404,7 +405,7 @@ pub(crate) fn select(
             };
             r.hold = Some(c.original.clone());
             r.state = State::Held;
-            result(c, q, row, Some(r), None, &["E509"], vec![])
+            result(c, q, row, Some(r), None, &[], vec![])
         }
         Action::Authorize => {
             q.authority(c, Capability::AuthorizeRelease)?;
@@ -420,6 +421,21 @@ pub(crate) fn select(
             })?;
             authority(&r, a)?;
             let row = if r.state == State::Held { 20 } else { 10 };
+            if r.state == State::Held {
+                let resume = q.fact(|f| {
+                    if let Fact::ReleaseResume(v) = f {
+                        Some(v)
+                    } else {
+                        None
+                    }
+                })?;
+                if resume.candidate != r.candidate.revision
+                    || r.hold.as_ref() != Some(&resume.hold)
+                    || resume.clearance.validate().is_err()
+                {
+                    return Err(Refusal::UnknownEvidence);
+                }
+            }
             if r.dispatch.is_some() {
                 return Err(Refusal::UnsettledCustody);
             }
@@ -431,7 +447,7 @@ pub(crate) fn select(
                 State::Authorized
             };
             let effects = next_effect(&r);
-            result(c, q, row, Some(r), None, &["E302"], effects)
+            result(c, q, row, Some(r), None, &[], effects)
         }
         Action::RequestOrder => {
             q.native(c, Capability::NativeHandle)?;
@@ -598,7 +614,7 @@ pub(crate) fn select(
                 if matches!(action, Action::ObservePins) {
                     &[]
                 } else {
-                    &["E303"]
+                    &[]
                 },
                 effects,
             )
@@ -733,7 +749,8 @@ pub(crate) fn select(
                 .iter()
                 .all(|e| r.confirmations.iter().any(|p| &p.entry == e));
             if all {
-                r.state = State::Confirmed
+                r.state = State::Confirmed;
+                r.terminal = Some(c.original.clone());
             }
             let effects = if all {
                 vec![Effect::SettleDuty {
@@ -743,15 +760,7 @@ pub(crate) fn select(
             } else {
                 vec![]
             };
-            result(
-                c,
-                q,
-                if all { 22 } else { 21 },
-                Some(r),
-                None,
-                &["E304"],
-                effects,
-            )
+            result(c, q, if all { 22 } else { 21 }, Some(r), None, &[], effects)
         }
         Action::Withdraw => {
             q.authority(c, Capability::WithdrawRelease)?;
@@ -779,9 +788,23 @@ pub(crate) fn select(
             if current != &r.candidate {
                 return Err(Refusal::WrongCandidate);
             }
+            let absence = q.fact(|f| {
+                if let Fact::ReleaseAbsence(v) = f {
+                    Some(v)
+                } else {
+                    None
+                }
+            })?;
+            if absence.candidate != r.candidate.revision
+                || absence.entries != r.candidate.entries
+                || absence.original.validate().is_err()
+            {
+                return Err(Refusal::UnknownEvidence);
+            }
             let row = if r.state == State::Held { 25 } else { 24 };
             r.state = State::Withdrawn;
             r.authorization = None;
+            r.terminal = Some(c.original.clone());
             let request = r.duty_request.clone();
             result(
                 c,
@@ -789,7 +812,7 @@ pub(crate) fn select(
                 row,
                 Some(r),
                 None,
-                &["E510"],
+                &[],
                 vec![Effect::SettleDuty {
                     request,
                     terminal: c.id.clone(),
@@ -819,7 +842,7 @@ pub(crate) fn select(
             }
             if duty.settlement.is_some()
                 && (!matches!(r.state, State::Confirmed | State::Withdrawn)
-                    || duty.terminal.is_none())
+                    || duty.terminal.as_ref() != r.terminal.as_ref())
             {
                 return Err(Refusal::UnsettledCustody);
             }

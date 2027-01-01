@@ -165,6 +165,8 @@ pub enum Fact {
     ReleaseProvider(release::ProviderReceipt),
     DecisionRoute(release::DecisionRoute),
     Duty(release::Duty),
+    ReleaseResume(release::Resume),
+    ReleaseAbsence(release::Absence),
 }
 
 /// Original bytes independently authenticated against their typed decoded fact.
@@ -276,6 +278,57 @@ pub enum Refusal {
     WrongCandidate,
     NotIndependent,
     Terminal,
+}
+impl Refusal {
+    /// Stable wire code; diagnostic wording is independent of this catalog.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::UnknownEvidence => "unknown_evidence",
+            Self::Unauthorized => "unauthorized",
+            Self::WrongScope => "wrong_scope",
+            Self::InvalidDeclaration => "invalid_declaration",
+            Self::DuplicateJob => "duplicate_job",
+            Self::AlreadyClaimed => "already_claimed",
+            Self::StaleRun => "stale_run",
+            Self::StaleRevision => "stale_revision",
+            Self::Conflict => "conflicting_originals",
+            Self::WrongPhase => "wrong_phase",
+            Self::MissingReceipt => "missing_receipt",
+            Self::UnsettledCustody => "unsettled_custody",
+            Self::IncompleteCoverage => "incomplete_coverage",
+            Self::WrongCandidate => "wrong_candidate",
+            Self::NotIndependent => "not_independent",
+            Self::Terminal => "terminal",
+        }
+    }
+    /// Every stable refusal code.
+    pub fn all() -> &'static [Self] {
+        &[
+            Self::UnknownEvidence,
+            Self::Unauthorized,
+            Self::WrongScope,
+            Self::InvalidDeclaration,
+            Self::DuplicateJob,
+            Self::AlreadyClaimed,
+            Self::StaleRun,
+            Self::StaleRevision,
+            Self::Conflict,
+            Self::WrongPhase,
+            Self::MissingReceipt,
+            Self::UnsettledCustody,
+            Self::IncompleteCoverage,
+            Self::WrongCandidate,
+            Self::NotIndependent,
+            Self::Terminal,
+        ]
+    }
+    /// Decode an exact known wire code.
+    pub fn from_code(code: &str) -> Option<Self> {
+        Self::all()
+            .iter()
+            .copied()
+            .find(|value| value.as_str() == code)
+    }
 }
 
 /// Exact owner disposition retained for replay, including effect/outbox identities.

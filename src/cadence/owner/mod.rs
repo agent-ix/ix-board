@@ -3,6 +3,8 @@
 //! Durable M57/M64/M74 owner execution; unbound source ports grant no authority.
 pub mod ports;
 pub mod store;
+#[cfg(test)]
+mod tests;
 mod transition;
 
 pub use ix_factory_contracts::operations::*;
@@ -49,7 +51,7 @@ pub(crate) fn refused(r: Refusal) -> ContractError {
         },
         "owner transition refused",
     )
-    .with_context("reason", format!("{r:?}"))
+    .with_context("reason", r.as_str())
 }
 pub(crate) struct Qualified {
     cut: Readback,

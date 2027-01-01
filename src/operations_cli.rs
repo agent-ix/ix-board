@@ -9,10 +9,11 @@ use ix_factory_contracts::{
     error::{ContractError, ErrorCode},
     operations::{Command, Decision},
 };
+use ix_trace_rs::implements;
 use std::path::Path;
 
 /// Apply a bounded original input through the installed owning source adapter.
-#[ix_trace_rs::implements("FR-1693-AC-5", "FR-1695-AC-5", "FR-1628-AC-2")]
+#[implements("FR-1693-AC-5", "FR-1695-AC-5", "FR-1628-AC-2")]
 pub fn apply(
     path: &Path,
     store: &mut Store,
@@ -42,7 +43,7 @@ pub fn apply(
 }
 
 /// Installed route with explicit stand-ins until native owner bindings are qualified.
-#[ix_trace_rs::implements("FR-1693-AC-5", "FR-1695-AC-5", "FR-1628-AC-2")]
+#[implements("FR-1693-AC-5", "FR-1695-AC-5", "FR-1628-AC-2")]
 pub fn installed(path: &Path, database: &Path) -> Result<Decision, ContractError> {
     let mut store = Store::open(database)?;
     apply(path, &mut store, &mut Closed)

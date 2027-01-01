@@ -134,6 +134,29 @@ pub(crate) fn select(
         );
     }
     let mut r = old.cloned().ok_or(Refusal::WrongPhase)?;
+    if let Action::Start { event } = action {
+        if matches!(event, Event::E246 | Event::E245) {
+            let actual = q.fact(|f| {
+                if let Fact::MeasurementClaim(v) = f {
+                    Some(v)
+                } else {
+                    None
+                }
+            })?;
+            if r.claim.as_ref().is_some_and(|original| original != actual) {
+                q.native(c, Capability::Collect)?;
+                return result(
+                    c,
+                    q,
+                    22,
+                    Some(r),
+                    Some(Refusal::AlreadyClaimed),
+                    &[],
+                    vec![],
+                );
+            }
+        }
+    }
     if matches!(r.state, State::Failed | State::Expired) {
         q.native(c, Capability::NativeHandle)?;
         return result(c, q, 23, Some(r), Some(Refusal::Terminal), &[], vec![]);

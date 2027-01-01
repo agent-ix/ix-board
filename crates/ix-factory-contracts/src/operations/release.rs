@@ -190,6 +190,30 @@ pub struct Duty {
     pub settlement: Option<OriginalEvidence>,
 }
 
+/// Exact independently verified hold clearance before authorized continuation.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Resume {
+    /// Exact immutable current candidate.
+    pub candidate: SubjectRevision,
+    /// Original retained hold being cleared.
+    pub hold: OriginalEvidence,
+    /// Actual source-owned clearance and settled-custody readback.
+    pub clearance: OriginalEvidence,
+}
+
+/// Positive complete provider/owner proof of no publication or unsettled write.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Absence {
+    /// Exact original candidate.
+    pub candidate: SubjectRevision,
+    /// Complete ordered provider scope whose absence was verified.
+    pub entries: Vec<Entry>,
+    /// Actual complete-source negative readback and coverage.
+    pub original: OriginalEvidence,
+}
+
 /// Release owner phases.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -231,6 +255,8 @@ pub struct Record {
     pub duty: Option<Duty>,
     /// Attributable retained hold and missing-owner evidence.
     pub hold: Option<OriginalEvidence>,
+    /// Original independently confirmable terminal outcome.
+    pub terminal: Option<OriginalEvidence>,
     /// Original external facts retained without adopted issuer authority.
     pub observations: Vec<OriginalEvidence>,
 }

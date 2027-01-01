@@ -19,7 +19,6 @@ use crate::fleet::ledger::{CadenceRun, Ledger, LedgerError};
 
 const CHECKER_JOB_ID: &str = "cadence-checker";
 // `plan.controller` is 15 bytes and the complete caller label is limited to 160 bytes.
-#[cfg(test)]
 const MAX_CALLER_JOB_ID_BYTES: usize = 145;
 
 /// Errors reading cadence configuration or recording/running a job.

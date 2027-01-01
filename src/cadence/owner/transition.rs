@@ -4,6 +4,7 @@
 use super::*;
 use ix_factory_contracts::operations::cadence::*;
 use ix_factory_contracts::operations::cadence::{Action as JobAction, Record as JobRecord};
+use ix_factory_contracts::operations::{Action, Record};
 use ix_trace_rs::implements;
 
 fn declaration(d: &Declaration) -> bool {
@@ -285,6 +286,9 @@ pub(super) fn select(
                 return Err(Refusal::WrongPhase);
             }
             let sourced = q.fact(|f| if let Fact::Run(v) = f { Some(v) } else { None })?;
+            if sourced != run {
+                return result(c, q, 7, Some(r), Some(Refusal::AlreadyClaimed), &[]);
+            }
             let attempt = r
                 .run
                 .as_ref()
@@ -355,7 +359,15 @@ pub(super) fn select(
             if !same_clock(&due(&r)?.clock, clock) || clock.observed < clock.deadline {
                 return Err(Refusal::UnknownEvidence);
             }
-            let row = if r.state == State::Failed { 22 } else { 10 };
+            let failed = r
+                .completions
+                .last()
+                .is_some_and(|receipt| receipt.outcome != RunOutcome::Succeeded);
+            let row = if r.state == State::Failed || failed {
+                22
+            } else {
+                10
+            };
             r.state = State::Overdue;
             result(c, q, row, Some(r), None, &["E248"])
         }
@@ -380,7 +392,16 @@ pub(super) fn select(
         JobAction::Finish { completion } => {
             q.native(c, Capability::NativeHandle)?;
             if r.completions.contains(completion) {
-                return result(c, q, 28, Some(r), None, &[]);
+                let worker_replay = r.state == State::Running
+                    && r.run.as_ref().is_some_and(|run| run.worker == c.actor);
+                return result(
+                    c,
+                    q,
+                    if worker_replay { 20 } else { 28 },
+                    Some(r),
+                    None,
+                    &[],
+                );
             }
             qualified_run(c, q, &r)?;
             if !matching(&r, &completion.run, &completion.claim) {

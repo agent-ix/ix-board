@@ -4316,7 +4316,7 @@ The approved common pin and canonical event namespaces are resolved. Exact logic
 
 ## Did I fully develop this?
 
-Authored 26 source decision rows, 8 states and 146 exact event/actor operating rows. Existing-contract design is complete enough for review; unresolved authority/source points above, approved shared references and independent fix verification remain shortfalls. No approval or implementation is claimed.
+Authored 26 source decision rows, 8 states and 106 exact event/actor operating rows. Existing-contract design is complete enough for review; unresolved authority/source points above, approved shared references and independent fix verification remain shortfalls. No approval or implementation is claimed.
 
 ## Immutable publication attempt and current ordering
 

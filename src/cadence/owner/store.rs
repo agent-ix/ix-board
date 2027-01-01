@@ -15,7 +15,7 @@ use std::path::Path;
 
 /// Protected owner store; each worker/reviewer uses its ticket's sole retained cache.
 pub struct Store {
-    connection: Connection,
+    pub(super) connection: Connection,
 }
 fn bytes<T: Serialize>(v: &T) -> Result<Vec<u8>, ContractError> {
     serde_json::to_vec(v).map_err(|_| failure(ErrorCode::InvalidInput, "owner encoding failed"))
@@ -33,6 +33,12 @@ fn version(revision: u64) -> Result<i64, ContractError> {
             "owner revision exceeds storage bound",
         )
     })
+}
+pub(super) fn original_key(c: &Command) -> Result<Vec<u8>, ContractError> {
+    bytes(&(&c.subject, &c.original.source))
+}
+pub(super) fn logical_input(c: &Command) -> Result<Vec<u8>, ContractError> {
+    bytes(&(&c.subject, &c.actor, &c.model, &c.original, &c.action))
 }
 
 impl Store {
@@ -64,6 +70,7 @@ impl Store {
         INSERT OR IGNORE INTO operating_meta VALUES(1);
         CREATE TABLE IF NOT EXISTS operating_current(subject BLOB PRIMARY KEY,revision INTEGER NOT NULL,record BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS operating_commands(id BLOB PRIMARY KEY,request BLOB NOT NULL,result BLOB NOT NULL);
+        CREATE TABLE IF NOT EXISTS operating_inputs(original BLOB PRIMARY KEY,request BLOB NOT NULL,result BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS operating_outbox(id BLOB PRIMARY KEY,payload BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS operating_fence(subject BLOB PRIMARY KEY,operation BLOB NOT NULL,request BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS operating_pending(id BLOB PRIMARY KEY,request BLOB NOT NULL,receipt BLOB);
@@ -133,13 +140,29 @@ impl Store {
             )
             .optional()
             .map_err(db)?;
-        row.map(|(original, result)| {
+        if let Some((original, result)) = row {
             if original != bytes(c)? {
                 return Err(refused(Refusal::Conflict));
             }
-            decode(&result)
-        })
-        .transpose()
+            return decode(&result).map(Some);
+        }
+        let original: Option<(Vec<u8>, Vec<u8>)> = self
+            .connection
+            .query_row(
+                "SELECT request,result FROM operating_inputs WHERE original=?1",
+                [original_key(c)?],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(db)?;
+        original
+            .map(|(request, result)| {
+                if request != logical_input(c)? {
+                    return Err(refused(Refusal::Conflict));
+                }
+                decode(&result)
+            })
+            .transpose()
     }
     fn fence(
         &mut self,
@@ -206,10 +229,12 @@ impl Store {
             return codec::decode(&receipt);
         }
         self.fence(&request.key.source.subject, &request.operation, &encoded)?;
-        let current = self
-            .read(&request.key.source.subject)?
-            .ok_or_else(|| refused(Refusal::UnknownEvidence))?;
+        let Some(current) = self.read(&request.key.source.subject)? else {
+            self.release_fence(&request.key.source.subject, &request.operation)?;
+            return Err(refused(Refusal::UnknownEvidence));
+        };
         if current.0.to_string() != request.key.source.revision {
+            self.release_fence(&request.key.source.subject, &request.operation)?;
             return Err(refused(Refusal::StaleRevision));
         }
         let query = ReadOriginalPermissionDisposition {
@@ -335,6 +360,20 @@ impl Store {
         c: &Command,
         owners: &mut impl Owners,
     ) -> Result<Decision, ContractError> {
+        let result = self.execute_inner(c, owners);
+        if result.is_err() {
+            let uncertain:bool=self.connection.query_row("SELECT EXISTS(SELECT 1 FROM operating_pending WHERE id=?1 AND receipt IS NULL)",[bytes(&c.id)?],|row|row.get(0)).map_err(db)?;
+            if !uncertain {
+                self.connection.execute("DELETE FROM operating_fence WHERE subject=?1 AND operation=?2 AND request=?3",params![bytes(&c.subject)?,bytes(&c.id)?,bytes(c)?]).map_err(db)?;
+            }
+        }
+        result
+    }
+    fn execute_inner(
+        &mut self,
+        c: &Command,
+        owners: &mut impl Owners,
+    ) -> Result<Decision, ContractError> {
         if let Some(d) = self.replay(c)? {
             return Ok(d);
         }
@@ -407,6 +446,17 @@ impl Store {
                     .map_err(db)?;
                 }
                 if r.candidate.reason == release::Reason::ProjectFinished {
+                    let prior: Option<Vec<u8>> = tx
+                        .query_row(
+                            "SELECT subject FROM operating_finished_project WHERE project=?1",
+                            [bytes(&r.candidate.project)?],
+                            |row| row.get(0),
+                        )
+                        .optional()
+                        .map_err(db)?;
+                    if prior.is_some() {
+                        return Err(refused(Refusal::Conflict));
+                    }
                     tx.execute(
                         "INSERT INTO operating_finished_project VALUES(?1,?2)",
                         params![bytes(&r.candidate.project)?, bytes(&c.subject)?],
@@ -457,6 +507,11 @@ impl Store {
         tx.execute(
             "INSERT INTO operating_commands VALUES(?1,?2,?3)",
             params![bytes(&c.id)?, bytes(c)?, bytes(&d)?],
+        )
+        .map_err(db)?;
+        tx.execute(
+            "INSERT INTO operating_inputs VALUES(?1,?2,?3)",
+            params![original_key(c)?, logical_input(c)?, bytes(&d)?],
         )
         .map_err(db)?;
         tx.execute(
