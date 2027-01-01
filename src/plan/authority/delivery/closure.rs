@@ -136,7 +136,7 @@ pub(super) enum Input {
     },
     Recovered {
         attempt: Attempt,
-        closed: Option<CloseReceipt>,
+        closed: Option<Box<CloseReceipt>>,
         final_no_effect: Option<OriginalEvidence>,
     },
     EarlyClosed(CloseReceipt),
@@ -482,7 +482,7 @@ pub(super) fn apply(
             },
         ) if state.attempt(attempt) => {
             state.closed(receipt)?;
-            next.closed = Some(receipt.clone());
+            next.closed = Some(receipt.as_ref().clone());
             next.clock = None;
             if operation == "m48_t18_reconcile" {
                 effects.push(publish("M48-UnconfirmedResolved", subject));
