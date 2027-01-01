@@ -225,7 +225,8 @@ impl Stamp {
 }
 
 pub(crate) struct Evidence {
-    pub(super) declared_children: Option<Result<super::declared_child::Projection, &'static str>>,
+    pub(super) declared_children:
+        Option<Result<super::declared_child::Projection, super::declared_child::ObservationError>>,
     pub(super) guarded: Vec<String>,
     pub(super) builds: Option<Vec<super::sources::Build>>,
     pub(super) epochs: super::epochs::Epochs,
@@ -274,17 +275,18 @@ pub(crate) fn direct_live_child<'a>(
 impl Evidence {
     pub(crate) fn case_journal_fence(
         &self,
-    ) -> Result<Option<&super::declared_child::JournalFence>, &'static str> {
+    ) -> Result<Option<&super::declared_child::JournalFence>, super::declared_child::ObservationError>
+    {
         self.declared_children
             .as_ref()
             .map(|view| {
                 let view = view.as_ref().map_err(|reason| *reason)?;
                 if view.provisional {
-                    return Err("protected child ticket binding remains provisional");
+                    return Err("protected child ticket binding remains provisional".into());
                 }
                 view.fence
                     .as_ref()
-                    .ok_or("protected child journal fence is missing")
+                    .ok_or_else(|| "protected child journal fence is missing".into())
             })
             .transpose()
     }

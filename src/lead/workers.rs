@@ -140,7 +140,7 @@ pub(super) fn halt_ticket<'a>(
     if let Some(declared) = &native.declared_children {
         let binding = declared
             .as_ref()
-            .map_err(|reason| *reason)?
+            .map_err(|_| "protected child inventory is unavailable")?
             .binding_for(id)
             .ok_or("declare_child_binding: current native child has no declared ticket binding")?;
         return match (binding.kind, binding.tickets.as_slice()) {
@@ -655,11 +655,11 @@ pub(super) fn reconcile_with_scope(
     projection
 }
 
-#[implements("FR-057-AC-22")]
+#[implements("FR-057-AC-22", "FR-057-AC-30")]
 fn reconcile_declared(
     work: &Snapshot,
     sample: &Evidence,
-    declared: Result<&super::declared_child::Projection, &'static str>,
+    declared: Result<&super::declared_child::Projection, super::declared_child::ObservationError>,
     now: i64,
 ) -> Projection {
     let mut projection = Projection {
@@ -683,7 +683,7 @@ fn reconcile_declared(
         if sample.matches(work, now) && sample.unavailable().is_none() {
             Ok(view)
         } else {
-            Err("declared native child inventory is unavailable")
+            Err("declared native child inventory is unavailable".into())
         }
     });
     let declared = match declared {
@@ -691,7 +691,7 @@ fn reconcile_declared(
         Err(reason) => {
             projection.uncertain = true;
             projection.unbound = true;
-            projection.gaps.push(reason.into());
+            projection.gaps.push(reason.to_string());
             return projection;
         }
     };

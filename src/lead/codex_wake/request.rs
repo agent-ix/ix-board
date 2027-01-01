@@ -748,36 +748,63 @@ fn ensure_admission(
 fn rebind(
     row: &LaneRow,
     report: &Report,
-    recipient: &WorkBinding,
     source: &RequestObservation,
     lease: &CodexWakeLeaseV2,
     accepted: &AcceptedRequestWait,
+    assignment: &AssignmentRevision,
     apply: impl FnOnce() -> Result<Option<CodexWakeLeaseV2>, &'static str>,
 ) -> Result<CodexWakeLeaseV2, &'static str> {
+    let recipient =
+        work_binding(&report.binding).ok_or("invalid replacement native Codex binding")?;
     if !accepted.matches(lease)
-        || !same_thread_replacement(&lease.recipient, recipient)
-        || !same_thread_replacement(accepted.recipient(), recipient)
+        || !same_thread_replacement(&lease.recipient, &recipient)
+        || !same_thread_replacement(accepted.recipient(), &recipient)
     {
         return Err("replacement Codex binding differs from the original accepted request wait");
     }
-    let active = replacement_quiescence(row, report, recipient, crate::work_scope::now_ms())
-        .map_err(RebindGap::reason)?;
-    match (&source.phase, active) {
-        (RequestPhase::Terminal { .. }, None) => {}
-        (RequestPhase::Queued | RequestPhase::Admitted, Some((builds, at)))
-            if (builds.running, builds.queued) == (0, 1) && source.observed_at_ms == at => {}
-        (RequestPhase::Running, Some((builds, at)))
-            if (builds.running, builds.queued) == (1, 0) && source.observed_at_ms == at => {}
-        _ => return Err("replacement Codex has work besides the exact accepted request"),
-    }
+    replacement_request_eligibility(
+        row,
+        report,
+        &recipient,
+        source,
+        assignment,
+        crate::work_scope::now_ms(),
+    )?;
     verify_replacement(&report.program, &lease.recipient, &report.binding)?;
     let expected = CodexWakeLeaseV2 {
-        recipient: recipient.clone(),
+        recipient,
         ..lease.clone()
     };
     apply()?
         .filter(|lease| *lease == expected)
         .ok_or("request lease rebind refused or expired")
+}
+
+#[implements("FR-058-AC-5")]
+pub(super) fn replacement_request_eligibility(
+    row: &LaneRow,
+    report: &Report,
+    recipient: &WorkBinding,
+    source: &RequestObservation,
+    assignment: &AssignmentRevision,
+    now: i64,
+) -> Result<(), &'static str> {
+    let active = replacement_quiescence(row, report, recipient, Some(assignment), now)
+        .map_err(RebindGap::reason)?;
+    match (&source.phase, active) {
+        (RequestPhase::Terminal { .. }, None) => Ok(()),
+        (RequestPhase::Queued | RequestPhase::Admitted, Some((builds, at)))
+            if (builds.running, builds.queued) == (0, 1) && source.observed_at_ms == at =>
+        {
+            Ok(())
+        }
+        (RequestPhase::Running, Some((builds, at)))
+            if (builds.running, builds.queued) == (1, 0) && source.observed_at_ms == at =>
+        {
+            Ok(())
+        }
+        _ => Err("replacement Codex has work besides the exact accepted request"),
+    }
 }
 
 #[implements("FR-058-AC-5")]
@@ -840,7 +867,7 @@ pub(super) fn observe(
     let (case, assignment) = current_case(report, &lease, recipient, accepted)?;
     if lease.recipient != *recipient {
         let accepted = accepted.ok_or("replacement request wait has no original accepted Stop")?;
-        lease = rebind(row, report, recipient, source, &lease, accepted, || {
+        lease = rebind(row, report, source, &lease, accepted, &assignment, || {
             guarded_child_wake(report, &assignment, |guard| {
                 relay
                     .rebind_scoped_codex_wake_v2_guarded(&lease, recipient, guard)
@@ -914,7 +941,9 @@ pub(super) fn observe(
             None,
         ));
     }
-    if !recovery::eligible_row(row, report) || report.executing.contains(&lease.request.ticket) {
+    if !governed_idle_delivery(row, report, recipient, &assignment, now)
+        || report.executing.contains(&lease.request.ticket)
+    {
         return Ok(result(
             &lease,
             Some(accepted),

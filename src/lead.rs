@@ -313,9 +313,9 @@ pub(crate) fn fleet_child_occupancy(
     pane: &str,
     session: &str,
     deadline: std::time::Instant,
-) -> Result<Option<usize>, &'static str> {
+) -> Result<Option<usize>, String> {
     let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
-        return Err("protected child Fleet observation deadline expired");
+        return Err("protected child Fleet observation deadline expired".into());
     };
     let target = Target {
         program: program.to_owned(),
@@ -327,14 +327,16 @@ pub(crate) fn fleet_child_occupancy(
         remaining.min(std::time::Duration::from_secs(1)),
     )?;
     if work.binding.pane != pane || work.binding.session != session {
-        return Err("protected child Fleet observation differs from current native pane");
+        return Err("protected child Fleet observation differs from current native pane".into());
     }
     if !crate::agents::lead_eval::child_dispatch_enabled(program, &work.binding)
         .map_err(|_| "protected child Fleet role is unavailable")?
     {
         return Ok(None);
     }
-    declared_child::occupancy(program, &work.binding).map(Some)
+    declared_child::occupancy(program, &work.binding)
+        .map(Some)
+        .map_err(|error| error.to_string())
 }
 
 impl Report {

@@ -168,6 +168,49 @@ pub(crate) struct JournalFence {
     parent: Parent,
 }
 
+/// Bounded diagnostic for a protected journal observation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub(crate) enum ObservationError {
+    #[error("{0}")]
+    Unavailable(&'static str),
+    #[error("protected child journal coverage is missing")]
+    Missing,
+    #[error("protected child journal is malformed")]
+    Malformed,
+    #[error("protected child journal has an unresolved native operation")]
+    Pending,
+    #[error("protected child journal contains conflicting evidence")]
+    Conflict,
+    #[error("protected child journal version {0} is unsupported")]
+    Unsupported(u64),
+}
+
+impl From<&'static str> for ObservationError {
+    fn from(reason: &'static str) -> Self {
+        Self::Unavailable(reason)
+    }
+}
+
+impl From<ObservationError> for String {
+    fn from(error: ObservationError) -> Self {
+        error.to_string()
+    }
+}
+
+impl From<journal::Error> for ObservationError {
+    fn from(error: journal::Error) -> Self {
+        match error {
+            journal::Error::Malformed => Self::Malformed,
+            journal::Error::Pending => Self::Pending,
+            journal::Error::Conflict | journal::Error::Replay => Self::Conflict,
+            journal::Error::Unsupported(version) => Self::Unsupported(version),
+            journal::Error::Capacity => {
+                Self::Unavailable("protected child journal capacity exhausted")
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 pub(super) fn encode_empty_wake_journal_fixture(
     program: &str,
@@ -185,6 +228,51 @@ pub(super) fn encode_empty_wake_journal_fixture(
 }
 
 #[cfg(test)]
+pub(super) fn encode_occupied_wake_journal_fixture(
+    program: &str,
+    binding: &Binding,
+    assignment: &AssignmentRevision,
+    hook_digest: &str,
+) -> String {
+    let raw = encode_empty_wake_journal_fixture(program, binding, hook_digest).unwrap();
+    let mut journal = journal::Journal::decode(&raw).unwrap();
+    let parent = Parent {
+        program: program.to_owned(),
+        binding: binding.clone(),
+        assignment: assignment.clone(),
+    };
+    let call = Call {
+        session_id: binding.session.clone(),
+        turn_id: "turn".into(),
+        tool_use_id: "spawn".into(),
+    };
+    let operation = journal::Operation::Spawn {
+        dispatch: Dispatch {
+            kind: Kind::Delivery,
+            tickets: assignment.tickets.keys().cloned().collect(),
+        },
+        envelope_digest: "b".repeat(64),
+    };
+    journal
+        .reserve(parent.clone(), call.clone(), operation.clone(), 2)
+        .unwrap();
+    journal
+        .complete(
+            &parent,
+            &call,
+            &operation,
+            journal::Observation {
+                outcome: journal::Outcome::Spawned {
+                    child: "00000000-0000-4000-8000-000000000002".into(),
+                },
+                observed_at_ms: 3,
+            },
+        )
+        .unwrap();
+    journal.encode().unwrap()
+}
+
+#[cfg(test)]
 pub(super) fn load_wake_fence_fixture(
     connection: &mut redis::Connection,
     prefix: &str,
@@ -192,7 +280,7 @@ pub(super) fn load_wake_fence_fixture(
     binding: &Binding,
     assignment: &AssignmentRevision,
     hook_digest: &str,
-) -> Result<JournalFence, String> {
+) -> Result<JournalFence, ObservationError> {
     let cut = store::load(connection, prefix, program, binding, hook_digest)?;
     Ok(JournalFence {
         cut,
@@ -225,28 +313,24 @@ pub(super) fn verify_empty_journal(
     Ok(())
 }
 
-pub(super) fn occupancy(program: &str, binding: &Binding) -> Result<usize, &'static str> {
+#[implements("FR-057-AC-30")]
+pub(super) fn occupancy(program: &str, binding: &Binding) -> Result<usize, ObservationError> {
     let role = coverage::role(program, binding)
         .map_err(|_| "protected child Fleet role is unavailable")?;
     let (prefix, mut conn) = connect()?;
-    let cut = store::load(&mut conn, &prefix, program, binding, &role.digest)
-        .map_err(|_| "protected child Fleet journal is unavailable")?;
-    cut.journal
-        .occupancy()
-        .map(|live| live.len())
-        .map_err(|_| "protected child Fleet journal is pending or conflicting")
+    let cut = store::load(&mut conn, &prefix, program, binding, &role.digest)?;
+    Ok(cut.occupancy()?.len())
 }
 
 impl JournalFence {
-    /// Use the cut's exact bytes only for its current parent and assignment.
+    /// Qualify this cut as known empty for its current parent and assignment.
     #[implements("FR-058-AC-2", "FR-058-AC-5")]
-    pub(super) fn with_wake_guard<T>(
+    pub(super) fn verify_empty_for(
         &self,
         program: &str,
         binding: &Binding,
         assignment: &AssignmentRevision,
-        effect: impl FnOnce(CodexWakeChildGuard<'_>) -> Result<T, &'static str>,
-    ) -> Result<T, &'static str> {
+    ) -> Result<(), &'static str> {
         if self.parent.program != program
             || &self.parent.binding != binding
             || &self.parent.assignment != assignment
@@ -262,6 +346,19 @@ impl JournalFence {
         {
             return Err("protected child wake journal has a live child");
         }
+        Ok(())
+    }
+
+    /// Use the cut's exact bytes only for its current parent and assignment.
+    #[implements("FR-058-AC-2", "FR-058-AC-5")]
+    pub(super) fn with_wake_guard<T>(
+        &self,
+        program: &str,
+        binding: &Binding,
+        assignment: &AssignmentRevision,
+        effect: impl FnOnce(CodexWakeChildGuard<'_>) -> Result<T, &'static str>,
+    ) -> Result<T, &'static str> {
+        self.verify_empty_for(program, binding, assignment)?;
         let scope = AssignmentEpochs {
             revision: assignment.revision.clone(),
             set_at_ms: assignment.set_at_ms,
@@ -472,28 +569,24 @@ pub(super) fn repair(
 
 /// Read all declarations for the exact current parent assignment and reconcile
 /// them against complete native direct-child evidence.
-#[implements("FR-057-AC-22", "FR-057-AC-24")]
+#[implements("FR-057-AC-22", "FR-057-AC-24", "FR-057-AC-30")]
 pub(crate) fn project(
     program: &str,
     work: &Snapshot,
     sample: &native::Evidence,
     now_ms: i64,
     _stop_child: Option<&str>,
-) -> Result<Projection, &'static str> {
+) -> Result<Projection, ObservationError> {
     if !sample.matches(work, now_ms) {
-        return Err("native child inventory parent identity is unavailable");
+        return Err("native child inventory parent identity is unavailable".into());
     }
     let epochs = sample.epochs_for_declared_child(work)?;
     let (parent, _) = verified_parent(program, work, &epochs, false)?;
     let role = coverage::role(program, &work.binding)
         .map_err(|_| "native child role coverage is unavailable")?;
     let (prefix, mut conn) = connect()?;
-    let cut = store::load(&mut conn, &prefix, program, &work.binding, &role.digest)
-        .map_err(|_| "protected native child journal is unavailable")?;
-    let live = cut
-        .journal
-        .occupancy()
-        .map_err(|_| "protected native child journal is pending or conflicting")?;
+    let cut = store::load(&mut conn, &prefix, program, &work.binding, &role.digest)?;
+    let live = cut.occupancy()?;
     let mut projection = Projection {
         occupied_slots: Some(live.len()),
         fence: Some(JournalFence {

@@ -7,6 +7,183 @@ use relay_core::{
 };
 
 use super::*;
+use crate::{
+    fleet::contract::ixbuild::{RequestObservation, RequestPhase},
+    lead::declared_child::{
+        encode_empty_wake_journal_fixture, encode_occupied_wake_journal_fixture,
+        load_wake_fence_fixture,
+    },
+};
+
+#[test]
+#[trace("FR-058-AC-2", "FR-058-AC-5")]
+fn governed_replacement_and_terminal_selectors_require_exact_protected_inventory() {
+    let Ok(url) = std::env::var("IX_RELAY_TEST_URL") else {
+        return;
+    };
+    let mut raw = redis::Client::open(url).unwrap().get_connection().unwrap();
+    let prefix = format!("test:wake-selection:{}:", crate::work_scope::now_ms());
+    let fixture = Fixture::delivery(None);
+    let mut report = fixture.classify("running");
+    report.binding.session = "00000000-0000-4000-8000-000000000001".into();
+    let mut lease = fixture.register(&report);
+    report.declared_build_route = true;
+    report.binding.process_id += 1;
+    lease.recipient = work_binding(&report.binding).unwrap();
+    let assignment = AssignmentRevision {
+        revision: lease.scope_revision.to_string(),
+        set_at_ms: lease.request.scope_set_at_ms,
+        tickets: [(TICKET.into(), lease.request.ticket_epoch_ms)].into(),
+    };
+    let hook_digest = "a".repeat(64);
+    let key = format!(
+        "{prefix}board:declared-child:v2:{}:{}:{}",
+        report.program.to_lowercase(),
+        report.lane.to_lowercase(),
+        report.binding.session
+    );
+    let empty =
+        encode_empty_wake_journal_fixture(&report.program, &report.binding, &hook_digest).unwrap();
+    let occupied = encode_occupied_wake_journal_fixture(
+        &report.program,
+        &report.binding,
+        &assignment,
+        &hook_digest,
+    );
+    let mut waiting = running_build_rebind_row(&report);
+    waiting
+        .activity
+        .as_mut()
+        .unwrap()
+        .sources
+        .protected_children = Some(Observation {
+        value: Some(0),
+        unknown: None,
+    });
+    let mut idle = waiting.clone();
+    idle.class = ClassKind::Idle;
+    idle.activity
+        .as_mut()
+        .unwrap()
+        .sources
+        .builds
+        .value
+        .as_mut()
+        .unwrap()
+        .running = 0;
+    let running = RequestObservation {
+        host: "draco".into(),
+        store_id: "fixture-store".into(),
+        owner: LANE.into(),
+        ticket: TICKET.into(),
+        request_id: ORIGINAL.into(),
+        observed_at_ms: NOW,
+        next_event_sequence: 2,
+        queued_at_ms: lease.request.queued_at_ms,
+        admitted_at_ms: Some(lease.request.queued_at_ms),
+        running_at_ms: Some(lease.request.running_at_ms),
+        phase: RequestPhase::Running,
+    };
+    let terminal = RequestObservation {
+        phase: RequestPhase::Terminal {
+            state: "succeeded".into(),
+            finished_at_ms: NOW,
+            event_sequence: Some(1),
+        },
+        ..running.clone()
+    };
+    let v1_rebind = |report, assignment| {
+        replacement_rebind_eligibility(&waiting, report, &lease, Some(assignment), NOW).is_ok()
+    };
+    let v2_rebind = |row, report, source, assignment| {
+        request::replacement_request_eligibility(
+            row,
+            report,
+            &lease.recipient,
+            source,
+            assignment,
+            NOW,
+        )
+        .is_ok()
+    };
+    let delivery = |row, report, assignment| {
+        governed_idle_delivery(row, report, &lease.recipient, assignment, NOW)
+    };
+    let assert_refused = |report, assignment| {
+        assert!(!v1_rebind(report, assignment));
+        assert!(!v2_rebind(&waiting, report, &running, assignment));
+        assert!(!v2_rebind(&idle, report, &terminal, assignment));
+        assert!(!delivery(&idle, report, assignment));
+    };
+
+    assert_refused(&report, &assignment);
+    for (journal, allowed) in [(&occupied, false), (&empty, true)] {
+        redis::cmd("SET")
+            .arg(&key)
+            .arg(journal)
+            .exec(&mut raw)
+            .unwrap();
+        report.child_journal_fence = Some(
+            load_wake_fence_fixture(
+                &mut raw,
+                &prefix,
+                &report.program,
+                &report.binding,
+                &assignment,
+                &hook_digest,
+            )
+            .unwrap(),
+        );
+        assert_eq!(v1_rebind(&report, &assignment), allowed);
+        assert_eq!(v2_rebind(&waiting, &report, &running, &assignment), allowed);
+        assert_eq!(v2_rebind(&idle, &report, &terminal, &assignment), allowed);
+        assert_eq!(delivery(&idle, &report, &assignment), allowed);
+    }
+    let mut changed = assignment.clone();
+    *changed.tickets.get_mut(TICKET).unwrap() += 1;
+    assert_refused(&report, &changed);
+    assert!(!recovery::eligible_row(&idle, &report));
+    assert!(!delivery(&waiting, &report, &assignment));
+    idle.activity
+        .as_mut()
+        .unwrap()
+        .signals
+        .relay_input
+        .as_mut()
+        .unwrap()
+        .queued = 1;
+    assert!(!governed_idle_delivery(
+        &idle,
+        &report,
+        &lease.recipient,
+        &assignment,
+        NOW
+    ));
+    idle.activity
+        .as_mut()
+        .unwrap()
+        .signals
+        .relay_input
+        .as_mut()
+        .unwrap()
+        .queued = 0;
+    idle.activity
+        .as_mut()
+        .unwrap()
+        .sources
+        .protected_children
+        .as_mut()
+        .unwrap()
+        .value = Some(1);
+    assert!(!governed_idle_delivery(
+        &idle,
+        &report,
+        &lease.recipient,
+        &assignment,
+        NOW
+    ));
+    redis::cmd("DEL").arg(&key).exec(&mut raw).unwrap();
+}
 
 enum Lease {
     V1(CodexWakeLease),
@@ -302,7 +479,22 @@ pub(super) fn exercise(
         .unwrap();
     let task = rebound.task(now);
     let wake = recovery::wake_request(&report, &task.ticket, task.action, &task.subject).unwrap();
+    let mut idle = running_build_rebind_row(&report);
+    idle.class = ClassKind::Idle;
+    let activity = idle.activity.as_mut().unwrap();
+    activity.sources.builds.value.as_mut().unwrap().running = 0;
+    activity.sources.protected_children = Some(Observation {
+        value: Some(0),
+        unknown: None,
+    });
     let send = |relay: &mut Relay| {
+        assert!(governed_idle_delivery(
+            &idle,
+            &report,
+            &replacement,
+            &stored.assignment,
+            NOW
+        ));
         guarded_child_wake(&report, &stored.assignment, |guard| {
             Ok(rebound.recover(relay, &wake, now, guard))
         })

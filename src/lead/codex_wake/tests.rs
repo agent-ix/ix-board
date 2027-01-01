@@ -199,7 +199,7 @@ fn original_running_build_allows_recipient_rebind_but_not_delivery() {
     replacement.recipient = work_binding(&report.binding).unwrap();
 
     assert_eq!(
-        replacement_rebind_eligibility(&row, &report, &replacement, NOW),
+        replacement_rebind_eligibility(&row, &report, &replacement, None, NOW),
         Ok(())
     );
     let rebound = rebind_from_stored(
@@ -239,13 +239,13 @@ fn running_build_rebind_refuses_other_work_and_incomplete_native_evidence() {
         .sources
         .builds_observed_at_ms = Some(NOW - SOURCE_AGE_MS - 1);
     assert_eq!(
-        replacement_rebind_eligibility(&stale, &report, &lease, NOW),
+        replacement_rebind_eligibility(&stale, &report, &lease, None, NOW),
         Err(RebindGap::BuildFreshness)
     );
     let mut incomplete = row.clone();
     incomplete.evidence_complete = false;
     assert_eq!(
-        replacement_rebind_eligibility(&incomplete, &report, &lease, NOW),
+        replacement_rebind_eligibility(&incomplete, &report, &lease, None, NOW),
         Err(RebindGap::LaneEvidence)
     );
 
@@ -368,20 +368,20 @@ fn running_build_rebind_refuses_other_work_and_incomplete_native_evidence() {
         let mut blocked = row.clone();
         mutate(blocked.activity.as_mut().unwrap());
         assert_eq!(
-            replacement_rebind_eligibility(&blocked, &report, &lease, NOW),
+            replacement_rebind_eligibility(&blocked, &report, &lease, None, NOW),
             Err(reason)
         );
     }
     let mut foreign = row.clone();
     foreign.session_id = Some("foreign-thread".into());
     assert_eq!(
-        replacement_rebind_eligibility(&foreign, &report, &lease, NOW),
+        replacement_rebind_eligibility(&foreign, &report, &lease, None, NOW),
         Err(RebindGap::Assignment)
     );
     let mut different_scope = row;
     different_scope.scope.as_mut().unwrap().set_at_ms += 1;
     assert_eq!(
-        replacement_rebind_eligibility(&different_scope, &report, &lease, NOW),
+        replacement_rebind_eligibility(&different_scope, &report, &lease, None, NOW),
         Err(RebindGap::Assignment)
     );
 }

@@ -6,8 +6,8 @@
 use ix_trace_rs::implements;
 use relay_work_wire::Binding;
 
-use super::journal::{Coverage, Journal, same_thread};
-use super::{Parent, connect, watch_assignment};
+use super::journal::{Coverage, Journal, Receipt, same_thread};
+use super::{ObservationError, Parent, connect, watch_assignment};
 
 mod capture;
 #[cfg(test)]
@@ -26,6 +26,13 @@ pub(super) struct Cut {
 impl Cut {
     pub(super) fn raw(&self) -> &str {
         &self.raw
+    }
+
+    #[implements("FR-057-AC-30")]
+    pub(super) fn occupancy(
+        &self,
+    ) -> Result<std::collections::BTreeMap<&str, &Receipt>, ObservationError> {
+        Ok(self.journal.occupancy()?)
     }
 
     /// Use the same cut and assignment in the transaction that commits the dependent effect.
@@ -109,17 +116,19 @@ fn write(conn: &mut redis::Connection, key: &str, raw: &str) -> Result<(), &'sta
         .ok_or(CONFLICT)
 }
 
+#[implements("FR-057-AC-30")]
 pub(super) fn load(
     conn: &mut redis::Connection,
     prefix: &str,
     program: &str,
     binding: &Binding,
     hook_digest: &str,
-) -> Result<Cut, String> {
+) -> Result<Cut, ObservationError> {
     let key = journal_key(prefix, program, binding);
-    let raw = read(conn, &key)?.ok_or("protected child journal coverage is missing")?;
-    let journal = Journal::decode(&raw).map_err(|error| error.to_string())?;
-    verify_coverage(&journal.coverage, program, binding, hook_digest)?;
+    let raw = read(conn, &key)?.ok_or(ObservationError::Missing)?;
+    let journal = Journal::decode(&raw)?;
+    verify_coverage(&journal.coverage, program, binding, hook_digest)
+        .map_err(|_| ObservationError::Conflict)?;
     Ok(Cut { journal, raw })
 }
 
@@ -197,6 +206,7 @@ pub(super) fn resume(coverage: &Coverage) -> Result<(), String> {
         &coverage.hook_digest,
     )
     .map(|_| ())
+    .map_err(|error| error.to_string())
 }
 
 #[implements("FR-057-AC-30", "FR-057-AC-31")]
