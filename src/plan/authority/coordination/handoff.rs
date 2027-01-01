@@ -1155,7 +1155,7 @@ pub(super) fn witness_rows(
 pub(super) struct ProjectedWitness {
     pub(super) phase: String,
     pub(super) original: Original,
-    pub(super) effect: Option<&'static str>,
+    pub(super) effect: Option<(Original, Original)>,
     pub(super) clock: Option<Original>,
 }
 
@@ -1169,10 +1169,12 @@ pub(super) fn projected_witness(rows: &[journal::Record], binding: &Binding) -> 
         phase: format!("{:?}", step.offer.phase),
         original: step.original.clone(),
         effect: match &step.intent {
-            Some(Intent::Send(_)) => Some("E093"),
-            Some(Intent::Reconcile { .. }) => Some("M14"),
-            Some(Intent::Notify { .. }) => Some("M17"),
-            Some(Intent::Divergence { .. }) => Some("M32"),
+            Some(Intent::Reconcile { operation, cause })
+            | Some(Intent::Notify { operation, cause })
+            | Some(Intent::Divergence { operation, cause }) => {
+                Some((operation.clone(), cause.clone()))
+            }
+            Some(Intent::Send(request)) => Some((request.original.clone(), step.original.clone())),
             None => None,
         },
         clock: step

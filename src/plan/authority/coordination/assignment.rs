@@ -4304,6 +4304,14 @@ pub(crate) mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/spec/machines/machine_m21.md"
         ));
+        const REQUIREMENT: &str = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/spec/machines/FR-1584.md"
+        ));
+        let unqualified = Err(Hold::Refused(
+            "M21 occurrence outside its qualified state or scope",
+        ));
+        let missing_m12 = Err(Hold::Unverified("M12 original issuance or withdrawal"));
         let mut covered = 0;
         for line in MODEL
             .lines()
@@ -4333,6 +4341,14 @@ pub(crate) mod tests {
             {
                 continue;
             }
+            let requirement = REQUIREMENT
+                .lines()
+                .find_map(|line| line.strip_prefix(&format!("| M21-{source} | ")))
+                .unwrap();
+            let mut columns = requirement.split(" | ");
+            let trigger = columns.nth(1).unwrap();
+            let expected_effect = columns.nth(3).unwrap();
+            assert!(trigger.contains(issuer), "{operation}: {trigger}");
             covered += 1;
             let mut f = HandoffFixture::new(true, Route::Native);
             f.upgrade();
@@ -4379,22 +4395,26 @@ pub(crate) mod tests {
             let delivered = journal::key("E098", &delivery.send).unwrap();
             let receipt = match source {
                 "T05" => {
-                    let op = journal::key("E101", &operation).unwrap();
+                    let op = journal::key(issuer, &operation).unwrap();
                     let consumed = |delivery| handoff::Observation::Consumed {
                         delivery,
                         delivered: delivered.clone(),
                         managed: key("M20"),
                     };
-                    assert!(f.observe(&op, consumed(foreign)).is_err(), "{operation}");
+                    assert_eq!(
+                        f.observe(&op, consumed(foreign)),
+                        unqualified,
+                        "{operation}"
+                    );
                     assert_eq!(f.projected(), before, "{operation}");
                     f.observe(&op, consumed(delivery)).unwrap();
                     op
                 }
                 "T06" => {
-                    let op = journal::key("E104", &operation).unwrap();
-                    assert!(
-                        f.observe(&op, handoff::Observation::DeadLetter(foreign))
-                            .is_err(),
+                    let op = journal::key(issuer, &operation).unwrap();
+                    assert_eq!(
+                        f.observe(&op, handoff::Observation::DeadLetter(foreign)),
+                        unqualified,
                         "{operation}"
                     );
                     assert_eq!(f.projected(), before, "{operation}");
@@ -4403,27 +4423,28 @@ pub(crate) mod tests {
                     op
                 }
                 "T13" => {
-                    assert!(
-                        f.expire(&clock, key("unrelated-instance")).is_err(),
+                    assert_eq!(
+                        f.expire(&clock, key("unrelated-instance")),
+                        Err(Hold::Stale),
                         "{operation}"
                     );
                     assert_eq!(f.projected(), before, "{operation}");
                     f.expire(&clock, clock.clone()).unwrap();
                     let expired = f.projected();
-                    assert_eq!(expired.original.issuer, "E373", "{operation}");
+                    assert_eq!(expired.original.issuer, issuer, "{operation}");
                     expired.original
                 }
                 "T11b" => {
                     let unproved = key("E077");
                     if issuer == "E077" {
-                        assert!(f.run(&unproved).is_err(), "{operation}");
+                        assert_eq!(f.run(&unproved), missing_m12, "{operation}");
                     } else {
-                        assert!(
+                        assert_eq!(
                             f.observe(
                                 &key("E106"),
                                 handoff::Observation::Competing { issue: unproved }
-                            )
-                            .is_err(),
+                            ),
+                            Err(Hold::Unverified("M12 independently competing issue")),
                             "{operation}"
                         );
                     }
@@ -4433,14 +4454,14 @@ pub(crate) mod tests {
                         f.run(&issue).unwrap();
                         issue
                     } else {
-                        let op = journal::key("E106", &operation).unwrap();
+                        let op = journal::key(issuer, &operation).unwrap();
                         f.observe(&op, handoff::Observation::Competing { issue })
                             .unwrap();
                         op
                     }
                 }
                 "T12" => {
-                    assert!(f.run(&key("E078")).is_err(), "{operation}");
+                    assert_eq!(f.run(&key(issuer)), missing_m12, "{operation}");
                     assert_eq!(f.projected(), before, "{operation}");
                     f.withdraw_predecessor()
                 }
@@ -4448,7 +4469,7 @@ pub(crate) mod tests {
                     let mut next = delivery.recipient.clone();
                     next.generation = reference("forward-generation");
                     next.registration.revision = "2".into();
-                    let op = journal::key("E107", &operation).unwrap();
+                    let op = journal::key(issuer, &operation).unwrap();
                     let forward = |prior| handoff::Observation::Rebound {
                         delivery: delivery.clone(),
                         next: next.clone(),
@@ -4458,9 +4479,9 @@ pub(crate) mod tests {
                             original: key("M16"),
                         },
                     };
-                    assert!(
-                        f.observe(&op, forward(version("foreign-registration")))
-                            .is_err(),
+                    assert_eq!(
+                        f.observe(&op, forward(version("foreign-registration"))),
+                        unqualified,
                         "{operation}"
                     );
                     assert_eq!(f.projected(), before, "{operation}");
@@ -4472,14 +4493,15 @@ pub(crate) mod tests {
                     let mut registration = delivery.recipient.clone();
                     registration.generation = reference("now-current");
                     registration.registration.revision = "2".into();
-                    let op = journal::key("E105", &operation).unwrap();
+                    let op = journal::key(issuer, &operation).unwrap();
                     let acted = |read| handoff::Observation::Acted {
                         delivery: delivery.clone(),
                         read,
                         registration: registration.clone(),
                     };
-                    assert!(
-                        f.observe(&op, acted(key("foreign-read"))).is_err(),
+                    assert_eq!(
+                        f.observe(&op, acted(key("foreign-read"))),
+                        unqualified,
                         "{operation}"
                     );
                     assert_eq!(f.projected(), before, "{operation}");
@@ -4491,13 +4513,13 @@ pub(crate) mod tests {
                     op
                 }
                 "T18" => {
-                    let op = journal::key("E105", &operation).unwrap();
+                    let op = journal::key(issuer, &operation).unwrap();
                     let acted = |delivery: handoff::DeliveryScope| handoff::Observation::Acted {
                         registration: delivery.recipient.clone(),
                         delivery,
                         read: read.clone(),
                     };
-                    assert!(f.observe(&op, acted(foreign)).is_err(), "{operation}");
+                    assert_eq!(f.observe(&op, acted(foreign)), unqualified, "{operation}");
                     assert_eq!(f.projected(), before, "{operation}");
                     let reason = match from {
                         "Declined" => "M21 offer declined",
@@ -4518,14 +4540,20 @@ pub(crate) mod tests {
             let after = f.projected();
             assert_eq!(after.phase, to, "{operation}");
             assert_eq!(after.original, receipt, "{operation}");
+            let effect_owner = if expected_effect.contains("M14") {
+                Some("M14")
+            } else if expected_effect.contains("notify Relay")
+                || expected_effect.contains("recipient is told")
+            {
+                Some("M17")
+            } else if expected_effect.contains("M32") {
+                Some("M32")
+            } else {
+                None
+            };
             assert_eq!(
                 after.effect,
-                match source {
-                    "T06" | "T13" => Some("M14"),
-                    "T12" | "T18" => Some("M17"),
-                    "T17" => Some("M32"),
-                    _ => None,
-                },
+                effect_owner.map(|owner| (journal::key(owner, &receipt).unwrap(), receipt)),
                 "{operation}"
             );
             assert_eq!(
