@@ -5,6 +5,7 @@
 //! enums for the sources, kinds and subjects, and the time type of an event.
 
 pub mod delivery;
+pub mod dependency;
 pub mod handoff;
 
 use chrono::{DateTime, SecondsFormat, Utc};

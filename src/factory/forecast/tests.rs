@@ -89,7 +89,7 @@ fn a_need_is_placed_after_its_tickets_and_undated_when_none_will_meet_it() {
     plan.delivery = serde_json::from_value(json!({
         "deliverables":[{"name":"base", "title":"Base", "done_when":"it is there"}],
         "delivers":[{"ticket":first, "deliverable":"base"}],
-        "needs":[{"ticket":later, "deliverable":"base", "reason":"it stands on it"}]
+        "needs":[{"ticket":later, "deliverable":"base", "why":{"kind":"deliverable","kind_revision":1,"subject":{"deliverable":"base","level":"in_place"},"note":"it stands on it"}}]
     }))
     .unwrap();
     let after = predecessors(&plan, &later).unwrap();
@@ -99,6 +99,8 @@ fn a_need_is_placed_after_its_tickets_and_undated_when_none_will_meet_it() {
     );
 
     plan.delivery.needs[0].level = crate::plan::delivery::Level::Proven;
+    plan.delivery.needs[0].why.as_mut().unwrap().subject.level =
+        crate::plan::delivery::Level::Proven;
     let Finish::NoEstimate { reason, .. } = predecessors(&plan, &later).unwrap_err() else {
         panic!("nobody brings the proof");
     };

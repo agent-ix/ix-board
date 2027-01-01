@@ -14,6 +14,13 @@ use crate::{
 
 const START: i64 = 1_767_225_600_000;
 
+fn why(piece: &str, level: Level, note: &str) -> Value {
+    let (deliverable, part) = piece
+        .split_once('/')
+        .map_or((piece, None), |(item, part)| (item, Some(part)));
+    json!({"kind":"deliverable","kind_revision":1,"subject":{"deliverable":deliverable,"part":part,"level":level},"note":note})
+}
+
 /// Runs `plan delivery` commands and settles as the command line does.
 impl Desk {
     fn settled(
@@ -31,7 +38,13 @@ impl Desk {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("delivery.json");
         std::fs::write(&file, document.to_string()).unwrap();
-        self.settled(|e| Deliver::Apply { file }.apply(e))
+        self.settled(|e| {
+            Deliver::Apply {
+                allow_incompatible_readers: true,
+                file,
+            }
+            .apply(e)
+        })
     }
 
     fn mark(&mut self, piece: &str, level: Level) -> Result<Vec<Event>, PlanError> {
@@ -49,10 +62,11 @@ impl Desk {
     fn need(&mut self, ticket: &str, piece: &str, level: Level) -> Result<Vec<Event>, PlanError> {
         self.settled(|e| {
             Deliver::Need {
+                allow_incompatible_readers: true,
                 ticket: ticket.into(),
                 piece: piece.into(),
                 level,
-                because: Some("it reads the file".into()),
+                because: Some(why(piece, level, "it reads the file").to_string()),
                 remove: false,
             }
             .apply(e)
@@ -169,7 +183,7 @@ fn apply_adds_replaces_and_removes_in_one_step_or_does_nothing() {
                 {"name":"guide", "title":"Handbook", "done_when":"a new user finishes the first task"},
                 {"name":"price", "title":"Price list", "done_when":"sales has signed it", "level":"agreed"}
             ],
-            "needs": [{"ticket":"EX-4", "deliverable":"import", "part":"reader", "reason":"it reads the file"}],
+            "needs": [{"ticket":"EX-4", "deliverable":"import", "part":"reader", "why":why("import/reader",Level::InPlace,"it reads the file")}],
             "milestones": [{"name":"first", "title":"First", "contents":[{"deliverable":"import"}]}],
             "targets": [{"name":"fair", "title":"Trade fair", "on":{"milestone":"first"}, "by":"2027-03-01T17:00:00Z"}],
             "remove": {"delivers": [{"ticket":"EX-3", "deliverable":"guide"}]}
@@ -187,7 +201,7 @@ fn apply_adds_replaces_and_removes_in_one_step_or_does_nothing() {
     let error = desk
         .give(&json!({
             "deliverables": [{"name":"extra", "title":"Extra", "done_when":"it is there"}],
-            "needs": [{"ticket":"EX-5", "deliverable":"nothing", "reason":"it needs it"}]
+            "needs": [{"ticket":"EX-5", "deliverable":"nothing", "why":why("nothing",Level::InPlace,"it needs it")}]
         }))
         .unwrap_err();
     assert!(error.message.contains("nothing"), "{error}");
@@ -379,7 +393,7 @@ fn a_record_that_names_nothing_or_says_nothing_is_refused() {
             "dropped",
         ),
         (
-            json!({"needs":[{"ticket":"EX-4", "deliverable":"import", "part":"index", "reason":"r"}]}),
+            json!({"needs":[{"ticket":"EX-4", "deliverable":"import", "part":"index", "why":why("import/index",Level::InPlace,"r")}]}),
             "import/index",
         ),
         (
@@ -546,7 +560,13 @@ fn the_log_gives_the_records_of_an_earlier_cut() {
             &mut store,
             &rules,
             &with_events("delivery apply", None),
-            |e| Deliver::Apply { file: file.clone() }.apply(e),
+            |e| {
+                Deliver::Apply {
+                    allow_incompatible_readers: true,
+                    file: file.clone(),
+                }
+                .apply(e)
+            },
         )
         .unwrap();
         plan_log(&mut store).last().unwrap().event_time.unwrap()
@@ -562,7 +582,7 @@ fn the_log_gives_the_records_of_an_earlier_cut() {
         "two",
         json!({
             "deliverables":[{"name":"a", "title":"Second name", "done_when":"it is there"}],
-            "needs":[{"ticket":"EX-2", "deliverable":"a", "reason":"it uses it"}]
+            "needs":[{"ticket":"EX-2", "deliverable":"a", "why":why("a",Level::InPlace,"it uses it")}]
         }),
     );
     let (revision, plan) = stored(&mut store);
@@ -923,7 +943,7 @@ fn a_plan_that_is_not_software_follows_the_same_rules() {
             {"ticket":"EX-2", "deliverable":"room"},
             {"ticket":"EX-3", "deliverable":"course"}
         ],
-        "needs":[{"ticket":"EX-2", "deliverable":"lease", "reason":"fitters need the keys"}],
+        "needs":[{"ticket":"EX-2", "deliverable":"lease", "why":why("lease",Level::InPlace,"fitters need the keys")}],
         "milestones":[{"name":"opening", "title":"Opening day",
             "contents":[{"deliverable":"room"}, {"deliverable":"course"}]}],
         "targets":[{"name":"spring", "title":"Spring term", "on":{"milestone":"opening"}, "by":"2027-03-01T08:00:00Z"}]
@@ -1197,6 +1217,7 @@ fn the_command_line_settles_and_its_log_replays_every_record() {
     );
     run("delivery apply", &|e| {
         Deliver::Apply {
+            allow_incompatible_readers: true,
             file: records.clone(),
         }
         .apply(e)
@@ -1234,6 +1255,7 @@ fn the_command_line_settles_and_its_log_replays_every_record() {
     let removal = file("two", json!({"remove":{"targets":["t"]}}));
     let (removed, (revision, plan), log) = run("delivery apply", &|e| {
         Deliver::Apply {
+            allow_incompatible_readers: true,
             file: removal.clone(),
         }
         .apply(e)
@@ -1302,7 +1324,11 @@ fn an_event_of_a_host_whose_clock_is_behind_follows_the_one_before() {
             &with_events("delivery apply", None),
             |e| {
                 e.delay_clock(behind);
-                Deliver::Apply { file: file.clone() }.apply(e)
+                Deliver::Apply {
+                    allow_incompatible_readers: true,
+                    file: file.clone(),
+                }
+                .apply(e)
             },
         )
         .unwrap();
@@ -1393,7 +1419,7 @@ fn an_output_that_comes_before_its_ticket_ends_makes_no_chain() {
     desk.give(&json!({
         "delivers":[{"ticket":"EX-1", "deliverable":"import", "part":"reader",
             "output":{"provider":"EX-1", "output":"o"}}],
-        "needs":[{"ticket":"EX-4", "deliverable":"import", "part":"reader", "reason":"it reads the file"}]
+        "needs":[{"ticket":"EX-4", "deliverable":"import", "part":"reader", "why":why("import/reader",Level::InPlace,"it reads the file")}]
     }))
     .unwrap();
     // Without the output EX-4 waits for the end of EX-1, and that is a chain.
@@ -1473,4 +1499,53 @@ fn a_terminal_bit_without_known_disposition_cannot_release_delivery() {
     desk.plan.status_mut("EX-3").unwrap().state = "unrecognised".into();
     assert!(desk.gates().contains_key("EX-4"));
     assert!(queue::next(&desk.plan, &desk.rules, LANE).is_err());
+}
+
+#[test]
+#[trace("FR-097-AC-11", "FR-097-CON-1", "FR-098-AC-8")]
+fn legacy_reason_remains_readable_but_never_releases_a_need() {
+    let mut desk = planned();
+    desk.end("EX-3");
+    let legacy = json!({"ticket":"EX-4", "deliverable":"guide", "reason":"approved"});
+    assert!(desk.give(&json!({"needs":[legacy]})).is_err());
+    desk.plan.delivery.needs = serde_json::from_value(json!([legacy])).unwrap();
+    assert_eq!(
+        serde_json::to_value(&desk.plan.delivery.needs[0]).unwrap(),
+        legacy
+    );
+    assert!(desk.gates().contains_key("EX-4"));
+    assert!(!desk.queue(LANE).contains(&"EX-4".to_owned()));
+    desk.need("EX-4", "guide", Level::InPlace).unwrap();
+    assert!(!desk.gates().contains_key("EX-4"));
+    assert!(desk.queue(LANE).contains(&"EX-4".to_owned()));
+}
+
+#[test]
+#[trace("FR-097-AC-11", "FR-097-AC-13")]
+fn reason_definition_and_subject_are_pinned_and_replayed() {
+    let mut desk = planned();
+    let mut reason = why("guide", Level::InPlace, "diagnostic only");
+    reason["kind"] = json!("handbook");
+    let need = json!({"ticket":"EX-4", "deliverable":"guide", "why":reason});
+    assert!(desk.give(&json!({"needs":[need]})).is_err());
+    let definition = json!({"id":"handbook","revision":1,"subject_schema":"deliverable","subject_revision":1,"producer_required":false,"evidence_owner":"M04","evaluator":"FR-097","evaluator_revision":1});
+    let events = desk
+        .give(&json!({"reason_kinds":[definition],"needs":[need]}))
+        .unwrap();
+    assert_eq!(events.len(), 2);
+    let before = desk.plan.clone();
+    for (path, value) in [
+        ("/why/kind_revision", json!(2)),
+        ("/why/subject/deliverable", json!("import")),
+        ("/why/subject/level", json!("proven")),
+    ] {
+        let mut changed = need.clone();
+        *changed.pointer_mut(path).unwrap() = value;
+        assert!(desk.give(&json!({"needs":[changed]})).is_err());
+        assert_eq!(desk.plan, before);
+    }
+    desk.end("EX-3");
+    assert!(!desk.gates().contains_key("EX-4"));
+    desk.plan.delivery.reason_kinds.clear();
+    assert!(desk.gates().contains_key("EX-4"));
 }

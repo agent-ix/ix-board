@@ -107,8 +107,12 @@ pub struct Need {
     /// The level it must have reached.
     #[serde(default, skip_serializing_if = "Level::is_default")]
     pub level: Level,
-    /// Why the ticket needs it.
-    pub reason: String,
+    /// Versioned dependency. Absent only on a historical record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<super::dependency::Why>,
+    /// Original free text, preserved verbatim for historical readback.
+    #[serde(default, rename = "reason", skip_serializing_if = "Option::is_none")]
+    pub historical_reason: Option<String>,
 }
 
 /// A deliverable, or one part of it, that a milestone is made of.
@@ -216,6 +220,9 @@ pub struct Mark {
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Delivery {
+    /// Additional reason definitions supplied by the program.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reason_kinds: Vec<super::dependency::ReasonKind>,
     /// What the program delivers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deliverables: Vec<Deliverable>,

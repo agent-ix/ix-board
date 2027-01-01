@@ -153,6 +153,10 @@ pub(crate) enum Value {
         key: String,
         value: Vec<delivery::Delivers>,
     },
+    ReasonKinds {
+        key: String,
+        value: Vec<delivery::ReasonKind>,
+    },
     Needs {
         key: String,
         value: Vec<delivery::Need>,
@@ -221,6 +225,9 @@ impl Value {
             }
             Self::Delivers { key, value } => {
                 replace(&mut delivery.delivers, &key, value, |d| &d.ticket);
+            }
+            Self::ReasonKinds { key, value } => {
+                replace(&mut delivery.reason_kinds, &key, value, |kind| &kind.id)
             }
             Self::Needs { key, value } => replace(&mut delivery.needs, &key, value, |n| &n.ticket),
             Self::Milestone { key, value } => {

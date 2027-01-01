@@ -793,8 +793,8 @@ fn a_comparison_says_what_more_workers_bring_and_where_needs_hold_the_work() {
             {"ticket":"W-5", "deliverable":"top"}, {"ticket":"W-6", "deliverable":"top"}
         ],
         "needs":[
-            {"ticket":"W-5", "deliverable":"base", "reason":"it stands on it"},
-            {"ticket":"W-6", "deliverable":"base", "reason":"it stands on it"}
+            {"ticket":"W-5", "deliverable":"base", "why":{"kind":"deliverable","kind_revision":1,"subject":{"deliverable":"base","level":"in_place"},"note":"it stands on it"}},
+            {"ticket":"W-6", "deliverable":"base", "why":{"kind":"deliverable","kind_revision":1,"subject":{"deliverable":"base","level":"in_place"},"note":"it stands on it"}}
         ],
         "milestones":[{"name":"all", "title":"All", "contents":[{"deliverable":"base"}, {"deliverable":"top"}]}],
         "targets":[{"name":"fair", "title":"Fair", "on":{"milestone":"all"}, "by":"1970-01-01T00:00:37Z"}]

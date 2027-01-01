@@ -13,8 +13,8 @@ use ix_trace_rs::implements;
 use serde::Deserialize;
 
 use super::{
-    Content, Deliverable, Delivers, Delivery, Level, Mark, Milestone, Need, On, Opens, State,
-    Target, state::Piece,
+    Content, Deliverable, Delivers, Delivery, Level, Mark, Milestone, Need, On, Opens, ReasonKind,
+    State, Target, state::Piece,
 };
 use crate::plan::{
     PlanError,
@@ -32,6 +32,9 @@ pub(crate) enum Command {
         /// The document: lists of deliverables, delivers, needs, milestones and targets, and
         /// under remove the keys to take out.
         file: PathBuf,
+        /// Confirm every reader supports delivery.typed-why before recording typed dependencies.
+        #[arg(long)]
+        allow_incompatible_readers: bool,
     },
     /// Record what a ticket delivers.
     Deliver {
@@ -60,9 +63,12 @@ pub(crate) enum Command {
         /// The level it must have reached.
         #[arg(long, value_enum, default_value_t)]
         level: Level,
-        /// Why the ticket needs it.
+        /// JSON with kind, kind_revision, subject and an optional diagnostic note.
         #[arg(long, value_name = "REASON", required_unless_present = "remove")]
         because: Option<String>,
+        /// Confirm every reader supports delivery.typed-why.
+        #[arg(long)]
+        allow_incompatible_readers: bool,
         /// Take the record out.
         #[arg(long, conflicts_with = "because")]
         remove: bool,
@@ -114,6 +120,7 @@ struct Key {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Removals {
+    reason_kinds: Vec<KindKey>,
     deliverables: Vec<String>,
     delivers: Vec<Key>,
     needs: Vec<Key>,
@@ -125,6 +132,7 @@ struct Removals {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Input {
+    reason_kinds: Vec<ReasonKind>,
     deliverables: Vec<Deliverable>,
     delivers: Vec<Delivers>,
     needs: Vec<Need>,
@@ -134,6 +142,24 @@ struct Input {
 }
 
 /// Something a list of the plan holds once per key.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct KindKey {
+    id: String,
+    revision: u64,
+}
+
+impl Keyed for ReasonKind {
+    type Key = KindKey;
+    const WORD: &'static str = "reason kind";
+    fn key(&self) -> KindKey {
+        KindKey {
+            id: self.id.clone(),
+            revision: self.revision,
+        }
+    }
+}
+
 trait Keyed {
     type Key: PartialEq + std::fmt::Debug;
     const WORD: &'static str;
@@ -280,11 +306,24 @@ fn check(plan: &Plan) -> Result<(), PlanError> {
             )));
         }
     }
+    for kind in &delivery.reason_kinds {
+        check_name("reason kind", &kind.id)?;
+        if kind.id == "deliverable" || !kind.supports_delivery() {
+            return Err(PlanError::refused(format!(
+                "unsupported reason kind {}@{}",
+                kind.id, kind.revision
+            )));
+        }
+    }
     for need in &delivery.needs {
         let what = format!("what {} needs", need.ticket);
         ticket(&what, &need.ticket)?;
         piece(&what, &need.deliverable, need.part.as_ref())?;
-        refuse_blank(&format!("the reason of {what}"), &need.reason)?;
+        if need.why.is_some() && !need.qualified(delivery) {
+            return Err(PlanError::refused(format!(
+                "invalid typed reason for {what}"
+            )));
+        }
     }
     for milestone in &delivery.milestones {
         check_milestone(plan, milestone, &ticket, &piece)?;
@@ -389,7 +428,8 @@ fn same_waits(one: &Plan, other: &Plan) -> bool {
     };
     let (a, b) = (&one.delivery, &other.delivery);
     let (c, d) = (&one.handoffs, &other.handoffs);
-    a.deliverables == b.deliverables
+    a.reason_kinds == b.reason_kinds
+        && a.deliverables == b.deliverables
         && a.delivers == b.delivers
         && a.needs == b.needs
         && a.milestones == b.milestones
@@ -452,7 +492,16 @@ impl Command {
         let upper = crate::plan::cli::id;
         match self {
             Self::Show { .. } => Ok(()),
-            Self::Apply { file } => put(editor, &read(file)?),
+            Self::Apply {
+                file,
+                allow_incompatible_readers,
+            } => {
+                let input = read(file)?;
+                if !input.needs.is_empty() || !input.reason_kinds.is_empty() {
+                    check_readers(*allow_incompatible_readers)?;
+                }
+                put(editor, &input)
+            }
             Self::Deliver {
                 ticket,
                 piece,
@@ -482,15 +531,24 @@ impl Command {
                 piece,
                 level,
                 because,
+                allow_incompatible_readers,
                 remove,
             } => {
                 let (deliverable, part) = piece_of(piece);
+                if !remove {
+                    check_readers(*allow_incompatible_readers)?;
+                }
                 let entry = Need {
                     ticket: upper(ticket),
                     deliverable,
                     part,
                     level: *level,
-                    reason: because.clone().unwrap_or_default(),
+                    why: because
+                        .as_deref()
+                        .map(serde_json::from_str)
+                        .transpose()
+                        .map_err(|e| PlanError::refused(format!("expected a typed reason: {e}")))?,
+                    historical_reason: None,
                 };
                 let mut input = Input::default();
                 if *remove {
@@ -518,7 +576,26 @@ impl Command {
     }
 }
 
+#[implements("FR-097-CON-1")]
+fn check_readers(confirmed: bool) -> Result<(), PlanError> {
+    if !confirmed {
+        return Err(PlanError::refused(
+            "confirm delivery.typed-why on all readers before using --allow-incompatible-readers",
+        ));
+    }
+    Ok(())
+}
+
 fn put(editor: &mut Editor<'_>, input: &Input) -> Result<(), PlanError> {
+    if input
+        .needs
+        .iter()
+        .any(|need| need.why.is_none() || need.historical_reason.is_some())
+    {
+        return Err(PlanError::refused(
+            "a new need requires a typed reason with its deliverable, part and level",
+        ));
+    }
     let before = editor.plan.delivery.clone();
     if input.delivers.iter().any(|entry| entry.dropped) {
         return Err(PlanError::refused(
@@ -529,6 +606,11 @@ fn put(editor: &mut Editor<'_>, input: &Input) -> Result<(), PlanError> {
         check_endings(editor, &input.delivers)?;
     }
     let next = &mut editor.plan.delivery;
+    merge(
+        &mut next.reason_kinds,
+        &input.reason_kinds,
+        &input.remove.reason_kinds,
+    )?;
     merge(
         &mut next.deliverables,
         &input.deliverables,
@@ -748,6 +830,8 @@ fn works_on(plan: &Plan, ticket: &str, lane: &str) -> bool {
 /// Checks the records as a whole and journals what changed.
 fn finish(editor: &mut Editor<'_>, before: &Delivery) -> Result<(), PlanError> {
     let next = &mut editor.plan.delivery;
+    next.reason_kinds
+        .sort_by(|a, b| (&a.id, a.revision).cmp(&(&b.id, b.revision)));
     next.deliverables.sort_by(|a, b| a.name.cmp(&b.name));
     next.milestones.sort_by(|a, b| a.name.cmp(&b.name));
     next.targets.sort_by(|a, b| a.name.cmp(&b.name));
@@ -822,6 +906,7 @@ fn differences(before: &Delivery, after: &Delivery) -> Vec<Edit> {
             }
         };
     }
+    diff!(reason_kinds, all, id, ReasonKinds);
     diff!(deliverables, one, name, Deliverable);
     diff!(delivers, all, ticket, Delivers);
     diff!(needs, all, ticket, Needs);

@@ -20,3 +20,4 @@ pub use crate::factory::model::delivery::{
     Content, Deliverable, Delivers, Delivery, Level, Mark, Milestone, Need, On, Opens, Release,
     Target,
 };
+pub use crate::factory::model::dependency::{ReasonKind, Why};

@@ -457,13 +457,13 @@ impl Reader<'_> {
             .filter(|need| need.ticket == ticket)
             .map(|need| {
                 let piece = Piece::new(&need.deliverable, need.part.as_ref());
-                let unmet = self.state.unmet(piece, need.level, Some(ticket));
+                let unmet = self.state.unmet_need(need);
                 let met = unmet.is_none();
                 let unmet = unmet.unwrap_or_default();
                 NeedRow {
                     on: piece.to_string(),
                     level: Some(need.level),
-                    reason: Some(need.reason.clone()),
+                    reason: Some(need.description()),
                     direct: true,
                     met,
                     tickets: unmet.tickets.into_iter().collect(),

@@ -18,7 +18,7 @@ use thiserror::Error as ThisError;
 pub const PROGRAM_SCHEMA_VERSION: i64 = 1;
 const OLDEST_READABLE_PROGRAM_SCHEMA_VERSION: i64 = 1;
 /// Features a reader can preserve when it loads and edits a program document.
-pub const PROGRAM_READER_CAPABILITIES: &[&str] = &["batch.planning"];
+pub const PROGRAM_READER_CAPABILITIES: &[&str] = &["batch.planning", "delivery.typed-why"];
 
 /// How a program's lanes get work (FR-019-AC-10).
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, clap::ValueEnum)]

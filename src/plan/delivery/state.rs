@@ -65,6 +65,11 @@ pub enum Cause {
         /// The output.
         output: String,
     },
+    /// Missing or mismatched typed dependency.
+    ReasonUnknown {
+        /// The waiting ticket.
+        ticket: String,
+    },
     /// Terminal status without a qualified non-cancelling transition.
     OutcomeUnknown {
         /// The member lacking an authoritative outcome.
@@ -94,6 +99,9 @@ impl std::fmt::Display for Gap {
             }
             Cause::Unobserved { output } => {
                 write!(f, "output {output} of {piece} has no current observation")
+            }
+            Cause::ReasonUnknown { ticket } => {
+                write!(f, "{ticket} has no qualified dependency reason for {piece}")
             }
             Cause::OutcomeUnknown { ticket } => {
                 write!(f, "{ticket} has no verified closure for {piece}")
@@ -551,16 +559,32 @@ impl<'a> State<'a> {
                 .any(|usage| usage.operation.change == ticket)
     }
 
-    fn need(&self, need: &Need) -> Option<(OpenNeed, BTreeSet<First>)> {
+    #[implements("FR-097-AC-11", "FR-098-AC-8")]
+    pub(super) fn unmet_need(&self, need: &Need) -> Option<Unmet> {
         let piece = Piece::new(&need.deliverable, need.part.as_ref());
-        let unmet = self.unmet(piece, need.level, Some(&need.ticket))?;
+        if need.qualified(&self.plan.delivery) && self.plan.change(&need.ticket).is_some() {
+            return self.unmet(piece, need.level, Some(&need.ticket));
+        }
+        Some(Unmet {
+            missing: BTreeSet::from([Gap {
+                piece: piece.to_string(),
+                cause: Cause::ReasonUnknown {
+                    ticket: need.ticket.clone(),
+                },
+            }]),
+            ..Unmet::default()
+        })
+    }
+
+    fn need(&self, need: &Need) -> Option<(OpenNeed, BTreeSet<First>)> {
+        let unmet = self.unmet_need(need)?;
         Some((
             OpenNeed {
                 ticket: need.ticket.clone(),
                 deliverable: need.deliverable.clone(),
                 part: need.part.clone(),
                 level: need.level,
-                reason: need.reason.clone(),
+                reason: need.description(),
                 tickets: unmet.tickets.into_iter().collect(),
                 missing: unmet.missing.into_iter().collect(),
             },
