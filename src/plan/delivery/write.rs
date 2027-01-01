@@ -526,7 +526,7 @@ fn put(editor: &mut Editor<'_>, input: &Input) -> Result<(), PlanError> {
         ));
     }
     if !input.delivers.is_empty() {
-        check_endings(editor, &before, &input.delivers)?;
+        check_endings(editor, &input.delivers)?;
     }
     let next = &mut editor.plan.delivery;
     merge(
@@ -677,11 +677,8 @@ fn untold_endings(rules: &KindRules) -> Option<PlanError> {
 
 /// Refuses to record what a ticket delivers where nobody could tell later, or now, whether the ticket
 /// was done or cancelled: only the change pack says so.
-fn check_endings(
-    editor: &Editor<'_>,
-    before: &Delivery,
-    given: &[Delivers],
-) -> Result<(), PlanError> {
+#[implements("FR-097-AC-8")]
+fn check_endings(editor: &Editor<'_>, given: &[Delivers]) -> Result<(), PlanError> {
     let rules = editor.rules().of(Kind::Change)?;
     if let Some(error) = untold_endings(rules) {
         return Err(error);
@@ -691,7 +688,7 @@ fn check_endings(
             .plan
             .status(&entry.ticket)
             .is_some_and(|status| cancelled(rules, status).is_none());
-        if unknown && !before.delivers.iter().any(|old| old.ticket == entry.ticket) {
+        if unknown {
             return Err(PlanError::refused(format!(
                 "{} is over, and lifecycle {} does not say whether it was done or cancelled",
                 entry.ticket, rules.lifecycle.id

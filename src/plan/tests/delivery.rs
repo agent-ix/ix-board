@@ -1405,3 +1405,43 @@ fn a_proof_counts_when_the_work_was_finished_on_a_faster_clock() {
     desk.mark("guide", Level::Proven).unwrap();
     assert_eq!(desk.reached("guide"), Some(Level::Proven));
 }
+
+#[test]
+#[trace("FR-097-AC-8")]
+fn cancelled_contribution_holds_other_levels_until_removed() {
+    let mut desk = planned();
+    let entry = json!({"ticket":"EX-4", "deliverable":"guide", "level":"agreed"});
+    desk.give(&json!({"delivers":[entry]})).unwrap();
+    desk.need("EX-5", "guide", Level::InPlace).unwrap();
+    desk.end("EX-3");
+    desk.settled(|e| e.move_item("EX-4", "drop", None)).unwrap();
+    assert_eq!(desk.reached("guide"), None);
+    assert!(desk.gates().contains_key("EX-5"));
+    let report = desk.report();
+    let guide = report
+        .deliverables
+        .iter()
+        .find(|row| row.name == "guide")
+        .unwrap();
+    assert!(guide.missing.iter().any(|gap| gap.cause
+        == Cause::Cancelled {
+            ticket: "EX-4".into()
+        }));
+    desk.give(&json!({"remove":{"delivers":[entry]}})).unwrap();
+    assert_eq!(desk.reached("guide"), Some(Level::InPlace));
+    assert!(!desk.gates().contains_key("EX-5"));
+}
+
+#[test]
+#[trace("FR-097-AC-8")]
+fn an_existing_record_cannot_qualify_an_ambiguous_terminal_outcome() {
+    let mut desk = planned();
+    desk.end("EX-3");
+    desk.plan.status_mut("EX-3").unwrap().lifecycle = "EARLIER".into();
+    let before = desk.plan.clone();
+    let error = desk
+        .give(&json!({"delivers":[{"ticket":"EX-3", "deliverable":"import"}]}))
+        .unwrap_err();
+    assert!(error.message.contains("EX-3"));
+    assert_eq!(desk.plan, before);
+}

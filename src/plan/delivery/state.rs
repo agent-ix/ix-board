@@ -324,9 +324,19 @@ impl<'a> State<'a> {
         !parts.is_empty() && parts.into_iter().all(|part| self.reached(part, level))
     }
 
+    #[implements("FR-097-AC-8")]
+    fn dropped(&self, piece: Piece<'_>) -> impl Iterator<Item = &'a Delivers> {
+        self.plan.delivery.delivers.iter().filter(move |entry| {
+            entry.dropped && piece.takes(&entry.deliverable, entry.part.as_ref())
+        })
+    }
+
     /// Whether the piece has reached the level.
-    #[implements("FR-097-AC-2", "FR-097-AC-3")]
+    #[implements("FR-097-AC-2", "FR-097-AC-3", "FR-097-AC-8")]
     pub(crate) fn reached(&self, piece: Piece<'_>, level: Level) -> bool {
+        if self.dropped(piece).next().is_some() {
+            return false;
+        }
         let in_place = self.brought(piece, Level::InPlace);
         match level {
             Level::Agreed => {
@@ -354,6 +364,7 @@ impl<'a> State<'a> {
 
     /// What still has to bring the piece to the level; `None` once it is there. `asker` is the
     /// ticket that waits for it, which cannot bring it by finishing its own work.
+    #[implements("FR-097-AC-8")]
     pub(crate) fn unmet(
         &self,
         piece: Piece<'_>,
@@ -449,6 +460,13 @@ impl<'a> State<'a> {
                 }
             }
         }
+        // A cancelled contribution at another level also prevents reaching this piece.
+        unmet.missing.extend(self.dropped(piece).map(|entry| Gap {
+            piece: Piece::new(&entry.deliverable, entry.part.as_ref()).to_string(),
+            cause: Cause::Cancelled {
+                ticket: entry.ticket.clone(),
+            },
+        }));
         Some(unmet)
     }
 
