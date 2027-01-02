@@ -786,7 +786,7 @@ fn visit_provider_pulls(
                         Err(error) => {
                             let verified_prefix_body = serde_json::to_vec(&verified_prefix)
                                 .map_err(|encode| Unreadable(encode.to_string()))?;
-                            let mut retained = seen_pulls
+                            let mut retained: BTreeSet<String> = seen_pulls
                                 .values()
                                 .map(|pull: &GitHubPull| pull.number.to_string())
                                 .collect();
