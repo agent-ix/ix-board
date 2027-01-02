@@ -7,7 +7,7 @@ use ix_trace_rs::trace;
 
 #[test]
 #[trace("FR-1572-AC-2")]
-fn dependent_crate_can_supply_the_real_board_store_to_the_m12_reader() {
+fn dependent_crate_calls_the_authenticated_m12_reader_with_its_board_store() {
     let mut store = MemoryStore::default();
     store
         .put(
@@ -21,6 +21,19 @@ fn dependent_crate_can_supply_the_real_board_store_to_the_m12_reader() {
         )
         .unwrap();
     let program = ix_board::program_registry::fetch(&mut store, "QSL").unwrap();
+    let assignment = QualifiedRef {
+        kind: "assignment".into(),
+        issuer: "Board".into(),
+        issued_id: "absent-m12-original".into(),
+    };
+    let case = SubjectRevision {
+        subject: QualifiedRef {
+            kind: "case".into(),
+            issuer: "Board".into(),
+            issued_id: "absent-case".into(),
+        },
+        revision: "1".into(),
+    };
     let _store: &mut dyn ProgramStore = &mut store;
     let _reader: fn(
         &mut dyn ProgramStore,
@@ -29,5 +42,8 @@ fn dependent_crate_can_supply_the_real_board_store_to_the_m12_reader() {
         SubjectRevision,
     ) -> Result<AssignmentCaseBindingReadbackV2, ix_board::plan::PlanError> =
         assign::case_binding_readback_v2;
-    assert_eq!(program.name(), "QSL");
+
+    let refusal = assign::case_binding_readback_v2(&mut store, &program, assignment, case)
+        .expect_err("an unplaced integration test caller must not read M12 owner records");
+    assert!(refusal.to_string().contains("M12 owner read refused"));
 }
