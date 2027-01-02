@@ -114,6 +114,74 @@ pub struct EvidenceReference {
     pub scope: SubjectRevision,
 }
 
+impl Validate for EvidenceReference {
+    #[implements("FR-1592-AC-6")]
+    fn validate(&self) -> Result<(), ContractError> {
+        self.reference.validate()?;
+        self.scope.validate()
+    }
+}
+
+/// Flat source representation named by the ix-build E406 producer codec.
+///
+/// This is not the canonical E406 payload or a registration acceptance. The host agent and
+/// queue must preserve the original source and qualify it against the canonical event contract.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct E406BuildCodecV1 {
+    /// Original shared-envelope occurrence, projected as RFC 3339 by the producer.
+    pub occurred_at: String,
+    /// Authenticated host identity from the host agent's registration source.
+    pub host_identity: String,
+    /// Monotonic generation assigned by the host agent.
+    pub agent_generation: u64,
+    /// Boot identity from the original local journal.
+    pub boot_id: String,
+    /// Exact running binary version.
+    pub binary_version: String,
+    /// Independently declared queue/agent protocol version.
+    pub protocol_version: String,
+    /// Declared capability identities, in producer order.
+    pub capabilities: Vec<String>,
+    /// Revision of the policy that produced the registration source.
+    pub policy_revision: String,
+    /// Identity of the local durable journal.
+    pub journal_identity: String,
+    /// Exact local custody claims. An empty list is valid only with completeness true.
+    pub custody_claim_references: Vec<String>,
+    /// Distinguishes complete-empty custody from an unavailable inventory.
+    pub custody_claims_complete: bool,
+}
+
+impl Validate for E406BuildCodecV1 {
+    #[implements("FR-1592-AC-6")]
+    fn validate(&self) -> Result<(), ContractError> {
+        for value in [
+            &self.occurred_at,
+            &self.host_identity,
+            &self.boot_id,
+            &self.binary_version,
+            &self.protocol_version,
+            &self.policy_revision,
+            &self.journal_identity,
+        ] {
+            text(value)?;
+        }
+        if self.capabilities.is_empty() {
+            return Err(ContractError::invalid(
+                "E406 requires at least one declared capability",
+            ));
+        }
+        for capability in &self.capabilities {
+            text(capability)?;
+        }
+        for reference in &self.custody_claim_references {
+            text(reference)?;
+        }
+        Ok(())
+    }
+}
+
 /// Epoch of the exact assignment whose member is named in the request.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

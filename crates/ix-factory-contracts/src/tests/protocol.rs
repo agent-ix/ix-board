@@ -9,6 +9,7 @@ use super::{
 use crate::{
     Validate, codec,
     error::ErrorCode,
+    event::E406BuildCodecV1,
     permission::{
         OriginalGroupPermissionDisposition, PendSourcePermissionDomain, SourcePermissionDomain,
         SourcePermissionKey, canonical_members,
@@ -79,6 +80,53 @@ fn group_domain(key: &SourcePermissionKey) -> SourcePermissionDomain {
         source: largest_revision(),
         scope: largest_evidence(),
     }
+}
+
+/// Provenance: ix-build E406-build-codec v1 shape; structural decoding does not authenticate a host.
+#[test]
+#[trace("FR-1592-AC-6", "FR-1592-AC-7")]
+fn e406_build_inventory_round_trips_and_refuses_incomplete_required_members() {
+    let registration = E406BuildCodecV1 {
+        occurred_at: "2027-01-01T12:00:00Z".into(),
+        host_identity: "host:build-01".into(),
+        agent_generation: 7,
+        boot_id: "boot-1".into(),
+        binary_version: "1.2.3".into(),
+        protocol_version: "queue-v1".into(),
+        capabilities: vec!["build.submit".into()],
+        policy_revision: "sha256:policy".into(),
+        journal_identity: "journal-1".into(),
+        custody_claim_references: Vec::new(),
+        custody_claims_complete: true,
+    };
+    let bytes = codec::encode(&registration).unwrap();
+    assert_eq!(
+        codec::decode::<E406BuildCodecV1>(&bytes).unwrap(),
+        registration
+    );
+
+    let mut incomplete = registration.clone();
+    incomplete.protocol_version.clear();
+    assert_eq!(
+        incomplete.validate().unwrap_err().code,
+        ErrorCode::InvalidInput
+    );
+    incomplete = registration.clone();
+    incomplete.capabilities.clear();
+    assert_eq!(
+        incomplete.validate().unwrap_err().code,
+        ErrorCode::InvalidInput
+    );
+
+    let mut missing_inventory = serde_json::to_value(registration).unwrap();
+    missing_inventory
+        .as_object_mut()
+        .unwrap()
+        .remove("custody_claims_complete");
+    assert!(
+        codec::decode::<E406BuildCodecV1>(&serde_json::to_vec(&missing_inventory).unwrap())
+            .is_err()
+    );
 }
 
 /// Provenance: SR-001 group receipt capacity, full membership and original-byte composition.
