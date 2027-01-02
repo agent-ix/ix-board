@@ -2508,12 +2508,25 @@ pub(crate) mod tests {
         let program =
             crate::program_registry::fetch(&mut db, &cut.program.subject.issued_id).unwrap();
         let journal = Journal::open(&mut db, &program).unwrap();
-        let binding = case_binding_readback_v2(&journal, &cut.assignment.subject, &cut.case)
+        let id = Original {
+            issuer: "M12".into(),
+            id: cut.assignment.subject.issued_id.clone(),
+        };
+        let movement = current(&journal.rows, &id).expect("committed assignment is retained");
+        let member = movement
+            .issue
+            .iter()
+            .chain(&movement.appends)
+            .flat_map(|issue| &issue.proposal.members)
+            .find(|member| member.case.subject == cut.case)
+            .expect("exact committed member is retained");
+        let case = member.case.clone();
+        let binding = case_binding_readback_v2(&journal, &cut.assignment.subject, &case)
             .expect("exact committed M12 member should read back");
         assert_eq!(binding.assignment, cut.assignment.subject);
         assert_eq!(binding.assignment_revision, cut.assignment.revision);
-        assert_eq!(binding.case, cut.case.subject);
-        assert_eq!(binding.case_revision, cut.case.revision);
+        assert_eq!(binding.case, case.subject);
+        assert_eq!(binding.case_revision, case.revision);
         assert_eq!(binding.role_definition, cut.declarations.role.subject);
         assert_eq!(
             binding.role_definition_revision,
@@ -2532,17 +2545,9 @@ pub(crate) mod tests {
             binding.assignment_epoch.epoch.to_string(),
             cut.assignment_epoch
         );
-        assert!(
-            case_binding_readback_v2(
-                &journal,
-                &cut.assignment.subject,
-                &SubjectRevision {
-                    subject: cut.case.subject.clone(),
-                    revision: "uncommitted-revision".into(),
-                }
-            )
-            .is_err()
-        );
+        let mut stale_case = case;
+        stale_case.revision = "uncommitted-revision".into();
+        assert!(case_binding_readback_v2(&journal, &cut.assignment.subject, &stale_case).is_err());
     }
 
     #[test]
