@@ -2895,15 +2895,15 @@ fn operating_release_public_route_requires_assessment_original_claim_provider_an
         d.revision,
     );
     reused_publication_receipt.actor = id("observer");
+    p.allow(
+        &reused_publication_receipt,
+        vec![Fact::ReleaseProvider(provider().into())],
+    );
     assert_eq!(
-        apply(
-            &mut s,
-            &mut p,
-            &reused_publication_receipt,
-            vec![Fact::ReleaseProvider(provider().into())],
-        )
-        .refusal,
-        Some(Refusal::NotIndependent)
+        s.execute(&reused_publication_receipt, &mut p)
+            .unwrap_err()
+            .code,
+        ErrorCode::Unauthorized
     );
     let mut confirm = named(
         command(Action::Release(r::Action::Confirm.into()), "release"),
