@@ -1567,7 +1567,11 @@ pub(super) fn recorded_controller(
     let result = controller_transaction(store, program, rules, write, events);
     let deferred = rules.observations().and_then(|source| source.deferred());
     if let Some(path) = ledger {
-        recorded(crate::request_runs::finish(path, deferred.as_deref()));
+        recorded(crate::request_runs::finish_with_github(
+            path,
+            deferred.as_deref(),
+            crate::source::operation::github_requests(),
+        ));
     }
     Ok(Changed {
         deferred,

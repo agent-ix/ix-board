@@ -8,6 +8,51 @@ fn time(value: i64) -> Timestamp {
     Timestamp::from_millis(value).unwrap()
 }
 
+#[test]
+fn ordinary_observation_cursor_keeps_verified_page_and_continuation_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cache.sqlite");
+    let repository = Repository::new("owner/repo").unwrap();
+    let mut store = ObservationCursorStore::open(&path).unwrap();
+    let pending = ObservationCursor {
+        scope: "repo/7/100/200".into(),
+        repository: repository.clone(),
+        scope_revision: 7,
+        since: Some(time(100)),
+        observation_bound: time(200),
+        continuation: Some("opaque-page-2".into()),
+        version_cut: "provider-cut-200".into(),
+        pages: 1,
+        complete: false,
+        facet_evidence: BTreeMap::new(),
+        committed_watermark: None,
+        verified_page: b"canonical page facts".to_vec(),
+    };
+    store.checkpoint(&pending).unwrap();
+    assert_eq!(store.load(&pending.scope).unwrap(), Some(pending.clone()));
+    assert_eq!(
+        store.verified_pages(&pending.scope).unwrap(),
+        vec![b"canonical page facts".to_vec()]
+    );
+
+    store.settle(&pending.scope).unwrap();
+    let retained = store.load(&pending.scope).unwrap().unwrap();
+    assert_eq!(retained.continuation.as_deref(), Some("opaque-page-2"));
+    assert!(store.verified_pages(&pending.scope).unwrap().is_empty());
+
+    let complete = ObservationCursor {
+        continuation: None,
+        pages: 2,
+        complete: true,
+        verified_page: b"final page facts".to_vec(),
+        ..pending
+    };
+    store.checkpoint(&complete).unwrap();
+    store.settle(&complete.scope).unwrap();
+    assert_eq!(store.load(&complete.scope).unwrap(), None);
+    assert!(store.verified_pages("repo/7/100/200").unwrap().is_empty());
+}
+
 struct Evidence {
     enrollment: Option<QualifiedRepair>,
     reader: Option<NativeRead>,

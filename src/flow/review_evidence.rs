@@ -838,6 +838,8 @@ pub(crate) fn keep_posted(
             != 0;
     }
     if changed {
+        // Fence a refresh that started before the positive comment write so its older page
+        // cannot overwrite the newly established record.
         Claim::invalidate(&transaction, namespace, PROJECTION)?;
     }
     transaction.commit().map_err(text)

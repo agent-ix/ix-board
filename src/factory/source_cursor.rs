@@ -225,6 +225,301 @@ pub(crate) struct SourceCursor<E = Unenrolled> {
     evidence: E,
 }
 
+/// Public, ordinary-read continuation stored beside the existing Board cache. It is deliberately
+/// separate from the protected M54 repair cursor below: an ordinary read has a bounded provider
+/// continuation and a version cut, but does not issue or impersonate E239.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ObservationCursor {
+    pub(crate) scope: String,
+    pub(crate) repository: Repository,
+    pub(crate) scope_revision: u64,
+    pub(crate) since: Option<Timestamp>,
+    pub(crate) observation_bound: Timestamp,
+    pub(crate) continuation: Option<String>,
+    pub(crate) version_cut: String,
+    pub(crate) pages: u32,
+    pub(crate) complete: bool,
+    /// Per-facet positive receipt identities observed by the existing provider owners.
+    pub(crate) facet_evidence: BTreeMap<Facet, BTreeSet<String>>,
+    /// The last watermark accepted by complete facet coverage and downstream append. Ordinary
+    /// page checkpoints never change it.
+    pub(crate) committed_watermark: Option<Timestamp>,
+    /// Canonical facts decoded from this page, co-written with the continuation so a crash cannot
+    /// advance the provider cursor while losing the evidence that was read from it.
+    pub(crate) verified_page: Vec<u8>,
+}
+
+/// SQLite owner for an ordinary M54 provider scan. A page checkpoint is only persisted after its
+/// facts have been decoded and accepted by the caller; callers must discard an unfinished cursor
+/// on interruption and advance the watermark only in the complete-page transaction.
+pub(crate) struct ObservationCursorStore {
+    connection: Connection,
+}
+
+impl ObservationCursorStore {
+    pub(crate) fn open(path: &std::path::Path) -> rusqlite::Result<Self> {
+        let connection = Connection::open(path)?;
+        connection.execute_batch(
+            "CREATE TABLE IF NOT EXISTS m54_observation_cursor (
+                scope TEXT PRIMARY KEY,
+                repository TEXT NOT NULL,
+                scope_revision INTEGER NOT NULL,
+                since INTEGER,
+                observation_bound INTEGER NOT NULL,
+                continuation TEXT,
+                version_cut TEXT NOT NULL,
+                pages INTEGER NOT NULL,
+                complete INTEGER NOT NULL CHECK (complete IN (0, 1)),
+                verified_page BLOB NOT NULL DEFAULT X'',
+                committed_watermark INTEGER,
+                facet_evidence TEXT NOT NULL DEFAULT '{}'
+            );
+            CREATE TABLE IF NOT EXISTS m54_observation_page (
+                scope TEXT NOT NULL,
+                page INTEGER NOT NULL,
+                body BLOB NOT NULL,
+                PRIMARY KEY (scope, page),
+                FOREIGN KEY (scope) REFERENCES m54_observation_cursor(scope) ON DELETE CASCADE
+            );",
+        )?;
+        for (column, definition) in [
+            ("verified_page", "BLOB NOT NULL DEFAULT X''"),
+            ("committed_watermark", "INTEGER"),
+            ("facet_evidence", "TEXT NOT NULL DEFAULT '{}'"),
+        ] {
+            let present = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('m54_observation_cursor') WHERE name = ?1)",
+                [column],
+                |row| row.get::<_, bool>(0),
+            )?;
+            if !present {
+                connection.execute(
+                    &format!("ALTER TABLE m54_observation_cursor ADD COLUMN {column} {definition}"),
+                    [],
+                )?;
+            }
+        }
+        Ok(Self { connection })
+    }
+
+    pub(crate) fn load(&self, scope: &str) -> rusqlite::Result<Option<ObservationCursor>> {
+        self.connection
+            .query_row(
+                "SELECT repository, scope_revision, since, observation_bound, continuation,
+                        version_cut, pages, complete, verified_page, committed_watermark,
+                        facet_evidence
+                   FROM m54_observation_cursor WHERE scope = ?1",
+                [scope],
+                |row| {
+                    Ok(ObservationCursor {
+                        scope: scope.to_owned(),
+                        repository: Repository::new(row.get::<_, String>(0)?).map_err(|error| {
+                            rusqlite::Error::FromSqlConversionFailure(
+                                0,
+                                rusqlite::types::Type::Text,
+                                Box::new(error),
+                            )
+                        })?,
+                        scope_revision: row.get(1)?,
+                        since: row
+                            .get::<_, Option<i64>>(2)?
+                            .map(Timestamp::from_millis)
+                            .transpose()
+                            .map_err(|error| {
+                                rusqlite::Error::FromSqlConversionFailure(
+                                    2,
+                                    rusqlite::types::Type::Integer,
+                                    Box::new(error),
+                                )
+                            })?,
+                        observation_bound: Timestamp::from_millis(row.get(3)?).map_err(
+                            |error| {
+                                rusqlite::Error::FromSqlConversionFailure(
+                                    3,
+                                    rusqlite::types::Type::Integer,
+                                    Box::new(error),
+                                )
+                            },
+                        )?,
+                        continuation: row.get(4)?,
+                        version_cut: row.get(5)?,
+                        pages: row.get(6)?,
+                        complete: row.get::<_, i64>(7)? == 1,
+                        verified_page: row.get(8)?,
+                        committed_watermark: row
+                            .get::<_, Option<i64>>(9)?
+                            .map(Timestamp::from_millis)
+                            .transpose()
+                            .map_err(|error| {
+                                rusqlite::Error::FromSqlConversionFailure(
+                                    9,
+                                    rusqlite::types::Type::Integer,
+                                    Box::new(error),
+                                )
+                            })?,
+                        facet_evidence: serde_json::from_str(&row.get::<_, String>(10)?).map_err(
+                            |error| {
+                                rusqlite::Error::FromSqlConversionFailure(
+                                    10,
+                                    rusqlite::types::Type::Text,
+                                    Box::new(error),
+                                )
+                            },
+                        )?,
+                    })
+                },
+            )
+            .optional()
+    }
+
+    /// Finds the newest interrupted observation for one canonical source scope.
+    pub(crate) fn latest_pending(
+        &self,
+        prefix: &str,
+    ) -> rusqlite::Result<Option<ObservationCursor>> {
+        let scope = self
+            .connection
+            .query_row(
+                "SELECT scope FROM m54_observation_cursor
+                  WHERE substr(scope, 1, length(?1)) = ?1 AND complete = 0
+                  ORDER BY observation_bound DESC LIMIT 1",
+                [prefix],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        scope.map_or(Ok(None), |scope| self.load(&scope))
+    }
+
+    pub(crate) fn committed_watermark(&self, prefix: &str) -> rusqlite::Result<Option<Timestamp>> {
+        self.connection
+            .query_row(
+                "SELECT MAX(committed_watermark) FROM m54_observation_cursor
+                  WHERE substr(scope, 1, length(?1)) = ?1",
+                [prefix],
+                |row| row.get::<_, Option<i64>>(0),
+            )?
+            .map(Timestamp::from_millis)
+            .transpose()
+            .map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    0,
+                    rusqlite::types::Type::Integer,
+                    Box::new(error),
+                )
+            })
+    }
+
+    /// Atomically stores one verified page. A changed version cut cannot reuse old continuation.
+    pub(crate) fn checkpoint(&mut self, cursor: &ObservationCursor) -> rusqlite::Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO m54_observation_cursor
+                (scope, repository, scope_revision, since, observation_bound, continuation,
+                 version_cut, pages, complete, verified_page, committed_watermark,
+                 facet_evidence)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             ON CONFLICT(scope) DO UPDATE SET
+                repository=excluded.repository, scope_revision=excluded.scope_revision,
+                since=excluded.since, observation_bound=excluded.observation_bound,
+                continuation=excluded.continuation, version_cut=excluded.version_cut,
+                pages=excluded.pages, complete=excluded.complete,
+                verified_page=excluded.verified_page,
+                committed_watermark=COALESCE(m54_observation_cursor.committed_watermark, excluded.committed_watermark),
+                facet_evidence=excluded.facet_evidence",
+            params![
+                cursor.scope,
+                cursor.repository.as_str(),
+                cursor.scope_revision,
+                cursor.since.map(Timestamp::millis),
+                cursor.observation_bound.millis(),
+                cursor.continuation,
+                cursor.version_cut,
+                cursor.pages,
+                i64::from(cursor.complete),
+                cursor.verified_page,
+                cursor.committed_watermark.map(Timestamp::millis),
+                serde_json::to_string(&cursor.facet_evidence)
+                    .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?,
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO m54_observation_page(scope, page, body) VALUES (?1, ?2, ?3)
+             ON CONFLICT(scope, page) DO UPDATE SET body=excluded.body",
+            params![cursor.scope, cursor.pages, cursor.verified_page],
+        )?;
+        tx.commit()
+    }
+
+    /// Returns all verified page payloads in page order for crash-safe replay.
+    pub(crate) fn verified_pages(&self, scope: &str) -> rusqlite::Result<Vec<Vec<u8>>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT body FROM m54_observation_page WHERE scope = ?1 ORDER BY page")?;
+        statement.query_map([scope], |row| row.get(0))?.collect()
+    }
+
+    /// Drops an interrupted, unverified continuation without advancing the committed cut.
+    pub(crate) fn discard(&mut self, scope: &str) -> rusqlite::Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let incomplete = tx
+            .query_row(
+                "SELECT complete FROM m54_observation_cursor WHERE scope = ?1",
+                [scope],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?
+            == Some(0);
+        if incomplete {
+            tx.execute("DELETE FROM m54_observation_page WHERE scope = ?1", [scope])?;
+            tx.execute(
+                "DELETE FROM m54_observation_cursor WHERE scope = ?1",
+                [scope],
+            )?;
+        }
+        tx.commit()
+    }
+
+    /// Called only after FactoryLog has appended the facts returned by this observation. An
+    /// incomplete cursor keeps its continuation but releases replay payloads; a completed cursor
+    /// is removed because the positive rows have crossed the downstream owner boundary.
+    pub(crate) fn settle(&mut self, scope: &str) -> rusqlite::Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let state = tx
+            .query_row(
+                "SELECT complete, committed_watermark FROM m54_observation_cursor WHERE scope = ?1",
+                [scope],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?)),
+            )
+            .optional()?;
+        if let Some((complete, committed_watermark)) = state {
+            tx.execute("DELETE FROM m54_observation_page WHERE scope = ?1", [scope])?;
+            if complete == 1 && committed_watermark.is_none() {
+                tx.execute(
+                    "DELETE FROM m54_observation_cursor WHERE scope = ?1",
+                    [scope],
+                )?;
+            } else if complete == 1 {
+                tx.execute(
+                    "UPDATE m54_observation_cursor SET verified_page = X'', pages = 0 WHERE scope = ?1",
+                    [scope],
+                )?;
+            } else {
+                tx.execute(
+                    "UPDATE m54_observation_cursor SET verified_page = X'' WHERE scope = ?1",
+                    [scope],
+                )?;
+            }
+        }
+        tx.commit()
+    }
+}
+
 impl Default for SourceCursor {
     fn default() -> Self {
         Self {

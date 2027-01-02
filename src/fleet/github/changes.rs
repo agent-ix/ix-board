@@ -67,6 +67,16 @@ pub struct Push {
     pub head: String,
 }
 
+/// One ordered GraphQL source page with its opaque provider continuation. This projection is
+/// useful for ordinary change reads; Repo M54 still validates its broader history facets before
+/// treating a page as complete coverage.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ChangePage {
+    pub(crate) changes: Vec<ChangePullRequest>,
+    pub(crate) has_next_page: bool,
+    pub(crate) end_cursor: Option<String>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Node {
@@ -263,6 +273,32 @@ pub(super) fn repository_parts(repository: &str) -> Result<(&str, &str), String>
 }
 
 impl PullRequestReads {
+    /// Reads one provider-owned ordered page and returns its opaque continuation unchanged.
+    #[implements("FR-071-AC-5")]
+    pub(crate) fn change_pull_request_page(
+        &self,
+        repository: &str,
+        state: &str,
+        cursor: Option<&str>,
+    ) -> Result<ChangePage, String> {
+        crate::source::operation::Port::ChangePullRequests.admit()?;
+        if !matches!(state, "OPEN" | "MERGED") {
+            return Err("unsupported GitHub pull request page state".into());
+        }
+        let graphql = self.graphql.as_ref().map_err(Clone::clone)?;
+        let page = graphql.change_page(repository_parts(repository)?, state, cursor)?;
+        let changes = page
+            .nodes
+            .into_iter()
+            .map(|node| node.read(repository))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(ChangePage {
+            changes,
+            has_next_page: page.page_info.has_next_page,
+            end_cursor: page.page_info.end_cursor,
+        })
+    }
+
     /// Pull request `number` of `repository` (`owner/name`), under the name GitHub gives the
     /// repository, which review records carry.
     ///
@@ -310,26 +346,24 @@ impl PullRequestReads {
             let mut cursor: Option<String> = None;
             let mut complete = false;
             for _ in 0..MAX_SCAN_PAGES {
-                let page = graphql.change_page(parts, state, cursor.as_deref())?;
+                let page = self.change_pull_request_page(repository, state, cursor.as_deref())?;
                 let mut older = false;
-                for node in page.nodes {
+                for change in page.changes {
                     // A merge updates the pull request, so none after this one merged later.
-                    if state == "MERGED" && seconds(&node.updated_at)? < merged_since {
+                    if state == "MERGED" && change.updated_at < merged_since {
                         older = true;
                         break;
                     }
-                    let change = node.read(repository)?;
                     if state == "OPEN" || change.merged_at.is_some_and(|at| at >= merged_since) {
                         found.insert(change.number, change);
                     }
                 }
-                if older || !page.page_info.has_next_page {
+                if older || !page.has_next_page {
                     complete = true;
                     break;
                 }
                 cursor = Some(
-                    page.page_info
-                        .end_cursor
+                    page.end_cursor
                         .ok_or("GitHub pull request page omitted the cursor")?,
                 );
             }
