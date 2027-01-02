@@ -290,8 +290,9 @@ fn review_publication_and_independent_nonfix_disposition_complete_without_a_push
     let recorded_event = d.next.recorded_event.clone().unwrap();
     let owner_query = owner_query(&d.next, &recorded_event);
     use quoin_core::runtime::design_approval::owners::OwnerSource;
-    let original = s.event(&owner_query).unwrap().unwrap().original;
-    let original_value: serde_json::Value = serde_json::from_value(original.clone()).unwrap();
+    let original_envelope = s.event(&owner_query).unwrap().unwrap().original;
+    let original_value: serde_json::Value =
+        serde_json::from_value(original_envelope.clone()).unwrap();
     assert_eq!(original_value["event_kind"], "E191");
     assert_eq!(
         original_value["assignment_epoch"],
@@ -307,7 +308,7 @@ fn review_publication_and_independent_nonfix_disposition_complete_without_a_push
     let mut s = Store::open(&path).unwrap();
     assert_eq!(
         s.event(&owner_query).unwrap().unwrap().original,
-        original,
+        original_envelope,
         "reopen preserves the exact original envelope bytes"
     );
 
@@ -329,7 +330,7 @@ fn review_publication_and_independent_nonfix_disposition_complete_without_a_push
         quoin_core::runtime::design_approval::owners::BoardBinding::Finding { .. }
     ));
     p.facts.inventory.as_mut().unwrap().findings = vec![(f.id.clone(), None)];
-    let c = next(&d.next, "accept", Action::AcceptReview {});
+    let c = next(&exposed, "accept", Action::AcceptReview {});
     let d = s.execute(&c, &mut p).unwrap();
     assert_eq!(d.next.review_state, ReviewState::FindingsOpen);
     let due = ClockRead {
