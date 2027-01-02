@@ -234,8 +234,8 @@ fn quoin_owner_event_requires_exact_event_program_and_subject_revision() {
 fn legacy_actor_and_event_body_remain_unavailable_to_quoin() {
     let (record, _, qualified) = fixture();
     let event = event_id("legacy-e191");
-    let store = store::Store::from_connection(rusqlite::Connection::open_in_memory().unwrap())
-        .unwrap();
+    let store =
+        store::Store::from_connection(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
     let mut legacy_record = serde_json::to_value(&record).unwrap();
     legacy_record["reviewer"]
         .as_object_mut()
@@ -301,10 +301,8 @@ fn legacy_actor_and_event_body_remain_unavailable_to_quoin() {
     legacy_body_record.recorded_event = Some(event_id("legacy-e191-body"));
     legacy_body_record.posting = qualified.facts.posting.clone();
     let legacy_event = legacy_body_record.recorded_event.clone().unwrap();
-    let legacy_store = store::Store::from_connection(
-        rusqlite::Connection::open_in_memory().unwrap(),
-    )
-    .unwrap();
+    let legacy_store =
+        store::Store::from_connection(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
     legacy_store
         .connection
         .execute(

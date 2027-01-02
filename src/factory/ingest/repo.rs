@@ -736,10 +736,20 @@ fn visit_provider_pulls(
     let mut expected_cursor = existing.clone();
     let mut seen_links = std::collections::BTreeSet::new();
     let mut seen_pulls = std::collections::BTreeMap::new();
-    let mut previous_updated = None;
-    let mut restart_after_invalidation = existing.as_ref().is_some_and(|cursor| {
-        !cursor.complete && cursor.continuation.is_none() && cursor.pages > 0
-    });
+    let mut restart_after_invalidation = existing
+        .as_ref()
+        .filter(|_| !start_new_cut)
+        .is_some_and(|cursor| cursor.restart_mode);
+    let mut restart_keys = existing
+        .as_ref()
+        .filter(|_| !start_new_cut)
+        .map_or_else(BTreeSet::new, |cursor| cursor.restart_keys.clone());
+    // A restart starts again at provider page one. Continuations, including across a wake,
+    // retain the last timestamp from that fresh traversal for cross-page ordering checks.
+    let mut previous_updated = existing
+        .as_ref()
+        .filter(|cursor| !start_new_cut && cursor.continuation.is_some())
+        .and_then(|cursor| cursor.last_updated);
     if let Some(cursor) = &existing {
         let Some(store) = &mut store else {
             return Err(Unreadable("GitHub cursor has no SQLite owner".into()));
@@ -753,12 +763,16 @@ fn visit_provider_pulls(
             let mut verified_prefix = Vec::new();
             for pull in pulls {
                 let updated = pull.updated()?;
-                if previous_updated.is_some_and(|previous| updated > previous) {
+                if !restart_after_invalidation
+                    && previous_updated.is_some_and(|previous| updated > previous)
+                {
                     return Err(Unreadable(format!(
                         "GitHub {repository} cached Repo pages changed update order"
                     )));
                 }
-                previous_updated = Some(updated);
+                if !restart_after_invalidation {
+                    previous_updated = Some(updated);
+                }
                 if updated <= bound && !cutoff.is_some_and(|cutoff| updated < cutoff) {
                     if pull.detail_key().is_none() {
                         return Err(Unreadable(format!(
@@ -766,20 +780,36 @@ fn visit_provider_pulls(
                             pull.number
                         )));
                     }
+                    let stale_number = pull.number;
                     let detail = match verified_detail(scan, repository, pull) {
                         Ok(detail) => detail,
                         Err(error) => {
-                            let verified_prefix = serde_json::to_vec(&verified_prefix)
+                            let verified_prefix_body = serde_json::to_vec(&verified_prefix)
                                 .map_err(|encode| Unreadable(encode.to_string()))?;
+                            let mut retained = seen_pulls
+                                .values()
+                                .map(|pull: &GitHubPull| pull.number.to_string())
+                                .collect();
+                            retained.extend(verified_prefix.iter().map(|pull| pull.number.to_string()));
+                            retained.insert(stale_number.to_string());
                             store
-                                .restart_after_stale_detail(cursor, page_number, verified_prefix)
+                                .restart_after_stale_detail(
+                                    cursor,
+                                    page_number,
+                                    verified_prefix_body,
+                                    retained,
+                                )
                                 .map_err(|restart| {
                                     Unreadable(format!("GitHub observation cache: {restart}"))
                                 })?;
                             return Err(error);
                         }
                     };
-                    let key = (detail.number, detail.head.sha.clone(), detail.base_sha.clone());
+                    let key = (
+                        detail.number,
+                        detail.head.sha.clone(),
+                        detail.base_sha.clone(),
+                    );
                     if seen_pulls.insert(key, detail.clone()).is_some() {
                         return Err(Unreadable(format!(
                             "GitHub {repository} cached Repo pages repeat pull {}",
@@ -811,9 +841,6 @@ fn visit_provider_pulls(
             );
             return Ok(());
         }
-    }
-    if restart_after_invalidation {
-        previous_updated = None;
     }
     let mut fresh_pulls = std::collections::BTreeSet::new();
     for _ in 0..REPO_PAGE_LIMIT {
@@ -890,10 +917,25 @@ fn visit_provider_pulls(
                 Ok(detail) => detail,
                 Err(error) => {
                     if let (Some(store), Some(expected)) = (&mut store, expected_cursor.as_ref()) {
-                        let verified_page = serde_json::to_vec(&verified_page)
+                        let verified_page_body = serde_json::to_vec(&verified_page)
                             .map_err(|encode| Unreadable(encode.to_string()))?;
+                        let mut retained = restart_keys.clone();
+                        retained.extend(
+                            seen_pulls
+                                .values()
+                                .map(|pull: &GitHubPull| pull.number.to_string()),
+                        );
+                        retained.extend(
+                            verified_page.iter().map(|pull| pull.number.to_string()),
+                        );
+                        retained.insert(pull.number.to_string());
                         store
-                            .restart_after_stale_detail(expected, page_number, verified_page)
+                            .restart_after_stale_detail(
+                                expected,
+                                page_number,
+                                verified_page_body,
+                                retained,
+                            )
                             .map_err(|restart| {
                                 Unreadable(format!("GitHub observation cache: {restart}"))
                             })?;
@@ -901,6 +943,7 @@ fn visit_provider_pulls(
                     return Err(error);
                 }
             };
+            restart_keys.remove(&detail.number.to_string());
             if duplicate_cached
                 && seen_pulls
                     .get(&key)
@@ -915,6 +958,7 @@ fn visit_provider_pulls(
         let raw_page = serde_json::to_vec(&verified_page)
             .map_err(|error| Unreadable(format!("GitHub observation page encode: {error}")))?;
         pages = page_number;
+        let scan_complete = checkpoint_continuation.is_none() && restart_keys.is_empty();
         if let Some(store) = &mut store {
             let cursor = crate::factory::source_cursor::ObservationCursor {
                 scope: scope.clone(),
@@ -926,7 +970,10 @@ fn visit_provider_pulls(
                 continuation: checkpoint_continuation.clone(),
                 version_cut: format!("repo-updated-desc:{}", bound.millis()),
                 pages,
-                complete: checkpoint_continuation.is_none(),
+                complete: scan_complete,
+                restart_keys: restart_keys.clone(),
+                restart_mode: restart_after_invalidation && !scan_complete,
+                last_updated: previous_updated,
                 committed_watermark: existing
                     .as_ref()
                     .and_then(|cursor| cursor.committed_watermark),
@@ -939,6 +986,11 @@ fn visit_provider_pulls(
             expected_cursor = Some(cursor);
         }
         if reached_overlap {
+            if !restart_keys.is_empty() {
+                return Err(Unreadable(format!(
+                    "GitHub {repository} restarted Repo scan did not reconcile retained pulls"
+                )));
+            }
             if store.is_some() {
                 if let Some(cursor) = expected_cursor.as_ref() {
                     pending_scopes.borrow_mut().insert(
@@ -956,6 +1008,11 @@ fn visit_provider_pulls(
             return Ok(());
         }
         let Some(next) = checkpoint_continuation else {
+            if !restart_keys.is_empty() {
+                return Err(Unreadable(format!(
+                    "GitHub {repository} restarted Repo scan ended before retained pulls reappeared"
+                )));
+            }
             if store.is_some() {
                 if let Some(cursor) = expected_cursor.as_ref() {
                     pending_scopes.borrow_mut().insert(
@@ -978,7 +1035,6 @@ fn visit_provider_pulls(
             )));
         }
         continuation = Some(next);
-        restart_after_invalidation = false;
     }
     Err(Unreadable(format!(
         "GitHub {repository} Repo page bound exhausted"

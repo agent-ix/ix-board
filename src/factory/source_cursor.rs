@@ -241,6 +241,15 @@ pub(crate) struct ObservationCursor {
     pub(crate) version_cut: String,
     pub(crate) pages: u32,
     pub(crate) complete: bool,
+    /// Retained provider pull identities that a restarted update-ordered scan must
+    /// encounter before its continuation can be considered reconciled.
+    pub(crate) restart_keys: BTreeSet<String>,
+    /// True while a stale-detail restart is reconciling retained pages with a fresh provider
+    /// traversal. It must survive page checkpoints and process wakes.
+    pub(crate) restart_mode: bool,
+    /// Last update timestamp from the fresh provider traversal, used to validate ordering across
+    /// opaque continuation pages after a wake.
+    pub(crate) last_updated: Option<i64>,
     /// Per-facet positive receipt identities observed by the existing provider owners.
     pub(crate) facet_evidence: BTreeMap<Facet, BTreeSet<String>>,
     /// The last watermark accepted by complete facet coverage and downstream append. Ordinary
@@ -273,6 +282,9 @@ impl ObservationCursorStore {
                 version_cut TEXT NOT NULL,
                 pages INTEGER NOT NULL,
                 complete INTEGER NOT NULL CHECK (complete IN (0, 1)),
+                restart_keys TEXT NOT NULL DEFAULT '[]',
+                restart_mode INTEGER NOT NULL DEFAULT 0,
+                last_updated INTEGER,
                 verified_page BLOB NOT NULL DEFAULT X'',
                 committed_watermark INTEGER,
                 facet_evidence TEXT NOT NULL DEFAULT '{}'
@@ -287,6 +299,9 @@ impl ObservationCursorStore {
         )?;
         for (column, definition) in [
             ("generation", "TEXT NOT NULL DEFAULT ''"),
+            ("restart_keys", "TEXT NOT NULL DEFAULT '[]'"),
+            ("restart_mode", "INTEGER NOT NULL DEFAULT 0"),
+            ("last_updated", "INTEGER"),
             ("verified_page", "BLOB NOT NULL DEFAULT X''"),
             ("committed_watermark", "INTEGER"),
             ("facet_evidence", "TEXT NOT NULL DEFAULT '{}'"),
@@ -304,9 +319,8 @@ impl ObservationCursorStore {
             }
         }
         let legacy: Vec<String> = {
-            let mut statement = connection.prepare(
-                "SELECT scope FROM m54_observation_cursor WHERE generation = ''",
-            )?;
+            let mut statement = connection
+                .prepare("SELECT scope FROM m54_observation_cursor WHERE generation = ''")?;
             statement
                 .query_map([], |row| row.get(0))?
                 .collect::<rusqlite::Result<_>>()?
@@ -325,7 +339,7 @@ impl ObservationCursorStore {
             .query_row(
                 "SELECT repository, scope_revision, since, observation_bound, continuation,
                         version_cut, pages, complete, verified_page, committed_watermark,
-                        facet_evidence, generation
+                        facet_evidence, generation, restart_keys, restart_mode, last_updated
                    FROM m54_observation_cursor WHERE scope = ?1",
                 [scope],
                 |row| {
@@ -385,6 +399,17 @@ impl ObservationCursorStore {
                             },
                         )?,
                         generation: row.get(11)?,
+                        restart_keys: serde_json::from_str(&row.get::<_, String>(12)?).map_err(
+                            |error| {
+                                rusqlite::Error::FromSqlConversionFailure(
+                                    12,
+                                    rusqlite::types::Type::Text,
+                                    Box::new(error),
+                                )
+                            },
+                        )?,
+                        restart_mode: row.get::<_, i64>(13)? == 1,
+                        last_updated: row.get(14)?,
                     })
                 },
             )
@@ -470,15 +495,18 @@ impl ObservationCursorStore {
         tx.execute(
             "INSERT INTO m54_observation_cursor
                 (scope, generation, repository, scope_revision, since, observation_bound, continuation,
-                 version_cut, pages, complete, verified_page, committed_watermark,
-                 facet_evidence)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                 version_cut, pages, complete, restart_keys, restart_mode, last_updated,
+                 verified_page, committed_watermark, facet_evidence)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
             ON CONFLICT(scope) DO UPDATE SET
                 generation=excluded.generation,
                 repository=excluded.repository, scope_revision=excluded.scope_revision,
                 since=excluded.since, observation_bound=excluded.observation_bound,
                 continuation=excluded.continuation, version_cut=excluded.version_cut,
                 pages=excluded.pages, complete=excluded.complete,
+                restart_keys=excluded.restart_keys,
+                restart_mode=excluded.restart_mode,
+                last_updated=excluded.last_updated,
                 verified_page=excluded.verified_page,
                 committed_watermark=COALESCE(m54_observation_cursor.committed_watermark, excluded.committed_watermark),
                 facet_evidence=excluded.facet_evidence",
@@ -493,6 +521,10 @@ impl ObservationCursorStore {
                 cursor.version_cut,
                 cursor.pages,
                 i64::from(cursor.complete),
+                serde_json::to_string(&cursor.restart_keys)
+                    .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?,
+                i64::from(cursor.restart_mode),
+                cursor.last_updated,
                 cursor.verified_page,
                 cursor.committed_watermark.map(Timestamp::millis),
                 serde_json::to_string(&cursor.facet_evidence)
@@ -536,6 +568,7 @@ impl ObservationCursorStore {
         expected: &ObservationCursor,
         stale_page: u32,
         verified_prefix: Vec<u8>,
+        restart_keys: BTreeSet<String>,
     ) -> rusqlite::Result<ObservationCursor> {
         let tx = self
             .connection
@@ -583,9 +616,16 @@ impl ObservationCursorStore {
         tx.execute(
             "UPDATE m54_observation_cursor
                 SET generation=?2, continuation=NULL, pages=?3, complete=0,
+                    restart_keys=?4, restart_mode=1, last_updated=NULL,
                     verified_page=X'', facet_evidence='{}'
               WHERE scope=?1",
-            params![expected.scope, generation, retained_page],
+            params![
+                expected.scope,
+                generation,
+                retained_page,
+                serde_json::to_string(&restart_keys)
+                    .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?,
+            ],
         )?;
         tx.commit()?;
         Ok(ObservationCursor {
@@ -593,6 +633,9 @@ impl ObservationCursorStore {
             continuation: None,
             pages: retained_page,
             complete: false,
+            restart_keys,
+            restart_mode: true,
+            last_updated: None,
             verified_page: Vec::new(),
             facet_evidence: BTreeMap::new(),
             ..expected.clone()

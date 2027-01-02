@@ -25,6 +25,9 @@ fn ordinary_observation_cursor_keeps_verified_page_and_continuation_together() {
         version_cut: "provider-cut-200".into(),
         pages: 1,
         complete: false,
+        restart_keys: BTreeSet::new(),
+        restart_mode: false,
+        last_updated: None,
         facet_evidence: BTreeMap::new(),
         committed_watermark: None,
         verified_page: b"canonical page facts".to_vec(),
@@ -92,6 +95,9 @@ fn ordinary_observation_checkpoint_and_settlement_reject_stale_writers() {
         version_cut: "provider-cut-200".into(),
         pages: 1,
         complete: false,
+        restart_keys: BTreeSet::new(),
+        restart_mode: false,
+        last_updated: None,
         facet_evidence: BTreeMap::new(),
         committed_watermark: None,
         verified_page: b"page-1".to_vec(),
@@ -142,6 +148,9 @@ fn ordinary_observation_settlement_rejects_same_shape_replacement_generation() {
         version_cut: "provider-cut-200".into(),
         pages: 2,
         complete: true,
+        restart_keys: BTreeSet::new(),
+        restart_mode: false,
+        last_updated: None,
         facet_evidence: BTreeMap::new(),
         committed_watermark: None,
         verified_page: b"old completion".to_vec(),
@@ -198,6 +207,9 @@ fn stale_detail_restart_keeps_prior_verified_pages_and_drops_only_stale_suffix()
         version_cut: "provider-cut-200".into(),
         pages: 1,
         complete: false,
+        restart_keys: BTreeSet::from(["42".into()]),
+        restart_mode: true,
+        last_updated: None,
         facet_evidence: BTreeMap::new(),
         committed_watermark: None,
         verified_page: b"verified page one".to_vec(),
@@ -212,11 +224,17 @@ fn stale_detail_restart_keeps_prior_verified_pages_and_drops_only_stale_suffix()
     store.checkpoint(&page_two, Some(&page_one)).unwrap();
 
     let restarted = store
-        .restart_after_stale_detail(&page_two, 2, b"verified prefix of page two".to_vec())
+        .restart_after_stale_detail(
+            &page_two,
+            2,
+            b"verified prefix of page two".to_vec(),
+            page_one.restart_keys.clone(),
+        )
         .unwrap();
     assert_ne!(restarted.generation, page_two.generation);
     assert_eq!(restarted.continuation, None);
     assert!(!restarted.complete);
+    assert_eq!(restarted.restart_keys, page_one.restart_keys);
     assert_eq!(
         store.verified_page_records(&page_two.scope).unwrap(),
         vec![
@@ -224,6 +242,42 @@ fn stale_detail_restart_keeps_prior_verified_pages_and_drops_only_stale_suffix()
             (2, b"verified prefix of page two".to_vec()),
         ]
     );
+
+    // A fresh provider page one is an extension of the retained replay log. The restart marker
+    // and outstanding pull identity must survive both that checkpoint and a process wake before
+    // page two can seal the cut.
+    let fresh_page_one = ObservationCursor {
+        continuation: Some("fresh-page-2".into()),
+        pages: 3,
+        last_updated: Some(190),
+        verified_page: b"fresh provider page one".to_vec(),
+        ..restarted.clone()
+    };
+    store
+        .checkpoint(&fresh_page_one, Some(&restarted))
+        .unwrap();
+    let after_wake = store.load(&fresh_page_one.scope).unwrap().unwrap();
+    assert!(after_wake.restart_mode);
+    assert_eq!(after_wake.restart_keys, page_one.restart_keys);
+    assert_eq!(after_wake.last_updated, Some(190));
+
+    let fresh_page_two = ObservationCursor {
+        continuation: None,
+        pages: 4,
+        complete: true,
+        restart_keys: BTreeSet::new(),
+        restart_mode: false,
+        last_updated: Some(180),
+        verified_page: b"fresh provider page two reconciled retained pulls".to_vec(),
+        ..after_wake.clone()
+    };
+    store
+        .checkpoint(&fresh_page_two, Some(&after_wake))
+        .unwrap();
+    let settled = store.load(&fresh_page_two.scope).unwrap().unwrap();
+    assert!(settled.complete);
+    assert!(!settled.restart_mode);
+    assert!(settled.restart_keys.is_empty());
 }
 
 struct Evidence {
