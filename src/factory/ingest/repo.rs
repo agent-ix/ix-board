@@ -815,6 +815,7 @@ fn visit_provider_pulls(
     if restart_after_invalidation {
         previous_updated = None;
     }
+    let mut fresh_pulls = std::collections::BTreeSet::new();
     for _ in 0..REPO_PAGE_LIMIT {
         let page = scan
             .repo_page(repository, continuation.as_deref())
@@ -870,16 +871,20 @@ fn visit_provider_pulls(
                 continue;
             }
             let key = (pull.number, pull.head.sha.clone(), pull.base_sha.clone());
-            if let Some(previous) = seen_pulls.get(&key) {
-                if restart_after_invalidation && previous.same_version(&pull) {
-                    continue;
-                }
-                if !restart_after_invalidation {
-                    return Err(Unreadable(format!(
-                        "GitHub {repository} repeated pull {} across provider pages",
-                        pull.number
-                    )));
-                }
+            if !fresh_pulls.insert(key.clone()) {
+                return Err(Unreadable(format!(
+                    "GitHub {repository} repeated pull {} within provider pages",
+                    pull.number
+                )));
+            }
+            let duplicate_cached = seen_pulls
+                .get(&key)
+                .is_some_and(|previous| restart_after_invalidation && previous.same_version(&pull));
+            if seen_pulls.contains_key(&key) && !restart_after_invalidation {
+                return Err(Unreadable(format!(
+                    "GitHub {repository} repeated pull {} across provider pages",
+                    pull.number
+                )));
             }
             let detail = match verified_detail(scan, repository, pull.clone()) {
                 Ok(detail) => detail,
@@ -896,6 +901,13 @@ fn visit_provider_pulls(
                     return Err(error);
                 }
             };
+            if duplicate_cached
+                && seen_pulls
+                    .get(&key)
+                    .is_some_and(|previous| previous.same_version(&detail))
+            {
+                continue;
+            }
             seen_pulls.insert(key, detail.clone());
             verified_page.push(detail.clone());
             visit(detail, PullScope::History)?;
@@ -973,7 +985,7 @@ fn visit_provider_pulls(
     )))
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct GitHubPull {
     repository_id: Option<String>,
@@ -1198,7 +1210,7 @@ fn visit_recent_pulls(
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct GitHubHead {
     sha: String,
@@ -1206,7 +1218,7 @@ struct GitHubHead {
     repo: Option<GitHubHeadRepository>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct GitHubHeadRepository {
     full_name: String,

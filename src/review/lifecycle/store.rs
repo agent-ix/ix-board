@@ -272,7 +272,13 @@ impl Store {
                 let same = original == bytes(c)?
                     || decode::<Command>(&original).is_ok_and(|prior| prior == *c);
                 if same {
-                    Ok(Some(decode(&result)?))
+                    let decision = decode(&result).map_err(|_| {
+                        failure(
+                            ErrorCode::Unavailable,
+                            "legacy accepted decision has no safe replay codec",
+                        )
+                    })?;
+                    Ok(Some(decision))
                 } else {
                     Err(refusal(Refusal::Conflict))
                 }

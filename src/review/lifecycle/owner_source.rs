@@ -718,27 +718,28 @@ impl OwnerSource for store::Store {
                 && record.scope.program_revision.as_ref() == Some(&query.program_revision)
                 && revision_matches(&record, &query.revision)
             {
-                if let Some(original) = self
+                let original = self
                     .original_event(&query_submission)
                     .map_err(|_| owner_error("Board original event lookup failed"))?
-                {
-                    let original: Value = serde_json::from_slice(&original)
-                        .map_err(|_| owner_error("Board original event is unreadable"))?;
-                    let kind = original
-                        .get("event_kind")
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| owner_error("Board original event kind is absent"))?;
-                    let payload = original
-                        .get("payload")
-                        .ok_or_else(|| owner_error("Board original event payload is absent"))?;
-                    if !event_member_matches(
-                        &record.scope.subject.members,
-                        kind,
-                        payload,
-                        &query.revision,
-                    )? {
-                        continue;
-                    }
+                    .ok_or_else(|| {
+                        owner_error("Board original event envelope is unavailable for comparison")
+                    })?;
+                let original: Value = serde_json::from_slice(&original)
+                    .map_err(|_| owner_error("Board original event is unreadable"))?;
+                let kind = original
+                    .get("event_kind")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| owner_error("Board original event kind is absent"))?;
+                let payload = original
+                    .get("payload")
+                    .ok_or_else(|| owner_error("Board original event payload is absent"))?;
+                if !event_member_matches(
+                    &record.scope.subject.members,
+                    kind,
+                    payload,
+                    &query.revision,
+                )? {
+                    continue;
                 }
                 if selected.is_some() {
                     return Err(owner_error(
