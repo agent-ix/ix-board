@@ -245,7 +245,7 @@ fn current<'a>(rows: &'a [journal::Record], id: &Original) -> Option<&'a Move> {
 /// The caller supplies only the two lookup coordinates. Every returned pin is copied from the
 /// current Move/Member originals, never assembled from a Build request. Requester and operation
 /// are intentionally left to ix-build's authenticated original request owner.
-pub(crate) fn case_binding_readback_v2(
+pub(in crate::plan::authority) fn case_binding_readback_v2(
     journal: &Journal<'_>,
     assignment: &QualifiedRef,
     case: &SubjectRevision,
