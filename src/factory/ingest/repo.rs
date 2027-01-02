@@ -760,7 +760,7 @@ fn visit_provider_pulls(
         {
             let pulls: Vec<GitHubPull> = serde_json::from_slice(&body)
                 .map_err(|error| Unreadable(format!("GitHub observation page cache: {error}")))?;
-            let mut verified_prefix = Vec::new();
+            let mut verified_prefix: Vec<GitHubPull> = Vec::new();
             for pull in pulls {
                 let updated = pull.updated()?;
                 if !restart_after_invalidation
