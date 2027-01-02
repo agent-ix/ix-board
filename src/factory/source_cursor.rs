@@ -410,17 +410,49 @@ impl ObservationCursorStore {
     }
 
     /// Atomically stores one verified page. A changed version cut cannot reuse old continuation.
-    pub(crate) fn checkpoint(&mut self, cursor: &ObservationCursor) -> rusqlite::Result<()> {
+    pub(crate) fn checkpoint(
+        &mut self,
+        cursor: &ObservationCursor,
+        expected: Option<&ObservationCursor>,
+    ) -> rusqlite::Result<()> {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current = tx
+            .query_row(
+                "SELECT observation_bound, version_cut, pages, complete
+                   FROM m54_observation_cursor WHERE scope = ?1",
+                [&cursor.scope],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, u32>(2)?,
+                        row.get::<_, i64>(3)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let matches = match (expected, current) {
+            (None, None) => true,
+            (Some(expected), Some((bound, cut, pages, complete))) => {
+                bound == expected.observation_bound.millis()
+                    && cut == expected.version_cut
+                    && pages == expected.pages
+                    && complete == i64::from(expected.complete)
+            }
+            _ => false,
+        };
+        if !matches {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
         tx.execute(
             "INSERT INTO m54_observation_cursor
                 (scope, repository, scope_revision, since, observation_bound, continuation,
                  version_cut, pages, complete, verified_page, committed_watermark,
                  facet_evidence)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
-             ON CONFLICT(scope) DO UPDATE SET
+            ON CONFLICT(scope) DO UPDATE SET
                 repository=excluded.repository, scope_revision=excluded.scope_revision,
                 since=excluded.since, observation_bound=excluded.observation_bound,
                 continuation=excluded.continuation, version_cut=excluded.version_cut,
@@ -483,21 +515,83 @@ impl ObservationCursorStore {
         tx.commit()
     }
 
+    /// Invalidates a cached observation when its provider detail no longer matches the listed
+    /// version. The caller will start a fresh bounded cut on the next read.
+    pub(crate) fn invalidate(
+        &mut self,
+        scope: &str,
+        expected: Option<&ObservationCursor>,
+    ) -> rusqlite::Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current = tx
+            .query_row(
+                "SELECT observation_bound, version_cut, pages, complete
+                   FROM m54_observation_cursor WHERE scope = ?1",
+                [scope],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, u32>(2)?,
+                        row.get::<_, i64>(3)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let matches = match (expected, current) {
+            (None, None) => true,
+            (Some(expected), Some((bound, cut, pages, complete))) => {
+                bound == expected.observation_bound.millis()
+                    && cut == expected.version_cut
+                    && pages == expected.pages
+                    && complete == i64::from(expected.complete)
+            }
+            _ => false,
+        };
+        if !matches {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        tx.execute("DELETE FROM m54_observation_page WHERE scope = ?1", [scope])?;
+        tx.execute(
+            "DELETE FROM m54_observation_cursor WHERE scope = ?1",
+            [scope],
+        )?;
+        tx.commit()
+    }
+
     /// Called only after FactoryLog has appended the facts returned by this observation. An
     /// incomplete cursor keeps its continuation but releases replay payloads; a completed cursor
     /// is removed because the positive rows have crossed the downstream owner boundary.
-    pub(crate) fn settle(&mut self, scope: &str) -> rusqlite::Result<()> {
+    pub(crate) fn settle(
+        &mut self,
+        scope: &str,
+        expected: (i64, String, u32, bool),
+    ) -> rusqlite::Result<()> {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let state = tx
             .query_row(
-                "SELECT complete, committed_watermark FROM m54_observation_cursor WHERE scope = ?1",
+                "SELECT observation_bound, version_cut, pages, complete, committed_watermark
+                   FROM m54_observation_cursor WHERE scope = ?1",
                 [scope],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?)),
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, u32>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, Option<i64>>(4)?,
+                    ))
+                },
             )
             .optional()?;
-        if let Some((complete, committed_watermark)) = state {
+        if let Some((bound, cut, pages, complete, committed_watermark)) = state {
+            if (bound, cut, pages, complete == 1) != expected {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
             tx.execute("DELETE FROM m54_observation_page WHERE scope = ?1", [scope])?;
             if complete == 1 && committed_watermark.is_none() {
                 tx.execute(

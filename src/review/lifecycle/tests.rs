@@ -184,16 +184,37 @@ fn quoin_owner_event_requires_exact_event_program_and_subject_revision() {
             .unwrap()
             .is_none()
     );
-    let mut visits = 0;
+    let source_key = serde_json::to_vec(&record.source()).unwrap();
     store
-        .compare(&query, &mut |cut| {
-            visits += 1;
-            assert!(cut.review.is_some());
-            assert!(cut.findings.is_some());
-            Ok(())
-        })
+        .connection
+        .execute(
+            "INSERT INTO review_source_fence(source,operation,request) VALUES (?1,?2,?3)",
+            rusqlite::params![source_key, serde_json::to_vec(&event).unwrap(), b"pending"],
+        )
         .unwrap();
-    assert_eq!(visits, 1);
+    let mut visits = 0;
+    let fenced = store.compare(&query, &mut |_| {
+        visits += 1;
+        Ok(())
+    });
+    assert!(
+        fenced.is_err(),
+        "unsettled native invalidation holds the cut"
+    );
+    assert_eq!(visits, 0);
+    store
+        .connection
+        .execute("DELETE FROM review_source_fence", [])
+        .unwrap();
+    let unavailable = store.compare(&query, &mut |_| {
+        visits += 1;
+        Ok(())
+    });
+    assert!(
+        unavailable.is_err(),
+        "no original E016 lineage is an explicit owner gap"
+    );
+    assert_eq!(visits, 0);
     assert!(
         store
             .event(&quoin_core::runtime::design_approval::owners::OwnerQuery {
@@ -251,6 +272,45 @@ fn new_proposal_keeps_unknown_legacy_history_slots_aligned() {
     assert_eq!(updated.proposal_events.len(), 4);
     assert_eq!(updated.proposal_events[..3], [None, None, None]);
     assert_eq!(updated.proposal_events[3], Some(command.id));
+}
+
+#[trace("FR-1685-AC-4", "FR-1686-AC-4")]
+#[test]
+fn legacy_command_replay_accepts_omitted_optional_program_revision() {
+    let (record, mut command, qualified) = fixture();
+    command.scope.program_revision = None;
+    let mut legacy_request = serde_json::to_value(&command).unwrap();
+    legacy_request["scope"]
+        .as_object_mut()
+        .unwrap()
+        .remove("program_revision");
+    let decision = Decision {
+        row: "M45-T004".into(),
+        next: record,
+        refusal: None,
+        events: vec![],
+        effects: vec![],
+        evidence: vec![],
+    };
+    let mut store =
+        store::Store::from_connection(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+    store
+        .connection
+        .execute(
+            "INSERT INTO review_commands(id,request,result) VALUES (?1,?2,?3)",
+            rusqlite::params![
+                serde_json::to_vec(&command.id).unwrap(),
+                serde_json::to_vec(&legacy_request).unwrap(),
+                serde_json::to_vec(&decision).unwrap(),
+            ],
+        )
+        .unwrap();
+    let mut owners = Synthetic::new(qualified);
+    assert_eq!(store.execute(&command, &mut owners).unwrap(), decision);
+    assert!(
+        owners.calls.is_empty(),
+        "legacy replay must not reread owners"
+    );
 }
 fn scope() -> ReviewScope {
     let member = Member {

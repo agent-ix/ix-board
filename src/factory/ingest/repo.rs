@@ -81,7 +81,8 @@ pub struct RepoEvents {
     issues: Vec<crate::Issue>,
     observation_cache: Option<std::path::PathBuf>,
     program_scope: Option<String>,
-    pending_observation_scopes: RefCell<BTreeSet<String>>,
+    pending_observation_scopes:
+        RefCell<std::collections::BTreeMap<String, (i64, String, u32, bool)>>,
     unavailable: Option<String>,
     revision: Option<u64>,
     work: Option<RepoWork>,
@@ -127,9 +128,10 @@ impl RepoEvents {
         };
         let mut store = crate::factory::source_cursor::ObservationCursorStore::open(path)
             .map_err(|error| Unreadable(format!("GitHub observation cache: {error}")))?;
-        for scope in std::mem::take(&mut *self.pending_observation_scopes.borrow_mut()) {
+        for (scope, expected) in std::mem::take(&mut *self.pending_observation_scopes.borrow_mut())
+        {
             store
-                .settle(&scope)
+                .settle(&scope, expected)
                 .map_err(|error| Unreadable(format!("GitHub observation cache: {error}")))?;
         }
         Ok(())
@@ -661,7 +663,7 @@ fn visit_provider_pulls(
     revision: Option<u64>,
     cache_path: Option<&std::path::Path>,
     program_scope: Option<&str>,
-    pending_scopes: &RefCell<BTreeSet<String>>,
+    pending_scopes: &RefCell<std::collections::BTreeMap<String, (i64, String, u32, bool)>>,
     facet_evidence: &RefCell<BTreeMap<Facet, BTreeSet<String>>>,
     mut visit: impl FnMut(GitHubPull, PullScope) -> Result<(), Unreadable>,
 ) -> Result<(), Unreadable> {
@@ -726,11 +728,12 @@ fn visit_provider_pulls(
     } else {
         existing.as_ref().map_or(0, |cursor| cursor.pages)
     };
+    let mut expected_cursor = existing.clone();
     let mut seen_links = std::collections::BTreeSet::new();
     let mut seen_pulls = std::collections::BTreeSet::new();
     let mut previous_updated = None;
     if let Some(cursor) = &existing {
-        let Some(store) = &store else {
+        let Some(store) = &mut store else {
             return Err(Unreadable("GitHub cursor has no SQLite owner".into()));
         };
         for body in store
@@ -761,7 +764,18 @@ fn visit_provider_pulls(
                             pull.number
                         )));
                     }
-                    visit(verified_detail(scan, repository, pull)?, PullScope::History)?;
+                    let detail = match verified_detail(scan, repository, pull) {
+                        Ok(detail) => detail,
+                        Err(error) => {
+                            store.invalidate(&cursor.scope, Some(cursor)).map_err(
+                                |invalidate| {
+                                    Unreadable(format!("GitHub observation cache: {invalidate}"))
+                                },
+                            )?;
+                            return Err(error);
+                        }
+                    };
+                    visit(detail, PullScope::History)?;
                 }
             }
         }
@@ -773,7 +787,15 @@ fn visit_provider_pulls(
                 .extend(evidence.iter().cloned());
         }
         if cursor.complete && !start_new_cut {
-            pending_scopes.borrow_mut().insert(cursor.scope.clone());
+            pending_scopes.borrow_mut().insert(
+                cursor.scope.clone(),
+                (
+                    cursor.observation_bound.millis(),
+                    cursor.version_cut.clone(),
+                    cursor.pages,
+                    cursor.complete,
+                ),
+            );
             return Ok(());
         }
     }
@@ -824,26 +846,6 @@ fn visit_provider_pulls(
         let scope = existing
             .as_ref()
             .map_or_else(|| prefix.clone(), |cursor| cursor.scope.clone());
-        if let Some(store) = &mut store {
-            store
-                .checkpoint(&crate::factory::source_cursor::ObservationCursor {
-                    scope: scope.clone(),
-                    repository: repository.clone(),
-                    scope_revision: revision.unwrap_or_default(),
-                    since,
-                    observation_bound: bound,
-                    continuation: checkpoint_continuation.clone(),
-                    version_cut: format!("repo-updated-desc:{}", bound.millis()),
-                    pages,
-                    complete: checkpoint_continuation.is_none(),
-                    committed_watermark: existing
-                        .as_ref()
-                        .and_then(|cursor| cursor.committed_watermark),
-                    facet_evidence: facet_evidence.borrow().clone(),
-                    verified_page: raw_page.clone(),
-                })
-                .map_err(|error| Unreadable(format!("GitHub observation cache: {error}")))?;
-        }
         for pull in pulls {
             let updated = pull.updated()?;
             if updated > bound {
@@ -858,45 +860,72 @@ fn visit_provider_pulls(
                     pull.number
                 )));
             }
-            visit(verified_detail(scan, repository, pull)?, PullScope::History)?;
+            let detail = match verified_detail(scan, repository, pull) {
+                Ok(detail) => detail,
+                Err(error) => {
+                    if let Some(store) = &mut store {
+                        store.invalidate(&scope, expected_cursor.as_ref()).map_err(
+                            |invalidate| {
+                                Unreadable(format!("GitHub observation cache: {invalidate}"))
+                            },
+                        )?;
+                    }
+                    return Err(error);
+                }
+            };
+            visit(detail, PullScope::History)?;
         }
         if let Some(store) = &mut store {
+            let cursor = crate::factory::source_cursor::ObservationCursor {
+                scope: scope.clone(),
+                repository: repository.clone(),
+                scope_revision: revision.unwrap_or_default(),
+                since,
+                observation_bound: bound,
+                continuation: checkpoint_continuation.clone(),
+                version_cut: format!("repo-updated-desc:{}", bound.millis()),
+                pages,
+                complete: checkpoint_continuation.is_none(),
+                committed_watermark: existing
+                    .as_ref()
+                    .and_then(|cursor| cursor.committed_watermark),
+                facet_evidence: facet_evidence.borrow().clone(),
+                verified_page: raw_page,
+            };
             store
-                .checkpoint(&crate::factory::source_cursor::ObservationCursor {
-                    scope: scope.clone(),
-                    repository: repository.clone(),
-                    scope_revision: revision.unwrap_or_default(),
-                    since,
-                    observation_bound: bound,
-                    continuation: checkpoint_continuation.clone(),
-                    version_cut: format!("repo-updated-desc:{}", bound.millis()),
-                    pages,
-                    complete: checkpoint_continuation.is_none(),
-                    committed_watermark: existing
-                        .as_ref()
-                        .and_then(|cursor| cursor.committed_watermark),
-                    facet_evidence: facet_evidence.borrow().clone(),
-                    verified_page: raw_page,
-                })
+                .checkpoint(&cursor, expected_cursor.as_ref())
                 .map_err(|error| Unreadable(format!("GitHub observation cache: {error}")))?;
+            expected_cursor = Some(cursor);
         }
         if reached_overlap {
             if store.is_some() {
-                pending_scopes.borrow_mut().insert(
-                    existing
-                        .as_ref()
-                        .map_or_else(|| prefix.clone(), |cursor| cursor.scope.clone()),
-                );
+                if let Some(cursor) = expected_cursor.as_ref() {
+                    pending_scopes.borrow_mut().insert(
+                        cursor.scope.clone(),
+                        (
+                            cursor.observation_bound.millis(),
+                            cursor.version_cut.clone(),
+                            cursor.pages,
+                            cursor.complete,
+                        ),
+                    );
+                }
             }
             return Ok(());
         }
         let Some(next) = checkpoint_continuation else {
             if store.is_some() {
-                pending_scopes.borrow_mut().insert(
-                    existing
-                        .as_ref()
-                        .map_or_else(|| prefix.clone(), |cursor| cursor.scope.clone()),
-                );
+                if let Some(cursor) = expected_cursor.as_ref() {
+                    pending_scopes.borrow_mut().insert(
+                        cursor.scope.clone(),
+                        (
+                            cursor.observation_bound.millis(),
+                            cursor.version_cut.clone(),
+                            cursor.pages,
+                            cursor.complete,
+                        ),
+                    );
+                }
             }
             return Ok(());
         };

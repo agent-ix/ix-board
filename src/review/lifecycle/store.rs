@@ -264,8 +264,19 @@ impl Store {
             .optional()
             .map_err(db)?;
         match stored {
-            Some((original, result)) if original == bytes(c)? => Ok(Some(decode(&result)?)),
-            Some(_) => Err(refusal(Refusal::Conflict)),
+            Some((original, result)) => {
+                // Older owner rows were serialized before program_revision became an
+                // explicit optional field. Compare decoded originals as well as bytes so
+                // an absent legacy null field does not turn a lost-response retry into a
+                // conflicting command after upgrade.
+                let same = original == bytes(c)?
+                    || decode::<Command>(&original).is_ok_and(|prior| prior == *c);
+                if same {
+                    Ok(Some(decode(&result)?))
+                } else {
+                    Err(refusal(Refusal::Conflict))
+                }
+            }
             None => Ok(None),
         }
     }
@@ -755,6 +766,11 @@ impl Store {
     )]
     pub fn execute(&mut self, c: &Command, p: &mut impl Owners) -> Result<Decision, ContractError> {
         c.validate()?;
+        // Check the exact original before applying current ingress guards. Historical
+        // accepted commands can predate fields or UUID policy tightened in this schema.
+        if let Some(d) = self.replay(c)? {
+            return Ok(d);
+        }
         if matches!(
             c.action,
             Action::Propose { .. } | Action::RequestVerification {} | Action::Dispose { .. }
@@ -789,9 +805,6 @@ impl Store {
             ));
         }
         codec::encode(c)?;
-        if let Some(d) = self.replay(c)? {
-            return Ok(d);
-        }
         let pending = self
             .connection
             .query_row(
@@ -942,7 +955,10 @@ impl Store {
                     .optional()
                     .map_err(db)?;
                 f.exposed = staged == Some(bytes(&f.original)?);
-                let request = tx
+                // FR-1686 permits a complete E191 finding inventory before the
+                // original E192 arrives. Keep that member unexposed with unknown
+                // event identity; stage_finding attaches the original atomically.
+                if let Some(request) = tx
                     .query_row(
                         "SELECT request FROM review_intake_original WHERE id=?1",
                         [bytes(&f.original.id)?],
@@ -950,15 +966,18 @@ impl Store {
                     )
                     .optional()
                     .map_err(db)?
-                    .ok_or_else(|| refusal(Refusal::IncompleteInventory))?;
-                let original: Command = decode(&request)?;
-                if !canonical_event_ref(&original.id) {
-                    return Err(failure(
-                        ErrorCode::InvalidInput,
-                        "staged E192 original identity is not a canonical event UUID",
-                    ));
+                {
+                    let original: Command = decode(&request)?;
+                    if !canonical_event_ref(&original.id) {
+                        return Err(failure(
+                            ErrorCode::InvalidInput,
+                            "staged E192 original identity is not a canonical event UUID",
+                        ));
+                    }
+                    f.original_event = Some(original.id);
+                } else {
+                    f.original_event = None;
                 }
-                f.original_event = Some(original.id);
             }
         }
         if decision.row == "M45-T007" {

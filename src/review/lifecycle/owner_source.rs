@@ -21,6 +21,39 @@ use quoin_core::{
 use serde_json::{Value, json};
 use std::path::Path;
 
+struct OwnerReadLock<'a> {
+    connection: &'a rusqlite::Connection,
+    active: bool,
+}
+
+impl<'a> OwnerReadLock<'a> {
+    fn begin(connection: &'a rusqlite::Connection) -> Result<Self, CoreError> {
+        connection
+            .execute_batch("BEGIN IMMEDIATE")
+            .map_err(|_| owner_error("Board protected owner write lock is unavailable"))?;
+        Ok(Self {
+            connection,
+            active: true,
+        })
+    }
+
+    fn commit(mut self) -> Result<(), CoreError> {
+        self.connection
+            .execute_batch("COMMIT")
+            .map_err(|_| owner_error("Board protected owner snapshot could not close"))?;
+        self.active = false;
+        Ok(())
+    }
+}
+
+impl Drop for OwnerReadLock<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = self.connection.execute_batch("ROLLBACK");
+        }
+    }
+}
+
 const M45_MODEL: &str = "35c79953d3a2661d7d2524ff33f8bed0f5478fcb";
 const M46_MODEL: &str = "41f48ac162370be75959a8ef48259690cb5130a1";
 
@@ -79,6 +112,11 @@ pub(super) fn envelope(
     q: &Qualified,
     publication: &Publication,
 ) -> Result<(QualifiedRef, Vec<u8>), ContractError> {
+    if !canonical_uuid(&c.scope.review.issued_id) {
+        return Err(invalid(
+            "Quoin-facing review identity must be a canonical non-nil UUID",
+        ));
+    }
     let encoded = serde_json::to_value(publication)
         .map_err(|_| invalid("event payload cannot be encoded"))?;
     let payload = encoded
@@ -259,7 +297,7 @@ pub(super) fn envelope(
         "payload": payload,
         "program_revision": c.scope.program_revision,
         "case_revision": c.scope.case,
-        "assignment_epoch": {"assignment":c.scope.assignment,"epoch":c.scope.epoch},
+        "assignment_epoch": coordinate(&c.scope.assignment.subject, &c.scope.epoch),
     });
     let bytes =
         serde_json::to_vec(&envelope).map_err(|_| invalid("event envelope cannot be encoded"))?;
@@ -300,11 +338,43 @@ fn revision_matches(record: &Record, query: &Revision) -> bool {
 }
 
 fn revision_matches_scope(scope: &ReviewScope, query: &Revision) -> bool {
-    scope.subject.members.iter().any(|member| {
-        member.candidate.subject.issuer == query.specification.repository
-            && member.candidate.subject.issued_id == query.specification.specification_id
-            && member.candidate.revision == query.revision
-    })
+    scope
+        .subject
+        .members
+        .iter()
+        .filter(|member| member_matches_revision(member, query))
+        .count()
+        == 1
+}
+
+fn member_matches_revision(member: &Member, query: &Revision) -> bool {
+    member.candidate.subject.issuer == query.specification.repository
+        && member.candidate.subject.issued_id == query.specification.specification_id
+        && member.candidate.revision == query.revision
+}
+
+fn event_member_matches(
+    record: &Record,
+    event_kind: &str,
+    payload: &Value,
+    query: &Revision,
+) -> Result<bool, CoreError> {
+    if !matches!(event_kind, "E192" | "E193" | "E194" | "E195") {
+        return Ok(revision_matches(record, query));
+    }
+    let Some(value) = payload.get("finding") else {
+        return Err(owner_error("finding event has no original finding"));
+    };
+    let finding: Finding = serde_json::from_value(value.clone())
+        .map_err(|_| owner_error("finding event fails the Board owner codec"))?;
+    let matches = record
+        .scope
+        .subject
+        .members
+        .iter()
+        .filter(|member| member_matches_revision(member, query))
+        .collect::<Vec<_>>();
+    Ok(matches.len() == 1 && matches[0] == &finding.member)
 }
 
 fn record_has_event(record: &Record, event: &QualifiedRef) -> bool {
@@ -436,6 +506,9 @@ impl OwnerSource for store::Store {
             .get("event_kind")
             .and_then(Value::as_str)
             .ok_or_else(|| owner_error("persisted Board event kind is absent"))?;
+        if !event_member_matches(&record, event_kind, &payload, &query.revision)? {
+            return Ok(None);
+        }
         serde_json::from_value::<Publication>(json!({
             "event": event_kind,
             "body": payload,
@@ -500,8 +573,12 @@ impl OwnerSource for store::Store {
                 let finding_value = payload
                     .get("finding")
                     .ok_or_else(|| owner_error("E192 finding is absent"))?;
-                let finding: QuoinFinding = serde_json::from_value(finding_value.clone())
-                    .map_err(|_| owner_error("E192 finding fails its owner codec"))?;
+                let finding: Finding = serde_json::from_value(finding_value.clone())
+                    .map_err(|_| owner_error("E192 finding fails its Board owner codec"))?;
+                let finding = QuoinFinding {
+                    id: finding.id,
+                    record: as_object(finding_value)?,
+                };
                 let provider = record
                     .posting
                     .as_ref()
@@ -534,8 +611,12 @@ impl OwnerSource for store::Store {
                 let finding_value = payload
                     .get("finding")
                     .ok_or_else(|| owner_error("E194 finding is absent"))?;
-                let finding: QuoinFinding = serde_json::from_value(finding_value.clone())
-                    .map_err(|_| owner_error("E194 finding fails its owner codec"))?;
+                let finding: Finding = serde_json::from_value(finding_value.clone())
+                    .map_err(|_| owner_error("E194 finding fails its Board owner codec"))?;
+                let finding = QuoinFinding {
+                    id: finding.id,
+                    record: as_object(finding_value)?,
+                };
                 let head = payload
                     .get("correction_head")
                     .ok_or_else(|| owner_error("E194 correction head is absent"))?;
@@ -603,11 +684,9 @@ impl OwnerSource for store::Store {
         query: &OwnerQuery,
         visit: &mut dyn FnMut(&OwnerCut) -> Result<(), CoreError>,
     ) -> Result<(), CoreError> {
-        let transaction = self
+        let snapshot = OwnerReadLock::begin(&self.connection)?;
+        let mut statement = self
             .connection
-            .unchecked_transaction()
-            .map_err(|_| owner_error("Board protected owner snapshot is unavailable"))?;
-        let mut statement = transaction
             .prepare("SELECT payload FROM review_current ORDER BY id")
             .map_err(|_| owner_error("Board current review index is unavailable"))?;
         let records = statement
@@ -622,17 +701,13 @@ impl OwnerSource for store::Store {
             issuer: query.original.issuer.clone(),
             issued_id: query.original.event_id.clone(),
         };
-        let subject_owner = self
-            .record_for_event(&query_submission)
-            .map_err(|_| owner_error("Board original event owner lookup failed"))?;
         for bytes in records {
             let record: Record = serde_json::from_slice(&bytes)
                 .map_err(|_| owner_error("Board current review record is unreadable"))?;
-            let exact_event = record_has_event(&record, &query_submission)
-                || subject_owner.as_ref().is_some_and(|owner| {
-                    owner.scope.review == record.scope.review
-                        && owner.scope.round == record.scope.round
-                });
+            // A subject match is not event lineage. Approval, submission and
+            // withdrawal inputs require their own typed owner records; never
+            // select a review merely because an unknown event names its subject.
+            let exact_event = record_has_event(&record, &query_submission);
             if exact_event
                 && record.scope.program_revision.as_ref() == Some(&query.program_revision)
                 && revision_matches(&record, &query.revision)
@@ -650,6 +725,39 @@ impl OwnerSource for store::Store {
                 "Board has no exact current review for this cut",
             ));
         };
+        let pending_fence: bool = self
+            .connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM review_source_fence WHERE source=?1)",
+                [serde_json::to_vec(&record.source())
+                    .map_err(|_| owner_error("Board review source key cannot be encoded"))?],
+                |row| row.get(0),
+            )
+            .map_err(|_| owner_error("Board source fence index is unavailable"))?;
+        if pending_fence {
+            return Err(owner_error(
+                "Board review source has an unsettled native invalidation",
+            ));
+        }
+        let submission = record
+            .submission
+            .as_ref()
+            .ok_or_else(|| owner_error("original M02 submission identity is unknown"))?;
+        let submission_envelope = self
+            .original_event(submission)
+            .map_err(|_| owner_error("original M02 submission lookup failed"))?
+            .ok_or_else(|| owner_error("Board admission has no authenticated M02 E016 original"))?;
+        let submission_envelope: Value = serde_json::from_slice(&submission_envelope)
+            .map_err(|_| owner_error("original M02 submission envelope is unreadable"))?;
+        if submission_envelope
+            .get("event_kind")
+            .and_then(Value::as_str)
+            != Some("E016")
+        {
+            return Err(owner_error(
+                "Board admission source is not the original M02 E016 submission",
+            ));
+        }
         let assigned = record.reviewer.as_ref().map(|actor| QuoinPrincipal {
             issuer: actor.principal.issuer.clone(),
             id: actor.principal.issued_id.clone(),
@@ -659,14 +767,25 @@ impl OwnerSource for store::Store {
                 .recorded_event
                 .as_ref()
                 .ok_or_else(|| owner_error("legacy E191 event identity is unknown"))?;
-            let reviewer = assigned
-                .clone()
-                .ok_or_else(|| owner_error("assigned reviewer is unavailable"))?;
-            let method = record
+            let posting = record
                 .posting
                 .as_ref()
-                .map(|posting| posting.method.clone())
-                .ok_or_else(|| owner_error("recorded review method is unavailable"))?;
+                .ok_or_else(|| owner_error("recorded review posting is unavailable"))?;
+            if !record.applicable || posting.disposition != PostingDisposition::RecordedCurrent {
+                return Err(owner_error(
+                    "stale or superseded posting cannot qualify as the current review",
+                ));
+            }
+            let reviewer = QuoinPrincipal {
+                issuer: posting.reviewer.issuer.clone(),
+                id: posting.reviewer.issued_id.clone(),
+            };
+            if assigned.as_ref() != Some(&reviewer) {
+                return Err(owner_error(
+                    "recorded reviewer no longer matches the current assignment",
+                ));
+            }
+            let method = posting.method.clone();
             let findings = record
                 .findings
                 .iter()
@@ -731,10 +850,6 @@ impl OwnerSource for store::Store {
         } else {
             None
         };
-        let submission = record
-            .submission
-            .as_ref()
-            .ok_or_else(|| owner_error("original review submission identity is unknown"))?;
         let review = ReviewReadback {
             revision: query.revision.clone(),
             current,
@@ -751,79 +866,18 @@ impl OwnerSource for store::Store {
         };
         let mut cut = OwnerCut::default();
         cut.review = Some(review);
-        let resubmission =
-            record.scope.prior.is_some() && record.submission.as_ref() == Some(&query_submission);
-        if resubmission {
-            for finding in &record.findings {
-                let Some(proposal) = finding.proposal.as_ref() else {
-                    continue;
-                };
-                let (verified_revision, applicable_head) = finding
-                    .verification
-                    .as_ref()
-                    .ok_or_else(|| owner_error("resubmission proposal has no E194 verification"))?;
-                if *verified_revision != proposal.revision {
-                    return Err(owner_error("resubmission proposal verification is stale"));
-                }
-                let proposal_event = finding
-                    .proposal_events
-                    .last()
-                    .and_then(Option::as_ref)
-                    .ok_or_else(|| owner_error("current E193 identity is unknown"))?;
-                let bytes = self
-                    .original_event(proposal_event)
-                    .map_err(|_| owner_error("original E193 envelope is unavailable"))?
-                    .ok_or_else(|| owner_error("original E193 envelope is absent"))?;
-                let original: Value = serde_json::from_slice(&bytes)
-                    .map_err(|_| owner_error("original E193 envelope is unreadable"))?;
-                let payload = original
-                    .get("payload")
-                    .ok_or_else(|| owner_error("original E193 payload is absent"))?;
-                serde_json::from_value::<Publication>(json!({
-                    "event": "E193",
-                    "body": payload,
-                }))
-                .map_err(|_| owner_error("original E193 fails the strict catalogue codec"))?;
-                let published = payload
-                    .get("proposed_result")
-                    .ok_or_else(|| owner_error("original E193 proposal is absent"))?;
-                if published
-                    != &serde_json::to_value(proposal)
-                        .map_err(|_| owner_error("current proposal cannot be encoded"))?
-                {
-                    return Err(owner_error("original E193 differs from current proposal"));
-                }
-                let requested: QuoinEventId = original
-                    .get("causation_event_id")
-                    .cloned()
-                    .ok_or_else(|| owner_error("original E193 request identity is absent"))
-                    .and_then(|value| {
-                        serde_json::from_value(value)
-                            .map_err(|_| owner_error("original E193 request identity is invalid"))
-                    })?;
-                if !store::valid_event_ref(&QualifiedRef {
-                    kind: "event".into(),
-                    issuer: requested.issuer.clone(),
-                    issued_id: requested.event_id.clone(),
-                }) {
-                    return Err(owner_error(
-                        "original E019 identity is not a canonical event",
-                    ));
-                }
-                cut.proposals.push(
-                    quoin_core::runtime::design_approval::owners::VerificationProposal {
-                        requested,
-                        resubmission: query.original.clone(),
-                        finding: finding.original.id.clone(),
-                        proposal: SubjectRevision {
-                            subject: finding.original.id.clone(),
-                            revision: proposal.revision.to_string(),
-                        },
-                        original: quoin_event(proposal_event)?,
-                        applicable_head: applicable_head.clone(),
-                    },
-                );
-            }
+        if record.scope.prior.is_some()
+            && record
+                .findings
+                .iter()
+                .any(|finding| finding.proposal.is_some())
+        {
+            // The durable Board record has the E189 admission and the original
+            // E193/E194 chain, but not the authenticated E016 resubmission ID.
+            // Do not mislabel the current verification query as that resubmission.
+            return Err(owner_error(
+                "delta proposal cut lacks its authenticated E016 resubmission original",
+            ));
         }
         if let Some(posting) = record.posting.as_ref()
             && posting.complete
@@ -915,8 +969,6 @@ impl OwnerSource for store::Store {
             });
         }
         visit(&cut)?;
-        transaction
-            .commit()
-            .map_err(|_| owner_error("Board protected owner snapshot could not close"))
+        snapshot.commit()
     }
 }

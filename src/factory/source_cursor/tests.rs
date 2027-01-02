@@ -28,14 +28,24 @@ fn ordinary_observation_cursor_keeps_verified_page_and_continuation_together() {
         committed_watermark: None,
         verified_page: b"canonical page facts".to_vec(),
     };
-    store.checkpoint(&pending).unwrap();
+    store.checkpoint(&pending, None).unwrap();
     assert_eq!(store.load(&pending.scope).unwrap(), Some(pending.clone()));
     assert_eq!(
         store.verified_pages(&pending.scope).unwrap(),
         vec![b"canonical page facts".to_vec()]
     );
 
-    store.settle(&pending.scope).unwrap();
+    store
+        .settle(
+            &pending.scope,
+            (
+                pending.observation_bound.millis(),
+                pending.version_cut.clone(),
+                pending.pages,
+                pending.complete,
+            ),
+        )
+        .unwrap();
     let retained = store.load(&pending.scope).unwrap().unwrap();
     assert_eq!(retained.continuation.as_deref(), Some("opaque-page-2"));
     assert!(store.verified_pages(&pending.scope).unwrap().is_empty());
@@ -47,10 +57,68 @@ fn ordinary_observation_cursor_keeps_verified_page_and_continuation_together() {
         verified_page: b"final page facts".to_vec(),
         ..pending
     };
-    store.checkpoint(&complete).unwrap();
-    store.settle(&complete.scope).unwrap();
+    store.checkpoint(&complete, Some(&retained)).unwrap();
+    store
+        .settle(
+            &complete.scope,
+            (
+                complete.observation_bound.millis(),
+                complete.version_cut.clone(),
+                complete.pages,
+                complete.complete,
+            ),
+        )
+        .unwrap();
     assert_eq!(store.load(&complete.scope).unwrap(), None);
     assert!(store.verified_pages("repo/7/100/200").unwrap().is_empty());
+}
+
+#[test]
+fn ordinary_observation_checkpoint_and_settlement_reject_stale_writers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cache.sqlite");
+    let mut store = ObservationCursorStore::open(&path).unwrap();
+    let base = ObservationCursor {
+        scope: "repo/7/100/200".into(),
+        repository: Repository::new("owner/repo").unwrap(),
+        scope_revision: 7,
+        since: Some(time(100)),
+        observation_bound: time(200),
+        continuation: Some("page-2".into()),
+        version_cut: "provider-cut-200".into(),
+        pages: 1,
+        complete: false,
+        facet_evidence: BTreeMap::new(),
+        committed_watermark: None,
+        verified_page: b"page-1".to_vec(),
+    };
+    store.checkpoint(&base, None).unwrap();
+    let advanced = ObservationCursor {
+        pages: 2,
+        verified_page: b"page-2".to_vec(),
+        ..base.clone()
+    };
+    store.checkpoint(&advanced, Some(&base)).unwrap();
+    let stale = ObservationCursor {
+        pages: 2,
+        verified_page: b"stale-page-2".to_vec(),
+        ..base.clone()
+    };
+    assert!(store.checkpoint(&stale, Some(&base)).is_err());
+    assert!(
+        store
+            .settle(
+                &base.scope,
+                (
+                    base.observation_bound.millis(),
+                    base.version_cut.clone(),
+                    base.pages,
+                    base.complete
+                ),
+            )
+            .is_err()
+    );
+    assert_eq!(store.load(&base.scope).unwrap(), Some(advanced));
 }
 
 struct Evidence {
