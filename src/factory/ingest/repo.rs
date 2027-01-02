@@ -764,14 +764,14 @@ fn visit_provider_pulls(
             for pull in pulls {
                 let updated = pull.updated()?;
                 if !restart_after_invalidation
-                    && previous_updated.is_some_and(|previous| updated > previous)
+                    && previous_updated.is_some_and(|previous| updated.millis() > previous)
                 {
                     return Err(Unreadable(format!(
                         "GitHub {repository} cached Repo pages changed update order"
                     )));
                 }
                 if !restart_after_invalidation {
-                    previous_updated = Some(updated);
+                    previous_updated = Some(updated.millis());
                 }
                 if updated <= bound && !cutoff.is_some_and(|cutoff| updated < cutoff) {
                     if pull.detail_key().is_none() {
@@ -868,12 +868,12 @@ fn visit_provider_pulls(
         let mut reached_overlap = false;
         for pull in &pulls {
             let updated = pull.updated()?;
-            if previous_updated.is_some_and(|previous| updated > previous) {
+            if previous_updated.is_some_and(|previous| updated.millis() > previous) {
                 return Err(Unreadable(format!(
                     "GitHub {repository} Repo pages changed update order"
                 )));
             }
-            previous_updated = Some(updated);
+            previous_updated = Some(updated.millis());
             if pull.detail_key().is_none() {
                 return Err(Unreadable(format!(
                     "GitHub {repository} pull {} omitted stable source identity",
