@@ -44,15 +44,17 @@ pub struct ProtectedGrantSpendReadback {
 
 /// Readback of one already committed M12 assignment original.
 ///
-/// This projection is available after an uncertain publication response. It
-/// proves what Board committed without retrying the reservation, grant spend,
-/// or Relay publication.
+/// This projection proves what Board committed without retrying the
+/// reservation or grant spend. It does not prove that Relay publication
+/// succeeded.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct ProtectedAssignmentReadback {
     /// The Board-owned assignment identity and current owner revision.
     pub assignment: SubjectRevision,
     /// The committed M12 phase.
     pub phase: String,
+    /// Publication remains unknown until the owning Relay receipt is read.
+    pub publication: ProtectedPublicationState,
     /// The lane named by the original assignment.
     pub lane: String,
     /// Tickets in the exact original order.
@@ -61,6 +63,24 @@ pub struct ProtectedAssignmentReadback {
     pub epochs: Vec<u64>,
     /// Exact M05 E036 spends committed with the M12 issue.
     pub grant_spends: Vec<ProtectedGrantSpendReadback>,
+}
+
+/// Publication status known to the Board M12 owner readback.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProtectedPublicationState {
+    /// Board has no authenticated M17 receipt for this projection.
+    Unknown,
+}
+
+impl ProtectedPublicationState {
+    /// Stable plain-text spelling for the command readback.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+        }
+    }
 }
 
 /// The protected fleet assignment route either commits a new assignment or

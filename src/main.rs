@@ -1206,7 +1206,7 @@ fn output_outcome(output: &Output) -> Outcome {
         Output::Fleet(_) => Outcome::Ok,
         Output::FleetAssign(report) if report.succeeded() => Outcome::Ok,
         Output::FleetAssign(_) => Outcome::Internal,
-        Output::ProtectedAssignmentReadback(_) => Outcome::Ok,
+        Output::ProtectedAssignmentReadback(_) => Outcome::Partial,
         // A committed tick succeeded; per-host defects are in its `complete` field and
         // `unavailable` list, not in the exit status.
         Output::CadenceDue(report) if report.exit_code() == 1 => Outcome::Partial,
@@ -5079,10 +5079,11 @@ fn render_human(output: &Output) -> String {
         }
         Output::FleetAssign(report) => ix_board::fleet::assign::render_text(report),
         Output::ProtectedAssignmentReadback(readback) => format!(
-            "recovered protected assignment={} revision={} phase={} lane={} tickets={} epochs={} grant_spends={}",
+            "held protected assignment={} revision={} phase={} publication={} lane={} tickets={} epochs={} grant_spends={}",
             readback.assignment.subject.issued_id,
             readback.assignment.revision,
             readback.phase,
+            readback.publication.as_str(),
             readback.lane,
             readback.tickets.join(","),
             readback
@@ -7997,6 +7998,7 @@ mod fleet_assign_output {
                     revision: "1".into(),
                 },
                 phase: "Committed".into(),
+                publication: ix_board::plan::assign::ProtectedPublicationState::Unknown,
                 lane: "test-server:test-workspace:test-lane".into(),
                 tickets: vec!["SWM-2163".into()],
                 epochs: vec![3],
@@ -8012,10 +8014,11 @@ mod fleet_assign_output {
             },
         );
         let text = render_human(&output);
-        assert!(text.contains("recovered protected assignment=order-1"));
+        assert!(text.contains("held protected assignment=order-1"));
+        assert!(text.contains("publication=unknown"));
         assert!(text.contains("epochs=3"));
         assert!(text.contains("grant_spends=SWM-2163:e036-1"));
-        assert_eq!(output_outcome(&output).code(), 0);
+        assert!(matches!(output_outcome(&output), Outcome::Partial));
     }
 }
 

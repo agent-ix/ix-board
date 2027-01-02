@@ -2233,7 +2233,7 @@ pub(crate) fn read_current(
         }
         (assigned.revision.to_string(), current.status.state.clone())
     } else {
-        (member.case.revision.clone(), "Assigned".into())
+        return Err(Hold::Unverified("M12 current case owner read"));
     };
     let adoption = movement.adopted.as_ref().ok_or(Hold::Unverified("E075"))?;
     let native = &adoption.native;
@@ -2390,6 +2390,7 @@ pub(crate) fn read_committed(
             revision: movement.order.to_string(),
         },
         phase: format!("{:?}", movement.phase),
+        publication: crate::plan::assign::ProtectedPublicationState::Unknown,
         lane: movement.proposal.lane.clone(),
         tickets: tickets.to_vec(),
         epochs: movement.proposal.epochs(),
@@ -2888,8 +2889,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[trace("FR-1572-AC-2", "FR-1572-AC-5")]
+    fn protected_readback_refuses_standalone_members_without_current_case_owner_evidence() {
+        let (mut db, program) = governing::Record::ready_fixture();
+        enroll(&mut db, &program);
+        let mut journal = Journal::open(&mut db, &program).unwrap();
+        let mut proposal = setup(&mut journal, Route::Native);
+        proposal.members.truncate(1);
+        proposal.members[0].case = version("standalone");
+        proposal.members[0].declarations.case_kind = version("incident");
+        proposal.members[0].change = None;
+        set_kind(&mut proposal);
+        let active = reach(&mut journal, proposal, "Active");
+        let current_program = journal.program.clone();
+        let case = active.proposal.members[0].case.subject.clone();
+        drop(journal);
+
+        assert_eq!(
+            read_current(&mut db, &current_program, &case),
+            Err(Hold::Unverified("M12 current case owner read"))
+        );
+    }
+
+    #[test]
     #[trace("FR-1572-AC-1", "FR-1572-AC-3", "FR-061-AC-2")]
-    fn lost_publication_reply_reads_the_exact_committed_order_and_spends_without_reissue() {
+    fn unconfirmed_publication_retry_reads_the_exact_committed_order_and_spends_without_reissue() {
         let (mut db, program) = governing::Record::ready_fixture();
         let program_name = program.name().to_owned();
         enroll(&mut db, &program);
@@ -2902,12 +2926,12 @@ pub(crate) mod tests {
             .iter()
             .filter_map(|member| member.change.as_ref().map(|(case, _)| case.ticket.clone()))
             .collect::<Vec<_>>();
-        let order = Move::propose(&mut journal, proposal)
-            .unwrap()
-            .reserve(&mut journal)
-            .unwrap()
-            .issue(&mut journal)
-            .unwrap();
+        let mut competing_proposal = proposal.clone();
+        competing_proposal.id = key("competing-order");
+        let proposed = Move::propose(&mut journal, proposal).unwrap();
+        assert!(Move::propose(&mut journal, competing_proposal).is_err());
+        let reserved = proposed.reserve(&mut journal).unwrap();
+        let order = reserved.issue(&mut journal).unwrap();
         order.deliver_changes(&mut journal).unwrap();
         let assignment = order.proposal.id.clone();
         let original_spends = spends(&journal.rows).count();
@@ -2929,6 +2953,10 @@ pub(crate) mod tests {
         assert_eq!(readback.lane, lane);
         assert_eq!(readback.tickets, tickets);
         assert_eq!(readback.phase, "Committed");
+        assert_eq!(
+            readback.publication,
+            crate::plan::assign::ProtectedPublicationState::Unknown
+        );
         assert_eq!(readback.grant_spends.len(), original_spends);
         assert!(
             readback
