@@ -750,6 +750,7 @@ fn visit_provider_pulls(
         .as_ref()
         .filter(|cursor| !start_new_cut && cursor.continuation.is_some())
         .and_then(|cursor| cursor.last_updated);
+    let mut cached_previous_updated = None;
     if let Some(cursor) = &existing {
         let Some(store) = &mut store else {
             return Err(Unreadable("GitHub cursor has no SQLite owner".into()));
@@ -764,14 +765,14 @@ fn visit_provider_pulls(
             for pull in pulls {
                 let updated = pull.updated()?;
                 if !restart_after_invalidation
-                    && previous_updated.is_some_and(|previous| updated.millis() > previous)
+                    && cached_previous_updated.is_some_and(|previous| updated.millis() > previous)
                 {
                     return Err(Unreadable(format!(
                         "GitHub {repository} cached Repo pages changed update order"
                     )));
                 }
                 if !restart_after_invalidation {
-                    previous_updated = Some(updated.millis());
+                    cached_previous_updated = Some(updated.millis());
                 }
                 if updated <= bound && !cutoff.is_some_and(|cutoff| updated < cutoff) {
                     if pull.detail_key().is_none() {
@@ -790,7 +791,8 @@ fn visit_provider_pulls(
                                 .values()
                                 .map(|pull: &GitHubPull| pull.number.to_string())
                                 .collect();
-                            retained.extend(verified_prefix.iter().map(|pull| pull.number.to_string()));
+                            retained
+                                .extend(verified_prefix.iter().map(|pull| pull.number.to_string()));
                             retained.insert(stale_number.to_string());
                             store
                                 .restart_after_stale_detail(
@@ -892,6 +894,12 @@ fn visit_provider_pulls(
         for pull in pulls {
             let updated = pull.updated()?;
             if updated > bound {
+                // This occurrence moved beyond the immutable cut while its detail
+                // was being revalidated. Keep the prior verified positive and let
+                // the next overlapping cut observe the newer version.
+                if restart_after_invalidation {
+                    restart_keys.remove(&pull.number.to_string());
+                }
                 continue;
             }
             if cutoff.is_some_and(|cutoff| updated < cutoff) {
@@ -925,9 +933,7 @@ fn visit_provider_pulls(
                                 .values()
                                 .map(|pull: &GitHubPull| pull.number.to_string()),
                         );
-                        retained.extend(
-                            verified_page.iter().map(|pull| pull.number.to_string()),
-                        );
+                        retained.extend(verified_page.iter().map(|pull| pull.number.to_string()));
                         retained.insert(pull.number.to_string());
                         store
                             .restart_after_stale_detail(
@@ -972,7 +978,9 @@ fn visit_provider_pulls(
                 pages,
                 complete: scan_complete,
                 restart_keys: restart_keys.clone(),
-                restart_mode: restart_after_invalidation && !scan_complete,
+                // Keep the marker until downstream settlement, including a completed
+                // cut that may be replayed after a crash before its append.
+                restart_mode: restart_after_invalidation,
                 last_updated: previous_updated,
                 committed_watermark: existing
                     .as_ref()

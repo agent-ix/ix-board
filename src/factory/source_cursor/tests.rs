@@ -253,9 +253,7 @@ fn stale_detail_restart_keeps_prior_verified_pages_and_drops_only_stale_suffix()
         verified_page: b"fresh provider page one".to_vec(),
         ..restarted.clone()
     };
-    store
-        .checkpoint(&fresh_page_one, Some(&restarted))
-        .unwrap();
+    store.checkpoint(&fresh_page_one, Some(&restarted)).unwrap();
     let after_wake = store.load(&fresh_page_one.scope).unwrap().unwrap();
     assert!(after_wake.restart_mode);
     assert_eq!(after_wake.restart_keys, page_one.restart_keys);
@@ -266,7 +264,7 @@ fn stale_detail_restart_keeps_prior_verified_pages_and_drops_only_stale_suffix()
         pages: 4,
         complete: true,
         restart_keys: BTreeSet::new(),
-        restart_mode: false,
+        restart_mode: true,
         last_updated: Some(180),
         verified_page: b"fresh provider page two reconciled retained pulls".to_vec(),
         ..after_wake.clone()
@@ -276,7 +274,7 @@ fn stale_detail_restart_keeps_prior_verified_pages_and_drops_only_stale_suffix()
         .unwrap();
     let settled = store.load(&fresh_page_two.scope).unwrap().unwrap();
     assert!(settled.complete);
-    assert!(!settled.restart_mode);
+    assert!(settled.restart_mode);
     assert!(settled.restart_keys.is_empty());
 }
 
