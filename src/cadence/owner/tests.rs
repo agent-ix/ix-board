@@ -112,8 +112,10 @@ fn job_record(state: j::State) -> j::Record {
 }
 fn series() -> m::Declaration {
     m::Declaration {
+        job: job().job,
         series: rev("series"),
         owner: id("actor"),
+        target: id("target"),
         producers: vec![id("actor")],
         required: vec![m::Source {
             source: id("source"),
@@ -147,21 +149,28 @@ fn measurement_claim() -> m::Claim {
     }
 }
 fn attempt() -> m::Attempt {
-    m::Attempt {
+    let mut attempt = m::Attempt {
         id: id("publication-attempt"),
         series: series().series,
         period: id("period"),
         sealed_revision: 1,
-        cut: rev("sealed-cut"),
-        payload: original("sealed-payload"),
-        target: id("target"),
+        samples: vec![sample()],
+        cut: rev("period"),
+        payload: original("period"),
+        target: series().target,
         expected_target_revision: 1,
         ordering: 100,
         collected_at: 150,
         expires_at: 250,
         coverage: m::Coverage::Complete,
         gaps: vec![],
-    }
+    };
+    attempt.payload.bytes = crate::measurement::rendered_payload(&attempt).unwrap();
+    attempt
+}
+fn refresh_attempt_payload(attempt: &mut m::Attempt) {
+    attempt.payload.source = attempt.cut.clone();
+    attempt.payload.bytes = crate::measurement::rendered_payload(attempt).unwrap();
 }
 fn target() -> m::TargetReceipt {
     m::TargetReceipt {
@@ -169,6 +178,14 @@ fn target() -> m::TargetReceipt {
         receipt: original("target-original"),
         target_revision: 2,
         current_ordering: 100,
+    }
+}
+fn target_slot() -> m::TargetSlot {
+    m::TargetSlot {
+        target: series().target,
+        revision: 1,
+        ordering: 100,
+        current_attempt: None,
     }
 }
 fn journal() -> m::JournalReceipt {
@@ -186,6 +203,7 @@ fn measurement(state: m::State) -> m::Record {
         samples: vec![sample()],
         refused: vec![],
         sealed_revision: Some(1),
+        sealed_cut: Some(rev("period")),
         coverage: Some(m::Coverage::Complete),
         gaps: vec![],
         attempt: if state == m::State::Publishing {
@@ -384,6 +402,13 @@ fn command(action: Action, subject: &str) -> Command {
     }
 }
 fn qualified(c: &Command, facts: Vec<Fact>) -> Qualified {
+    qualified_with_capabilities(c, facts, caps())
+}
+fn qualified_with_capabilities(
+    c: &Command,
+    facts: Vec<Fact>,
+    capabilities: BTreeSet<Capability>,
+) -> Qualified {
     let mut observations = vec![Observation {
         original: original("authority"),
         fact: Fact::Authority(
@@ -391,7 +416,7 @@ fn qualified(c: &Command, facts: Vec<Fact>) -> Qualified {
                 principal: c.actor.clone(),
                 subject: c.subject.clone(),
                 revision: c.revision,
-                capabilities: caps(),
+                capabilities,
                 basis: AuthorityBasis::Native {
                     declaration: rev("actual-native-service"),
                     no_assignment: original("positive-no-assignment").into(),
@@ -410,6 +435,24 @@ fn qualified(c: &Command, facts: Vec<Fact>) -> Qualified {
             subject: c.subject.clone(),
             revision: c.revision,
             observations,
+        },
+    }
+}
+fn measurement_capability(action: &m::Action) -> Capability {
+    match action {
+        m::Action::Declare { .. } => Capability::DeclareSeries,
+        m::Action::Start { .. }
+        | m::Action::Collect { .. }
+        | m::Action::Seal { .. }
+        | m::Action::Finish { .. } => Capability::Collect,
+        m::Action::Publish { .. }
+        | m::Action::ObservePublication
+        | m::Action::PublicationFailed { .. } => Capability::PublishMeasurement,
+        m::Action::Expire => Capability::MeasurementClock,
+        m::Action::Overdue => Capability::Schedule,
+        m::Action::Annotate { event } => match event {
+            m::Event::E244 | m::Event::E245 => Capability::Schedule,
+            _ => Capability::Collect,
         },
     }
 }
@@ -877,8 +920,14 @@ fn operating_m64_source_rows_select_exact_state_events_and_refusals() {
             }
             9 | 10 => {
                 r.sealed_revision = None;
-                if row.to == "Partial" {
-                    r.samples.clear()
+                // This accepted row is the real empty-source case. Construct its
+                // missing required sample from the case identity, independent of
+                // the expected output state.
+                if matches!(
+                    binding.id.as_str(),
+                    "M64_T10_E247_actor_3_62" | "M64_T10_E482_actor_3_64"
+                ) {
+                    r.samples.clear();
                 }
                 facts.push(Fact::MeasurementClaim(measurement_claim().into()));
                 m::Action::Finish {
@@ -892,11 +941,13 @@ fn operating_m64_source_rows_select_exact_state_events_and_refusals() {
             11 => m::Action::Overdue,
             12 | 13 => {
                 let mut a = attempt();
+                facts.push(Fact::MeasurementSlot(target_slot().into()));
                 if n == 13 {
                     r.coverage = Some(m::Coverage::Partial);
                     r.gaps = series().required;
                     a.coverage = m::Coverage::Partial;
                     a.gaps = r.gaps.clone();
+                    refresh_attempt_payload(&mut a);
                 }
                 m::Action::Publish { attempt: a }
             }
@@ -941,7 +992,15 @@ fn operating_m64_source_rows_select_exact_state_events_and_refusals() {
             _ => panic!("unhandled {}", binding.id),
         };
         let c = command(Action::Measurement(action.into()), "period");
-        let q = qualified(&c, facts);
+        let capability = if n == 23 {
+            Capability::NativeHandle
+        } else {
+            measurement_capability(match &c.action {
+            Action::Measurement(action) => action.as_ref(),
+            _ => unreachable!(),
+            })
+        };
+        let q = qualified_with_capabilities(&c, facts, [capability].into_iter().collect());
         let expected_evidence = q
             .cut
             .observations
@@ -982,11 +1041,42 @@ fn operating_m64_source_rows_select_exact_state_events_and_refusals() {
         };
         assert_eq!(d.refusal, expected, "{} refusal", binding.id);
         match n {
-            12 | 13 => assert!(matches!(
-                d.effects.as_slice(),
-                [Effect::PublishMeasurement { .. }]
-            )),
-            16 | 26 => assert!(matches!(d.effects.as_slice(), [Effect::Reconcile { .. }])),
+            12 | 13 => {
+                let [Effect::PublishMeasurement { attempt: published }] = d.effects.as_slice()
+                else {
+                    panic!("{} publication effect shape", binding.id)
+                };
+                assert_eq!(published.series, series().series, "{} series", binding.id);
+                assert_eq!(published.period, series().period, "{} period", binding.id);
+                assert_eq!(published.target, series().target, "{} target", binding.id);
+                assert_eq!(published.samples, vec![sample()], "{} samples", binding.id);
+                assert_eq!(
+                    published.coverage,
+                    if n == 13 {
+                        m::Coverage::Partial
+                    } else {
+                        m::Coverage::Complete
+                    },
+                    "{} coverage",
+                    binding.id
+                );
+                assert_eq!(
+                    published.gaps,
+                    if n == 13 {
+                        series().required
+                    } else {
+                        vec![]
+                    },
+                    "{} gaps",
+                    binding.id
+                );
+            }
+            16 | 26 => assert_eq!(
+                d.effects,
+                vec![Effect::Reconcile {
+                    attempt: attempt().id
+                }]
+            ),
             _ => assert!(d.effects.is_empty(), "{} unexpected effect", binding.id),
         }
         visited.insert(binding.id.clone());
@@ -1234,6 +1324,7 @@ fn operating_m74_all_typed_edges_keep_exact_candidate_and_effect_custody() {
                 r.publications.push(provider());
                 let mut p = provider();
                 actor = p.observer.clone();
+                p.original = original(&format!("provider-observation-{operation}"));
                 if operation == "m74_record_wrong_publication" {
                     p.entry.commit = "b".repeat(40);
                     expected_refusal = Some(Refusal::WrongScope);
@@ -1511,7 +1602,7 @@ fn named(mut c: Command, name: &str, revision: u64) -> Command {
 }
 fn apply(s: &mut store::Store, p: &mut Sources, c: &Command, facts: Vec<Fact>) -> Decision {
     p.allow(c, facts);
-    s.execute(c, p).unwrap()
+    s.execute(c, p).unwrap_or_else(|error| panic!("{}: {error:?}", c.id.issued_id))
 }
 
 #[test]
@@ -1743,6 +1834,72 @@ fn operating_measurement_public_route_requires_exact_target_and_journal_preservi
     );
     let mut a = attempt();
     a.sealed_revision = d.revision;
+    a.cut.revision = d.revision.to_string();
+    refresh_attempt_payload(&mut a);
+    let mut changed_payload = a.clone();
+    changed_payload.payload.bytes.push(b'!');
+    let changed_payload_command = named(
+        command(
+            Action::Measurement(m::Action::Publish {
+                attempt: changed_payload,
+            }
+            .into()),
+            "period",
+        ),
+        "changed-rendered-payload",
+        d.revision,
+    );
+    p.allow(
+        &changed_payload_command,
+        vec![Fact::MeasurementSlot(target_slot().into())],
+    );
+    assert_eq!(
+        s.execute(&changed_payload_command, &mut p)
+            .unwrap_err()
+            .code,
+        ErrorCode::Unauthorized
+    );
+    let mut changed_target = a.clone();
+    changed_target.target = id("substituted-target");
+    let changed_target_command = named(
+        command(
+            Action::Measurement(m::Action::Publish {
+                attempt: changed_target,
+            }
+            .into()),
+            "period",
+        ),
+        "changed-publication-target",
+        d.revision,
+    );
+    p.allow(
+        &changed_target_command,
+        vec![Fact::MeasurementSlot(target_slot().into())],
+    );
+    assert_eq!(
+        s.execute(&changed_target_command, &mut p)
+            .unwrap_err()
+            .code,
+        ErrorCode::Unauthorized
+    );
+    let mut changed_cas = a.clone();
+    changed_cas.expected_target_revision += 1;
+    let changed_cas_command = named(
+        command(
+            Action::Measurement(m::Action::Publish {
+                attempt: changed_cas,
+            }
+            .into()),
+            "period",
+        ),
+        "changed-target-cas",
+        d.revision,
+    );
+    p.allow(&changed_cas_command, vec![Fact::MeasurementSlot(target_slot().into())]);
+    assert_eq!(
+        s.execute(&changed_cas_command, &mut p).unwrap_err().code,
+        ErrorCode::Unauthorized
+    );
     let c = named(
         command(
             Action::Measurement(m::Action::Publish { attempt: a.clone() }.into()),
@@ -1751,7 +1908,12 @@ fn operating_measurement_public_route_requires_exact_target_and_journal_preservi
         "publish",
         d.revision,
     );
-    let d = apply(&mut s, &mut p, &c, vec![]);
+    let d = apply(
+        &mut s,
+        &mut p,
+        &c,
+        vec![Fact::MeasurementSlot(target_slot().into())],
+    );
     assert_eq!(
         d.effects,
         vec![Effect::PublishMeasurement { attempt: a.clone() }]
@@ -1807,10 +1969,30 @@ fn operating_measurement_public_route_requires_exact_target_and_journal_preservi
         vec![Fact::MeasurementTarget(t.clone().into())],
     );
     assert_eq!(d.refusal, Some(Refusal::UnknownEvidence));
+    assert_eq!(s.read(&observe.subject).unwrap().unwrap().0, d.revision);
+    assert_eq!(d.revision, uncertain.revision);
     assert!(matches!(
         d.effects.as_slice(),
         [Effect::JournalMeasurement { .. }]
     ));
+    let mut conflicting_target = t.clone();
+    conflicting_target.receipt = original("different-target-write");
+    let conflicting_observe = named(
+        command(
+            Action::Measurement(m::Action::ObservePublication.into()),
+            "period",
+        ),
+        "conflicting-target-replay",
+        d.revision,
+    );
+    p.allow(
+        &conflicting_observe,
+        vec![Fact::MeasurementTarget(conflicting_target.into())],
+    );
+    assert_eq!(
+        s.execute(&conflicting_observe, &mut p).unwrap_err().code,
+        ErrorCode::Unauthorized
+    );
     let mut j = journal();
     j.attempt = a.id.clone();
     j.target_receipt = t.receipt.clone();
@@ -1848,6 +2030,68 @@ fn operating_measurement_public_route_requires_exact_target_and_journal_preservi
             .filter(|e| matches!(e, Effect::PublishMeasurement { .. }))
             .count(),
         1
+    );
+}
+
+#[test]
+#[trace("FR-1695-AC-1")]
+fn measurement_claim_requires_the_declared_m57_job_and_period() {
+    let command = command(
+        Action::Measurement(
+            m::Action::Start {
+                event: m::Event::E246,
+            }
+            .into(),
+        ),
+        "period",
+    );
+    let mut claim = measurement_claim();
+    claim.run.declaration.job = rev("other-scheduled-job");
+    claim.run.due.schedule = claim.run.declaration.job.clone();
+    let q = qualified(&command, vec![Fact::MeasurementClaim(claim.into())]);
+    let mut record = measurement(m::State::Scheduled);
+    record.claim = None;
+    assert_eq!(
+        crate::measurement::select(&command, Some(&record), &q).unwrap_err(),
+        Refusal::WrongScope
+    );
+    let q = qualified(
+        &command,
+        vec![Fact::MeasurementClaim(measurement_claim().into())],
+    );
+    let started = crate::measurement::select(&command, Some(&record), &q).unwrap();
+    assert_eq!(started.row, "M64-T02");
+    assert!(matches!(started.next, Some(Record::Measurement(next)) if next.claim == Some(measurement_claim())));
+    record.declaration.job = rev("changed-job");
+    assert_eq!(
+        crate::measurement::select(&command, Some(&record), &q).unwrap_err(),
+        Refusal::WrongScope
+    );
+}
+
+#[test]
+#[trace("FR-1695-AC-1", "FR-1695-AC-2")]
+fn measurement_collect_refuses_neighboring_actor_without_changing_exact_sample_cut() {
+    let mut command = command(
+        Action::Measurement(
+            m::Action::Collect {
+                event: m::Event::E260,
+                sample: sample(),
+            }
+            .into(),
+        ),
+        "period",
+    );
+    command.actor = id("neighboring-actor");
+    let q = qualified_with_capabilities(
+        &command,
+        vec![Fact::Sample(sample().into())],
+        [Capability::Collect].into_iter().collect(),
+    );
+    let record = measurement(m::State::Collecting);
+    assert_eq!(
+        crate::measurement::select(&command, Some(&record), &q).unwrap_err(),
+        Refusal::WrongScope
     );
 }
 
@@ -2054,6 +2298,101 @@ fn operating_source_fence_keeps_uncertain_native_pend_and_blocks_other_writer_an
         )
         .unwrap()
     );
+}
+
+#[test]
+#[trace("FR-1693-AC-3")]
+fn due_recovery_does_not_reopen_a_successfully_settled_run_period() {
+    let command = command(Action::Cadence(j::Action::RecoverDue.into()), "job");
+    let mut settled = job_record(j::State::NotDue);
+    settled.completions.push(completion());
+    let q = qualified(
+        &command,
+        vec![Fact::Due(
+            j::DueEvaluation::Original {
+                due: due(),
+                publication: None,
+            }
+            .into(),
+        )],
+    );
+    let decision = crate::cadence::owner::transition::select(&command, Some(&settled), &q)
+        .expect("original due publication can recover without reopening its completed period");
+    let Some(Record::Cadence(projected)) = decision.next else {
+        panic!("wrong owner record")
+    };
+    assert_eq!(projected.state, j::State::NotDue);
+    assert_eq!(projected.current_due, Some(due().id));
+}
+
+#[test]
+#[trace("FR-1693-AC-4")]
+fn prepared_unenrolled_operation_recovers_without_a_native_pend_row() {
+    let mut s = store::Store::from_connection(Connection::open_in_memory().unwrap()).unwrap();
+    let mut p = Sources::default();
+    let c = named(
+        command(
+            Action::Cadence(j::Action::Control { enabled: false }.into()),
+            "job",
+        ),
+        "prepared-unenrolled-control",
+        1,
+    );
+    p.allow(&c, vec![]);
+    let old = job_record(j::State::Scheduled);
+    let q = qualified(&c, vec![]);
+    let decision = crate::cadence::owner::transition::select(&c, Some(&old), &q).unwrap();
+    let cut = p.cuts.get(&c.id).unwrap();
+    s.connection
+        .execute(
+            "INSERT INTO operating_current VALUES(?1,?2,?3)",
+            rusqlite::params![
+                serde_json::to_vec(&c.subject).unwrap(),
+                1,
+                serde_json::to_vec(&Record::Cadence(Box::new(old))).unwrap(),
+            ],
+        )
+        .unwrap();
+    s.connection
+        .execute(
+            "INSERT INTO operating_prepared VALUES(?1,?2,?3,?4)",
+            rusqlite::params![
+                serde_json::to_vec(&c.id).unwrap(),
+                serde_json::to_vec(&c).unwrap(),
+                serde_json::to_vec(cut).unwrap(),
+                serde_json::to_vec(&decision).unwrap(),
+            ],
+        )
+        .unwrap();
+    s.connection
+        .execute(
+            "INSERT INTO operating_fence VALUES(?1,?2,?3)",
+            rusqlite::params![
+                serde_json::to_vec(&c.subject).unwrap(),
+                serde_json::to_vec(&c.id).unwrap(),
+                serde_json::to_vec(&c).unwrap(),
+            ],
+        )
+        .unwrap();
+    let recovery = Recovery {
+        id: id("unenrolled-current-recovery"),
+        operation: c.id.clone(),
+        subject: c.subject.clone(),
+        handler: id("current-handler"),
+        original: original("unenrolled-recovery-original"),
+    };
+    p.recoveries.insert(recovery.id.clone(), recovery.clone());
+    let done = s.recover_original(&recovery, &mut p).unwrap();
+    assert_eq!(done.row, "M57-T23");
+    assert_eq!(p.pend_calls, 0);
+    assert!(s.connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM operating_pending WHERE id=?1)",
+            [serde_json::to_vec(&c.id).unwrap()],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap()
+        == false);
 }
 
 #[test]
@@ -2339,6 +2678,41 @@ fn operating_release_public_route_requires_assessment_original_claim_provider_an
         vec![Fact::Candidate(candidate().into())],
     );
     assert_eq!(d.row, "M74-T01");
+    let mut concurrent_candidate = candidate();
+    concurrent_candidate.revision.subject = id("concurrent-project-release");
+    concurrent_candidate.reason = r::Reason::SecurityFix;
+    concurrent_candidate.ticket = Some(id("security-ticket"));
+    concurrent_candidate.entries[0].repository = id("other-repository");
+    let mut concurrent_duty = duty_request();
+    concurrent_duty.candidate = concurrent_candidate.clone();
+    let mut concurrent = named(
+        command(
+            Action::Release(
+                r::Action::Open {
+                    candidate: concurrent_candidate.clone(),
+                    duty: concurrent_duty.into(),
+                }
+                .into(),
+            ),
+            "concurrent-project-release",
+        ),
+        "second-open-project",
+        0,
+    );
+    if let Action::Release(action) = &mut concurrent.action
+        && let r::Action::Open { duty, .. } = action.as_mut()
+    {
+        duty.opening = concurrent.original.clone();
+    }
+    p.allow(
+        &concurrent,
+        vec![Fact::Candidate(concurrent_candidate.into())],
+    );
+    assert_eq!(
+        s.execute(&concurrent, &mut p).unwrap_err().code,
+        ErrorCode::ConflictingOriginals,
+        "a distinct repository cannot open a second live release for the same project"
+    );
     let overlap_subject = id("overlapping-release");
     let mut overlap_candidate = candidate();
     overlap_candidate.revision.subject = overlap_subject.clone();
@@ -2515,17 +2889,35 @@ fn operating_release_public_route_requires_assessment_original_claim_provider_an
         vec![Fact::ReleaseProvider(provider().into())],
     );
     assert_eq!(d.row, "M74-T15");
+    let mut reused_publication_receipt = named(
+        command(Action::Release(r::Action::Confirm.into()), "release"),
+        "E304-reused-E303-receipt",
+        d.revision,
+    );
+    reused_publication_receipt.actor = id("observer");
+    assert_eq!(
+        apply(
+            &mut s,
+            &mut p,
+            &reused_publication_receipt,
+            vec![Fact::ReleaseProvider(provider().into())],
+        )
+        .refusal,
+        Some(Refusal::NotIndependent)
+    );
     let mut confirm = named(
         command(Action::Release(r::Action::Confirm.into()), "release"),
-        "E304-confirm",
+        "E304-independent-confirmation",
         d.revision,
     );
     confirm.actor = id("observer");
+    let mut independent_provider_readback = provider();
+    independent_provider_readback.original = original("independent-E304-provider-readback");
     let done = apply(
         &mut s,
         &mut p,
         &confirm,
-        vec![Fact::ReleaseProvider(provider().into())],
+        vec![Fact::ReleaseProvider(independent_provider_readback.into())],
     );
     let Some(Record::Release(r)) = &done.next else {
         panic!("wrong owner")
@@ -2566,6 +2958,65 @@ fn operating_release_public_route_requires_assessment_original_claim_provider_an
     assert!(
         s.outbox().unwrap().is_empty(),
         "original foreign/canonical inputs retain their issuer rather than becoming replacement facts"
+    );
+}
+
+#[test]
+#[trace("FR-1628-AC-2", "FR-1628-AC-4")]
+fn release_hold_survives_freeze_and_reassessment_until_exact_resume_evidence() {
+    let command = command(Action::Release(r::Action::Authorize.into()), "release");
+    let mut held = release(r::State::Accepted);
+    held.hold = Some(original("earlier-hold"));
+    let q = qualified(
+        &command,
+        vec![
+            Fact::ReleaseAuthority(authorization().into()),
+            Fact::Assessment(assessment().into()),
+        ],
+    );
+    assert_eq!(
+        crate::release::select(&command, Some(&held), &q).unwrap_err(),
+        Refusal::UnknownEvidence,
+        "an intervening freeze and acceptance cannot clear an outstanding hold"
+    );
+}
+
+#[test]
+#[trace("FR-1628-AC-2", "FR-1628-AC-3")]
+fn release_new_claim_rechecks_current_authority_and_assessment() {
+    let command = command(Action::Release(r::Action::ObserveClaim.into()), "release");
+    let mut current = release(r::State::Authorized);
+    current.dispatch = None;
+    let mut expired = authorization();
+    if let r::Authorization::Standing { valid_until, .. } = &mut expired {
+        valid_until.observed = valid_until.deadline;
+    }
+    let q = qualified(
+        &command,
+        vec![
+            Fact::ReleaseClaim(dispatch().into()),
+            Fact::ReleaseAuthority(expired.into()),
+            Fact::Assessment(assessment().into()),
+        ],
+    );
+    assert_eq!(
+        crate::release::select(&command, Some(&current), &q).unwrap_err(),
+        Refusal::Unauthorized
+    );
+
+    let mut changed_assessment = assessment();
+    changed_assessment.acceptance = original("replacement-assessment-acceptance");
+    let q = qualified(
+        &command,
+        vec![
+            Fact::ReleaseClaim(dispatch().into()),
+            Fact::ReleaseAuthority(authorization().into()),
+            Fact::Assessment(changed_assessment.into()),
+        ],
+    );
+    assert_eq!(
+        crate::release::select(&command, Some(&current), &q).unwrap_err(),
+        Refusal::WrongCandidate
     );
 }
 
@@ -2652,7 +3103,14 @@ fn operating_release_guards_hold_on_missing_current_assessment_wrong_timer_or_un
     r.state = r::State::Authorized;
     let mut c = command(Action::Release(r::Action::ObserveClaim.into()), "release");
     c.actor = id("current-native-handler");
-    let mut q = qualified(&c, vec![Fact::ReleaseClaim(dispatch().into())]);
+    let mut q = qualified(
+        &c,
+        vec![
+            Fact::ReleaseClaim(dispatch().into()),
+            Fact::ReleaseAuthority(authorization().into()),
+            Fact::Assessment(assessment().into()),
+        ],
+    );
     if let Fact::Authority(a) = &mut q.cut.observations[0].fact {
         a.capabilities = BTreeSet::from([Capability::NativeHandle]);
     }

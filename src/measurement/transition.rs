@@ -10,6 +10,7 @@ use ix_factory_contracts::{
     operations::{Action as Operation, Record as OwnerRecord},
 };
 use ix_trace_rs::implements;
+use serde::Serialize;
 use std::collections::BTreeSet;
 
 fn result(
@@ -33,8 +34,10 @@ fn result(
 }
 #[implements("FR-1695-AC-1")]
 fn valid(d: &Declaration) -> bool {
-    d.series.validate().is_ok()
+    d.job.validate().is_ok()
+        && d.series.validate().is_ok()
         && d.owner.validate().is_ok()
+        && d.target.validate().is_ok()
         && !d.producers.is_empty()
         && !d.required.is_empty()
         && d.starts_at < d.ends_at
@@ -54,6 +57,8 @@ fn claim(c: &Command, q: &Qualified, r: &Record) -> Result<Claim, Refusal> {
         }
     })?;
     if v.series != r.declaration.series
+        || v.run.declaration.job != r.declaration.job
+        || v.run.due.schedule != r.declaration.job
         || v.run.due.period != r.declaration.period
         || v.run.worker != c.actor
     {
@@ -64,7 +69,7 @@ fn claim(c: &Command, q: &Qualified, r: &Record) -> Result<Claim, Refusal> {
     }
     Ok(v.clone())
 }
-#[implements("FR-1695-AC-2")]
+#[implements("FR-1695-AC-2", "FR-1695-AC-3")]
 fn seal(r: &mut Record, revision: u64) {
     r.gaps = r
         .declaration
@@ -85,6 +90,40 @@ fn seal(r: &mut Record, revision: u64) {
         State::Partial
     };
     r.sealed_revision = Some(revision);
+    r.sealed_cut = Some(ix_factory_contracts::identity::SubjectRevision {
+        subject: r.declaration.period.clone(),
+        revision: revision.to_string(),
+    });
+}
+
+#[derive(Serialize)]
+struct Rendered<'a> {
+    series: &'a ix_factory_contracts::identity::SubjectRevision,
+    period: &'a ix_factory_contracts::identity::QualifiedRef,
+    sealed_revision: u64,
+    cut: &'a ix_factory_contracts::identity::SubjectRevision,
+    collected_at: u64,
+    expires_at: u64,
+    coverage: Coverage,
+    gaps: &'a [Source],
+    samples: &'a [Sample],
+}
+
+/// Canonical immutable payload represented by an M64 publication attempt.
+#[implements("FR-1695-AC-3")]
+pub(crate) fn rendered_payload(attempt: &Attempt) -> Result<Vec<u8>, Refusal> {
+    serde_json::to_vec(&Rendered {
+        series: &attempt.series,
+        period: &attempt.period,
+        sealed_revision: attempt.sealed_revision,
+        cut: &attempt.cut,
+        collected_at: attempt.collected_at,
+        expires_at: attempt.expires_at,
+        coverage: attempt.coverage,
+        gaps: &attempt.gaps,
+        samples: &attempt.samples,
+    })
+    .map_err(|_| Refusal::UnknownEvidence)
 }
 #[implements("FR-1695-AC-1", "FR-1695-AC-2", "FR-1695-AC-3")]
 pub(crate) fn select(
@@ -125,6 +164,7 @@ pub(crate) fn select(
                 samples: vec![],
                 refused: vec![],
                 sealed_revision: None,
+                sealed_cut: None,
                 coverage: None,
                 gaps: vec![],
                 attempt: None,
@@ -311,11 +351,29 @@ pub(crate) fn select(
                 return Err(Refusal::UnsettledCustody);
             }
             let d = &r.declaration;
+            let slot = q.fact(|fact| {
+                if let Fact::MeasurementSlot(slot) = fact {
+                    Some(slot.as_ref())
+                } else {
+                    None
+                }
+            })?;
             if attempt.series != d.series
                 || attempt.period != d.period
                 || Some(attempt.sealed_revision) != r.sealed_revision
                 || Some(attempt.coverage) != r.coverage
                 || attempt.gaps != r.gaps
+                || attempt.samples != r.samples
+                || attempt.cut != *r.sealed_cut.as_ref().ok_or(Refusal::UnknownEvidence)?
+                || attempt.target != d.target
+                || slot.target != attempt.target
+                || slot.revision != attempt.expected_target_revision
+                || slot.target.validate().is_err()
+                || attempt.ordering < slot.ordering
+                || (attempt.ordering == slot.ordering
+                    && slot.current_attempt.as_ref().is_some_and(|current| {
+                        attempt.id.issued_id <= current.issued_id
+                    }))
                 || attempt.expires_at != d.expires_at
                 || attempt.ordering != d.starts_at
                 || attempt.collected_at
@@ -326,6 +384,8 @@ pub(crate) fn select(
                         .ok_or(Refusal::UnknownEvidence)?
                 || attempt.cut.validate().is_err()
                 || attempt.payload.validate().is_err()
+                || attempt.payload.source != attempt.cut
+                || attempt.payload.bytes != rendered_payload(attempt)?
                 || attempt.target.validate().is_err()
             {
                 return Err(Refusal::WrongScope);
@@ -364,7 +424,6 @@ pub(crate) fn select(
                 return Err(Refusal::WrongScope);
             }
             target.receipt.validate().map_err(|_| Refusal::WrongScope)?;
-            r.publication = Some(target.clone());
             let journal = q.fact(|f| {
                 if let Fact::Journal(v) = f {
                     Some(v.as_ref())
@@ -391,6 +450,7 @@ pub(crate) fn select(
                 .original
                 .validate()
                 .map_err(|_| Refusal::WrongScope)?;
+            r.publication = Some(target.clone());
             r.journal = Some(journal.clone());
             r.state = State::Published;
             result(c, q, 14, Some(r), None, &[], vec![])

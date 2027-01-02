@@ -5,6 +5,8 @@ pub use ix_factory_contracts::operations::measurement::*;
 mod transition;
 use ix_trace_rs::implements;
 pub(crate) use transition::select;
+#[cfg(test)]
+pub(crate) use transition::rendered_payload;
 
 /// Execute one exact-period command through authenticated owning sources.
 #[implements("FR-1695-AC-5")]

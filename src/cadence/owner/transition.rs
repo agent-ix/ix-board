@@ -255,7 +255,16 @@ pub(super) fn select(
             if !r.dues.contains(d) {
                 return Err(Refusal::WrongScope);
             }
-            if r.current_due.as_ref() == Some(&d.id)
+            let settled_success = r.run.as_ref().is_some_and(|run| {
+                run.due == *d
+                    && r.completions.iter().any(|completion| {
+                        completion.run == run.id
+                            && completion.claim == run.claim
+                            && completion.outcome == RunOutcome::Succeeded
+                    })
+            });
+            if !settled_success
+                && r.current_due.as_ref() == Some(&d.id)
                 && r.enabled
                 && !live(&r)
                 && matches!(

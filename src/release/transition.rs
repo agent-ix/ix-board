@@ -478,7 +478,7 @@ pub(crate) fn select(
             authority(&r, a)?;
             current_assessment(&r, q)?;
             let row = if r.state == State::Held { 20 } else { 10 };
-            if r.state == State::Held {
+            if r.hold.is_some() {
                 let resume = q.fact(|f| {
                     if let Fact::ReleaseResume(v) = f {
                         Some(v.as_ref())
@@ -566,10 +566,6 @@ pub(crate) fn select(
             if !matches!(r.state, State::Authorized | State::Publishing) {
                 return Err(Refusal::WrongPhase);
             }
-            authority(
-                &r,
-                r.authorization.as_ref().ok_or(Refusal::UnknownEvidence)?,
-            )?;
             let d = q.fact(|f| {
                 if let Fact::ReleaseClaim(v) = f {
                     Some(v.as_ref())
@@ -577,10 +573,25 @@ pub(crate) fn select(
                     None
                 }
             })?;
-            dispatch(&r, d)?;
-            if r.dispatch.as_ref().is_some_and(|old| old != d) {
+            if r.dispatch.as_ref() == Some(d) {
+                return result(c, q, 12, Some(r), None, &[], vec![]);
+            }
+            if r.dispatch.is_some() {
                 return Err(Refusal::UnsettledCustody);
             }
+            let current_authority = q.fact(|f| {
+                if let Fact::ReleaseAuthority(v) = f {
+                    Some(v.as_ref())
+                } else {
+                    None
+                }
+            })?;
+            authority(&r, current_authority)?;
+            current_assessment(&r, q)?;
+            if r.authorization.as_ref() != Some(current_authority) {
+                return Err(Refusal::WrongScope);
+            }
+            dispatch(&r, d)?;
             r.dispatch = Some(d.clone());
             r.state = State::Publishing;
             result(c, q, 12, Some(r), None, &[], vec![])
@@ -779,6 +790,15 @@ pub(crate) fn select(
                 }
             })?;
             if r.candidate.authors.contains(&p.observer) || p.observer == r.candidate.executor {
+                return Err(Refusal::NotIndependent);
+            }
+            if c.actor != p.observer
+                || r.publications.iter().any(|old| {
+                    old.entry == p.entry
+                        && old.dispatch == p.dispatch
+                        && old.original == p.original
+                })
+            {
                 return Err(Refusal::NotIndependent);
             }
             if !r

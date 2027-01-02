@@ -13,10 +13,14 @@ use std::collections::BTreeMap;
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Declaration {
+    /// Exact M57 declaration revision whose live run owns this period.
+    pub job: SubjectRevision,
     /// Stable series identity/revision.
     pub series: SubjectRevision,
     /// Exact owner permitted to declare this series.
     pub owner: QualifiedRef,
+    /// Exact publication target selected when the series is declared.
+    pub target: QualifiedRef,
     /// Declared sample producer identities.
     pub producers: Vec<QualifiedRef>,
     /// Every required source/host pair for coverage.
@@ -99,6 +103,8 @@ pub struct Attempt {
     pub period: QualifiedRef,
     /// Sealed owner sample-set revision.
     pub sealed_revision: u64,
+    /// Exact immutable sample set pinned by this publication attempt.
+    pub samples: Vec<Sample>,
     /// Original evidence cut.
     pub cut: SubjectRevision,
     /// Original immutable rendered payload.
@@ -131,6 +137,20 @@ pub struct TargetReceipt {
     pub target_revision: u64,
     /// Actual current target ordering, possibly newer than this historical attempt.
     pub current_ordering: u64,
+}
+
+/// Authenticated current M55 target slot read before an original publication write.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TargetSlot {
+    /// Exact registered target identity.
+    pub target: QualifiedRef,
+    /// Current target revision used by the publication CAS.
+    pub revision: u64,
+    /// Current slot ordering key.
+    pub ordering: u64,
+    /// Attempt that currently owns the slot, if any.
+    pub current_attempt: Option<QualifiedRef>,
 }
 
 /// Original M55 admission of this exact domain fact; never a fabricated E240.
@@ -175,6 +195,8 @@ pub struct Record {
     pub refused: Vec<Sample>,
     /// Sealed revision, absent while collecting.
     pub sealed_revision: Option<u64>,
+    /// Exact owner revision that sealed the sample set.
+    pub sealed_cut: Option<SubjectRevision>,
     /// Original complete/partial classification.
     pub coverage: Option<Coverage>,
     /// Exact missing/invalid source coordinates.

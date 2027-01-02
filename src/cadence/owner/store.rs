@@ -89,10 +89,12 @@ impl Store {
         CREATE TABLE IF NOT EXISTS operating_outbox(id BLOB PRIMARY KEY,payload BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS operating_fence(subject BLOB PRIMARY KEY,operation BLOB NOT NULL,request BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS operating_pending(id BLOB PRIMARY KEY,request BLOB NOT NULL,receipt BLOB);
+        CREATE TABLE IF NOT EXISTS operating_measurement_pending(subject BLOB PRIMARY KEY,attempt BLOB NOT NULL,target BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS operating_prepared(id BLOB PRIMARY KEY,request BLOB NOT NULL,cut BLOB NOT NULL,result BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS operating_recovery(id BLOB PRIMARY KEY,request BLOB NOT NULL,result BLOB NOT NULL,authorization BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS operating_enrollment(id BLOB PRIMARY KEY,request BLOB NOT NULL,receipt BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS operating_release_index(repository BLOB PRIMARY KEY,subject BLOB NOT NULL);
+        CREATE TABLE IF NOT EXISTS operating_open_project(project BLOB PRIMARY KEY,subject BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS operating_finished_project(project BLOB PRIMARY KEY,subject BLOB NOT NULL);").map_err(db)?;
         let actual: i64 = connection
             .query_row("SELECT version FROM operating_meta", [], |r| r.get(0))
@@ -396,6 +398,14 @@ impl Store {
         }
         result
     }
+    #[implements(
+        "FR-1693-AC-2",
+        "FR-1693-AC-4",
+        "FR-1695-AC-3",
+        "FR-1695-AC-4",
+        "FR-1628-AC-1",
+        "FR-1628-AC-3"
+    )]
     fn execute_inner(
         &mut self,
         c: &Command,
@@ -409,6 +419,35 @@ impl Store {
         let old = self.read(&c.subject)?;
         if old.as_ref().map_or(0, |(r, _)| *r) != c.revision {
             return Err(refused(Refusal::StaleRevision));
+        }
+        let pending_measurement: Option<(Vec<u8>, Vec<u8>)> = self
+            .connection
+            .query_row(
+                "SELECT attempt,target FROM operating_measurement_pending WHERE subject=?1",
+                [bytes(&c.subject)?],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(db)?;
+        if let Some((attempt, target)) = &pending_measurement {
+            if !matches!(
+                c.action,
+                Action::Measurement(ref action)
+                    if matches!(action.as_ref(), measurement::Action::ObservePublication)
+            ) {
+                return Err(refused(Refusal::UnsettledCustody));
+            }
+            let observed = q.fact(|fact| {
+                if let Fact::MeasurementTarget(target) = fact {
+                    Some(target.as_ref())
+                } else {
+                    None
+                }
+            })
+            .map_err(refused)?;
+            if bytes(&observed.attempt.id)? != *attempt || bytes(observed)? != *target {
+                return Err(refused(Refusal::UnsettledCustody));
+            }
         }
         let selected = match (&c.action, old.as_ref().map(|(_, r)| r)) {
             (Action::Cadence(_), None) => transition::select(c, None, &q),
@@ -427,6 +466,36 @@ impl Store {
             Ok(d) => d,
             Err(e) => return Err(refused(e)),
         };
+        if d.refusal == Some(Refusal::UnknownEvidence)
+            && matches!(
+                c.action,
+                Action::Measurement(ref action)
+                    if matches!(action.as_ref(), measurement::Action::ObservePublication)
+            )
+        {
+            let target = q.fact(|fact| {
+                if let Fact::MeasurementTarget(target) = fact {
+                    Some(target.as_ref())
+                } else {
+                    None
+                }
+            })
+            .map_err(refused)?;
+            let attempt = bytes(&target.attempt.id)?;
+            let target = bytes(target)?;
+            if let Some((old_attempt, old_target)) = &pending_measurement {
+                if old_attempt != &attempt || old_target != &target {
+                    return Err(refused(Refusal::UnsettledCustody));
+                }
+            } else {
+                self.connection
+                    .execute(
+                        "INSERT INTO operating_measurement_pending(subject,attempt,target) VALUES(?1,?2,?3)",
+                        params![bytes(&c.subject)?, attempt, target],
+                    )
+                    .map_err(db)?;
+            }
+        }
         if d.next.as_ref() == old.as_ref().map(|(_, record)| record) {
             d.revision = c.revision;
         }
@@ -468,6 +537,7 @@ impl Store {
         }
         self.commit(c, d, None)
     }
+    #[implements("FR-1693-AC-2", "FR-1695-AC-3", "FR-1628-AC-1")]
     fn commit(
         &mut self,
         c: &Command,
@@ -504,6 +574,31 @@ impl Store {
         if let Some(Record::Release(r)) = &d.next {
             {
                 let subject = bytes(&c.subject)?;
+                let project = bytes(&r.candidate.project)?;
+                if matches!(r.state, release::State::Confirmed | release::State::Withdrawn) {
+                    tx.execute(
+                        "DELETE FROM operating_open_project WHERE project=?1 AND subject=?2",
+                        params![project, subject],
+                    )
+                    .map_err(db)?;
+                } else {
+                    let existing: Option<Vec<u8>> = tx
+                        .query_row(
+                            "SELECT subject FROM operating_open_project WHERE project=?1",
+                            [&project],
+                            |row| row.get(0),
+                        )
+                        .optional()
+                        .map_err(db)?;
+                    if existing.is_some_and(|existing| existing != subject) {
+                        return Err(refused(Refusal::Conflict));
+                    }
+                    tx.execute(
+                        "INSERT OR IGNORE INTO operating_open_project VALUES(?1,?2)",
+                        params![project, subject],
+                    )
+                    .map_err(db)?;
+                }
                 for entry in &r.candidate.entries {
                     let existing: Option<Vec<u8>> = tx
                         .query_row(
@@ -558,6 +653,11 @@ impl Store {
                 release::State::Confirmed | release::State::Withdrawn
             ) {
                 tx.execute(
+                    "DELETE FROM operating_open_project WHERE subject=?1",
+                    [bytes(&c.subject)?],
+                )
+                .map_err(db)?;
+                tx.execute(
                     "DELETE FROM operating_release_index WHERE subject=?1",
                     [bytes(&c.subject)?],
                 )
@@ -592,6 +692,18 @@ impl Store {
         }
         if let Some(record) = &d.next {
             tx.execute("INSERT INTO operating_current VALUES(?1,?2,?3) ON CONFLICT(subject) DO UPDATE SET revision=excluded.revision,record=excluded.record",params![bytes(&c.subject)?,version(d.revision)?,bytes(record)?]).map_err(db)?;
+        }
+        if matches!(c.action, Action::Measurement(_))
+            && matches!(
+                d.next.as_ref(),
+                Some(Record::Measurement(record)) if record.journal.is_some()
+            )
+        {
+            tx.execute(
+                "DELETE FROM operating_measurement_pending WHERE subject=?1",
+                [bytes(&c.subject)?],
+            )
+            .map_err(db)?;
         }
         tx.execute(
             "INSERT INTO operating_commands VALUES(?1,?2,?3)",
@@ -703,12 +815,19 @@ impl Store {
             )
             .optional()
             .map_err(db)?;
-        let pending = pending.ok_or_else(|| {
-            failure(
-                ErrorCode::NoRecord,
-                "original native pend capture is unavailable",
-            )
-        })?;
+        let Some(pending) = pending else {
+            let source = SubjectRevision {
+                subject: c.subject.clone(),
+                revision: c.revision.to_string(),
+            };
+            if owners.domain(&source)?.is_some() {
+                return Err(failure(
+                    ErrorCode::NoRecord,
+                    "original native pend capture is unavailable",
+                ));
+            }
+            return self.commit(&c, d, Some((r, &authorization)));
+        };
         let pending: PendSourcePermissionDomain = codec::decode(&pending)?;
         if pending.operation != c.id
             || pending.domain.source

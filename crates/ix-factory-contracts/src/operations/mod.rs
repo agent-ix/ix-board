@@ -168,6 +168,7 @@ pub enum Fact {
     Sample(Box<measurement::Sample>),
     MeasurementClaim(Box<measurement::Claim>),
     MeasurementTarget(Box<measurement::TargetReceipt>),
+    MeasurementSlot(Box<measurement::TargetSlot>),
     Journal(Box<measurement::JournalReceipt>),
     Candidate(Box<release::Candidate>),
     Assessment(Box<release::Assessment>),
