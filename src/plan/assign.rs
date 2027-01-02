@@ -725,3 +725,19 @@ pub fn protected(
             .map_err(|e| format!("protected assignment held: {e:?}"))
     })())
 }
+
+/// Read one authenticated current protected assignment cut from Board's M12
+/// owner journal. The case identity selects a member; all authority-bearing
+/// fields are derived from the retained M12 issuance and adoption records.
+/// Unprotected programs do not have an M12 source and are refused.
+pub fn protected_readback(
+    store: &mut dyn ProgramStore,
+    program: &ProgramDefinition,
+    case: &ix_factory_contracts::identity::QualifiedRef,
+) -> Result<ix_factory_contracts::scope::CaseAuthorityCut, String> {
+    if !program.scope().protected() {
+        return Err("program has no protected M12 assignment owner".into());
+    }
+    super::authority::coordination::assignment::read_current(store, program, case)
+        .map_err(|hold| format!("protected M12 assignment read held: {hold:?}"))
+}

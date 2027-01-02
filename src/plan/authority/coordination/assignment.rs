@@ -2173,6 +2173,75 @@ pub(super) fn qualify<'a>(
     Ok(m)
 }
 
+/// Read the current M12 owner cut for one case from Board's retained owner
+/// journal. The caller supplies only the stable case identity; assignment,
+/// epoch, adoption, native coordinates and declarations are reconstructed from
+/// authenticated M12 records and then passed through the same current-custody
+/// qualification used by protected decisions.
+pub(crate) fn read_current(
+    store: &mut dyn ProgramStore,
+    program: &ProgramDefinition,
+    case: &QualifiedRef,
+) -> Result<CaseAuthorityCut, Hold> {
+    let journal = Journal::open(store, program)?;
+    let mut matches = moves(&journal.rows).rev().filter(|movement| {
+        current(&journal.rows, &movement.proposal.id) == Some(*movement)
+            && movement.active.contains(&case.issued_id)
+            && !movement.phase.terminal()
+            && movement
+                .proposal
+                .members
+                .iter()
+                .any(|member| &member.case.subject == case)
+    });
+    let movement = matches
+        .next()
+        .ok_or(Hold::Unverified("M12 current assignment"))?;
+    if matches.next().is_some() {
+        return Err(Hold::Conflict);
+    }
+    let member = movement
+        .proposal
+        .members
+        .iter()
+        .find(|member| &member.case.subject == case)
+        .ok_or(Hold::Stale)?;
+    let adoption = movement.adopted.as_ref().ok_or(Hold::Unverified("E075"))?;
+    let native = &adoption.native;
+    let cut = CaseAuthorityCut {
+        program: movement.proposal.program.clone(),
+        case: member.case.subject.clone(),
+        pre_revision: if let Some((change, _)) = &member.change {
+            adoption
+                .successors
+                .get(&change.ticket)
+                .ok_or(Hold::Unverified("M12 case successor"))?
+                .to_string()
+        } else {
+            member.case.revision.clone()
+        },
+        state: "Assigned".into(),
+        assignment: SubjectRevision {
+            subject: QualifiedRef {
+                kind: "assignment".into(),
+                issuer: "Board".into(),
+                issued_id: movement.proposal.id.id.clone(),
+            },
+            revision: native.revision.to_string(),
+        },
+        assignment_epoch: member.epoch.to_string(),
+        role_assignment: native.role_assignment.clone(),
+        holder: native.holder.clone(),
+        native_session: native.session.clone(),
+        native_generation: native.generation.clone(),
+        grant: native.grant.clone(),
+        adoption: adoption.receipt.clone(),
+        declarations: member.declarations.clone(),
+    };
+    qualify(&journal.rows, &cut, true)?;
+    Ok(cut)
+}
+
 #[implements("FR-1572-AC-2")]
 fn verify_opening(j: &mut Journal<'_>, n: &Native) -> Result<(), Hold> {
     let raw = j
@@ -2635,6 +2704,31 @@ pub(crate) mod tests {
         assert!(
             case_binding_readback_v2_for_caller(&journal, &cut.assignment.subject, &case, &caller,)
                 .is_err()
+        );
+    }
+
+    #[test]
+    #[trace("FR-1572-AC-2", "FR-1572-AC-5")]
+    fn protected_readback_derives_and_rechecks_the_current_m12_cut() {
+        let (mut db, expected) = issued_fixture();
+        let program =
+            crate::program_registry::fetch(&mut db, &expected.program.subject.issued_id).unwrap();
+        let observed =
+            crate::plan::assign::protected_readback(&mut db, &program, &expected.case).unwrap();
+        assert_eq!(observed, expected);
+
+        let mut journal = Journal::open(&mut db, &program).unwrap();
+        let current = qualify(&journal.rows, &expected, true).unwrap().clone();
+        current
+            .update(
+                &mut journal,
+                &key("E076"),
+                Disposition::Fence([expected.case.issued_id.clone()].into()),
+            )
+            .unwrap();
+        drop(journal);
+        assert!(
+            crate::plan::assign::protected_readback(&mut db, &program, &expected.case,).is_err()
         );
     }
 
