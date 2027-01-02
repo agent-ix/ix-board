@@ -233,6 +233,68 @@ pub struct BuildCaseBindingV2 {
     pub worktree: Option<QualifiedRef>,
 }
 
+/// M12-owned portion of an E163/E403 v2 case binding, read from the committed assignment log.
+///
+/// Requester and operation are deliberately absent: M12 does not authenticate the ix-build
+/// request and cannot certify those Build-owned coordinates.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssignmentCaseBindingReadbackV2 {
+    /// Exact committed Board assignment identity.
+    pub assignment: QualifiedRef,
+    /// Immutable M12 assignment order revision.
+    pub assignment_revision: String,
+    /// Exact issuer-qualified selected case member.
+    pub case: QualifiedRef,
+    /// Case revision pinned by the committed member.
+    pub case_revision: String,
+    /// Exact role declaration selected by the committed member.
+    pub role_definition: QualifiedRef,
+    /// Immutable governing role revision.
+    pub role_definition_revision: String,
+    /// Exact task-kind declaration selected by the committed member.
+    pub task_kind_definition: QualifiedRef,
+    /// Immutable governing task-kind revision.
+    pub task_kind_definition_revision: String,
+    /// Current Board-issued epoch for this assignment member.
+    pub assignment_epoch: AssignmentEpoch,
+    /// Governing program revision when the assignment is program-scoped.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub program_revision: Option<SubjectRevision>,
+}
+
+impl Validate for AssignmentCaseBindingReadbackV2 {
+    #[implements("FR-1592-AC-6")]
+    fn validate(&self) -> Result<(), ContractError> {
+        for reference in [
+            &self.assignment,
+            &self.case,
+            &self.role_definition,
+            &self.task_kind_definition,
+        ] {
+            reference.validate()?;
+        }
+        for revision in [
+            &self.assignment_revision,
+            &self.case_revision,
+            &self.role_definition_revision,
+            &self.task_kind_definition_revision,
+        ] {
+            text(revision)?;
+        }
+        self.assignment_epoch.assignment.validate()?;
+        if self.assignment_epoch.assignment != self.assignment {
+            return Err(ContractError::invalid(
+                "M12 case binding epoch names a different assignment",
+            ));
+        }
+        if let Some(program_revision) = &self.program_revision {
+            program_revision.validate()?;
+        }
+        Ok(())
+    }
+}
+
 impl Validate for BuildCaseBindingV2 {
     #[implements("FR-1592-AC-6")]
     fn validate(&self) -> Result<(), ContractError> {
