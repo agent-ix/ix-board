@@ -8,7 +8,9 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 
+use ix_factory_contracts::identity::{QualifiedRef, SubjectRevision};
 use ix_trace_rs::implements;
+use serde::Serialize;
 
 use super::cli::{DEFAULT_MERGED_WITHIN_SECONDS, Write, write_plan};
 use super::document::{Kind, Plan, Risk};
@@ -20,6 +22,56 @@ use super::rules::{Fsl, PackDirs, Rules};
 use super::{PlanCode, PlanError};
 use crate::program_registry::{self, ProgramDefinition};
 use crate::program_store::ProgramStore;
+
+/// One exact M05 spend retained by an M12 assignment original.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct ProtectedGrantSpendReadback {
+    /// The ticket whose grant was spent.
+    pub ticket: String,
+    /// The lane named by the original claim.
+    pub lane: String,
+    /// The exact M05 grant approval.
+    pub approval: QualifiedRef,
+    /// The exact original reservation claim.
+    pub reservation: QualifiedRef,
+    /// The Board assignment that owns the spend.
+    pub assignment: QualifiedRef,
+    /// The M12 ownership epoch installed with the spend.
+    pub epoch: u64,
+    /// The exact E036 original record.
+    pub spend: QualifiedRef,
+}
+
+/// Readback of one already committed M12 assignment original.
+///
+/// This projection is available after an uncertain publication response. It
+/// proves what Board committed without retrying the reservation, grant spend,
+/// or Relay publication.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct ProtectedAssignmentReadback {
+    /// The Board-owned assignment identity and current owner revision.
+    pub assignment: SubjectRevision,
+    /// The committed M12 phase.
+    pub phase: String,
+    /// The lane named by the original assignment.
+    pub lane: String,
+    /// Tickets in the exact original order.
+    pub tickets: Vec<String>,
+    /// Ownership epochs in that same order.
+    pub epochs: Vec<u64>,
+    /// Exact M05 E036 spends committed with the M12 issue.
+    pub grant_spends: Vec<ProtectedGrantSpendReadback>,
+}
+
+/// The protected fleet assignment route either commits a new assignment or
+/// returns the authoritative projection of an existing M12 original.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ProtectedAssignmentOutcome {
+    /// A newly committed provider assignment.
+    Report(crate::fleet::assign::AssignReport),
+    /// An already committed M12 original recovered by exact readback.
+    Readback(ProtectedAssignmentReadback),
+}
 
 /// The command the plan's history names an assignment by.
 const COMMAND: &str = "fleet assign";
@@ -715,15 +767,39 @@ pub fn protected(
     actor: &str,
     lane: &str,
     tickets: &[String],
-) -> Option<Result<crate::fleet::assign::AssignReport, String>> {
+) -> Option<Result<ProtectedAssignmentOutcome, String>> {
     if !program.scope().protected() {
         return None;
     }
     Some((|| {
         let mut store = program_registry::connect().map_err(|e| e.to_string())?;
-        super::authority::grant::assign(&mut store, program, actor, tickets, lane)
-            .map_err(|e| format!("protected assignment held: {e:?}"))
+        protected_with_store(&mut store, program, actor, tickets, lane)
     })())
+}
+
+/// Store-injected protected assignment path used by the CLI and owner tests.
+/// It checks for an exact committed M12 original before entering the write
+/// path, so a lost publication reply cannot reserve or spend a second time.
+pub(crate) fn protected_with_store(
+    store: &mut dyn ProgramStore,
+    program: &ProgramDefinition,
+    actor: &str,
+    tickets: &[String],
+    lane: &str,
+) -> Result<ProtectedAssignmentOutcome, String> {
+    if !program.scope().protected() {
+        return Err("program has no protected M12 assignment owner".into());
+    }
+    if let Some(readback) = super::authority::coordination::assignment::read_committed(
+        store, program, actor, tickets, lane,
+    )
+    .map_err(|e| format!("protected assignment original read held: {e:?}"))?
+    {
+        return Ok(ProtectedAssignmentOutcome::Readback(readback));
+    }
+    super::authority::grant::assign(store, program, actor, tickets, lane)
+        .map(ProtectedAssignmentOutcome::Report)
+        .map_err(|e| format!("protected assignment held: {e:?}"))
 }
 
 /// Read one authenticated current protected assignment cut from Board's M12

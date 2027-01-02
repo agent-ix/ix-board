@@ -2206,21 +2206,42 @@ pub(crate) fn read_current(
         .iter()
         .find(|member| &member.case.subject == case)
         .ok_or(Hold::Stale)?;
+    let (pre_revision, state) = if let Some((issued, _)) = &member.change {
+        let assigned = movement.assigned(&journal, &issued.ticket)?;
+        let current = journal
+            .program
+            .scope()
+            .plan
+            .change(&issued.ticket)
+            .ok_or(Hold::Stale)?;
+        let expected_revision = member
+            .case
+            .revision
+            .parse::<u64>()
+            .map_err(|_| Hold::Conflict)?
+            .checked_add(1)
+            .ok_or(Hold::Stale)?;
+        if assigned.program != journal.program.name()
+            || assigned.ticket != issued.ticket
+            || assigned.revision != expected_revision
+            || assigned.epoch != member.epoch
+            || current.status.ended
+            || current.status.state != "Assigned"
+            || current.status.lane.as_deref() != Some(movement.proposal.lane.as_str())
+        {
+            return Err(Hold::Stale);
+        }
+        (assigned.revision.to_string(), current.status.state.clone())
+    } else {
+        (member.case.revision.clone(), "Assigned".into())
+    };
     let adoption = movement.adopted.as_ref().ok_or(Hold::Unverified("E075"))?;
     let native = &adoption.native;
     let cut = CaseAuthorityCut {
         program: movement.proposal.program.clone(),
         case: member.case.subject.clone(),
-        pre_revision: if let Some((change, _)) = &member.change {
-            adoption
-                .successors
-                .get(&change.ticket)
-                .ok_or(Hold::Unverified("M12 case successor"))?
-                .to_string()
-        } else {
-            member.case.revision.clone()
-        },
-        state: "Assigned".into(),
+        pre_revision,
+        state,
         assignment: SubjectRevision {
             subject: QualifiedRef {
                 kind: "assignment".into(),
@@ -2240,6 +2261,140 @@ pub(crate) fn read_current(
     };
     qualify(&journal.rows, &cut, true)?;
     Ok(cut)
+}
+
+/// Recover one already issued M12 original and its exact M05 spends for the
+/// production retry path. No proposal, reservation, spend, or publication is
+/// written here; a missing or ambiguous original leaves the normal assign
+/// route to decide whether it can start new work.
+pub(crate) fn read_committed(
+    store: &mut dyn ProgramStore,
+    program: &ProgramDefinition,
+    actor: &str,
+    tickets: &[String],
+    lane: &str,
+) -> Result<Option<crate::plan::assign::ProtectedAssignmentReadback>, Hold> {
+    let journal = Journal::open(store, program)?;
+    let mut matches = moves(&journal.rows).filter(|movement| {
+        current(&journal.rows, &movement.proposal.id) == Some(*movement)
+            && matches!(
+                movement.phase,
+                Phase::Committed
+                    | Phase::DispatchPending
+                    | Phase::Delivered
+                    | Phase::Adopted
+                    | Phase::Active
+            )
+            && movement.proposal.lane == lane
+            && movement.proposal.actor == actor
+            && movement.proposal.members.len() == tickets.len()
+            && movement
+                .proposal
+                .members
+                .iter()
+                .filter_map(|member| member.change.as_ref().map(|(case, _)| &case.ticket))
+                .eq(tickets)
+    });
+    let Some(movement) = matches.next() else {
+        return Ok(None);
+    };
+    if matches.next().is_some() {
+        return Err(Hold::Conflict);
+    }
+    let issue = movement.issue.as_ref().ok_or(Hold::Stale)?;
+    if issue.proposal != movement.proposal || issue.changes.len() != tickets.len() {
+        return Err(Hold::Conflict);
+    }
+    for member in &movement.proposal.members {
+        let Some((issued, _)) = &member.change else {
+            continue;
+        };
+        let assigned = movement.assigned(&journal, &issued.ticket)?;
+        let current = journal
+            .program
+            .scope()
+            .plan
+            .change(&issued.ticket)
+            .ok_or(Hold::Stale)?;
+        if assigned.program != journal.program.name()
+            || assigned.ticket != issued.ticket
+            || assigned.epoch != member.epoch
+            || current.status.ended
+            || current.status.state != "Assigned"
+            || current.status.lane.as_deref() != Some(lane)
+        {
+            return Err(Hold::Stale);
+        }
+    }
+    let assignment = movement.proposal.id.clone();
+    let spends = issue
+        .spends
+        .iter()
+        .map(|spend| {
+            let member = movement
+                .proposal
+                .members
+                .iter()
+                .find(|member| {
+                    member
+                        .change
+                        .as_ref()
+                        .is_some_and(|(case, _)| case.ticket == spend.claim.ticket)
+                })
+                .ok_or(Hold::Conflict)?;
+            let change = member.change.as_ref().ok_or(Hold::Conflict)?;
+            if spend.assignment != assignment
+                || spend.claim.ticket != change.0.ticket
+                || spend.claim.lane != lane
+                || spend.epoch != member.epoch
+                || !grant::spent(
+                    &journal.rows,
+                    &spend.claim.ticket,
+                    spend.epoch,
+                    &assignment,
+                    &spend.e036,
+                    &spend.claim.grant.plan,
+                    &spend.claim.grant.predecessor,
+                    lane,
+                )
+            {
+                return Err(Hold::Unverified("M12 exact E036 grant spend"));
+            }
+            let qualified = |kind: &str, original: &Original| QualifiedRef {
+                kind: kind.into(),
+                issuer: original.issuer.clone(),
+                issued_id: original.id.clone(),
+            };
+            Ok(crate::plan::assign::ProtectedGrantSpendReadback {
+                ticket: spend.claim.ticket.clone(),
+                lane: spend.claim.lane.clone(),
+                approval: qualified("grant_approval", &spend.claim.grant.approval),
+                reservation: qualified("grant_reservation", &spend.claim.reservation),
+                assignment: qualified("assignment", &spend.assignment),
+                epoch: spend.epoch,
+                spend: qualified("grant_spend", &spend.e036),
+            })
+        })
+        .collect::<Result<Vec<_>, Hold>>()?;
+    if spends.len() != tickets.len() {
+        return Err(Hold::Unverified("M12 complete exact grant spend set"));
+    }
+    let qualified_assignment = QualifiedRef {
+        kind: "assignment".into(),
+        issuer: "Board".into(),
+        issued_id: assignment.id.clone(),
+    };
+    Ok(Some(crate::plan::assign::ProtectedAssignmentReadback {
+        assignment: SubjectRevision {
+            subject: qualified_assignment,
+            revision: movement.order.to_string(),
+        },
+        phase: format!("{:?}", movement.phase),
+        lane: movement.proposal.lane.clone(),
+        tickets: tickets.to_vec(),
+        epochs: movement.proposal.epochs(),
+        grant_spends: spends,
+    }))
 }
 
 #[implements("FR-1572-AC-2")]
@@ -2729,6 +2884,81 @@ pub(crate) mod tests {
         drop(journal);
         assert!(
             crate::plan::assign::protected_readback(&mut db, &program, &expected.case,).is_err()
+        );
+    }
+
+    #[test]
+    #[trace("FR-1572-AC-1", "FR-1572-AC-3", "FR-061-AC-2")]
+    fn lost_publication_reply_reads_the_exact_committed_order_and_spends_without_reissue() {
+        let (mut db, program) = governing::Record::ready_fixture();
+        let program_name = program.name().to_owned();
+        enroll(&mut db, &program);
+        let mut journal = Journal::open(&mut db, &program).unwrap();
+        let proposal = setup(&mut journal, Route::Relay);
+        let actor = proposal.actor.clone();
+        let lane = proposal.lane.clone();
+        let tickets = proposal
+            .members
+            .iter()
+            .filter_map(|member| member.change.as_ref().map(|(case, _)| case.ticket.clone()))
+            .collect::<Vec<_>>();
+        let order = Move::propose(&mut journal, proposal)
+            .unwrap()
+            .reserve(&mut journal)
+            .unwrap()
+            .issue(&mut journal)
+            .unwrap();
+        order.deliver_changes(&mut journal).unwrap();
+        let assignment = order.proposal.id.clone();
+        let original_spends = spends(&journal.rows).count();
+        assert_eq!(original_spends, tickets.len());
+        drop(journal);
+        let program = crate::program_registry::fetch(&mut db, &program_name).unwrap();
+
+        let readback = match crate::plan::assign::protected_with_store(
+            &mut db, &program, &actor, &tickets, &lane,
+        )
+        .unwrap()
+        {
+            crate::plan::assign::ProtectedAssignmentOutcome::Readback(readback) => readback,
+            crate::plan::assign::ProtectedAssignmentOutcome::Report(_) => {
+                panic!("committed M12 original must take the readback path")
+            }
+        };
+        assert_eq!(readback.assignment.subject.issued_id, assignment.id);
+        assert_eq!(readback.lane, lane);
+        assert_eq!(readback.tickets, tickets);
+        assert_eq!(readback.phase, "Committed");
+        assert_eq!(readback.grant_spends.len(), original_spends);
+        assert!(
+            readback
+                .grant_spends
+                .iter()
+                .all(|spend| spend.assignment.issued_id == assignment.id)
+        );
+
+        let replay = match crate::plan::assign::protected_with_store(
+            &mut db,
+            &program,
+            &actor,
+            &readback.tickets,
+            &lane,
+        )
+        .unwrap()
+        {
+            crate::plan::assign::ProtectedAssignmentOutcome::Readback(readback) => readback,
+            crate::plan::assign::ProtectedAssignmentOutcome::Report(_) => {
+                panic!("replayed M12 original must not enter the assignment write path")
+            }
+        };
+        assert_eq!(replay, readback);
+        let journal = Journal::open(&mut db, &program).unwrap();
+        assert_eq!(spends(&journal.rows).count(), original_spends);
+        assert!(
+            !current(&journal.rows, &assignment)
+                .unwrap()
+                .message
+                .is_some()
         );
     }
 
