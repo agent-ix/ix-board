@@ -8,7 +8,7 @@ use ix_factory_contracts::{
     identity::{QualifiedRef, SubjectRevision},
     review::Source,
 };
-use ix_trace_rs::implements;
+use ix_trace_rs::{implements, trace};
 use quoin_core::{
     error::{CoreError, CoreErrorCode},
     runtime::design_approval::owners::{
