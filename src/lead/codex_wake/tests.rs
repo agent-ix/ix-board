@@ -1270,7 +1270,7 @@ fn exercise_scoped_rebound_wait(test: ScopedWakeTest) {
     }
     let directory = relay.begin_directory_observation(&former.machine).unwrap();
     relay
-        .publish_directory(&former.machine, directory, &recipients)
+        .publish_directory(&directory, &directory.local.source_instance, &recipients)
         .unwrap();
     let heartbeat = serde_json::from_value(json!({
         "machine": former.machine, "pid": 1, "version": "test", "started_at_ms": now,
@@ -1433,7 +1433,11 @@ fn exercise_scoped_rebound_wait(test: ScopedWakeTest) {
         relay.register(&unplaced).unwrap();
         let publication = relay.begin_directory_observation(&former.machine).unwrap();
         relay
-            .publish_directory(&former.machine, publication, &recipients[1..])
+            .publish_directory(
+                &publication,
+                &publication.local.source_instance,
+                &recipients[1..],
+            )
             .unwrap();
         assert!(matches!(
             relay.directory_recipient(&LANE.parse().unwrap()).unwrap(),
@@ -1441,11 +1445,8 @@ fn exercise_scoped_rebound_wait(test: ScopedWakeTest) {
         ));
         assert!(
             relay
-                .publish_scoped_codex_resume(
+                .observe_scoped_codex_resume(
                     &renewed.recipient,
-                    "QSL",
-                    publication,
-                    &unplaced,
                     recipients[0].place.as_ref().unwrap(),
                 )
                 .unwrap()
@@ -1938,7 +1939,7 @@ fn exercise_request_settlement(
         .unwrap();
     assert!(
         relay
-            .publish_directory(&lease.recipient.machine, native, &entries)
+            .publish_directory(&native, &native.local.source_instance, &entries)
             .unwrap()
     );
     let read = |report: &Report| {
