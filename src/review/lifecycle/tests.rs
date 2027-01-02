@@ -229,6 +229,133 @@ fn quoin_owner_event_requires_exact_event_program_and_subject_revision() {
     );
 }
 
+#[trace("FR-1685-AC-4", "FR-1685-AC-5")]
+#[test]
+fn legacy_actor_and_event_body_remain_unavailable_to_quoin() {
+    let (record, _, qualified) = fixture();
+    let event = event_id("legacy-e191");
+    let store = store::Store::from_connection(rusqlite::Connection::open_in_memory().unwrap())
+        .unwrap();
+    let mut legacy_record = serde_json::to_value(&record).unwrap();
+    legacy_record["reviewer"]
+        .as_object_mut()
+        .unwrap()
+        .remove("program_revision");
+    let key = serde_json::to_vec(&(&record.scope.review, record.scope.round)).unwrap();
+    store
+        .connection
+        .execute(
+            "INSERT INTO review_current(id,revision,payload,live) VALUES (?1,?2,?3,NULL)",
+            rusqlite::params![
+                key,
+                record.revision,
+                serde_json::to_vec(&legacy_record).unwrap(),
+            ],
+        )
+        .unwrap();
+    let raw_event = serde_json::json!({
+        "event_id":{"issuer":event.issuer,"event_id":event.issued_id},
+        "event_kind":"E191",
+        "subject_kind":"review",
+        "subject_id":{"id":record.scope.review.issued_id},
+        "payload":{
+            "review":record.scope.review,
+            "record_id":evidence("legacy-provider-receipt")
+        }
+    });
+    store
+        .connection
+        .execute(
+            "INSERT INTO review_original_events(event,envelope) VALUES (?1,?2)",
+            rusqlite::params![
+                serde_json::to_vec(&event).unwrap(),
+                serde_json::to_vec(&raw_event).unwrap(),
+            ],
+        )
+        .unwrap();
+    let candidate = &record.scope.subject.members[0].candidate;
+    let query = quoin_core::runtime::design_approval::owners::OwnerQuery {
+        revision: quoin_core::runtime::design_approval::owners::Revision {
+            specification: quoin_core::runtime::design_approval::owners::SpecRef {
+                repository: candidate.subject.issuer.clone(),
+                specification_id: candidate.subject.issued_id.clone(),
+            },
+            revision: candidate.revision.clone(),
+        },
+        original: quoin_core::runtime::design_approval::owners::EventId {
+            issuer: event.issuer,
+            event_id: event.issued_id,
+        },
+        program_revision: record.scope.program_revision.clone().unwrap(),
+    };
+    use quoin_core::runtime::design_approval::owners::OwnerSource;
+    assert!(store.event(&query).is_err());
+
+    // A legacy E191 body used the older flat QualifiedRef / OriginalEvidence
+    // members. It remains an explicit unavailable original until a preserving
+    // owner codec is added; it is never coerced into the v1 Quoin binding.
+    let mut legacy_body_record = record.clone();
+    legacy_body_record.scope.review.issued_id =
+        uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL, b"legacy-body-review").to_string();
+    legacy_body_record.recorded = true;
+    legacy_body_record.recorded_event = Some(event_id("legacy-e191-body"));
+    legacy_body_record.posting = qualified.facts.posting.clone();
+    let legacy_event = legacy_body_record.recorded_event.clone().unwrap();
+    let legacy_store = store::Store::from_connection(
+        rusqlite::Connection::open_in_memory().unwrap(),
+    )
+    .unwrap();
+    legacy_store
+        .connection
+        .execute(
+            "INSERT INTO review_current(id,revision,payload,live) VALUES (?1,?2,?3,NULL)",
+            rusqlite::params![
+                serde_json::to_vec(&(
+                    &legacy_body_record.scope.review,
+                    legacy_body_record.scope.round
+                ))
+                .unwrap(),
+                legacy_body_record.revision,
+                serde_json::to_vec(&legacy_body_record).unwrap(),
+            ],
+        )
+        .unwrap();
+    let old_body = serde_json::json!({
+        "occurred_at":"2027-01-01T00:00:00Z",
+        "review":legacy_body_record.scope.review,
+        "exact_head":{"hash":legacy_body_record.scope.subject.anchor},
+        "method":{"id":"rust-review"},
+        "author":{"issuer":"ix://test/principals","kind":"principal","issued_id":"reviewer"},
+        "record_id":evidence("legacy-provider-receipt")
+    });
+    let old_envelope = serde_json::json!({
+        "event_id":{"issuer":legacy_event.issuer,"event_id":legacy_event.issued_id},
+        "event_kind":"E191",
+        "producer_identity":{"issuer":"ix://test/principals","id":"reviewer"},
+        "subject_id":{"id":legacy_body_record.scope.review.issued_id},
+        "subject_revision":{"id":legacy_body_record.scope.review.issued_id,"head":legacy_body_record.scope.subject.anchor},
+        "payload":old_body
+    });
+    legacy_store
+        .connection
+        .execute(
+            "INSERT INTO review_original_events(event,envelope) VALUES (?1,?2)",
+            rusqlite::params![
+                serde_json::to_vec(&legacy_event).unwrap(),
+                serde_json::to_vec(&old_envelope).unwrap(),
+            ],
+        )
+        .unwrap();
+    let legacy_query = quoin_core::runtime::design_approval::owners::OwnerQuery {
+        original: quoin_core::runtime::design_approval::owners::EventId {
+            issuer: legacy_event.issuer,
+            event_id: legacy_event.issued_id,
+        },
+        ..query
+    };
+    assert!(legacy_store.event(&legacy_query).is_err());
+}
+
 #[trace("FR-1686-AC-2")]
 #[test]
 fn e194_non_uuid_command_identity_is_refused_before_owner_read() {

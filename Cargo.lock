@@ -3142,6 +3142,7 @@ dependencies = [
  "thiserror",
  "toml 0.8.23",
  "tungstenite",
+ "uuid",
  "yaml_serde",
 ]
 

@@ -16,6 +16,7 @@ fn ordinary_observation_cursor_keeps_verified_page_and_continuation_together() {
     let mut store = ObservationCursorStore::open(&path).unwrap();
     let pending = ObservationCursor {
         scope: "repo/7/100/200".into(),
+        generation: "observation-a".into(),
         repository: repository.clone(),
         scope_revision: 7,
         since: Some(time(100)),
@@ -39,6 +40,7 @@ fn ordinary_observation_cursor_keeps_verified_page_and_continuation_together() {
         .settle(
             &pending.scope,
             (
+                pending.generation.clone(),
                 pending.observation_bound.millis(),
                 pending.version_cut.clone(),
                 pending.pages,
@@ -62,6 +64,7 @@ fn ordinary_observation_cursor_keeps_verified_page_and_continuation_together() {
         .settle(
             &complete.scope,
             (
+                complete.generation.clone(),
                 complete.observation_bound.millis(),
                 complete.version_cut.clone(),
                 complete.pages,
@@ -80,6 +83,7 @@ fn ordinary_observation_checkpoint_and_settlement_reject_stale_writers() {
     let mut store = ObservationCursorStore::open(&path).unwrap();
     let base = ObservationCursor {
         scope: "repo/7/100/200".into(),
+        generation: "observation-b".into(),
         repository: Repository::new("owner/repo").unwrap(),
         scope_revision: 7,
         since: Some(time(100)),
@@ -110,6 +114,7 @@ fn ordinary_observation_checkpoint_and_settlement_reject_stale_writers() {
             .settle(
                 &base.scope,
                 (
+                    base.generation.clone(),
                     base.observation_bound.millis(),
                     base.version_cut.clone(),
                     base.pages,
@@ -119,6 +124,106 @@ fn ordinary_observation_checkpoint_and_settlement_reject_stale_writers() {
             .is_err()
     );
     assert_eq!(store.load(&base.scope).unwrap(), Some(advanced));
+}
+
+#[test]
+fn ordinary_observation_settlement_rejects_same_shape_replacement_generation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cache.sqlite");
+    let mut store = ObservationCursorStore::open(&path).unwrap();
+    let base = ObservationCursor {
+        scope: "repo/7/100/200".into(),
+        generation: "observation-old".into(),
+        repository: Repository::new("owner/repo").unwrap(),
+        scope_revision: 7,
+        since: Some(time(100)),
+        observation_bound: time(200),
+        continuation: None,
+        version_cut: "provider-cut-200".into(),
+        pages: 2,
+        complete: true,
+        facet_evidence: BTreeMap::new(),
+        committed_watermark: None,
+        verified_page: b"old completion".to_vec(),
+    };
+    store.checkpoint(&base, None).unwrap();
+    let replacement = ObservationCursor {
+        generation: "observation-new".into(),
+        verified_page: b"replacement completion".to_vec(),
+        ..base.clone()
+    };
+    // Simulate a fresh same-shaped observation replacing the row after the old
+    // owner's read but before it attempts settlement.
+    store
+        .connection
+        .execute(
+            "UPDATE m54_observation_cursor SET generation=?2, verified_page=?3 WHERE scope=?1",
+            rusqlite::params![
+                replacement.scope,
+                replacement.generation,
+                replacement.verified_page,
+            ],
+        )
+        .unwrap();
+    assert!(
+        store
+            .settle(
+                &base.scope,
+                (
+                    base.generation.clone(),
+                    base.observation_bound.millis(),
+                    base.version_cut.clone(),
+                    base.pages,
+                    base.complete,
+                ),
+            )
+            .is_err()
+    );
+    assert_eq!(store.load(&base.scope).unwrap(), Some(replacement));
+}
+
+#[test]
+fn stale_detail_restart_keeps_prior_verified_pages_and_drops_only_stale_suffix() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cache.sqlite");
+    let mut store = ObservationCursorStore::open(&path).unwrap();
+    let page_one = ObservationCursor {
+        scope: "repo/7/100/200".into(),
+        generation: "observation-before-stale".into(),
+        repository: Repository::new("owner/repo").unwrap(),
+        scope_revision: 7,
+        since: Some(time(100)),
+        observation_bound: time(200),
+        continuation: Some("page-2".into()),
+        version_cut: "provider-cut-200".into(),
+        pages: 1,
+        complete: false,
+        facet_evidence: BTreeMap::new(),
+        committed_watermark: None,
+        verified_page: b"verified page one".to_vec(),
+    };
+    store.checkpoint(&page_one, None).unwrap();
+    let page_two = ObservationCursor {
+        continuation: Some("page-3".into()),
+        pages: 2,
+        verified_page: b"page two before stale detail".to_vec(),
+        ..page_one.clone()
+    };
+    store.checkpoint(&page_two, Some(&page_one)).unwrap();
+
+    let restarted = store
+        .restart_after_stale_detail(&page_two, 2, b"verified prefix of page two".to_vec())
+        .unwrap();
+    assert_ne!(restarted.generation, page_two.generation);
+    assert_eq!(restarted.continuation, None);
+    assert!(!restarted.complete);
+    assert_eq!(
+        store.verified_page_records(&page_two.scope).unwrap(),
+        vec![
+            (1, b"verified page one".to_vec()),
+            (2, b"verified prefix of page two".to_vec()),
+        ]
+    );
 }
 
 struct Evidence {

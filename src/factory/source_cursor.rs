@@ -231,6 +231,8 @@ pub(crate) struct SourceCursor<E = Unenrolled> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ObservationCursor {
     pub(crate) scope: String,
+    /// Unique owner-issued identity for one observation attempt, stable only across its pages.
+    pub(crate) generation: String,
     pub(crate) repository: Repository,
     pub(crate) scope_revision: u64,
     pub(crate) since: Option<Timestamp>,
@@ -262,6 +264,7 @@ impl ObservationCursorStore {
         connection.execute_batch(
             "CREATE TABLE IF NOT EXISTS m54_observation_cursor (
                 scope TEXT PRIMARY KEY,
+                generation TEXT NOT NULL DEFAULT '',
                 repository TEXT NOT NULL,
                 scope_revision INTEGER NOT NULL,
                 since INTEGER,
@@ -283,6 +286,7 @@ impl ObservationCursorStore {
             );",
         )?;
         for (column, definition) in [
+            ("generation", "TEXT NOT NULL DEFAULT ''"),
             ("verified_page", "BLOB NOT NULL DEFAULT X''"),
             ("committed_watermark", "INTEGER"),
             ("facet_evidence", "TEXT NOT NULL DEFAULT '{}'"),
@@ -299,6 +303,20 @@ impl ObservationCursorStore {
                 )?;
             }
         }
+        let legacy: Vec<String> = {
+            let mut statement = connection.prepare(
+                "SELECT scope FROM m54_observation_cursor WHERE generation = ''",
+            )?;
+            statement
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        for scope in legacy {
+            connection.execute(
+                "UPDATE m54_observation_cursor SET generation = ?2 WHERE scope = ?1 AND generation = ''",
+                params![scope, uuid::Uuid::new_v4().to_string()],
+            )?;
+        }
         Ok(Self { connection })
     }
 
@@ -307,7 +325,7 @@ impl ObservationCursorStore {
             .query_row(
                 "SELECT repository, scope_revision, since, observation_bound, continuation,
                         version_cut, pages, complete, verified_page, committed_watermark,
-                        facet_evidence
+                        facet_evidence, generation
                    FROM m54_observation_cursor WHERE scope = ?1",
                 [scope],
                 |row| {
@@ -366,6 +384,7 @@ impl ObservationCursorStore {
                                 )
                             },
                         )?,
+                        generation: row.get(11)?,
                     })
                 },
             )
@@ -420,23 +439,25 @@ impl ObservationCursorStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current = tx
             .query_row(
-                "SELECT observation_bound, version_cut, pages, complete
+                "SELECT generation, observation_bound, version_cut, pages, complete
                    FROM m54_observation_cursor WHERE scope = ?1",
                 [&cursor.scope],
                 |row| {
                     Ok((
-                        row.get::<_, i64>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, u32>(2)?,
-                        row.get::<_, i64>(3)?,
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, u32>(3)?,
+                        row.get::<_, i64>(4)?,
                     ))
                 },
             )
             .optional()?;
         let matches = match (expected, current) {
             (None, None) => true,
-            (Some(expected), Some((bound, cut, pages, complete))) => {
-                bound == expected.observation_bound.millis()
+            (Some(expected), Some((generation, bound, cut, pages, complete))) => {
+                generation == expected.generation
+                    && bound == expected.observation_bound.millis()
                     && cut == expected.version_cut
                     && pages == expected.pages
                     && complete == i64::from(expected.complete)
@@ -448,11 +469,12 @@ impl ObservationCursorStore {
         }
         tx.execute(
             "INSERT INTO m54_observation_cursor
-                (scope, repository, scope_revision, since, observation_bound, continuation,
+                (scope, generation, repository, scope_revision, since, observation_bound, continuation,
                  version_cut, pages, complete, verified_page, committed_watermark,
                  facet_evidence)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
             ON CONFLICT(scope) DO UPDATE SET
+                generation=excluded.generation,
                 repository=excluded.repository, scope_revision=excluded.scope_revision,
                 since=excluded.since, observation_bound=excluded.observation_bound,
                 continuation=excluded.continuation, version_cut=excluded.version_cut,
@@ -462,6 +484,7 @@ impl ObservationCursorStore {
                 facet_evidence=excluded.facet_evidence",
             params![
                 cursor.scope,
+                cursor.generation,
                 cursor.repository.as_str(),
                 cursor.scope_revision,
                 cursor.since.map(Timestamp::millis),
@@ -490,6 +513,90 @@ impl ObservationCursorStore {
             .connection
             .prepare("SELECT body FROM m54_observation_page WHERE scope = ?1 ORDER BY page")?;
         statement.query_map([scope], |row| row.get(0))?.collect()
+    }
+
+    /// Returns durable page sequence numbers so a stale detail can drop only its
+    /// affected page and later continuation, while retaining earlier verified pages.
+    pub(crate) fn verified_page_records(
+        &self,
+        scope: &str,
+    ) -> rusqlite::Result<Vec<(u32, Vec<u8>)>> {
+        let mut statement = self.connection.prepare(
+            "SELECT page, body FROM m54_observation_page WHERE scope = ?1 ORDER BY page",
+        )?;
+        statement
+            .query_map([scope], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect()
+    }
+
+    /// Invalidates one stale page and its opaque continuation, retaining verified
+    /// pages before it and the verified prefix of the affected page.
+    pub(crate) fn restart_after_stale_detail(
+        &mut self,
+        expected: &ObservationCursor,
+        stale_page: u32,
+        verified_prefix: Vec<u8>,
+    ) -> rusqlite::Result<ObservationCursor> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current = tx
+            .query_row(
+                "SELECT generation, observation_bound, version_cut, pages, complete
+                   FROM m54_observation_cursor WHERE scope = ?1",
+                [&expected.scope],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, u32>(3)?,
+                        row.get::<_, i64>(4)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let matches = current.is_some_and(|(generation, bound, cut, pages, complete)| {
+            generation == expected.generation
+                && bound == expected.observation_bound.millis()
+                && cut == expected.version_cut
+                && pages == expected.pages
+                && complete == i64::from(expected.complete)
+        });
+        if !matches {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        tx.execute(
+            "DELETE FROM m54_observation_page WHERE scope = ?1 AND page >= ?2",
+            params![expected.scope, stale_page],
+        )?;
+        let retained_page = if verified_prefix.is_empty() {
+            stale_page.saturating_sub(1)
+        } else {
+            tx.execute(
+                "INSERT INTO m54_observation_page(scope,page,body) VALUES (?1,?2,?3)",
+                params![expected.scope, stale_page, &verified_prefix],
+            )?;
+            stale_page
+        };
+        let generation = uuid::Uuid::new_v4().to_string();
+        tx.execute(
+            "UPDATE m54_observation_cursor
+                SET generation=?2, continuation=NULL, pages=?3, complete=0,
+                    verified_page=X'', facet_evidence='{}'
+              WHERE scope=?1",
+            params![expected.scope, generation, retained_page],
+        )?;
+        tx.commit()?;
+        Ok(ObservationCursor {
+            generation,
+            continuation: None,
+            pages: retained_page,
+            complete: false,
+            verified_page: Vec::new(),
+            facet_evidence: BTreeMap::new(),
+            ..expected.clone()
+        })
     }
 
     /// Drops an interrupted, unverified continuation without advancing the committed cut.
@@ -527,23 +634,25 @@ impl ObservationCursorStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current = tx
             .query_row(
-                "SELECT observation_bound, version_cut, pages, complete
+                "SELECT generation, observation_bound, version_cut, pages, complete
                    FROM m54_observation_cursor WHERE scope = ?1",
                 [scope],
                 |row| {
                     Ok((
-                        row.get::<_, i64>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, u32>(2)?,
-                        row.get::<_, i64>(3)?,
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, u32>(3)?,
+                        row.get::<_, i64>(4)?,
                     ))
                 },
             )
             .optional()?;
         let matches = match (expected, current) {
             (None, None) => true,
-            (Some(expected), Some((bound, cut, pages, complete))) => {
-                bound == expected.observation_bound.millis()
+            (Some(expected), Some((generation, bound, cut, pages, complete))) => {
+                generation == expected.generation
+                    && bound == expected.observation_bound.millis()
                     && cut == expected.version_cut
                     && pages == expected.pages
                     && complete == i64::from(expected.complete)
@@ -567,29 +676,30 @@ impl ObservationCursorStore {
     pub(crate) fn settle(
         &mut self,
         scope: &str,
-        expected: (i64, String, u32, bool),
+        expected: (String, i64, String, u32, bool),
     ) -> rusqlite::Result<()> {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let state = tx
             .query_row(
-                "SELECT observation_bound, version_cut, pages, complete, committed_watermark
+                "SELECT generation, observation_bound, version_cut, pages, complete, committed_watermark
                    FROM m54_observation_cursor WHERE scope = ?1",
                 [scope],
                 |row| {
                     Ok((
-                        row.get::<_, i64>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, u32>(2)?,
-                        row.get::<_, i64>(3)?,
-                        row.get::<_, Option<i64>>(4)?,
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, u32>(3)?,
+                        row.get::<_, i64>(4)?,
+                        row.get::<_, Option<i64>>(5)?,
                     ))
                 },
             )
             .optional()?;
-        if let Some((bound, cut, pages, complete, committed_watermark)) = state {
-            if (bound, cut, pages, complete == 1) != expected {
+        if let Some((generation, bound, cut, pages, complete, committed_watermark)) = state {
+            if (generation, bound, cut, pages, complete == 1) != expected {
                 return Err(rusqlite::Error::QueryReturnedNoRows);
             }
             tx.execute("DELETE FROM m54_observation_page WHERE scope = ?1", [scope])?;

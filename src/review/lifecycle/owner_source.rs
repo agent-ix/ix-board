@@ -354,23 +354,24 @@ fn member_matches_revision(member: &Member, query: &Revision) -> bool {
 }
 
 fn event_member_matches(
-    record: &Record,
+    members: &[Member],
     event_kind: &str,
     payload: &Value,
     query: &Revision,
 ) -> Result<bool, CoreError> {
     if !matches!(event_kind, "E192" | "E193" | "E194" | "E195") {
-        return Ok(revision_matches(record, query));
+        return Ok(members
+            .iter()
+            .filter(|member| member_matches_revision(member, query))
+            .count()
+            == 1);
     }
     let Some(value) = payload.get("finding") else {
         return Err(owner_error("finding event has no original finding"));
     };
     let finding: Finding = serde_json::from_value(value.clone())
         .map_err(|_| owner_error("finding event fails the Board owner codec"))?;
-    let matches = record
-        .scope
-        .subject
-        .members
+    let matches = members
         .iter()
         .filter(|member| member_matches_revision(member, query))
         .collect::<Vec<_>>();
@@ -506,7 +507,12 @@ impl OwnerSource for store::Store {
             .get("event_kind")
             .and_then(Value::as_str)
             .ok_or_else(|| owner_error("persisted Board event kind is absent"))?;
-        if !event_member_matches(&record, event_kind, &payload, &query.revision)? {
+        if !event_member_matches(
+            &record.scope.subject.members,
+            event_kind,
+            &payload,
+            &query.revision,
+        )? {
             return Ok(None);
         }
         serde_json::from_value::<Publication>(json!({
@@ -712,6 +718,28 @@ impl OwnerSource for store::Store {
                 && record.scope.program_revision.as_ref() == Some(&query.program_revision)
                 && revision_matches(&record, &query.revision)
             {
+                if let Some(original) = self
+                    .original_event(&query_submission)
+                    .map_err(|_| owner_error("Board original event lookup failed"))?
+                {
+                    let original: Value = serde_json::from_slice(&original)
+                        .map_err(|_| owner_error("Board original event is unreadable"))?;
+                    let kind = original
+                        .get("event_kind")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| owner_error("Board original event kind is absent"))?;
+                    let payload = original
+                        .get("payload")
+                        .ok_or_else(|| owner_error("Board original event payload is absent"))?;
+                    if !event_member_matches(
+                        &record.scope.subject.members,
+                        kind,
+                        payload,
+                        &query.revision,
+                    )? {
+                        continue;
+                    }
+                }
                 if selected.is_some() {
                     return Err(owner_error(
                         "Board current review cut is ambiguous for the requested revision",
@@ -970,5 +998,64 @@ impl OwnerSource for store::Store {
         }
         visit(&cut)?;
         snapshot.commit()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reference(kind: &str, issued_id: &str) -> QualifiedRef {
+        QualifiedRef {
+            issuer: "ix://test/specs".into(),
+            kind: kind.into(),
+            issued_id: issued_id.into(),
+        }
+    }
+
+    fn member(name: &str, revision: &str, head: &str) -> Member {
+        Member {
+            candidate: SubjectRevision {
+                subject: reference("specification", name),
+                revision: revision.into(),
+            },
+            head: head.into(),
+            freeze: OriginalEvidence {
+                source: SubjectRevision {
+                    subject: reference("freeze", name),
+                    revision: "1".into(),
+                },
+                bytes: name.as_bytes().to_vec(),
+            },
+            tests: vec![],
+        }
+    }
+
+    fn query(name: &str, revision: &str) -> Revision {
+        Revision {
+            specification: quoin_core::runtime::design_approval::owners::SpecRef {
+                repository: "ix://test/specs".into(),
+                specification_id: name.into(),
+            },
+            revision: revision.into(),
+        }
+    }
+
+    #[trace("FR-1685-AC-2")]
+    #[test]
+    fn finding_event_matches_only_its_exact_batch_member_revision() {
+        let member_a = member("a", "rev-a", "a".repeat(40).as_str());
+        let member_b = member("b", "rev-b", "b".repeat(40).as_str());
+        let finding = Finding {
+            id: reference("finding", "finding-a"),
+            member: member_a.clone(),
+            author: reference("principal", "author"),
+            severity: "low".into(),
+            evidence: vec![],
+        };
+        let payload = json!({ "finding": finding });
+        let members = vec![member_a, member_b];
+        assert!(event_member_matches(&members, "E192", &payload, &query("a", "rev-a")).unwrap());
+        assert!(!event_member_matches(&members, "E192", &payload, &query("b", "rev-b")).unwrap());
     }
 }
