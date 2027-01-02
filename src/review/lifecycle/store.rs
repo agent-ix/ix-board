@@ -46,6 +46,16 @@ impl SourceFence {
 fn failure(code: ErrorCode, message: &'static str) -> ContractError {
     ContractError::new(code, message)
 }
+pub(super) fn canonical_event_ref(reference: &QualifiedRef) -> bool {
+    reference.issuer == "ix://agent-ix/ix-board" && valid_event_ref(reference)
+}
+pub(super) fn valid_event_ref(reference: &QualifiedRef) -> bool {
+    reference.kind == "event"
+        && !reference.issuer.trim().is_empty()
+        && !reference.issuer.chars().any(char::is_whitespace)
+        && uuid::Uuid::parse_str(&reference.issued_id)
+            .is_ok_and(|id| !id.is_nil() && id.hyphenated().to_string() == reference.issued_id)
+}
 fn db(_: rusqlite::Error) -> ContractError {
     failure(ErrorCode::Unavailable, "review owner database unavailable")
 }
@@ -56,6 +66,29 @@ fn bytes<T: Serialize>(v: &T) -> Result<Vec<u8>, ContractError> {
 fn decode<T: DeserializeOwned>(v: &[u8]) -> Result<T, ContractError> {
     serde_json::from_slice(v)
         .map_err(|_| failure(ErrorCode::Unreadable, "owner record cannot be read"))
+}
+fn persist_original_event(
+    tx: &rusqlite::Transaction<'_>,
+    event: &QualifiedRef,
+    envelope: &[u8],
+) -> Result<(), ContractError> {
+    let id = bytes(event)?;
+    tx.execute(
+        "INSERT OR IGNORE INTO review_original_events VALUES (?1,?2)",
+        params![&id, envelope],
+    )
+    .map_err(db)?;
+    let original = tx
+        .query_row(
+            "SELECT envelope FROM review_original_events WHERE event=?1",
+            [&id],
+            |row| row.get::<_, Vec<u8>>(0),
+        )
+        .map_err(db)?;
+    if original != envelope {
+        return Err(refusal(Refusal::Conflict));
+    }
+    Ok(())
 }
 fn refusal(r: Refusal) -> ContractError {
     failure(
@@ -126,6 +159,7 @@ impl Store {
         CREATE TABLE IF NOT EXISTS review_intake (id BLOB PRIMARY KEY, review_id BLOB NOT NULL, payload BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS review_intake_original (id BLOB PRIMARY KEY, request BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS review_history (command BLOB PRIMARY KEY, payload BLOB NOT NULL);
+        CREATE TABLE IF NOT EXISTS review_original_events (event BLOB PRIMARY KEY, envelope BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS review_clock (id BLOB PRIMARY KEY, request BLOB NOT NULL, receipt BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS review_rejections (id BLOB PRIMARY KEY, request BLOB NOT NULL, result BLOB NOT NULL);").map_err(db)?;
         Ok(Self { connection })
@@ -247,6 +281,120 @@ impl Store {
             .collect::<Result<_, _>>()
             .map_err(db)
     }
+    /// Read exact original FR-020 envelope bytes for the protected Quoin owner callback.
+    #[implements("FR-1685-AC-4", "FR-1686-AC-4")]
+    pub(super) fn original_event(
+        &self,
+        event: &QualifiedRef,
+    ) -> Result<Option<Vec<u8>>, ContractError> {
+        self.connection
+            .query_row(
+                "SELECT envelope FROM review_original_events WHERE event=?1",
+                [bytes(event)?],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db)
+    }
+    /// Find the durable current owner record whose exact original issued this event.
+    /// Legacy rows without an original event identity remain unmatchable.
+    pub(super) fn record_for_event(
+        &self,
+        event: &QualifiedRef,
+    ) -> Result<Option<Record>, ContractError> {
+        let Some(envelope) = self.original_event(event)? else {
+            return Ok(None);
+        };
+        let envelope: serde_json::Value = decode(&envelope)?;
+        let subject_kind = envelope
+            .get("subject_kind")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| failure(ErrorCode::Unreadable, "event subject kind is absent"))?;
+        let subject_id = envelope
+            .get("subject_id")
+            .and_then(|value| value.get("id"))
+            .or_else(|| {
+                envelope
+                    .get("subject_id")
+                    .and_then(|value| value.get("issued_id"))
+            })
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| failure(ErrorCode::Unreadable, "event subject identity is absent"))?;
+        let mut query = self
+            .connection
+            .prepare("SELECT payload FROM review_current ORDER BY id")
+            .map_err(db)?;
+        let records = query
+            .query_map([], |row| row.get::<_, Vec<u8>>(0))
+            .map_err(db)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db)?;
+        let mut subject_match = None;
+        for payload in records {
+            let record: Record = decode(&payload)?;
+            let exact = record.recorded_event.as_ref() == Some(event)
+                || record
+                    .supersession
+                    .as_ref()
+                    .is_some_and(|original| original.source.subject == *event)
+                || record.findings.iter().any(|finding| {
+                    finding.original_event.as_ref() == Some(event)
+                        || finding
+                            .proposal_events
+                            .iter()
+                            .flatten()
+                            .any(|original| original == event)
+                        || finding.verification_event.as_ref() == Some(event)
+                        || finding.disposition_event.as_ref() == Some(event)
+                });
+            if exact {
+                return Ok(Some(record));
+            }
+            let matches = match subject_kind {
+                "review" => record.scope.review.issued_id == subject_id,
+                "finding" => record
+                    .findings
+                    .iter()
+                    .any(|finding| finding.original.id.issued_id == subject_id),
+                _ => false,
+            } || record
+                .supersession
+                .as_ref()
+                .is_some_and(|original| original.source.subject == *event);
+            if matches {
+                if subject_match.is_some() {
+                    return Err(failure(
+                        ErrorCode::Unavailable,
+                        "event subject maps to more than one review round",
+                    ));
+                }
+                subject_match = Some(record);
+            }
+        }
+        Ok(subject_match)
+    }
+    /// Locate a staged E192 original that has not yet joined M45 current state.
+    pub(super) fn staged_command_for_event(
+        &self,
+        event: &QualifiedRef,
+    ) -> Result<Option<Command>, ContractError> {
+        let mut query = self
+            .connection
+            .prepare("SELECT request FROM review_intake_original ORDER BY id")
+            .map_err(db)?;
+        let requests = query
+            .query_map([], |row| row.get::<_, Vec<u8>>(0))
+            .map_err(db)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db)?;
+        for request in requests {
+            let command: Command = decode(&request)?;
+            if command.id == *event {
+                return Ok(Some(command));
+            }
+        }
+        Ok(None)
+    }
     /// Enroll the actual original source and retain its independent native CAS before use.
     #[implements("FR-1685-AC-5", "FR-1686-AC-4")]
     pub fn enroll(
@@ -352,6 +500,12 @@ impl Store {
         p: &mut impl Owners,
     ) -> Result<(), ContractError> {
         c.validate()?;
+        if !canonical_event_ref(&c.id) {
+            return Err(failure(
+                ErrorCode::InvalidInput,
+                "E192 source identity must be its canonical issuer-qualified event UUID",
+            ));
+        }
         if !matches!(&c.action,Action::OpenFinding{assertion} if assertion==f) {
             return Err(refusal(Refusal::WrongScope));
         }
@@ -403,6 +557,7 @@ impl Store {
                     .ok_or_else(|| refusal(Refusal::WrongScope))?;
                 if !target.exposed {
                     target.exposed = true;
+                    target.original_event = Some(c.id.clone());
                     next.revision = next
                         .revision
                         .checked_add(1)
@@ -471,24 +626,26 @@ impl Store {
                 params![id, key(c)?, payload],
             )
             .map_err(db)?;
+            let publication = Publication::E192 {
+                body: FindingOpened {
+                    occurred_at: c.occurred_at.clone(),
+                    review: ReviewIdentity {
+                        id: c.scope.review.issued_id.clone(),
+                    },
+                    finding: f.clone(),
+                    evidence: f.evidence.clone(),
+                    severity: FindingSeverity {
+                        level: f.severity.clone(),
+                    },
+                },
+            };
+            let (event_ref, envelope) = owner_source::envelope(c, &q, &publication)?;
             tx.execute(
                 "INSERT INTO review_outbox VALUES (?1,?2)",
-                params![
-                    bytes(&("E192", &f.id))?,
-                    bytes(&Publication::E192 {
-                        body: FindingOpened {
-                            occurred_at: c.occurred_at.clone(),
-                            review: c.scope.review.clone(),
-                            finding: f.clone(),
-                            evidence: f.evidence.clone(),
-                            severity: FindingSeverity {
-                                level: f.severity.clone()
-                            }
-                        }
-                    })?
-                ],
+                params![bytes(&("E192", &f.id))?, bytes(&publication)?],
             )
             .map_err(db)?;
+            persist_original_event(&tx, &event_ref, &envelope)?;
         }
         if let Some(d) = admission {
             tx.execute(
@@ -598,6 +755,39 @@ impl Store {
     )]
     pub fn execute(&mut self, c: &Command, p: &mut impl Owners) -> Result<Decision, ContractError> {
         c.validate()?;
+        if matches!(
+            c.action,
+            Action::Propose { .. } | Action::RequestVerification {} | Action::Dispose { .. }
+        ) && !canonical_event_ref(&c.id)
+        {
+            return Err(failure(
+                ErrorCode::InvalidInput,
+                "E193/E194/E195 source identity must be its canonical issuer-qualified event UUID",
+            ));
+        }
+        if matches!(c.action, Action::Admit { .. }) && !valid_event_ref(&c.original.source.subject)
+        {
+            return Err(failure(
+                ErrorCode::InvalidInput,
+                "M45 admission source identity must be a canonical event UUID",
+            ));
+        }
+        if matches!(
+            c.action,
+            Action::ObservePosting {}
+                | Action::OpenFinding { .. }
+                | Action::Propose { .. }
+                | Action::RequestVerification {}
+                | Action::Dispose { .. }
+                | Action::ApplySupersession {}
+                | Action::Withdraw {}
+        ) && !valid_event_ref(&c.original.source.subject)
+        {
+            return Err(failure(
+                ErrorCode::InvalidInput,
+                "original event cause must be an issuer-qualified UUID",
+            ));
+        }
         codec::encode(c)?;
         if let Some(d) = self.replay(c)? {
             return Ok(d);
@@ -652,12 +842,33 @@ impl Store {
     fn execute_new(&mut self, c: &Command, p: &mut impl Owners) -> Result<Decision, ContractError> {
         let current = self.read(c)?;
         let q = qualify(c, p)?;
+        if matches!(c.action, Action::ApplySupersession {})
+            && q.facts.retirement_kind == Some(RetirementKind::Supersession)
+            && q.facts
+                .retirement
+                .as_ref()
+                .is_none_or(|e| !canonical_event_ref(&e.source.subject))
+        {
+            return Err(failure(
+                ErrorCode::InvalidInput,
+                "E196 source identity must be its canonical issuer-qualified event UUID",
+            ));
+        }
         self.claim_input(c)?;
         let mut decision = match &current {
             None => transition::admit(c, &q),
             Some(r) => transition::transition(r, c, &q),
         }
         .map_err(refusal)?;
+        if decision.next.recorded && current.as_ref().is_none_or(|r| !r.recorded) {
+            let posting = q
+                .sources
+                .iter()
+                .find(|source| source.owner == Source::Posting)
+                .ok_or_else(|| refusal(Refusal::UnknownEvidence))?;
+            decision.next.recording_cause = Some(c.original.source.subject.clone());
+            decision.next.recording_authority = Some(posting.original.source.clone());
+        }
         let mut fence = None;
         if let Some(r) = &current
             && decision.next != *r
@@ -731,6 +942,23 @@ impl Store {
                     .optional()
                     .map_err(db)?;
                 f.exposed = staged == Some(bytes(&f.original)?);
+                let request = tx
+                    .query_row(
+                        "SELECT request FROM review_intake_original WHERE id=?1",
+                        [bytes(&f.original.id)?],
+                        |row| row.get::<_, Vec<u8>>(0),
+                    )
+                    .optional()
+                    .map_err(db)?
+                    .ok_or_else(|| refusal(Refusal::IncompleteInventory))?;
+                let original: Command = decode(&request)?;
+                if !canonical_event_ref(&original.id) {
+                    return Err(failure(
+                        ErrorCode::InvalidInput,
+                        "staged E192 original identity is not a canonical event UUID",
+                    ));
+                }
+                f.original_event = Some(original.id);
             }
         }
         if decision.row == "M45-T007" {
@@ -778,6 +1006,7 @@ impl Store {
         )
         .map_err(db)?;
         for (index, event) in decision.events.iter().enumerate() {
+            let (event_ref, envelope) = owner_source::envelope(c, &q, event)?;
             tx.execute(
                 "INSERT INTO review_outbox VALUES (?1,?2)",
                 params![
@@ -786,14 +1015,17 @@ impl Store {
                 ],
             )
             .map_err(db)?;
+            persist_original_event(&tx, &event_ref, &envelope)?;
         }
         // E193/E194/E195 canonical intake is retained once; projection never issues a second event.
         if let Some(event) = canonical(c, &decision, &q)? {
+            let (event_ref, envelope) = owner_source::envelope(c, &q, &event)?;
             tx.execute(
                 "INSERT INTO review_outbox VALUES (?1,?2)",
                 params![&command_id, bytes(&event)?],
             )
             .map_err(db)?;
+            persist_original_event(&tx, &event_ref, &envelope)?;
         }
         if let Some(fence) = fence {
             fence.release(&tx)?;

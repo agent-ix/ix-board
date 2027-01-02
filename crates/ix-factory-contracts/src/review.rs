@@ -79,6 +79,9 @@ pub fn head(value: &str) -> bool {
 pub struct ReviewScope {
     /// Review identity, independent of SR display numbering.
     pub review: QualifiedRef,
+    /// Exact protected program revision returned by the current M12 member binding.
+    #[serde(default)]
+    pub program_revision: Option<SubjectRevision>,
     /// Original round.
     pub round: u64,
     /// Exact case revision.
@@ -104,6 +107,9 @@ impl Validate for ReviewScope {
     #[implements("FR-1685-AC-1")]
     fn validate(&self) -> Result<(), ContractError> {
         self.review.validate()?;
+        if let Some(program) = &self.program_revision {
+            program.validate()?;
+        }
         self.case.validate()?;
         self.assignment.validate()?;
         self.subject.validate()?;
@@ -233,6 +239,8 @@ pub struct Actor {
     pub principal: QualifiedRef,
     /// Exact original assignment.
     pub assignment: SubjectRevision,
+    /// Program revision authenticated from the exact current M12 member binding.
+    pub program_revision: SubjectRevision,
     /// Current custody epoch.
     pub epoch: String,
     /// Runtime-bound generation.
@@ -521,8 +529,24 @@ pub struct GitCommit {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewMethod {
-    /// Exact declared method name.
-    pub name: String,
+    /// Exact declared method identity.
+    pub id: String,
+}
+/// Canonical catalogue Review identity projection.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewIdentity {
+    /// Stable original review identity.
+    pub id: String,
+}
+/// Canonical event principal projection.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrincipalIdentity {
+    /// Issuer of the original principal.
+    pub issuer: String,
+    /// Stable principal identity under its issuer.
+    pub id: String,
 }
 /// Closed E196 disposition; source evidence stays on the owner decision.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -540,15 +564,15 @@ pub struct ReviewRecorded {
     /// Original producer occurrence, preserved on replay.
     pub occurred_at: String,
     /// Stable original review.
-    pub review: QualifiedRef,
+    pub review: ReviewIdentity,
     /// Exact single head or explicit batch anchor.
     pub exact_head: GitCommit,
     /// Independently checked declared method.
     pub method: ReviewMethod,
     /// Independent reviewer, distinct from the work author.
-    pub author: QualifiedRef,
-    /// Original independently fetched Linear receipt.
-    pub record_id: OriginalEvidence,
+    pub author: PrincipalIdentity,
+    /// Original independently fetched Linear provider receipt.
+    pub record_id: QualifiedRef,
 }
 /// Canonical E196 v1 body, shared by the writer and strict reader.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -557,7 +581,7 @@ pub struct ReviewSuperseded {
     /// Original Board commit occurrence.
     pub occurred_at: String,
     /// Exact original review.
-    pub review: QualifiedRef,
+    pub review: ReviewIdentity,
     /// Verified replacement or withdrawal of the governing source.
     pub disposition: Supersession,
 }
@@ -568,7 +592,7 @@ pub struct FindingOpened {
     /// Original canonical intake occurrence.
     pub occurred_at: String,
     /// Original complete recorded review.
-    pub review: QualifiedRef,
+    pub review: ReviewIdentity,
     /// Stable attributed assertion.
     pub finding: Finding,
     /// Original supporting evidence.

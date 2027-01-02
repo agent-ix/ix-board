@@ -19,6 +19,13 @@ fn id(name: &str) -> QualifiedRef {
         issued_id: name.into(),
     }
 }
+fn event_id(name: &str) -> QualifiedRef {
+    QualifiedRef {
+        issuer: "ix://agent-ix/ix-board".into(),
+        kind: "event".into(),
+        issued_id: uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL, name.as_bytes()).to_string(),
+    }
+}
 fn rev(name: &str) -> SubjectRevision {
     SubjectRevision {
         subject: id(name),
@@ -31,6 +38,220 @@ fn evidence(name: &str) -> OriginalEvidence {
         bytes: name.as_bytes().to_vec(),
     }
 }
+
+#[trace("FR-1685-AC-5", "FR-1686-AC-4")]
+#[test]
+fn board_event_identity_is_canonical_and_stable_for_the_original_key() {
+    let review = QualifiedRef {
+        issuer: "Board".into(),
+        kind: "review".into(),
+        issued_id: "review-1".into(),
+    };
+    let first = super::transition::event_ref("E191", &review, 1);
+    let retry = super::transition::event_ref("E191", &review, 1);
+    let next_round = super::transition::event_ref("E191", &review, 2);
+    assert_eq!(first, retry);
+    assert_ne!(first, next_round);
+    assert_eq!(first.kind, "event");
+    assert_eq!(first.issuer, "ix://agent-ix/ix-board");
+    let parsed = uuid::Uuid::parse_str(&first.issued_id).expect("UUID event ID");
+    assert!(!parsed.is_nil());
+    assert_eq!(parsed.hyphenated().to_string(), first.issued_id);
+}
+
+#[trace("FR-1686-AC-1")]
+#[test]
+fn e192_non_uuid_identity_is_refused_before_intake_mutation() {
+    let (r, mut c, _) = fixture();
+    let mut f = finding(&r.scope);
+    c.id = id("legacy-event-id");
+    c.action = Action::OpenFinding {
+        assertion: f.clone(),
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("review.sqlite3");
+    let mut store = store::Store::open(&path).unwrap();
+    let mut owners = Synthetic::new(Qualified {
+        facts: Facts::default(),
+        evidence: vec![],
+        sources: vec![],
+    });
+    let error = store
+        .stage_finding(&c, &f, &mut owners)
+        .expect_err("non-UUID E192 identity is unqualified");
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    assert!(store.outbox().unwrap().is_empty());
+}
+
+#[trace("FR-1685-AC-5", "FR-1686-AC-4")]
+#[test]
+fn quoin_owner_event_requires_exact_event_program_and_subject_revision() {
+    let (mut record, _, _) = fixture();
+    record.scope.review.issued_id =
+        uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL, b"quoin-review-owner-test").to_string();
+    record.recorded = true;
+    record.recorded_event = Some(event_id("owner-e191"));
+    record.posting = Some(Posting {
+        scope: record.scope.clone(),
+        generation: record.reviewer.as_ref().unwrap().generation.clone(),
+        intent: rev("intent"),
+        key: id("key"),
+        attempt: id("attempt"),
+        operation: id("operation"),
+        disposition: PostingDisposition::RecordedCurrent,
+        custody: Custody::Settled,
+        reviewer: record.reviewer.as_ref().unwrap().principal.clone(),
+        method: "rust-review".into(),
+        record: Some(evidence("provider-record")),
+        dispatch: Some(evidence("dispatch")),
+        findings: vec![],
+        complete: true,
+    });
+    let event = event_id("owner-e191");
+    let receipt = record
+        .posting
+        .as_ref()
+        .unwrap()
+        .record
+        .as_ref()
+        .unwrap()
+        .source
+        .subject
+        .clone();
+    let envelope = serde_json::json!({
+        "event_id":{"issuer":event.issuer,"event_id":event.issued_id},
+        "event_kind":"E191",
+        "subject_kind":"review",
+        "producer_identity":{"issuer":"ix://agent-ix/ix-board","id":"reviewer"},
+        "subject_id":{"id":record.scope.review.issued_id},
+        "subject_revision":{"id":record.scope.review.issued_id,"head":record.scope.subject.anchor},
+        "program_revision":record.scope.program_revision,
+        "payload":{
+            "occurred_at":"2027-01-01T00:00:00Z",
+            "review":{"id":record.scope.review.issued_id},
+            "exact_head":{"hash":record.scope.subject.anchor},
+            "method":{"id":"rust-review"},
+            "author":{"issuer":"ix://agent-ix/ix-board","id":"author"},
+            "record_id":receipt
+        }
+    });
+    let store =
+        store::Store::from_connection(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+    let key = serde_json::to_vec(&(&record.scope.review, record.scope.round)).unwrap();
+    let payload = serde_json::to_vec(&record).unwrap();
+    let event_key = serde_json::to_vec(&event).unwrap();
+    store
+        .connection
+        .execute(
+            "INSERT INTO review_current(id,revision,payload,live) VALUES (?1,?2,?3,NULL)",
+            rusqlite::params![key, record.revision, payload],
+        )
+        .unwrap();
+    store
+        .connection
+        .execute(
+            "INSERT INTO review_original_events(event,envelope) VALUES (?1,?2)",
+            rusqlite::params![event_key, serde_json::to_vec(&envelope).unwrap()],
+        )
+        .unwrap();
+    let candidate = &record.scope.subject.members[0].candidate;
+    let query = quoin_core::runtime::design_approval::owners::OwnerQuery {
+        revision: quoin_core::runtime::design_approval::owners::Revision {
+            specification: quoin_core::runtime::design_approval::owners::SpecRef {
+                repository: candidate.subject.issuer.clone(),
+                specification_id: candidate.subject.issued_id.clone(),
+            },
+            revision: candidate.revision.clone(),
+        },
+        original: quoin_core::runtime::design_approval::owners::EventId {
+            issuer: event.issuer.clone(),
+            event_id: event.issued_id.clone(),
+        },
+        program_revision: record.scope.program_revision.clone().unwrap(),
+    };
+    use quoin_core::runtime::design_approval::owners::OwnerSource;
+    let found = store.event(&query).unwrap().expect("exact original");
+    assert_eq!(found.original, envelope);
+    assert!(
+        store
+            .event(&quoin_core::runtime::design_approval::owners::OwnerQuery {
+                revision: quoin_core::runtime::design_approval::owners::Revision {
+                    revision: "wrong".into(),
+                    ..query.revision.clone()
+                },
+                ..query.clone()
+            })
+            .unwrap()
+            .is_none()
+    );
+    let mut visits = 0;
+    store
+        .compare(&query, &mut |cut| {
+            visits += 1;
+            assert!(cut.review.is_some());
+            assert!(cut.findings.is_some());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(visits, 1);
+    assert!(
+        store
+            .event(&quoin_core::runtime::design_approval::owners::OwnerQuery {
+                original: quoin_core::runtime::design_approval::owners::EventId {
+                    issuer: event.issuer,
+                    event_id: uuid::Uuid::new_v4().to_string(),
+                },
+                ..query
+            })
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[trace("FR-1686-AC-2")]
+#[test]
+fn e194_non_uuid_command_identity_is_refused_before_owner_read() {
+    let (r, mut c, q) = fixture();
+    c.id = id("legacy-operation-id");
+    c.finding = Some(finding(&r.scope).id);
+    c.action = Action::RequestVerification {};
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = store::Store::open(&directory.path().join("review.sqlite3")).unwrap();
+    let mut owners = Synthetic::new(q);
+    let error = store
+        .execute(&c, &mut owners)
+        .expect_err("non-UUID E194 source must be refused");
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    assert!(owners.calls.is_empty());
+}
+
+#[trace("FR-1686-AC-2")]
+#[test]
+fn new_proposal_keeps_unknown_legacy_history_slots_aligned() {
+    let (mut record, mut command, mut qualified) = fixture();
+    record.recorded = true;
+    record.applicable = true;
+    record.review_state = ReviewState::FindingsOpen;
+    let mut finding_record = f_record(&record.scope);
+    finding_record.state = FindingState::FixProposed;
+    finding_record.history = vec![proposal(ProposalKind::Fix, 1)];
+    finding_record.proposal = Some(proposal(ProposalKind::Reject, 2));
+    finding_record.proposal_events = vec![]; // Older owner data did not retain E193 IDs.
+    record.findings = vec![finding_record];
+    command.finding = Some(record.findings[0].original.id.clone());
+    let mut next_proposal = proposal(ProposalKind::NoChange, 3);
+    next_proposal.proposer = qualified.facts.actor.as_ref().unwrap().principal.clone();
+    command.action = Action::Propose {
+        proposal: next_proposal.clone(),
+    };
+    qualified.facts.proposal = Some(next_proposal);
+    let decision = transition::transition(&record, &command, &qualified).unwrap();
+    let updated = &decision.next.findings[0];
+    assert_eq!(updated.history.len(), 3);
+    assert_eq!(updated.proposal_events.len(), 4);
+    assert_eq!(updated.proposal_events[..3], [None, None, None]);
+    assert_eq!(updated.proposal_events[3], Some(command.id));
+}
 fn scope() -> ReviewScope {
     let member = Member {
         candidate: rev("candidate"),
@@ -40,6 +261,7 @@ fn scope() -> ReviewScope {
     };
     ReviewScope {
         review: id("review"),
+        program_revision: Some(rev("program")),
         round: 1,
         case: rev("case"),
         assignment: rev("assignment"),
@@ -60,6 +282,7 @@ fn actor(s: &ReviewScope) -> Actor {
     Actor {
         principal: id("reviewer"),
         assignment: s.assignment.clone(),
+        program_revision: s.program_revision.clone().unwrap(),
         epoch: s.epoch.clone(),
         generation: id("generation"),
         capabilities: [
@@ -78,7 +301,7 @@ fn actor(s: &ReviewScope) -> Actor {
 }
 fn finding(s: &ReviewScope) -> Finding {
     Finding {
-        id: id("finding"),
+        id: event_id("finding"),
         member: s.subject.members[0].clone(),
         author: id("reviewer"),
         severity: "low".into(),
@@ -117,6 +340,7 @@ fn fixture() -> (Record, Command, Qualified) {
     };
     let r = Record {
         scope: s.clone(),
+        submission: Some(event_id("submission")),
         revision: 1,
         review_state: ReviewState::Requested,
         reviewer: Some(a.clone()),
@@ -124,16 +348,25 @@ fn fixture() -> (Record, Command, Qualified) {
         verification_subject: None,
         findings: vec![],
         recorded: false,
+        recorded_event: None,
+        recording_cause: None,
+        recording_authority: None,
         supersession: None,
         applicable: false,
     };
     let c = Command {
-        id: id("command"),
+        id: event_id("command"),
         scope: s.clone(),
         revision: 1,
         finding: None,
         action: Action::Assign {},
-        original: evidence("canonical-input"),
+        original: OriginalEvidence {
+            source: SubjectRevision {
+                subject: event_id("submission"),
+                revision: "1".into(),
+            },
+            bytes: b"canonical-input".to_vec(),
+        },
         occurred_at: "2027-01-01T00:00:00Z".into(),
     };
     let q = Qualified {
@@ -172,18 +405,23 @@ fn fixture() -> (Record, Command, Qualified) {
             linked_work: Some(Some(evidence("M01-Linear"))),
         },
         evidence: vec![evidence("cut")],
+        sources: vec![],
     };
     (r, c, q)
 }
 fn f_record(s: &ReviewScope) -> FindingRecord {
     FindingRecord {
         original: finding(s),
+        original_event: Some(event_id("original-E192")),
         exposed: true,
         state: FindingState::Open,
         proposal: None,
         history: vec![],
+        proposal_events: vec![],
         verification: None,
+        verification_event: None,
         disposition: None,
+        disposition_event: None,
         receipts: vec![],
     }
 }
@@ -321,7 +559,9 @@ fn finding_case(n: u16, from: &str) -> (Record, Command, Qualified) {
         _ => ProposalKind::Fix,
     };
     f.proposal = Some(proposal(old_kind, 1));
+    f.proposal_events = vec![Some(event_id("original-E193"))];
     f.verification = Some((1, f.original.member.head.clone()));
+    f.verification_event = Some(event_id("original-E194"));
     c.finding = Some(f.original.id.clone());
     q.facts.inventory = Some(Inventory {
         complete: true,
@@ -511,6 +751,7 @@ fn every_pinned_semantic_row_has_an_independent_exact_state_event_and_refusal_or
             let missing = Qualified {
                 facts: Facts::default(),
                 evidence: vec![],
+                sources: vec![],
             };
             assert_eq!(
                 transition::transition(&r, &c, &missing),
@@ -685,12 +926,18 @@ impl ports::Owners for Synthetic {
 }
 fn command(r: &Record, n: &str, action: Action) -> Command {
     Command {
-        id: id(n),
+        id: event_id(n),
         scope: r.scope.clone(),
         revision: r.revision,
         finding: None,
         action,
-        original: evidence(n),
+        original: OriginalEvidence {
+            source: SubjectRevision {
+                subject: event_id(n),
+                revision: "1".into(),
+            },
+            bytes: n.as_bytes().to_vec(),
+        },
         occurred_at: "2027-01-01T00:00:00Z".into(),
     }
 }

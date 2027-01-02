@@ -3,6 +3,20 @@
 //! Pure M45 selection; no clocks, storage or provider calls.
 use super::*;
 use ix_trace_rs::implements;
+
+/// Stable producer-issued UUID for one original event key. The owner persists it with the event.
+#[implements("FR-1685-AC-5", "FR-1686-AC-4")]
+pub(super) fn event_ref(kind: &str, review: &QualifiedRef, round: u64) -> QualifiedRef {
+    let name = format!(
+        "ix://agent-ix/ix-board/{kind}/{}/{}/{}/{}",
+        review.issuer, review.kind, review.issued_id, round
+    );
+    QualifiedRef {
+        kind: "event".into(),
+        issuer: "ix://agent-ix/ix-board".into(),
+        issued_id: uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL, name.as_bytes()).to_string(),
+    }
+}
 use std::collections::BTreeSet;
 
 #[implements("FR-1685-AC-2", "FR-1686-AC-2")]
@@ -12,7 +26,10 @@ pub(super) fn actor<'a>(
     capability: &str,
 ) -> Result<&'a Actor, Refusal> {
     let a = q.facts.actor.as_ref().ok_or(Refusal::UnknownEvidence)?;
-    if a.assignment != scope.assignment || a.epoch != scope.epoch {
+    if a.assignment != scope.assignment
+        || Some(&a.program_revision) != scope.program_revision.as_ref()
+        || a.epoch != scope.epoch
+    {
         return Err(Refusal::StaleRevision);
     }
     if !a.capabilities.contains(capability) {
@@ -154,6 +171,7 @@ pub(super) fn admit(c: &Command, q: &Qualified) -> Result<Decision, Refusal> {
         row: "M45-Admission".into(),
         next: Record {
             scope: c.scope.clone(),
+            submission: Some(c.original.source.subject.clone()),
             revision: 1,
             review_state: ReviewState::Requested,
             reviewer: None,
@@ -161,6 +179,9 @@ pub(super) fn admit(c: &Command, q: &Qualified) -> Result<Decision, Refusal> {
             verification_subject: None,
             findings: vec![],
             recorded: false,
+            recorded_event: None,
+            recording_cause: None,
+            recording_authority: None,
             supersession: None,
             applicable: false,
         },
@@ -358,30 +379,40 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
                             .cloned()
                             .unwrap_or(FindingRecord {
                                 original: f.clone(),
+                                original_event: None,
                                 exposed: false,
                                 state: FindingState::Open,
                                 proposal: None,
                                 history: vec![],
+                                proposal_events: vec![],
                                 verification: None,
+                                verification_event: None,
                                 disposition: None,
+                                disposition_event: None,
                                 receipts: vec![],
                             })
                     })
                     .collect();
                 next.recorded = true;
                 next.applicable = current;
+                next.recorded_event = Some(event_ref("E191", &r.scope.review, r.scope.round));
                 events.push(Publication::E191 {
                     body: ReviewRecorded {
                         occurred_at: c.occurred_at.clone(),
-                        review: r.scope.review.clone(),
+                        review: ReviewIdentity {
+                            id: r.scope.review.issued_id.clone(),
+                        },
                         exact_head: GitCommit {
                             hash: r.scope.subject.anchor.clone(),
                         },
                         method: ReviewMethod {
-                            name: p.method.clone(),
+                            id: p.method.clone(),
                         },
-                        author: p.reviewer.clone(),
-                        record_id: record,
+                        author: PrincipalIdentity {
+                            issuer: p.reviewer.issuer.clone(),
+                            id: p.reviewer.issued_id.clone(),
+                        },
+                        record_id: record.source.subject,
                     },
                 });
             }
@@ -503,19 +534,15 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
             }
             let body = ReviewSuperseded {
                 occurred_at: c.occurred_at.clone(),
-                review: r.scope.review.clone(),
+                review: ReviewIdentity {
+                    id: r.scope.review.issued_id.clone(),
+                },
                 disposition,
             };
-            use sha2::{Digest, Sha256};
-            let identity = serde_json::to_vec(&(&r.scope.review, r.scope.round, "E196"))
-                .map_err(|_| Refusal::Conflict)?;
+            let event_id = event_ref("E196", &r.scope.review, r.scope.round);
             next.supersession = Some(OriginalEvidence {
                 source: ix_factory_contracts::identity::SubjectRevision {
-                    subject: QualifiedRef {
-                        issuer: "Board".into(),
-                        kind: "event".into(),
-                        issued_id: format!("E196/{:x}", Sha256::digest(identity)),
-                    },
+                    subject: event_id,
                     revision: "1".into(),
                 },
                 bytes: serde_json::to_vec(&body).map_err(|_| Refusal::Conflict)?,

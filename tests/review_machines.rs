@@ -124,6 +124,7 @@ fn fixture() -> (Command, Sources) {
     };
     let scope = ReviewScope {
         review: id("review"),
+        program_revision: Some(rev("program")),
         round: 1,
         case: rev("case"),
         assignment: rev("assignment"),
@@ -142,6 +143,7 @@ fn fixture() -> (Command, Sources) {
     let actor = Actor {
         principal: id("reviewer"),
         assignment: scope.assignment.clone(),
+        program_revision: scope.program_revision.clone().unwrap(),
         epoch: scope.epoch.clone(),
         generation: id("generation"),
         capabilities: [
