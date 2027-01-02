@@ -288,9 +288,9 @@ fn review_publication_and_independent_nonfix_disposition_complete_without_a_push
     let d = s.execute(&record, &mut p).unwrap();
     assert_eq!(d.events.len(), 1);
     let recorded_event = d.next.recorded_event.clone().unwrap();
-    let owner_query = owner_query(&d.next, &recorded_event);
+    let review_query = owner_query(&d.next, &recorded_event);
     use quoin_core::runtime::design_approval::owners::OwnerSource;
-    let original_envelope = s.event(&owner_query).unwrap().unwrap().original;
+    let original_envelope = s.event(&review_query).unwrap().unwrap().original;
     let original_value: serde_json::Value =
         serde_json::from_value(original_envelope.clone()).unwrap();
     assert_eq!(original_value["event_kind"], "E191");
@@ -307,7 +307,7 @@ fn review_publication_and_independent_nonfix_disposition_complete_without_a_push
     drop(s);
     let mut s = Store::open(&path).unwrap();
     assert_eq!(
-        s.event(&owner_query).unwrap().unwrap().original,
+        s.event(&review_query).unwrap().unwrap().original,
         original_envelope,
         "reopen preserves the exact original envelope bytes"
     );
