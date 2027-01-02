@@ -70,6 +70,17 @@ pub enum Command {
         #[arg(long)]
         read_send: bool,
     },
+    /// Read the M12-owned E163 v2 case binding for one exact current assignment member.
+    CaseBindingV2 {
+        #[arg(long)]
+        program: String,
+        /// JSON QualifiedRef lookup coordinate for the M12 assignment.
+        #[arg(long)]
+        assignment: String,
+        /// JSON SubjectRevision lookup coordinate for the exact case member.
+        #[arg(long)]
+        case: String,
+    },
     /// Refresh scoped evidence and cache the coordinator's current obligations.
     Check {
         /// Registered program; by default the one listing the caller, else the one using its workspace.
@@ -254,6 +265,34 @@ pub fn run(command: Command, json: bool) -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Command::CaseBindingV2 {
+            program,
+            assignment,
+            case,
+        } => {
+            let (assignment, case) = match (
+                serde_json::from_str(&assignment),
+                serde_json::from_str(&case),
+            ) {
+                (Ok(assignment), Ok(case)) => (assignment, case),
+                _ => return ExitCode::FAILURE,
+            };
+            match crate::plan::authority::coordination::assignment::read_case_binding_v2(
+                &program, assignment, case,
+            ) {
+                Ok(binding) => match serde_json::to_string(&binding) {
+                    Ok(binding) => {
+                        println!("{binding}");
+                        ExitCode::SUCCESS
+                    }
+                    Err(_) => ExitCode::FAILURE,
+                },
+                Err(hold) => {
+                    eprintln!("M12 case binding read held: {hold:?}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Command::Hook {
             program,
             refresh,

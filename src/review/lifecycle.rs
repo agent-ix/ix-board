@@ -5,9 +5,13 @@
 
 pub mod clocks;
 mod finding;
+mod owner_source;
 pub mod ports;
 pub mod store;
 mod transition;
+
+/// Run an embedded Quoin approval operation with the persistent Board review owner.
+pub use owner_source::dispatch_quoin_embedded;
 
 use ix_factory_contracts::{identity::QualifiedRef, review::*, scope::OriginalEvidence};
 use ix_trace_rs::implements;
@@ -94,6 +98,9 @@ impl Refusal {
 pub struct Record {
     /// Immutable original review scope.
     pub scope: ReviewScope,
+    /// Exact original E189 request that admitted this review, retained for owner readback.
+    #[serde(default)]
+    pub submission: Option<QualifiedRef>,
     /// Protected local version.
     pub revision: u64,
     /// Review lifecycle phase.
@@ -108,6 +115,15 @@ pub struct Record {
     pub findings: Vec<FindingRecord>,
     /// Whether original E191 was committed.
     pub recorded: bool,
+    /// Exact Board-issued E191 identity. Missing on legacy records is unknown, never reconstructed.
+    #[serde(default)]
+    pub recorded_event: Option<QualifiedRef>,
+    /// Exact original event that caused the accepted E191 posting readback.
+    #[serde(default)]
+    pub recording_cause: Option<QualifiedRef>,
+    /// Authenticated original M45 PostingReadback authority coordinate for E191.
+    #[serde(default)]
+    pub recording_authority: Option<ix_factory_contracts::identity::SubjectRevision>,
     /// Original E196 receipt.
     pub supersession: Option<OriginalEvidence>,
     /// Whether the stored receipt is current-applicable.
@@ -129,18 +145,30 @@ impl Record {
 pub struct FindingRecord {
     /// Original assertion.
     pub original: Finding,
+    /// Exact original E192 event identity, distinct from the stable finding reference.
+    #[serde(default)]
+    pub original_event: Option<QualifiedRef>,
     /// Exposed only after canonical full inventory agrees with original E191.
     pub exposed: bool,
     /// Current accepted phase.
     pub state: FindingState,
     /// Current E193 proposal, with previous versions retained in history.
     pub proposal: Option<Proposal>,
+    /// Original E193 source identities in the same order as history followed by current proposal.
+    #[serde(default)]
+    pub proposal_events: Vec<Option<QualifiedRef>>,
     /// Every superseded proposal.
     pub history: Vec<Proposal>,
     /// Immutable original E194 candidate and proposal version.
     pub verification: Option<(u64, String)>,
+    /// Exact original E194 event that requested the current verification.
+    #[serde(default)]
+    pub verification_event: Option<QualifiedRef>,
     /// Original verified terminal or StillOpen disposition.
     pub disposition: Option<Disposition>,
+    /// Exact original E195 event that recorded the current disposition.
+    #[serde(default)]
+    pub disposition_event: Option<QualifiedRef>,
     /// Attributable lead reads; these do not change lifecycle state or age.
     pub receipts: Vec<OriginalEvidence>,
 }
@@ -183,6 +211,7 @@ pub struct Decision {
 pub(crate) struct Qualified {
     pub(crate) facts: Facts,
     pub(crate) evidence: Vec<OriginalEvidence>,
+    pub(crate) sources: Vec<SourceFact>,
 }
 
 #[cfg(test)]

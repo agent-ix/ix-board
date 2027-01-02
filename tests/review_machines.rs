@@ -23,6 +23,13 @@ fn id(s: &str) -> QualifiedRef {
         issued_id: s.into(),
     }
 }
+fn event_id(s: &str) -> QualifiedRef {
+    QualifiedRef {
+        issuer: "ix://agent-ix/ix-board".into(),
+        kind: "event".into(),
+        issued_id: uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL, s.as_bytes()).to_string(),
+    }
+}
 fn rev(s: &str) -> SubjectRevision {
     SubjectRevision {
         subject: id(s),
@@ -32,6 +39,15 @@ fn rev(s: &str) -> SubjectRevision {
 fn original(s: &str) -> OriginalEvidence {
     OriginalEvidence {
         source: rev(s),
+        bytes: s.as_bytes().to_vec(),
+    }
+}
+fn original_event(s: &str) -> OriginalEvidence {
+    OriginalEvidence {
+        source: SubjectRevision {
+            subject: event_id(s),
+            revision: "1".into(),
+        },
         bytes: s.as_bytes().to_vec(),
     }
 }
@@ -123,7 +139,12 @@ fn fixture() -> (Command, Sources) {
         tests: vec![original("M36-tests")],
     };
     let scope = ReviewScope {
-        review: id("review"),
+        review: QualifiedRef {
+            issuer: "ix://agent-ix/ix-board".into(),
+            kind: "review".into(),
+            issued_id: uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL, b"review").to_string(),
+        },
+        program_revision: Some(rev("program")),
         round: 1,
         case: rev("case"),
         assignment: rev("assignment"),
@@ -142,6 +163,7 @@ fn fixture() -> (Command, Sources) {
     let actor = Actor {
         principal: id("reviewer"),
         assignment: scope.assignment.clone(),
+        program_revision: scope.program_revision.clone().unwrap(),
         epoch: scope.epoch.clone(),
         generation: id("generation"),
         capabilities: [
@@ -172,12 +194,12 @@ fn fixture() -> (Command, Sources) {
     };
     (
         Command {
-            id: id("admission"),
+            id: event_id("admission"),
             scope,
             revision: 0,
             finding: None,
             action: Action::Admit { delta: false },
-            original: original("E189"),
+            original: original_event("E189"),
             occurred_at: "2027-01-01T00:00:00Z".into(),
         },
         Sources { facts },
@@ -185,13 +207,33 @@ fn fixture() -> (Command, Sources) {
 }
 fn next(r: &Record, label: &str, action: Action) -> Command {
     Command {
-        id: id(label),
+        id: event_id(label),
         scope: r.scope.clone(),
         revision: r.revision,
         finding: None,
         action,
-        original: original(label),
+        original: original_event(label),
         occurred_at: "2027-01-01T00:00:00Z".into(),
+    }
+}
+fn owner_query(
+    record: &Record,
+    event: &QualifiedRef,
+) -> quoin_core::runtime::design_approval::owners::OwnerQuery {
+    let candidate = &record.scope.subject.members[0].candidate;
+    quoin_core::runtime::design_approval::owners::OwnerQuery {
+        revision: quoin_core::runtime::design_approval::owners::Revision {
+            specification: quoin_core::runtime::design_approval::owners::SpecRef {
+                repository: candidate.subject.issuer.clone(),
+                specification_id: candidate.subject.issued_id.clone(),
+            },
+            revision: candidate.revision.clone(),
+        },
+        original: quoin_core::runtime::design_approval::owners::EventId {
+            issuer: event.issuer.clone(),
+            event_id: event.issued_id.clone(),
+        },
+        program_revision: record.scope.program_revision.clone().unwrap(),
     }
 }
 #[test]
@@ -222,14 +264,6 @@ fn review_publication_and_independent_nonfix_disposition_complete_without_a_push
         severity: "low".into(),
         evidence: vec![original("supporting-original")],
     };
-    let opened = next(
-        &d.next,
-        "finding-opened",
-        Action::OpenFinding {
-            assertion: f.clone(),
-        },
-    );
-    s.stage_finding(&opened, &f, &mut p).unwrap();
     p.facts.posting = Some(Posting {
         scope: d.next.scope.clone(),
         generation: id("generation"),
@@ -253,8 +287,50 @@ fn review_publication_and_independent_nonfix_disposition_complete_without_a_push
     let record = next(&d.next, "record-original", Action::ObservePosting {});
     let d = s.execute(&record, &mut p).unwrap();
     assert_eq!(d.events.len(), 1);
+    let recorded_event = d.next.recorded_event.clone().unwrap();
+    let review_query = owner_query(&d.next, &recorded_event);
+    use quoin_core::runtime::design_approval::owners::OwnerSource;
+    let original_envelope = s.event(&review_query).unwrap().unwrap().original;
+    let original_value: serde_json::Value =
+        serde_json::from_value(original_envelope.clone()).unwrap();
+    assert_eq!(original_value["event_kind"], "E191");
+    assert_eq!(
+        original_value["assignment_epoch"],
+        serde_json::json!({
+            "subject": d.next.scope.assignment.subject,
+            "revision": d.next.scope.epoch,
+        })
+    );
+    let outbox = s.outbox().unwrap();
+    assert_eq!(s.execute(&record, &mut p).unwrap(), d);
+    assert_eq!(s.outbox().unwrap(), outbox, "replay does not publish again");
+    drop(s);
+    let mut s = Store::open(&path).unwrap();
+    assert_eq!(
+        s.event(&review_query).unwrap().unwrap().original,
+        original_envelope,
+        "reopen preserves the exact original envelope bytes"
+    );
+
+    // E191 can precede E192; the late original is attached by stage_finding.
+    let opened = next(
+        &d.next,
+        "finding-opened-after-e191",
+        Action::OpenFinding {
+            assertion: f.clone(),
+        },
+    );
+    s.stage_finding(&opened, &f, &mut p).unwrap();
+    let exposed = s.read(&opened).unwrap().unwrap();
+    let finding_event = exposed.findings[0].original_event.clone().unwrap();
+    let finding_query = owner_query(&exposed, &finding_event);
+    let finding_original = s.event(&finding_query).unwrap().unwrap();
+    assert!(matches!(
+        finding_original.binding,
+        quoin_core::runtime::design_approval::owners::BoardBinding::Finding { .. }
+    ));
     p.facts.inventory.as_mut().unwrap().findings = vec![(f.id.clone(), None)];
-    let c = next(&d.next, "accept", Action::AcceptReview {});
+    let c = next(&exposed, "accept", Action::AcceptReview {});
     let d = s.execute(&c, &mut p).unwrap();
     assert_eq!(d.next.review_state, ReviewState::FindingsOpen);
     let due = ClockRead {
@@ -330,6 +406,12 @@ fn review_publication_and_independent_nonfix_disposition_complete_without_a_push
     c.finding = Some(f.id.clone());
     let d = s.execute(&c, &mut p).unwrap();
     assert_eq!(d.next.findings[0].state, FindingState::AwaitingVerification);
+    let verification_event = d.next.findings[0].verification_event.clone().unwrap();
+    let verification_query = owner_query(&d.next, &verification_event);
+    assert!(matches!(
+        s.event(&verification_query).unwrap().unwrap().binding,
+        quoin_core::runtime::design_approval::owners::BoardBinding::Verification { .. }
+    ));
     p.facts.actor.as_mut().unwrap().principal = id("reviewer");
     let mut c = next(
         &d.next,

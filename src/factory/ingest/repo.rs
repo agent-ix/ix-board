@@ -6,7 +6,7 @@
 use std::time::{Duration, Instant};
 
 use ix_trace_rs::implements;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::super::error::FactoryError;
 use super::super::event::{
@@ -18,7 +18,7 @@ use super::super::model::{
 use super::{Adapter, Facts, ReadGap, Unreadable};
 use crate::factory::source_cursor::{Claim, ClaimOutcome, Facet, WorkCut, WorkRotation, WorkStore};
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -79,6 +79,10 @@ pub(in crate::factory) struct DetailKey {
 pub struct RepoEvents {
     repositories: Vec<Repository>,
     issues: Vec<crate::Issue>,
+    observation_cache: Option<std::path::PathBuf>,
+    program_scope: Option<String>,
+    pending_observation_scopes:
+        RefCell<std::collections::BTreeMap<String, (String, i64, String, u32, bool)>>,
     unavailable: Option<String>,
     revision: Option<u64>,
     work: Option<RepoWork>,
@@ -94,6 +98,9 @@ impl RepoEvents {
         Self {
             repositories,
             issues,
+            observation_cache: None,
+            program_scope: None,
+            pending_observation_scopes: RefCell::default(),
             unavailable: None,
             revision: None,
             work: None,
@@ -101,6 +108,33 @@ impl RepoEvents {
             #[cfg(test)]
             command: None,
         }
+    }
+
+    /// Uses Board's existing default SQLite cache as the ordinary M54 cursor owner.
+    pub(crate) fn with_observation_cache(
+        mut self,
+        path: std::path::PathBuf,
+        program: impl Into<String>,
+    ) -> Self {
+        self.observation_cache = Some(path);
+        self.program_scope = Some(program.into());
+        self
+    }
+
+    /// Releases page replay payloads after the factory log has appended the returned positives.
+    pub(crate) fn settle_observation(&self) -> Result<(), Unreadable> {
+        let Some(path) = &self.observation_cache else {
+            return Ok(());
+        };
+        let mut store = crate::factory::source_cursor::ObservationCursorStore::open(path)
+            .map_err(|error| Unreadable(format!("GitHub observation cache: {error}")))?;
+        for (scope, expected) in std::mem::take(&mut *self.pending_observation_scopes.borrow_mut())
+        {
+            store
+                .settle(&scope, expected)
+                .map_err(|error| Unreadable(format!("GitHub observation cache: {error}")))?;
+        }
+        Ok(())
     }
 
     #[implements("FR-088-AC-31")]
@@ -228,6 +262,28 @@ impl Scan<'_> {
                 };
                 f(&[format!("{selected:?}"), endpoint], self.deadline)
             }
+        }
+    }
+
+    fn repo_page(
+        &self,
+        repository: &Repository,
+        continuation: Option<&str>,
+    ) -> Result<crate::fleet::github::selected::RepoPage, String> {
+        match self.command {
+            SourceRead::Live(reads) => {
+                reads.repo_page(repository.as_str(), continuation, self.deadline)
+            }
+            #[cfg(test)]
+            SourceRead::Fixture(_) => Err("fixture has no provider continuation".into()),
+        }
+    }
+
+    fn repo_namespace(&self) -> Result<String, String> {
+        match self.command {
+            SourceRead::Live(reads) => reads.repo_cursor_namespace(),
+            #[cfg(test)]
+            SourceRead::Fixture(_) => Err("fixture has no provider namespace".into()),
         }
     }
 }
@@ -385,11 +441,33 @@ impl RepoEvents {
             .map_or(&self.repositories, |work| &work.pending);
         let claim = work.map(|p| &p.claim);
         let permitted = |facet: Facet| claim.is_none_or(|c| c.item.facet == facet);
+        let mut interruptions = Vec::new();
+        let facet_evidence = RefCell::new(BTreeMap::<Facet, BTreeSet<String>>::new());
+        let mut facet_gaps = BTreeSet::new();
         for repository in pending {
             if claim.is_some_and(|c| &c.item.repository != repository) {
                 continue;
             }
             let mut visit = |pull: GitHubPull, scope: PullScope| {
+                let receipt_key = pull.detail_key().map_or_else(
+                    || format!("{}#{}:unstable", repository, pull.number),
+                    |key| {
+                        format!(
+                            "{}:{}#{}:{}:{}:{}",
+                            key.repository_id,
+                            key.pull_id,
+                            key.head,
+                            key.base,
+                            pull.state,
+                            pull.updated_at
+                        )
+                    },
+                );
+                facet_evidence
+                    .borrow_mut()
+                    .entry(Facet::Membership)
+                    .or_default()
+                    .insert(receipt_key.clone());
                 if let Some(claim) = claim {
                     let key = pull.detail_key().ok_or_else(|| {
                         Unreadable("unknown immutable GitHub pull identity".into())
@@ -417,29 +495,91 @@ impl RepoEvents {
                 let pushes = if permitted(Facet::Push)
                     && let Some(repo) = &pull.head.repo
                 {
-                    (scan.pushes)(&repo.full_name, &pull.head.r#ref).map_err(|error| {
-                        Unreadable(format!(
-                            "GitHub pushes for {} pull {}: {error}",
-                            repo.full_name, pull.number
-                        ))
-                    })?
+                    let records =
+                        (scan.pushes)(&repo.full_name, &pull.head.r#ref).map_err(|error| {
+                            Unreadable(format!(
+                                "GitHub pushes for {} pull {}: {error}",
+                                repo.full_name, pull.number
+                            ))
+                        })?;
+                    facet_evidence
+                        .borrow_mut()
+                        .entry(Facet::Push)
+                        .or_default()
+                        .insert(receipt_key.clone());
+                    facet_gaps.insert(format!(
+                        "push:{}#{} provider activity may omit earlier moves",
+                        repository, pull.number
+                    ));
+                    records
                 } else {
+                    if permitted(Facet::Push) {
+                        facet_gaps.insert(format!(
+                            "push:{}#{} has no current head repository",
+                            repository, pull.number
+                        ));
+                    }
                     Vec::new()
                 };
                 let events = if permitted(Facet::Timeline) && scope == PullScope::History {
-                    read_pull_events(scan, repository, pull.number)?
+                    let events = read_pull_events(scan, repository, pull.number)?;
+                    facet_evidence
+                        .borrow_mut()
+                        .entry(Facet::Timeline)
+                        .or_default()
+                        .insert(receipt_key.clone());
+                    events
                 } else {
                     Vec::new()
                 };
                 let head = CommitId::new(pull.head.sha.clone())
                     .map_err(|error| Unreadable(error.to_string()))?;
                 let checks = if permitted(Facet::Status) {
-                    read_checks(scan, repository, pull.number, &head)?
+                    let checks = read_checks(scan, repository, pull.number, &head)?;
+                    if checks.is_some() {
+                        facet_evidence
+                            .borrow_mut()
+                            .entry(Facet::Status)
+                            .or_default()
+                            .insert(receipt_key.clone());
+                        facet_gaps.insert(format!(
+                            "status:{}#{} is a current pinned-head status, not transition history",
+                            repository, pull.number
+                        ));
+                    } else {
+                        facet_gaps.insert(format!(
+                            "status:{}#{} is unknown for pinned head",
+                            repository, pull.number
+                        ));
+                    }
+                    checks
                 } else {
                     None
                 };
                 let mergeability = if permitted(Facet::Mergeability) {
-                    read_mergeability(scan, repository, pull.number)?
+                    let observed = read_mergeability(scan, repository, pull.number)?;
+                    if observed.as_ref().is_some_and(|(_, base, head)| {
+                        pull.base_sha.as_deref() != Some(base.as_str())
+                            || pull.head.sha != head.as_str()
+                    }) {
+                        return Err(Unreadable(format!(
+                            "GitHub {repository} pull {} mergeability pins changed",
+                            pull.number
+                        )));
+                    }
+                    if observed.is_some() {
+                        facet_evidence
+                            .borrow_mut()
+                            .entry(Facet::Mergeability)
+                            .or_default()
+                            .insert(receipt_key.clone());
+                    } else {
+                        facet_gaps.insert(format!(
+                            "mergeability:{}#{} is unknown",
+                            repository, pull.number
+                        ));
+                    }
+                    observed
                 } else {
                     None
                 };
@@ -473,6 +613,18 @@ impl RepoEvents {
             };
             let result = if let Some(partition) = work {
                 partition.visit(scan, &mut visit)
+            } else if matches!(scan.command, SourceRead::Live(_)) {
+                visit_provider_pulls(
+                    repository,
+                    since,
+                    scan,
+                    self.revision,
+                    self.observation_cache.as_deref(),
+                    self.program_scope.as_deref(),
+                    &self.pending_observation_scopes,
+                    &facet_evidence,
+                    visit,
+                )
             } else {
                 visit_recent_pulls(
                     repository,
@@ -482,23 +634,422 @@ impl RepoEvents {
                 )
             };
             if let Err(error) = result {
-                facts.gap = Some(ReadGap::Interrupted(format!(
-                    "{repository} since {since:?}: {}",
-                    error.0
-                )));
-                break;
+                interruptions.push(format!("{repository} since {since:?}: {}", error.0));
             }
         }
-        if !self.repositories.is_empty() && facts.gap.is_none() {
+        if !interruptions.is_empty() {
+            facts.gap = Some(ReadGap::Interrupted(interruptions.join("; ")));
+        } else if !self.repositories.is_empty() {
             facts.gap = Some(ReadGap::Snapshot(format!(
-                "GitHub since {since:?}: snapshots cannot prove membership, timeline, push, status or mergeability history"
+                "GitHub since {since:?}: incomplete facets: {}; RepoPullPage absence/deletion coverage is not reported",
+                if facet_gaps.is_empty() {
+                    "none".into()
+                } else {
+                    facet_gaps.into_iter().collect::<Vec<_>>().join("; ")
+                }
             )));
         }
         facts
     }
 }
 
-#[derive(Deserialize)]
+/// Reads RepoPullPage through its validated Link continuation at one fixed bound. The page set is
+/// update ordered, so the prior committed interval is covered with overlap and stable pull IDs are
+/// deduplicated before detail facets are observed.
+fn visit_provider_pulls(
+    repository: &Repository,
+    since: Option<Timestamp>,
+    scan: &Scan<'_>,
+    revision: Option<u64>,
+    cache_path: Option<&std::path::Path>,
+    program_scope: Option<&str>,
+    pending_scopes: &RefCell<std::collections::BTreeMap<String, (String, i64, String, u32, bool)>>,
+    facet_evidence: &RefCell<BTreeMap<Facet, BTreeSet<String>>>,
+    mut visit: impl FnMut(GitHubPull, PullScope) -> Result<(), Unreadable>,
+) -> Result<(), Unreadable> {
+    let provider_namespace = scan
+        .repo_namespace()
+        .map_err(|error| Unreadable(format!("GitHub provider namespace: {error}")))?;
+    let prefix = format!(
+        "program:{}:repo:{}:provider:{}:revision:{}:since:{}:",
+        program_scope.unwrap_or("unknown-program"),
+        repository.as_str(),
+        provider_namespace,
+        revision.unwrap_or_default(),
+        since.map_or_else(|| "bootstrap".into(), |at| at.millis().to_string())
+    );
+    let mut store = cache_path
+        .map(crate::factory::source_cursor::ObservationCursorStore::open)
+        .transpose()
+        .map_err(|error| Unreadable(format!("GitHub observation cache: {error}")))?;
+    let existing = store
+        .as_ref()
+        .map(|store| store.load(&prefix))
+        .transpose()
+        .map_err(|error| Unreadable(format!("GitHub observation cache: {error}")))?
+        .flatten();
+    let committed_watermark = store
+        .as_ref()
+        .map(|store| store.committed_watermark(&prefix))
+        .transpose()
+        .map_err(|error| Unreadable(format!("GitHub observation cache: {error}")))?
+        .flatten()
+        .or_else(|| {
+            existing
+                .as_ref()
+                .and_then(|cursor| cursor.committed_watermark)
+        });
+    let start_new_cut = existing.as_ref().is_some_and(|cursor| {
+        cursor.complete
+            && cursor.committed_watermark.is_some()
+            && store
+                .as_ref()
+                .and_then(|store| store.verified_pages(&cursor.scope).ok())
+                .is_some_and(|pages| pages.is_empty())
+    });
+    let generation = existing
+        .as_ref()
+        .filter(|_| !start_new_cut)
+        .map(|cursor| cursor.generation.clone())
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let bound = existing
+        .as_ref()
+        .filter(|_| !start_new_cut)
+        .map_or_else(
+            || Timestamp::from_millis(crate::work_scope::now_ms()),
+            |cursor| Ok(cursor.observation_bound),
+        )
+        .map_err(|error| Unreadable(error.to_string()))?;
+    let cutoff = committed_watermark.or(since).map(|watermark| {
+        Timestamp::from_millis(watermark.millis().saturating_sub(REPO_OVERLAP_MS))
+            .unwrap_or(Timestamp::EPOCH)
+    });
+    let mut continuation = existing
+        .as_ref()
+        .filter(|cursor| !cursor.complete && !start_new_cut)
+        .and_then(|cursor| cursor.continuation.clone());
+    let mut pages = if start_new_cut {
+        0
+    } else {
+        existing.as_ref().map_or(0, |cursor| cursor.pages)
+    };
+    let mut expected_cursor = existing.clone();
+    let mut seen_links = std::collections::BTreeSet::new();
+    let mut seen_pulls = std::collections::BTreeMap::new();
+    let mut restart_after_invalidation = existing
+        .as_ref()
+        .filter(|_| !start_new_cut)
+        .is_some_and(|cursor| cursor.restart_mode);
+    let mut restart_keys = existing
+        .as_ref()
+        .filter(|_| !start_new_cut)
+        .map_or_else(BTreeSet::new, |cursor| cursor.restart_keys.clone());
+    // A restart starts again at provider page one. Continuations, including across a wake,
+    // retain the last timestamp from that fresh traversal for cross-page ordering checks.
+    let mut previous_updated = existing
+        .as_ref()
+        .filter(|cursor| !start_new_cut && cursor.continuation.is_some())
+        .and_then(|cursor| cursor.last_updated);
+    let mut cached_previous_updated = None;
+    if let Some(cursor) = &existing {
+        let Some(store) = &mut store else {
+            return Err(Unreadable("GitHub cursor has no SQLite owner".into()));
+        };
+        for (page_number, body) in store
+            .verified_page_records(&cursor.scope)
+            .map_err(|error| Unreadable(format!("GitHub observation cache: {error}")))?
+        {
+            let pulls: Vec<GitHubPull> = serde_json::from_slice(&body)
+                .map_err(|error| Unreadable(format!("GitHub observation page cache: {error}")))?;
+            let mut verified_prefix: Vec<GitHubPull> = Vec::new();
+            for pull in pulls {
+                let updated = pull.updated()?;
+                if !restart_after_invalidation
+                    && cached_previous_updated.is_some_and(|previous| updated.millis() > previous)
+                {
+                    return Err(Unreadable(format!(
+                        "GitHub {repository} cached Repo pages changed update order"
+                    )));
+                }
+                if !restart_after_invalidation {
+                    cached_previous_updated = Some(updated.millis());
+                }
+                if updated <= bound && !cutoff.is_some_and(|cutoff| updated < cutoff) {
+                    if pull.detail_key().is_none() {
+                        return Err(Unreadable(format!(
+                            "GitHub {repository} pull {} omitted stable source identity",
+                            pull.number
+                        )));
+                    }
+                    let stale_number = pull.number;
+                    let detail = match verified_detail(scan, repository, pull) {
+                        Ok(detail) => detail,
+                        Err(error) => {
+                            let verified_prefix_body = serde_json::to_vec(&verified_prefix)
+                                .map_err(|encode| Unreadable(encode.to_string()))?;
+                            let mut retained: BTreeSet<String> = seen_pulls
+                                .values()
+                                .map(|pull: &GitHubPull| pull.number.to_string())
+                                .collect();
+                            retained
+                                .extend(verified_prefix.iter().map(|pull| pull.number.to_string()));
+                            retained.insert(stale_number.to_string());
+                            store
+                                .restart_after_stale_detail(
+                                    cursor,
+                                    page_number,
+                                    verified_prefix_body,
+                                    retained,
+                                )
+                                .map_err(|restart| {
+                                    Unreadable(format!("GitHub observation cache: {restart}"))
+                                })?;
+                            return Err(error);
+                        }
+                    };
+                    let key = (
+                        detail.number,
+                        detail.head.sha.clone(),
+                        detail.base_sha.clone(),
+                    );
+                    if seen_pulls.insert(key, detail.clone()).is_some() {
+                        return Err(Unreadable(format!(
+                            "GitHub {repository} cached Repo pages repeat pull {}",
+                            detail.number
+                        )));
+                    }
+                    verified_prefix.push(detail.clone());
+                    visit(detail, PullScope::History)?;
+                }
+            }
+        }
+        for (facet, evidence) in &cursor.facet_evidence {
+            facet_evidence
+                .borrow_mut()
+                .entry(*facet)
+                .or_default()
+                .extend(evidence.iter().cloned());
+        }
+        if cursor.complete && !start_new_cut {
+            pending_scopes.borrow_mut().insert(
+                cursor.scope.clone(),
+                (
+                    cursor.generation.clone(),
+                    cursor.observation_bound.millis(),
+                    cursor.version_cut.clone(),
+                    cursor.pages,
+                    cursor.complete,
+                ),
+            );
+            return Ok(());
+        }
+    }
+    let mut fresh_pulls = std::collections::BTreeSet::new();
+    for _ in 0..REPO_PAGE_LIMIT {
+        let page = scan
+            .repo_page(repository, continuation.as_deref())
+            .map_err(|error| Unreadable(format!("GitHub Repo page for {repository}: {error}")))?;
+        let decoded = projection::decode(
+            Selection::Recent {
+                page: 1,
+                ordered: true,
+            },
+            serde_json::Value::Array(page.rows),
+        )
+        .map_err(|error| Unreadable(format!("GitHub Repo page for {repository}: {error}")))?;
+        let pulls = String::from_utf8(decoded)
+            .map_err(|error| Unreadable(format!("GitHub Repo page for {repository}: {error}")))?
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| {
+                serde_json::from_str::<GitHubPull>(line).map_err(|error| {
+                    Unreadable(format!("GitHub Repo page for {repository}: {error}"))
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut reached_overlap = false;
+        for pull in &pulls {
+            let updated = pull.updated()?;
+            if previous_updated.is_some_and(|previous| updated.millis() > previous) {
+                return Err(Unreadable(format!(
+                    "GitHub {repository} Repo pages changed update order"
+                )));
+            }
+            previous_updated = Some(updated.millis());
+            if pull.detail_key().is_none() {
+                return Err(Unreadable(format!(
+                    "GitHub {repository} pull {} omitted stable source identity",
+                    pull.number
+                )));
+            }
+            reached_overlap |= updated <= bound && cutoff.is_some_and(|cutoff| updated < cutoff);
+        }
+        let next = page.continuation.clone();
+        let checkpoint_continuation = if reached_overlap { None } else { next.clone() };
+        let page_number = pages.saturating_add(1);
+        let scope = existing
+            .as_ref()
+            .map_or_else(|| prefix.clone(), |cursor| cursor.scope.clone());
+        let mut verified_page: Vec<GitHubPull> = Vec::new();
+        for pull in pulls {
+            let updated = pull.updated()?;
+            if updated > bound {
+                // This occurrence moved beyond the immutable cut while its detail
+                // was being revalidated. Keep the prior verified positive and let
+                // the next overlapping cut observe the newer version.
+                if restart_after_invalidation {
+                    restart_keys.remove(&pull.number.to_string());
+                }
+                continue;
+            }
+            if cutoff.is_some_and(|cutoff| updated < cutoff) {
+                continue;
+            }
+            let key = (pull.number, pull.head.sha.clone(), pull.base_sha.clone());
+            if !fresh_pulls.insert(key.clone()) {
+                return Err(Unreadable(format!(
+                    "GitHub {repository} repeated pull {} within provider pages",
+                    pull.number
+                )));
+            }
+            let duplicate_cached = seen_pulls
+                .get(&key)
+                .is_some_and(|previous| restart_after_invalidation && previous.same_version(&pull));
+            if seen_pulls.contains_key(&key) && !restart_after_invalidation {
+                return Err(Unreadable(format!(
+                    "GitHub {repository} repeated pull {} across provider pages",
+                    pull.number
+                )));
+            }
+            let detail = match verified_detail(scan, repository, pull.clone()) {
+                Ok(detail) => detail,
+                Err(error) => {
+                    if let (Some(store), Some(expected)) = (&mut store, expected_cursor.as_ref()) {
+                        let verified_page_body = serde_json::to_vec(&verified_page)
+                            .map_err(|encode| Unreadable(encode.to_string()))?;
+                        let mut retained = restart_keys.clone();
+                        retained.extend(
+                            seen_pulls
+                                .values()
+                                .map(|pull: &GitHubPull| pull.number.to_string()),
+                        );
+                        retained.extend(verified_page.iter().map(|pull| pull.number.to_string()));
+                        retained.insert(pull.number.to_string());
+                        store
+                            .restart_after_stale_detail(
+                                expected,
+                                page_number,
+                                verified_page_body,
+                                retained,
+                            )
+                            .map_err(|restart| {
+                                Unreadable(format!("GitHub observation cache: {restart}"))
+                            })?;
+                    }
+                    return Err(error);
+                }
+            };
+            restart_keys.remove(&detail.number.to_string());
+            if duplicate_cached
+                && seen_pulls
+                    .get(&key)
+                    .is_some_and(|previous| previous.same_version(&detail))
+            {
+                continue;
+            }
+            seen_pulls.insert(key, detail.clone());
+            verified_page.push(detail.clone());
+            visit(detail, PullScope::History)?;
+        }
+        let raw_page = serde_json::to_vec(&verified_page)
+            .map_err(|error| Unreadable(format!("GitHub observation page encode: {error}")))?;
+        pages = page_number;
+        let scan_complete = checkpoint_continuation.is_none() && restart_keys.is_empty();
+        if let Some(store) = &mut store {
+            let cursor = crate::factory::source_cursor::ObservationCursor {
+                scope: scope.clone(),
+                generation: generation.clone(),
+                repository: repository.clone(),
+                scope_revision: revision.unwrap_or_default(),
+                since,
+                observation_bound: bound,
+                continuation: checkpoint_continuation.clone(),
+                version_cut: format!("repo-updated-desc:{}", bound.millis()),
+                pages,
+                complete: scan_complete,
+                restart_keys: restart_keys.clone(),
+                // Keep the marker until downstream settlement, including a completed
+                // cut that may be replayed after a crash before its append.
+                restart_mode: restart_after_invalidation,
+                last_updated: previous_updated,
+                committed_watermark: existing
+                    .as_ref()
+                    .and_then(|cursor| cursor.committed_watermark),
+                facet_evidence: facet_evidence.borrow().clone(),
+                verified_page: raw_page,
+            };
+            store
+                .checkpoint(&cursor, expected_cursor.as_ref())
+                .map_err(|error| Unreadable(format!("GitHub observation cache: {error}")))?;
+            expected_cursor = Some(cursor);
+        }
+        if reached_overlap {
+            if !restart_keys.is_empty() {
+                return Err(Unreadable(format!(
+                    "GitHub {repository} restarted Repo scan did not reconcile retained pulls"
+                )));
+            }
+            if store.is_some() {
+                if let Some(cursor) = expected_cursor.as_ref() {
+                    pending_scopes.borrow_mut().insert(
+                        cursor.scope.clone(),
+                        (
+                            cursor.generation.clone(),
+                            cursor.observation_bound.millis(),
+                            cursor.version_cut.clone(),
+                            cursor.pages,
+                            cursor.complete,
+                        ),
+                    );
+                }
+            }
+            return Ok(());
+        }
+        let Some(next) = checkpoint_continuation else {
+            if !restart_keys.is_empty() {
+                return Err(Unreadable(format!(
+                    "GitHub {repository} restarted Repo scan ended before retained pulls reappeared"
+                )));
+            }
+            if store.is_some() {
+                if let Some(cursor) = expected_cursor.as_ref() {
+                    pending_scopes.borrow_mut().insert(
+                        cursor.scope.clone(),
+                        (
+                            cursor.generation.clone(),
+                            cursor.observation_bound.millis(),
+                            cursor.version_cut.clone(),
+                            cursor.pages,
+                            cursor.complete,
+                        ),
+                    );
+                }
+            }
+            return Ok(());
+        };
+        if !seen_links.insert(next.clone()) {
+            return Err(Unreadable(format!(
+                "GitHub {repository} repeated provider continuation"
+            )));
+        }
+        continuation = Some(next);
+    }
+    Err(Unreadable(format!(
+        "GitHub {repository} Repo page bound exhausted"
+    )))
+}
+
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct GitHubPull {
     repository_id: Option<String>,
@@ -517,6 +1068,8 @@ struct GitHubPull {
 }
 
 const PULL_PAGE_SIZE: usize = 100;
+const REPO_PAGE_LIMIT: usize = 100;
+const REPO_OVERLAP_MS: i64 = 60_000;
 
 impl VerifiedResult {
     fn matches(&self, claim: &Claim, receipt: &Readback<'_>) -> bool {
@@ -721,7 +1274,7 @@ fn visit_recent_pulls(
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct GitHubHead {
     sha: String,
@@ -729,7 +1282,7 @@ struct GitHubHead {
     repo: Option<GitHubHeadRepository>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct GitHubHeadRepository {
     full_name: String,
@@ -1060,6 +1613,36 @@ impl GitHubPull {
         }
         Ok(events)
     }
+
+    fn same_version(&self, detail: &Self) -> bool {
+        self.detail_key().is_some()
+            && self.detail_key() == detail.detail_key()
+            && self.state == detail.state
+            && self.draft == detail.draft
+            && self.created_at == detail.created_at
+            && self.updated_at == detail.updated_at
+            && self.closed_at == detail.closed_at
+            && self.merged_at == detail.merged_at
+            && self.merge_commit_sha == detail.merge_commit_sha
+            && self.head.r#ref == detail.head.r#ref
+            && self.head.repo.as_ref().map(|repo| &repo.full_name)
+                == detail.head.repo.as_ref().map(|repo| &repo.full_name)
+    }
+}
+
+fn verified_detail(
+    scan: &Scan<'_>,
+    repository: &Repository,
+    page: GitHubPull,
+) -> Result<GitHubPull, Unreadable> {
+    let mut details = read_pulls(scan, repository, Selection::Pull(page.number))?;
+    if details.len() != 1 || !page.same_version(&details[0]) {
+        return Err(Unreadable(format!(
+            "GitHub {repository} pull {} changed after its provider page",
+            page.number
+        )));
+    }
+    Ok(details.pop().expect("one verified pull detail"))
 }
 
 fn conflict_observation(
@@ -1275,6 +1858,7 @@ mod tests {
             vec![
                 Repository::new("agent-ix/first").unwrap(),
                 Repository::new("agent-ix/second").unwrap(),
+                Repository::new("agent-ix/third").unwrap(),
             ],
             vec![],
         );
@@ -1289,7 +1873,12 @@ mod tests {
                     return Err("source deadline exceeded".into());
                 }
                 if url.contains("pulls?") {
-                    return Ok(br#"{"number":7,"state":"open","draft":false,"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","title":"work","head":{"sha":"head","ref":"branch","repo":{"full_name":"agent-ix/first"}}}"#.to_vec());
+                    let head = if url.contains("/third/") {
+                        "agent-ix/third"
+                    } else {
+                        "agent-ix/first"
+                    };
+                    return Ok(format!(r#"{{"number":7,"state":"open","draft":false,"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","title":"work","head":{{"sha":"head","ref":"branch","repo":{{"full_name":"{head}"}}}}}}"#).into_bytes());
                 }
                 if url.contains("/issues/") {
                     return Ok(vec![]);
@@ -1301,7 +1890,8 @@ mod tests {
                 Ok(br#"{"mergeable":null}"#.to_vec())
             }),
             pushes: &|repo, branch| {
-                assert_eq!((repo, branch), ("agent-ix/first", "branch"));
+                assert!(matches!(repo, "agent-ix/first" | "agent-ix/third"));
+                assert_eq!(branch, "branch");
                 Ok(vec![Push {
                     at: 1,
                     head: "head".into(),
@@ -1309,7 +1899,14 @@ mod tests {
             },
         };
         let read = source.observe(None, &scan);
-        assert_eq!(calls.get(), 5);
+        assert_eq!(calls.get(), 9);
+        assert!(read.facts.iter().any(|fact| {
+            fact.subject
+                == Subject::PullRequest(crate::factory::model::PullRequestRef {
+                    repository: Repository::new("agent-ix/third").unwrap(),
+                    number: 7,
+                })
+        }));
         let Some(ReadGap::Interrupted(reason)) = &read.gap else {
             panic!("interruption expected")
         };

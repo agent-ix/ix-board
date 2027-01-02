@@ -12,6 +12,12 @@ use std::time::Instant;
 
 const LIMIT: usize = 8 * 1024 * 1024;
 
+/// One registered REST Repo page and the provider-owned continuation for its next page.
+pub(crate) struct RepoPage {
+    pub(crate) rows: Vec<Value>,
+    pub(crate) continuation: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Selection<'a> {
     History(History<'a>),
@@ -89,6 +95,89 @@ impl Selection<'_> {
 }
 
 impl PullRequestReads {
+    /// Non-secret cursor namespace for this provider host and configured credential. Rotating the
+    /// credential or changing the API host invalidates only ordinary continuation state.
+    pub(crate) fn repo_cursor_namespace(&self) -> Result<String, String> {
+        use sha2::Digest;
+        let source = self.graphql.as_ref().map_err(Clone::clone)?;
+        let digest = sha2::Sha256::digest(source.token.as_bytes());
+        Ok(format!("{}:{digest:x}", source.endpoint))
+    }
+
+    /// Reads exactly one RepoPullPage using the configured client and returns only a validated
+    /// same-repository Link continuation. The caller persists the opaque URL and observation cut.
+    pub(crate) fn repo_page(
+        &self,
+        repository: &str,
+        continuation: Option<&str>,
+        deadline: Instant,
+    ) -> Result<RepoPage, String> {
+        crate::source::operation::Port::RepoPullPage.admit()?;
+        let source = self.graphql.as_ref().map_err(Clone::clone)?;
+        let base = source
+            .endpoint
+            .strip_suffix("/graphql")
+            .ok_or("invalid GitHub source")?;
+        let target = match continuation {
+            Some(value) => {
+                validate_repo_continuation(base, repository, value)?;
+                value.to_owned()
+            }
+            None => format!(
+                "{base}/{}",
+                Selection::Recent {
+                    page: 1,
+                    ordered: true,
+                }
+                .endpoint(repository, 1)?
+            ),
+        };
+        let timeout = source
+            .remaining()?
+            .min(deadline.saturating_duration_since(Instant::now()));
+        if timeout.is_zero() {
+            return Err("GitHub source deadline exceeded".into());
+        }
+        let timeout = crate::source::operation::github_timeout(timeout)?;
+        let response = source
+            .client
+            .get(target)
+            .timeout(timeout)
+            .bearer_auth(&source.token)
+            .header(reqwest::header::USER_AGENT, USER_AGENT)
+            .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+            .send()
+            .map_err(|_| "GitHub Repo page unavailable")?;
+        if !response.status().is_success() {
+            return Err(super::http_error(
+                "Repo page",
+                response.status(),
+                response.headers(),
+            ));
+        }
+        let continuation = next_repo_link(response.headers(), base, repository)?;
+        let mut bytes = Vec::new();
+        response
+            .take((LIMIT + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "incomplete GitHub Repo page")?;
+        if bytes.len() > LIMIT {
+            return Err("GitHub Repo page exceeds byte limit".into());
+        }
+        let rows: Value =
+            serde_json::from_slice(&bytes).map_err(|_| "malformed GitHub Repo page")?;
+        let Value::Array(pulls) = rows else {
+            return Err("missing GitHub Repo page rows".into());
+        };
+        if pulls.len() > 100 || (continuation.is_some() && pulls.is_empty()) {
+            return Err("invalid GitHub Repo page".into());
+        }
+        Ok(RepoPage {
+            rows: pulls,
+            continuation,
+        })
+    }
+
     #[implements("FR-031-AC-8", "FR-054-AC-8", "FR-088-AC-28")]
     pub(crate) fn selected(
         &self,
@@ -255,10 +344,126 @@ impl PullRequestReads {
     }
 }
 
+fn validate_repo_continuation(
+    base: &str,
+    repository: &str,
+    continuation: &str,
+) -> Result<(), String> {
+    let base = reqwest::Url::parse(base).map_err(|_| "invalid GitHub source")?;
+    let next = reqwest::Url::parse(continuation).map_err(|_| "invalid GitHub Repo continuation")?;
+    let prefix = base.path().trim_end_matches('/');
+    let expected_path = format!("{prefix}/repos/{repository}/pulls");
+    if next.scheme() != base.scheme()
+        || next.host_str() != base.host_str()
+        || next.port_or_known_default() != base.port_or_known_default()
+        || !next.username().is_empty()
+        || next.password().is_some()
+        || next.path() != expected_path
+        || next.fragment().is_some()
+    {
+        return Err("GitHub Repo continuation changed host or subject".into());
+    }
+    let mut values = std::collections::BTreeMap::<String, String>::new();
+    for (key, value) in next.query_pairs() {
+        if values
+            .insert(key.into_owned(), value.into_owned())
+            .is_some()
+        {
+            return Err("GitHub Repo continuation repeated a query field".into());
+        }
+    }
+    if values.get("state").map(String::as_str) != Some("all")
+        || values.get("per_page").map(String::as_str) != Some("100")
+        || values.get("sort").map(String::as_str) != Some("updated")
+        || values.get("direction").map(String::as_str) != Some("desc")
+        || values
+            .get("page")
+            .and_then(|page| page.parse::<u32>().ok())
+            .is_none_or(|page| page < 2)
+        || values.len() != 5
+    {
+        return Err("GitHub Repo continuation changed query".into());
+    }
+    Ok(())
+}
+
+fn next_repo_link(
+    headers: &reqwest::header::HeaderMap,
+    base: &str,
+    repository: &str,
+) -> Result<Option<String>, String> {
+    let mut found = None;
+    for header in headers.get_all(reqwest::header::LINK) {
+        let value = header
+            .to_str()
+            .map_err(|_| "malformed GitHub Repo Link header")?;
+        for link in value.split(',') {
+            let Some((target, params)) = link.trim().split_once('>') else {
+                continue;
+            };
+            let Some(target) = target.strip_prefix('<') else {
+                continue;
+            };
+            let is_next = params.split(';').any(|part| {
+                part.trim().split_once('=').is_some_and(|(key, value)| {
+                    key.trim() == "rel" && value.trim().trim_matches('"') == "next"
+                })
+            });
+            if is_next {
+                validate_repo_continuation(base, repository, target)?;
+                if found.replace(target.to_owned()).is_some() {
+                    return Err("GitHub Repo response repeated next Link".into());
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use ix_trace_rs::trace;
+
+    #[test]
+    fn repo_continuation_is_bound_to_host_repository_and_exact_query() {
+        let base = "https://api.github.com";
+        assert!(validate_repo_continuation(
+            base,
+            "agent-ix/ix-board",
+            "https://api.github.com/repos/agent-ix/ix-board/pulls?state=all&per_page=100&sort=updated&direction=desc&page=2"
+        )
+        .is_ok());
+        assert!(validate_repo_continuation(
+            base,
+            "agent-ix/ix-board",
+            "https://other.invalid/repos/agent-ix/ix-board/pulls?state=all&per_page=100&sort=updated&direction=desc&page=2"
+        )
+        .is_err());
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.append(
+            reqwest::header::LINK,
+            reqwest::header::HeaderValue::from_static(
+                "<https://api.github.com/repos/agent-ix/ix-board/pulls?state=all&per_page=100&sort=updated&direction=desc&page=2>; rel=\"next\"",
+            ),
+        );
+        assert_eq!(
+            next_repo_link(&headers, base, "agent-ix/ix-board").unwrap(),
+            Some("https://api.github.com/repos/agent-ix/ix-board/pulls?state=all&per_page=100&sort=updated&direction=desc&page=2".into())
+        );
+        assert!(validate_repo_continuation(
+            base,
+            "agent-ix/ix-board",
+            "https://api.github.com/repos/agent-ix/other/pulls?state=all&per_page=100&sort=updated&direction=desc&page=2"
+        )
+        .is_err());
+        assert!(validate_repo_continuation(
+            base,
+            "agent-ix/ix-board",
+            "https://api.github.com/repos/agent-ix/ix-board/pulls?state=all&per_page=100&sort=created&direction=desc&page=2"
+        )
+        .is_err());
+    }
 
     #[test]
     #[trace("FR-047-AC-9", "FR-054-AC-8", "FR-088-AC-28")]

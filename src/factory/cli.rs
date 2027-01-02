@@ -540,6 +540,11 @@ fn ingest_into(
     }
     let mut repo_events =
         RepoEvents::new(repositories, repo_issues).at_revision(definition.revision());
+    if wanted.contains(&Source::Repo)
+        && let Ok(cache_path) = crate::default_cache_path()
+    {
+        repo_events = repo_events.with_observation_cache(cache_path, program.as_str());
+    }
     if let Some(reason) = repo_unavailable {
         repo_events = repo_events.with_unavailable(reason);
     }
@@ -599,6 +604,9 @@ fn ingest_into(
         })
         .transpose()?;
     let report = ingest(&mut log, program, &adapters, since, now)?;
+    repo_events
+        .settle_observation()
+        .map_err(|error| Failure::unknown(error.0))?;
     print_report(&report, json);
     Ok(if !report.refused.is_empty() {
         4

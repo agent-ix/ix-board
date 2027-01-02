@@ -339,3 +339,13 @@ pub(crate) fn declared(matches: &ArgMatches, operation: &str) -> bool {
 pub(crate) fn declared_port(matches: &ArgMatches, port: Port) -> bool {
     Run::parse(matches, false).is_ok_and(|run| run.permits(port))
 }
+
+/// Physical GitHub requests admitted by the parsed command, including pages and retries.
+pub(crate) fn github_requests() -> u64 {
+    RUN.get()
+        .and_then(|run| run.as_ref().ok())
+        .map_or(0, |run| {
+            u64::try_from(run.github_sends.load(std::sync::atomic::Ordering::Relaxed))
+                .unwrap_or(u64::MAX)
+        })
+}

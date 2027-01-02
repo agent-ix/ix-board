@@ -23,6 +23,7 @@ path = "src/bin/ix-team-exporter.rs"
 
 [dependencies]
 ix-factory-contracts = { path = "crates/ix-factory-contracts" }
+quoin-core = { git = "https://github.com/agent-ix/quoin", rev = "177e865aa279913c2ab7332b031be2763f700ad2" }
 quire-rs = { git = "https://github.com/agent-ix/quire-rs", rev = "b512ab59135ba79159f9b553727e855a75bf2655", default-features = false, features = ["resolve-file"] }
 ix-build = { git = "https://github.com/agent-ix/dev-tools", rev = "40f1c4eb645be0cdcaa6843361302c8a0ae73050" }
 serde_yaml = { package = "yaml_serde", version = "=0.10.7" }
@@ -34,10 +35,11 @@ redis = { version = "=1.8.3", default-features = false, features = ["streams"] }
 # resolved commit (see agent-ix/ix-cli-kit README, "Consuming this crate").
 ix-cli-kit = { git = "https://github.com/agent-ix/ix-cli-kit", branch = "main", features = ["secrets"] }
 clap = { version = "4", features = ["derive", "env"] }
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.151"
 thiserror = "2.0.20"
 memchr = "=2.8.3"
+uuid = { version = "1", features = ["v5"] }
 tempfile = "3"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 rusqlite = { version = "0.32", features = ["bundled", "backup"] }
@@ -63,7 +65,7 @@ test-support = []
 declared-lead-policy = []
 
 [build-dependencies]
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.151"
 sha2 = "0.10"
 
@@ -78,3 +80,6 @@ predicates = "3"
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+[patch."https://github.com/agent-ix/ix-board"]
+ix-factory-contracts = { path = "crates/ix-factory-contracts" }

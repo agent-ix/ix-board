@@ -114,6 +114,74 @@ pub struct EvidenceReference {
     pub scope: SubjectRevision,
 }
 
+impl Validate for EvidenceReference {
+    #[implements("FR-1592-AC-6")]
+    fn validate(&self) -> Result<(), ContractError> {
+        self.reference.validate()?;
+        self.scope.validate()
+    }
+}
+
+/// Flat source representation named by the ix-build E406 producer codec.
+///
+/// This is not the canonical E406 payload or a registration acceptance. The host agent and
+/// queue must preserve the original source and qualify it against the canonical event contract.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct E406BuildCodecV1 {
+    /// Original shared-envelope occurrence, projected as RFC 3339 by the producer.
+    pub occurred_at: String,
+    /// Authenticated host identity from the host agent's registration source.
+    pub host_identity: String,
+    /// Monotonic generation assigned by the host agent.
+    pub agent_generation: u64,
+    /// Boot identity from the original local journal.
+    pub boot_id: String,
+    /// Exact running binary version.
+    pub binary_version: String,
+    /// Independently declared queue/agent protocol version.
+    pub protocol_version: String,
+    /// Declared capability identities, in producer order.
+    pub capabilities: Vec<String>,
+    /// Revision of the policy that produced the registration source.
+    pub policy_revision: String,
+    /// Identity of the local durable journal.
+    pub journal_identity: String,
+    /// Exact local custody claims. An empty list is valid only with completeness true.
+    pub custody_claim_references: Vec<String>,
+    /// Distinguishes complete-empty custody from an unavailable inventory.
+    pub custody_claims_complete: bool,
+}
+
+impl Validate for E406BuildCodecV1 {
+    #[implements("FR-1592-AC-6")]
+    fn validate(&self) -> Result<(), ContractError> {
+        for value in [
+            &self.occurred_at,
+            &self.host_identity,
+            &self.boot_id,
+            &self.binary_version,
+            &self.protocol_version,
+            &self.policy_revision,
+            &self.journal_identity,
+        ] {
+            text(value)?;
+        }
+        if self.capabilities.is_empty() {
+            return Err(ContractError::invalid(
+                "E406 requires at least one declared capability",
+            ));
+        }
+        for capability in &self.capabilities {
+            text(capability)?;
+        }
+        for reference in &self.custody_claim_references {
+            text(reference)?;
+        }
+        Ok(())
+    }
+}
+
 /// Epoch of the exact assignment whose member is named in the request.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -122,6 +190,149 @@ pub struct AssignmentEpoch {
     pub assignment: QualifiedRef,
     /// Custody epoch, separate from the assignment order revision.
     pub epoch: u64,
+}
+
+/// E163/E403 version-two generic managed-case binding from Board M12 readback.
+///
+/// This DTO preserves the logical FR-1546 field names. It is not a provider wire codec and
+/// does not authenticate the references; the M12 owner must select and qualify one committed
+/// AssignmentCaseBinding before constructing it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BuildCaseBindingV2 {
+    /// Exact committed Board assignment identity.
+    pub assignment: QualifiedRef,
+    /// Immutable revision of that assignment record.
+    pub assignment_revision: String,
+    /// Exact issuer-qualified selected case member.
+    pub case: QualifiedRef,
+    /// Applicable owner-issued case revision.
+    pub case_revision: String,
+    /// Exact role declaration selected by the committed binding.
+    pub role_definition: QualifiedRef,
+    /// Governing immutable role declaration revision.
+    pub role_definition_revision: String,
+    /// Exact task-kind declaration selected by the committed binding.
+    pub task_kind_definition: QualifiedRef,
+    /// Governing immutable task-kind declaration revision.
+    pub task_kind_definition_revision: String,
+    /// Current Board-issued epoch for this assignment member.
+    pub assignment_epoch: AssignmentEpoch,
+    /// Authenticated outer requester, copied from the original request owner evidence.
+    pub requester: QualifiedRef,
+    /// Protected operation of the original request.
+    pub operation: QualifiedRef,
+    /// Governing program revision when this assignment is program-scoped.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub program_revision: Option<SubjectRevision>,
+    /// Real ticket only when the declared kind/profile and operation require it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<QualifiedRef>,
+    /// Native worktree only when the declared kind/profile and operation require it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<QualifiedRef>,
+}
+
+/// M12-owned portion of an E163/E403 v2 case binding, read from the committed assignment log.
+///
+/// Requester and operation are deliberately absent: M12 does not authenticate the ix-build
+/// request and cannot certify those Build-owned coordinates.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssignmentCaseBindingReadbackV2 {
+    /// Exact committed Board assignment identity.
+    pub assignment: QualifiedRef,
+    /// Immutable M12 assignment order revision.
+    pub assignment_revision: String,
+    /// Exact issuer-qualified selected case member.
+    pub case: QualifiedRef,
+    /// Case revision pinned by the committed member.
+    pub case_revision: String,
+    /// Exact role declaration selected by the committed member.
+    pub role_definition: QualifiedRef,
+    /// Immutable governing role revision.
+    pub role_definition_revision: String,
+    /// Exact task-kind declaration selected by the committed member.
+    pub task_kind_definition: QualifiedRef,
+    /// Immutable governing task-kind revision.
+    pub task_kind_definition_revision: String,
+    /// Current Board-issued epoch for this assignment member.
+    pub assignment_epoch: AssignmentEpoch,
+    /// Governing program revision when the assignment is program-scoped.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub program_revision: Option<SubjectRevision>,
+}
+
+impl Validate for AssignmentCaseBindingReadbackV2 {
+    #[implements("FR-1592-AC-6")]
+    fn validate(&self) -> Result<(), ContractError> {
+        for reference in [
+            &self.assignment,
+            &self.case,
+            &self.role_definition,
+            &self.task_kind_definition,
+        ] {
+            reference.validate()?;
+        }
+        for revision in [
+            &self.assignment_revision,
+            &self.case_revision,
+            &self.role_definition_revision,
+            &self.task_kind_definition_revision,
+        ] {
+            text(revision)?;
+        }
+        self.assignment_epoch.assignment.validate()?;
+        if self.assignment_epoch.assignment != self.assignment {
+            return Err(ContractError::invalid(
+                "M12 case binding epoch names a different assignment",
+            ));
+        }
+        if let Some(program_revision) = &self.program_revision {
+            program_revision.validate()?;
+        }
+        Ok(())
+    }
+}
+
+impl Validate for BuildCaseBindingV2 {
+    #[implements("FR-1592-AC-6")]
+    fn validate(&self) -> Result<(), ContractError> {
+        for reference in [
+            &self.assignment,
+            &self.case,
+            &self.role_definition,
+            &self.task_kind_definition,
+            &self.requester,
+            &self.operation,
+        ] {
+            reference.validate()?;
+        }
+        for revision in [
+            &self.assignment_revision,
+            &self.case_revision,
+            &self.role_definition_revision,
+            &self.task_kind_definition_revision,
+        ] {
+            text(revision)?;
+        }
+        self.assignment_epoch.assignment.validate()?;
+        if self.assignment_epoch.assignment != self.assignment {
+            return Err(ContractError::invalid(
+                "E163 case binding epoch names a different assignment",
+            ));
+        }
+        if let Some(program_revision) = &self.program_revision {
+            program_revision.validate()?;
+        }
+        if let Some(ticket) = &self.ticket {
+            ticket.validate()?;
+        }
+        if let Some(worktree) = &self.worktree {
+            worktree.validate()?;
+        }
+        Ok(())
+    }
 }
 
 /// E093 version-one payload.

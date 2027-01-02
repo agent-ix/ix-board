@@ -174,9 +174,25 @@ pub(crate) fn migrate(connection: &Connection) -> Result<(), Error> {
             "CREATE TABLE IF NOT EXISTS linear_runs (
                 run_id TEXT PRIMARY KEY, started_at INTEGER NOT NULL, command TEXT NOT NULL,
                 program TEXT, lane TEXT, observation_limit INTEGER, finished_at INTEGER,
-                deferred TEXT);",
+                deferred TEXT, github_requests INTEGER NOT NULL DEFAULT 0);",
         )
-        .map_err(Error::Cache)
+        .map_err(Error::Cache)?;
+    let has_github_requests: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('linear_runs') WHERE name='github_requests')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(Error::Cache)?;
+    if !has_github_requests {
+        connection
+            .execute(
+                "ALTER TABLE linear_runs ADD COLUMN github_requests INTEGER NOT NULL DEFAULT 0",
+                [],
+            )
+            .map_err(Error::Cache)?;
+    }
+    Ok(())
 }
 
 /// Names the run and operation of the request just recorded in `connection`'s ledger.
@@ -237,16 +253,26 @@ pub(crate) fn begin(path: &Path, caller: &RequestCaller, limit: usize) -> Result
 /// Records that this run ended, and what it left for a later one.
 #[implements("FR-031-AC-9")]
 pub(crate) fn finish(path: &Path, deferred: Option<&str>) -> Result<(), Error> {
+    finish_with_github(path, deferred, 0)
+}
+
+/// Records completion and the physical GitHub requests admitted by this parsed command.
+#[implements("FR-031-AC-9")]
+pub(crate) fn finish_with_github(
+    path: &Path,
+    deferred: Option<&str>,
+    github_requests: u64,
+) -> Result<(), Error> {
     open(path)?
         .execute(
-            "UPDATE linear_runs SET finished_at = ?2, deferred = ?3 WHERE run_id = ?1 AND finished_at IS NULL",
-            params![run_id(), crate::work_scope::now_ms(), deferred],
+            "UPDATE linear_runs SET finished_at = ?2, deferred = ?3, github_requests = ?4 WHERE run_id = ?1 AND finished_at IS NULL",
+            params![run_id(), crate::work_scope::now_ms(), deferred, github_requests],
         )
         .map(|_| ())
         .map_err(Error::Cache)
 }
 
-/// The Linear requests of one run.
+/// The Linear and GitHub request counts of one run.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct RunRequests {
     /// The run; absent for requests recorded by a version that did not name it.
@@ -259,8 +285,10 @@ pub struct RunRequests {
     pub program: Option<String>,
     /// Lane, when present.
     pub lane: Option<String>,
-    /// Admitted requests.
+    /// Admitted Linear requests.
     pub requests: u64,
+    /// Physical GitHub requests admitted by the parsed command.
+    pub github_requests: u64,
     /// Those of them that observe, which the limit counts.
     pub observations: u64,
     /// The most it may spend on observing, when it has a limit.
@@ -348,7 +376,7 @@ pub fn read(path: &Path, seconds: u64, program: Option<&str>) -> Result<RunRepor
     let mut statement = connection
         .prepare(
             "SELECT run_id, started_at, command, program, lane, observation_limit, finished_at, \
-             deferred FROM linear_runs WHERE started_at >= ?1",
+             deferred, github_requests FROM linear_runs WHERE started_at >= ?1",
         )
         .map_err(Error::Cache)?;
     let recorded = statement
@@ -362,6 +390,7 @@ pub fn read(path: &Path, seconds: u64, program: Option<&str>) -> Result<RunRepor
                 observation_limit: row.get(5)?,
                 finished_at: row.get(6)?,
                 deferred: row.get(7)?,
+                github_requests: row.get(8)?,
                 ..RunRequests::default()
             })
         })
@@ -409,7 +438,7 @@ pub fn render_text(report: &RunReport) -> String {
                 .as_ref()
                 .map_or_else(String::new, |deferred| format!(" | deferred: {deferred}"));
             format!(
-                "{} {} {} program {} lane {} | requests {}, observing {}{limit} | {}{deferred}",
+                "{} {} {} program {} lane {} | Linear requests {}, observing {}{limit} | GitHub requests {} | {}{deferred}",
                 crate::flow::pack::time_text(run.started_at.div_euclid(1000)),
                 run.run_id.as_deref().unwrap_or("run-not-recorded"),
                 run.command,
@@ -417,6 +446,7 @@ pub fn render_text(report: &RunReport) -> String {
                 or(&run.lane),
                 run.requests,
                 run.observations,
+                run.github_requests,
                 if operations.is_empty() {
                     "none"
                 } else {
@@ -517,7 +547,7 @@ mod tests {
                 [now],
             )
             .unwrap();
-        finish(&path, Some("reviews of 3 pull requests")).unwrap();
+        finish_with_github(&path, Some("reviews of 3 pull requests"), 4).unwrap();
 
         let report = read(&path, 3_600, None).unwrap();
         assert_eq!(report.runs.len(), 3);
@@ -529,6 +559,7 @@ mod tests {
         let run = of("REG");
         assert_eq!(run.run_id.as_deref(), Some(run_id()));
         assert_eq!((run.requests, run.observations), (3, 2));
+        assert_eq!(run.github_requests, 4);
         assert_eq!(run.observation_limit, Some(8));
         assert_eq!(
             run.operations,
@@ -539,7 +570,7 @@ mod tests {
         let old = of("FPC");
         assert_eq!((old.run_id, old.requests), (None, 1));
         let text = render_text(&report);
-        assert!(text.contains("requests 3, observing 2 of at most 8 | A 2, B 1 | deferred: reviews of 3 pull requests"), "{text}");
+        assert!(text.contains("Linear requests 3, observing 2 of at most 8 | GitHub requests 4 | A 2, B 1 | deferred: reviews of 3 pull requests"), "{text}");
         assert!(
             text.contains("run-not-recorded plan.controller program FPC"),
             "{text}"

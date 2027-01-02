@@ -224,7 +224,8 @@ pub(super) fn qualify(c: &Command, p: &mut impl Owners) -> Result<Qualified, Con
     }
     Ok(Qualified {
         facts: r.facts,
-        evidence: r.sources.into_iter().map(|s| s.original).collect(),
+        evidence: r.sources.iter().map(|s| s.original.clone()).collect(),
+        sources: r.sources,
     })
 }
 

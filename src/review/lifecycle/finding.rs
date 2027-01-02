@@ -143,12 +143,20 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
             } else {
                 let row = proposal_row(f.state, p.kind)?;
                 let target = &mut next.findings[index];
+                let prior_versions = target.history.len() + usize::from(target.proposal.is_some());
+                if target.proposal_events.len() > prior_versions {
+                    return Err(Refusal::Conflict);
+                }
+                target.proposal_events.resize(prior_versions, None);
                 if let Some(old) = target.proposal.replace(p.clone()) {
                     target.history.push(old);
                 }
+                target.proposal_events.push(Some(c.id.clone()));
                 target.state = proposed(p.kind);
                 target.verification = None;
+                target.verification_event = None;
                 target.disposition = None;
+                target.disposition_event = None;
                 row
             }
         }
@@ -187,6 +195,7 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
                 // head remains immutable history after a correction was independently StillOpen.
                 let target = &mut next.findings[index];
                 target.verification = Some((p.revision, head.clone()));
+                target.verification_event = Some(c.id.clone());
                 target.state = FindingState::AwaitingVerification;
                 match p.kind {
                     ProposalKind::Fix => 27,
@@ -250,6 +259,7 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
                 let target = &mut next.findings[index];
                 target.state = state;
                 target.disposition = Some(*d);
+                target.disposition_event = Some(c.id.clone());
                 row
             }
         }
@@ -264,6 +274,7 @@ pub(super) fn transition(r: &Record, c: &Command, q: &Qualified) -> Result<Decis
             }
             next.findings[index].state = FindingState::FixProposed;
             next.findings[index].verification = None;
+            next.findings[index].verification_event = None;
             38
         }
         Action::Carry { withdrawal } => {
