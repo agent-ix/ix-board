@@ -2623,7 +2623,7 @@ pub(crate) mod tests {
         let fenced = movement
             .update(
                 &mut journal,
-                &key("M49"),
+                &key("E076"),
                 Disposition::Fence([case.subject.issued_id.clone()].into()),
             )
             .unwrap();
