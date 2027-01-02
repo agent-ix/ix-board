@@ -294,6 +294,43 @@ pub(in crate::plan::authority) fn case_binding_readback_v2(
     Ok(binding)
 }
 
+/// Return the M12-owned binding for one exact current member to the authenticated assigned lane.
+/// The request contains only lookup coordinates; all returned revisions and declarations are
+/// copied from the recovered Board owner journal.
+pub(crate) fn read_case_binding_v2(
+    name: &str,
+    assignment: QualifiedRef,
+    case: SubjectRevision,
+) -> Result<AssignmentCaseBindingReadbackV2, Hold> {
+    let caller = crate::program_registry::caller_address()
+        .map_err(|_| Hold::Unverified("M12 authenticated reader"))?;
+    let mut store =
+        crate::program_registry::connect().map_err(|_| Hold::Unverified("program store"))?;
+    let program = crate::program_registry::fetch(&mut store, name).map_err(|_| Hold::Stale)?;
+    if !program.scope().protected() {
+        return Err(Hold::Refused("M12 protected program"));
+    }
+    let journal = Journal::recover(&mut store, &program)?;
+    case_binding_readback_v2_for_caller(&journal, &assignment, &case, &caller)
+}
+
+fn case_binding_readback_v2_for_caller(
+    journal: &Journal<'_>,
+    assignment: &QualifiedRef,
+    case: &SubjectRevision,
+    caller: &str,
+) -> Result<AssignmentCaseBindingReadbackV2, Hold> {
+    let id = Original {
+        issuer: "M12".into(),
+        id: assignment.issued_id.clone(),
+    };
+    let movement = current(&journal.rows, &id).ok_or(Hold::Unverified("M12 assignment"))?;
+    if movement.proposal.lane != caller {
+        return Err(Hold::Refused("M12 assigned lane reader"));
+    }
+    case_binding_readback_v2(journal, assignment, case)
+}
+
 #[implements("FR-1572-AC-1", "FR-1572-AC-3")]
 pub(super) fn verify_claims(index: &Index, rows: &[journal::Record]) -> Result<(), Hold> {
     let mut seen = BTreeSet::new();
@@ -2521,8 +2558,13 @@ pub(crate) mod tests {
             .find(|member| member.case.subject == cut.case)
             .expect("exact committed member is retained");
         let case = member.case.clone();
-        let binding = case_binding_readback_v2(&journal, &cut.assignment.subject, &case)
-            .expect("exact committed M12 member should read back");
+        let binding = case_binding_readback_v2_for_caller(
+            &journal,
+            &cut.assignment.subject,
+            &case,
+            &movement.proposal.lane,
+        )
+        .expect("exact committed M12 member should read back");
         assert_eq!(binding.assignment, cut.assignment.subject);
         assert_eq!(binding.assignment_revision, cut.assignment.revision);
         assert_eq!(binding.case, case.subject);
@@ -2547,7 +2589,53 @@ pub(crate) mod tests {
         );
         let mut stale_case = case;
         stale_case.revision = "uncommitted-revision".into();
-        assert!(case_binding_readback_v2(&journal, &cut.assignment.subject, &stale_case).is_err());
+        assert!(
+            case_binding_readback_v2_for_caller(
+                &journal,
+                &cut.assignment.subject,
+                &stale_case,
+                &movement.proposal.lane,
+            )
+            .is_err()
+        );
+        assert!(
+            case_binding_readback_v2_for_caller(
+                &journal,
+                &cut.assignment.subject,
+                &member.case,
+                "unassigned:lane:tab",
+            )
+            .is_err()
+        );
+        let caller = movement.proposal.lane.clone();
+        let case = member.case.clone();
+        drop(journal);
+        let mut journal = Journal::open(&mut db, &program).unwrap();
+        let movement = current(
+            &journal.rows,
+            &Original {
+                issuer: "M12".into(),
+                id: cut.assignment.subject.issued_id.clone(),
+            },
+        )
+        .unwrap()
+        .clone();
+        let fenced = movement
+            .update(
+                &mut journal,
+                &key("M49"),
+                Disposition::Fence([case.subject.issued_id.clone()].into()),
+            )
+            .unwrap();
+        let id = Original {
+            issuer: "M12".into(),
+            id: cut.assignment.subject.issued_id.clone(),
+        };
+        assert_eq!(current(&journal.rows, &id), Some(&fenced));
+        assert!(
+            case_binding_readback_v2_for_caller(&journal, &cut.assignment.subject, &case, &caller,)
+                .is_err()
+        );
     }
 
     #[test]
