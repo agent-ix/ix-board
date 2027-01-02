@@ -194,6 +194,15 @@ enum Command {
         #[command(subcommand)]
         command: CadenceCommand,
     },
+    /// Apply an original M57, M64 or M74 input through its protected owner.
+    Operate {
+        /// Bounded strict original command file; decoded fields grant no authority.
+        #[arg(long)]
+        input: PathBuf,
+        /// Explicit protected owner database.
+        #[arg(long)]
+        store: PathBuf,
+    },
     /// Inspect or clean build-host worktree output.
     Hygiene {
         #[command(subcommand)]
@@ -854,6 +863,7 @@ enum Output {
     FleetTick(ix_board::fleet::tick::TickOutput),
     CadenceDue(ix_board::cadence::DueReport),
     CadenceRun(ix_board::cadence::JobRunReport),
+    Operating(Box<ix_factory_contracts::operations::Decision>),
     FleetSaturation(ix_board::fleet::saturation::SaturationReport),
     Retro(Box<retro::SnapshotOutput>),
     FleetCapacity(ix_board::fleet::ledger::CapacityStatus),
@@ -1116,8 +1126,20 @@ fn main() -> std::process::ExitCode {
 
 /// The exit outcome of a command that failed with `error`.
 #[implements("FR-055-AC-16")]
+#[implements("FR-1693-AC-5", "FR-1695-AC-5", "FR-1628-AC-6")]
 fn error_outcome(error: &Error) -> Outcome {
     match error {
+        Error::Operating(error) => match error.code {
+            ix_factory_contracts::error::ErrorCode::InvalidInput => Outcome::Invalid,
+            ix_factory_contracts::error::ErrorCode::Unauthorized
+            | ix_factory_contracts::error::ErrorCode::MismatchedPins
+            | ix_factory_contracts::error::ErrorCode::ConflictingOriginals => Outcome::Refused,
+            ix_factory_contracts::error::ErrorCode::NoRecord
+            | ix_factory_contracts::error::ErrorCode::Unavailable
+            | ix_factory_contracts::error::ErrorCode::Unreadable
+            | ix_factory_contracts::error::ErrorCode::UnsupportedVersion
+            | ix_factory_contracts::error::ErrorCode::UnsupportedBoundary => Outcome::Partial,
+        },
         Error::NoProgram { .. } | Error::Fleet(ix_board::fleet::FleetError::NoProgram { .. }) => {
             Outcome::Refused
         }
@@ -1189,6 +1211,7 @@ fn encode_output_json(output: &Output) -> Result<String, String> {
 
 #[implements("FR-049-AC-1", "FR-034-AC-17")]
 #[implements("FR-035-AC-5", "FR-035-AC-14")]
+#[implements("FR-1693-AC-5", "FR-1695-AC-5", "FR-1628-AC-6")]
 fn output_outcome(output: &Output) -> Outcome {
     match output {
         Output::Cached { result, .. } => output_outcome(result),
@@ -1212,6 +1235,13 @@ fn output_outcome(output: &Output) -> Outcome {
         Output::CadenceDue(report) if report.exit_code() == 1 => Outcome::Partial,
         Output::CadenceDue(report) if report.exit_code() == 2 => Outcome::Refused,
         Output::CadenceRun(report) if !report.succeeded => Outcome::Internal,
+        Output::Operating(decision)
+            if decision.refusal
+                == Some(ix_factory_contracts::operations::Refusal::UnknownEvidence) =>
+        {
+            Outcome::Partial
+        }
+        Output::Operating(decision) if decision.refusal.is_some() => Outcome::Refused,
         Output::FleetSaturation(report) if !report.complete => Outcome::Partial,
         Output::Agents(report) => match report.coverage() {
             ix_board::agents::Coverage::Complete => Outcome::Ok,
@@ -1278,6 +1308,7 @@ fn validate_command(command: &Command) -> Result<(), Error> {
 }
 
 #[implements("FR-058-AC-3")]
+#[implements("FR-1693-AC-5", "FR-1695-AC-5", "FR-1628-AC-2")]
 fn run(command: Command) -> Result<Output, Error> {
     match command {
         Command::Cache {
@@ -1352,6 +1383,9 @@ fn run(command: Command) -> Result<Output, Error> {
         .map(Output::FleetTick)
         .map_err(Error::Fleet),
         Command::Cadence { command } => run_cadence(command),
+        Command::Operate { input, store } => ix_board::operations_cli::installed(&input, &store)
+            .map(|decision| Output::Operating(Box::new(decision)))
+            .map_err(Error::Operating),
         Command::Fleet {
             command: FleetCommand::Saturation { command, program },
         } => run_fleet_saturation(
@@ -4099,6 +4133,9 @@ fn run_linear(command: Command) -> Result<Output, Error> {
         }
         Command::Fleet { .. } => unreachable!("fleet is handled before Linear dispatch"),
         Command::Cadence { .. } => unreachable!("cadence is handled before Linear dispatch"),
+        Command::Operate { .. } => {
+            unreachable!("operating owners are handled before Linear dispatch")
+        }
         Command::Retro { .. } => unreachable!("retro is handled before Linear dispatch"),
         Command::Scope {
             command:
@@ -5128,6 +5165,7 @@ fn render_human(output: &Output) -> String {
         ),
         Output::FleetTick(tick) => tick.render_text(),
         Output::CadenceDue(report) => report.render_text(),
+        Output::Operating(decision) => format!("{} revision={} refusal={:?}", decision.row, decision.revision, decision.refusal),
         Output::CadenceRun(report) => format!(
             "{} {} at {} (exit status {})",
             report.id,

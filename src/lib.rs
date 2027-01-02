@@ -34,7 +34,9 @@ mod linear;
 pub mod linear_summary;
 pub mod logjam;
 pub mod logjam_facts;
+pub mod measurement;
 mod model;
+pub mod operations_cli;
 pub mod orphans;
 pub mod plan;
 pub mod problem_report;
@@ -49,6 +51,7 @@ pub mod reconcile;
 mod reference_warnings;
 mod relay_address;
 mod relay_identity;
+pub mod release;
 pub mod request_runs;
 pub mod retro;
 pub mod review;
@@ -159,6 +162,9 @@ pub enum Error {
     /// Cadence configuration, ledger or job operation failed.
     #[error("cadence failed: {0}")]
     Cadence(String),
+    /// Protected operating owner refused or could not qualify an original input.
+    #[error(transparent)]
+    Operating(ix_factory_contracts::error::ContractError),
     /// A referenced ancestor was absent from the complete snapshot. Reads no longer
     /// return this: they report [`ReferenceWarning::UnavailableParent`].
     #[error("ticket {identifier} has an unavailable parent {parent:?}")]

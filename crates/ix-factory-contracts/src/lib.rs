@@ -12,6 +12,7 @@ pub mod error;
 pub mod event;
 pub mod identity;
 pub mod machine;
+pub mod operations;
 pub mod permission;
 pub mod protected_effect;
 pub mod review;

@@ -3,8 +3,11 @@
 
 //! Deterministic recurring jobs backed by the fleet ledger (FR-049).
 
+pub mod owner;
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+#[cfg(test)]
 use std::process::Command;
 
 use ix_trace_rs::implements;
@@ -490,22 +493,18 @@ fn classify_due(interval_secs: u64, last_run: Option<&CadenceRun>, now_ms: i64) 
     }
 }
 
-/// Runs one uniquely identified job and records its process outcome.
-#[implements("FR-049-AC-3")]
-#[implements("FR-049-AC-7")]
-#[implements("FR-049-AC-9")]
+/// Require the actual M57 execution adapter; a manifest or process exit grants no claim.
+#[implements("FR-1693-AC-5")]
 pub fn run_job(
-    manifest: &Manifest,
-    manifest_path: &Path,
-    open_ledger: impl FnMut() -> Result<Ledger, CadenceError>,
+    _manifest: &Manifest,
+    _manifest_path: &Path,
+    _open_ledger: impl FnMut() -> Result<Ledger, CadenceError>,
     job_id: &str,
-    now_ms: i64,
+    _now_ms: i64,
 ) -> Result<JobRunReport, CadenceError> {
-    run_job_with_executor(manifest, open_ledger, job_id, now_ms, |job| {
-        execute(job, manifest_path).map(|status| RunOutcome {
-            succeeded: job_succeeded(job, status.code(), status.success()),
-            exit_status: status.code(),
-        })
+    Err(CadenceError::Execute {
+        job: job_id.to_owned(),
+        message: "qualified M57 claim, bounded execution and service receipt adapter is unavailable; use the protected operating owner".into(),
     })
 }
 
@@ -513,6 +512,7 @@ pub fn run_job(
 /// for findings (an orphan build process, a prunable worktree): the command ran and reported, so
 /// the job did not fail. Only 2 (missing evidence), 3 (unsupported) or a signal fails it.
 #[implements("FR-049-AC-15")]
+#[cfg(test)]
 fn job_succeeded(job: &Job, code: Option<i32>, success: bool) -> bool {
     let reports_findings = job.kind == JobKind::Hygiene
         && matches!(job.command.as_slice(), [root, sub, ..]
@@ -521,12 +521,14 @@ fn job_succeeded(job: &Job, code: Option<i32>, success: bool) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg(test)]
 struct RunOutcome {
     succeeded: bool,
     exit_status: Option<i32>,
 }
 
 #[implements("FR-049-AC-7", "FR-049-AC-9")]
+#[cfg(test)]
 fn run_job_with_executor(
     manifest: &Manifest,
     mut open_ledger: impl FnMut() -> Result<Ledger, CadenceError>,
@@ -584,21 +586,7 @@ fn run_job_with_executor(
     }
 }
 
-#[implements("FR-049-AC-7")]
-/// Runs a job. The child reads the same manifest, so a `fleet_tick` job finds itself there.
-fn execute(job: &Job, manifest_path: &Path) -> Result<std::process::ExitStatus, std::io::Error> {
-    let executable = std::env::current_exe()?;
-    let status = attributed_command(&executable, &job_args(job), &job.id)
-        .env("IX_BOARD_CADENCE_MANIFEST", manifest_path)
-        .status()?;
-    if status.success()
-        && let Some(after_success) = &job.after_success
-    {
-        return attributed_command(&executable, after_success, &job.id).status();
-    }
-    Ok(status)
-}
-
+#[cfg(test)]
 fn attributed_command(executable: &Path, args: &[String], job_id: &str) -> Command {
     let mut command = Command::new(executable);
     let caller = if crate::quota::command_label(args) == "plan.controller" {
@@ -614,6 +602,7 @@ fn attributed_command(executable: &Path, args: &[String], job_id: &str) -> Comma
     command
 }
 
+#[cfg(test)]
 fn cadence_caller_label(job_id: &str) -> String {
     if !job_id.is_empty()
         && job_id.len() <= MAX_CALLER_JOB_ID_BYTES
@@ -630,6 +619,7 @@ fn cadence_caller_label(job_id: &str) -> String {
 /// (FR-038). A `--scheduled-job` already in the command is replaced, so a job never runs as
 /// another.
 #[implements("FR-038-AC-33")]
+#[cfg(test)]
 fn job_args(job: &Job) -> Vec<String> {
     if job.kind != JobKind::FleetTick {
         return job.command.clone();
@@ -647,6 +637,7 @@ fn job_args(job: &Job) -> Vec<String> {
     args
 }
 
+#[cfg(test)]
 fn unix_time_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
