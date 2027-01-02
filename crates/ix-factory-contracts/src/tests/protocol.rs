@@ -9,7 +9,7 @@ use super::{
 use crate::{
     Validate, codec,
     error::ErrorCode,
-    event::E406BuildCodecV1,
+    event::{AssignmentEpoch, BuildCaseBindingV2, E406BuildCodecV1},
     permission::{
         OriginalGroupPermissionDisposition, PendSourcePermissionDomain, SourcePermissionDomain,
         SourcePermissionKey, canonical_members,
@@ -126,6 +126,52 @@ fn e406_build_inventory_round_trips_and_refuses_incomplete_required_members() {
     assert!(
         codec::decode::<E406BuildCodecV1>(&serde_json::to_vec(&missing_inventory).unwrap())
             .is_err()
+    );
+}
+
+/// Provenance: FR-1546 E163/E403 v2 generic committed case binding; owner qualification remains M12-owned.
+#[test]
+#[trace("FR-1592-AC-6", "FR-1592-AC-7")]
+fn e163_v2_case_binding_preserves_epoch_and_omits_inapplicable_specializations() {
+    let reference = |kind: &str, issued_id: &str| crate::identity::QualifiedRef {
+        kind: kind.into(),
+        issuer: "ix://agent-ix/ix-board".into(),
+        issued_id: issued_id.into(),
+    };
+    let binding = BuildCaseBindingV2 {
+        assignment: reference("Assignment", "a-1"),
+        assignment_revision: "r-4".into(),
+        case: reference("Case", "c-9"),
+        case_revision: "cr-2".into(),
+        role_definition: reference("RoleDefinition", "role-1"),
+        role_definition_revision: "rr-3".into(),
+        task_kind_definition: reference("TaskKindDefinition", "kind-2"),
+        task_kind_definition_revision: "tr-8".into(),
+        assignment_epoch: AssignmentEpoch {
+            assignment: reference("Assignment", "a-1"),
+            epoch: 12,
+        },
+        requester: reference("Principal", "p-1"),
+        operation: reference("Operation", "op-7"),
+        program_revision: None,
+        ticket: None,
+        worktree: None,
+    };
+    let bytes = codec::encode(&binding).unwrap();
+    assert_eq!(
+        codec::decode::<BuildCaseBindingV2>(&bytes).unwrap(),
+        binding
+    );
+    let json = String::from_utf8(bytes).unwrap();
+    assert!(!json.contains("program_revision"));
+    assert!(!json.contains("\"ticket\""));
+    assert!(!json.contains("\"worktree\""));
+
+    let mut mismatched = binding;
+    mismatched.assignment_epoch.assignment.issued_id = "a-2".into();
+    assert_eq!(
+        mismatched.validate().unwrap_err().code,
+        ErrorCode::InvalidInput
     );
 }
 

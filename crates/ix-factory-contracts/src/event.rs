@@ -192,6 +192,87 @@ pub struct AssignmentEpoch {
     pub epoch: u64,
 }
 
+/// E163/E403 version-two generic managed-case binding from Board M12 readback.
+///
+/// This DTO preserves the logical FR-1546 field names. It is not a provider wire codec and
+/// does not authenticate the references; the M12 owner must select and qualify one committed
+/// AssignmentCaseBinding before constructing it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BuildCaseBindingV2 {
+    /// Exact committed Board assignment identity.
+    pub assignment: QualifiedRef,
+    /// Immutable revision of that assignment record.
+    pub assignment_revision: String,
+    /// Exact issuer-qualified selected case member.
+    pub case: QualifiedRef,
+    /// Applicable owner-issued case revision.
+    pub case_revision: String,
+    /// Exact role declaration selected by the committed binding.
+    pub role_definition: QualifiedRef,
+    /// Governing immutable role declaration revision.
+    pub role_definition_revision: String,
+    /// Exact task-kind declaration selected by the committed binding.
+    pub task_kind_definition: QualifiedRef,
+    /// Governing immutable task-kind declaration revision.
+    pub task_kind_definition_revision: String,
+    /// Current Board-issued epoch for this assignment member.
+    pub assignment_epoch: AssignmentEpoch,
+    /// Authenticated outer requester, copied from the original request owner evidence.
+    pub requester: QualifiedRef,
+    /// Protected operation of the original request.
+    pub operation: QualifiedRef,
+    /// Governing program revision when this assignment is program-scoped.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub program_revision: Option<SubjectRevision>,
+    /// Real ticket only when the declared kind/profile and operation require it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<QualifiedRef>,
+    /// Native worktree only when the declared kind/profile and operation require it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<QualifiedRef>,
+}
+
+impl Validate for BuildCaseBindingV2 {
+    #[implements("FR-1592-AC-6")]
+    fn validate(&self) -> Result<(), ContractError> {
+        for reference in [
+            &self.assignment,
+            &self.case,
+            &self.role_definition,
+            &self.task_kind_definition,
+            &self.requester,
+            &self.operation,
+        ] {
+            reference.validate()?;
+        }
+        for revision in [
+            &self.assignment_revision,
+            &self.case_revision,
+            &self.role_definition_revision,
+            &self.task_kind_definition_revision,
+        ] {
+            text(revision)?;
+        }
+        self.assignment_epoch.assignment.validate()?;
+        if self.assignment_epoch.assignment != self.assignment {
+            return Err(ContractError::invalid(
+                "E163 case binding epoch names a different assignment",
+            ));
+        }
+        if let Some(program_revision) = &self.program_revision {
+            program_revision.validate()?;
+        }
+        if let Some(ticket) = &self.ticket {
+            ticket.validate()?;
+        }
+        if let Some(worktree) = &self.worktree {
+            worktree.validate()?;
+        }
+        Ok(())
+    }
+}
+
 /// E093 version-one payload.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
