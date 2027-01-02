@@ -888,7 +888,7 @@ fn visit_provider_pulls(
         let scope = existing
             .as_ref()
             .map_or_else(|| prefix.clone(), |cursor| cursor.scope.clone());
-        let mut verified_page = Vec::new();
+        let mut verified_page: Vec<GitHubPull> = Vec::new();
         for pull in pulls {
             let updated = pull.updated()?;
             if updated > bound {
