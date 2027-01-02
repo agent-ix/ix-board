@@ -850,6 +850,7 @@ enum Output {
     FleetCycle(FleetCycleReport),
     FleetNote(FleetNoteReport),
     FleetAssign(ix_board::fleet::assign::AssignReport),
+    ProtectedAssignmentReadback(ix_board::plan::assign::ProtectedAssignmentReadback),
     FleetTick(ix_board::fleet::tick::TickOutput),
     CadenceDue(ix_board::cadence::DueReport),
     CadenceRun(ix_board::cadence::JobRunReport),
@@ -1205,6 +1206,7 @@ fn output_outcome(output: &Output) -> Outcome {
         Output::Fleet(_) => Outcome::Ok,
         Output::FleetAssign(report) if report.succeeded() => Outcome::Ok,
         Output::FleetAssign(_) => Outcome::Internal,
+        Output::ProtectedAssignmentReadback(_) => Outcome::Partial,
         // A committed tick succeeded; per-host defects are in its `complete` field and
         // `unavailable` list, not in the exit status.
         Output::CadenceDue(report) if report.exit_code() == 1 => Outcome::Partial,
@@ -1374,8 +1376,7 @@ fn run(command: Command) -> Result<Output, Error> {
             block.as_deref(),
             program.as_deref(),
             &plan,
-        )
-        .map(Output::FleetAssign),
+        ),
         Command::Fleet {
             command:
                 FleetCommand::Ledger {
@@ -2322,7 +2323,7 @@ fn run_fleet_assign(
     block: Option<&str>,
     program: Option<&str>,
     plan: &AssignPlan,
-) -> Result<ix_board::fleet::assign::AssignReport, Error> {
+) -> Result<Output, Error> {
     use ix_board::fleet::assign;
     let AssignInputs {
         request,
@@ -2339,7 +2340,16 @@ fn run_fleet_assign(
         &request.lane,
         &request.scope.tickets(),
     ) {
-        return result.map_err(|why| assign::AssignError::Refused(why).into());
+        return result
+            .map(|outcome| match outcome {
+                ix_board::plan::assign::ProtectedAssignmentOutcome::Report(report) => {
+                    Output::FleetAssign(report)
+                }
+                ix_board::plan::assign::ProtectedAssignmentOutcome::Readback(readback) => {
+                    Output::ProtectedAssignmentReadback(readback)
+                }
+            })
+            .map_err(|why| assign::AssignError::Refused(why).into());
     }
     let prepared = record_in_plan(&program, &request, &writer.name, plan, covered);
     let (mut recording, mut sent) = ix_board::plan::assign::dispatch_after_plan(prepared, || {
@@ -2407,7 +2417,7 @@ fn run_fleet_assign(
             detail: reason,
         });
     }
-    Ok(sent?)
+    Ok(Output::FleetAssign(sent?))
 }
 
 /// What the plan shows of an assignment before it is sent, once the program has a plan or names
@@ -5068,6 +5078,27 @@ fn render_human(output: &Output) -> String {
             lines.join("\n")
         }
         Output::FleetAssign(report) => ix_board::fleet::assign::render_text(report),
+        Output::ProtectedAssignmentReadback(readback) => format!(
+            "held protected assignment={} revision={} phase={} publication={} lane={} tickets={} epochs={} grant_spends={}",
+            readback.assignment.subject.issued_id,
+            readback.assignment.revision,
+            readback.phase,
+            readback.publication.as_str(),
+            readback.lane,
+            readback.tickets.join(","),
+            readback
+                .epochs
+                .iter()
+                .map(u64::to_string)
+                .collect::<Vec<_>>()
+                .join(","),
+            readback
+                .grant_spends
+                .iter()
+                .map(|spend| format!("{}:{}", spend.ticket, spend.spend.issued_id))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
         Output::FleetLedger(rows) => rows.render_text(),
         Output::FleetDefectRoute {
             defect_id,
@@ -7950,6 +7981,44 @@ mod fleet_assign_output {
         let text = render_human(&Output::FleetAssign(ledger));
         assert!(text.starts_with("queued, ledger_unwritable lane="));
         assert!(text.contains("defect: ledger_unwritable"));
+    }
+
+    #[trace("FR-1572-AC-3", "FR-061-AC-2")]
+    #[test]
+    fn an_m12_original_readback_prints_its_order_epoch_and_spend_without_a_fake_send() {
+        let qualified = |kind: &str, id: &str| ix_factory_contracts::identity::QualifiedRef {
+            kind: kind.into(),
+            issuer: "Board".into(),
+            issued_id: id.into(),
+        };
+        let output = Output::ProtectedAssignmentReadback(
+            ix_board::plan::assign::ProtectedAssignmentReadback {
+                assignment: ix_factory_contracts::identity::SubjectRevision {
+                    subject: qualified("assignment", "order-1"),
+                    revision: "1".into(),
+                },
+                phase: "Committed".into(),
+                publication: ix_board::plan::assign::ProtectedPublicationState::Unknown,
+                lane: "test-server:test-workspace:test-lane".into(),
+                tickets: vec!["SWM-2163".into()],
+                epochs: vec![3],
+                grant_spends: vec![ix_board::plan::assign::ProtectedGrantSpendReadback {
+                    ticket: "SWM-2163".into(),
+                    lane: "test-server:test-workspace:test-lane".into(),
+                    approval: qualified("grant_approval", "approval-1"),
+                    reservation: qualified("grant_reservation", "reservation-1"),
+                    assignment: qualified("assignment", "order-1"),
+                    epoch: 3,
+                    spend: qualified("grant_spend", "e036-1"),
+                }],
+            },
+        );
+        let text = render_human(&output);
+        assert!(text.contains("held protected assignment=order-1"));
+        assert!(text.contains("publication=unknown"));
+        assert!(text.contains("epochs=3"));
+        assert!(text.contains("grant_spends=SWM-2163:e036-1"));
+        assert!(matches!(output_outcome(&output), Outcome::Partial));
     }
 }
 
