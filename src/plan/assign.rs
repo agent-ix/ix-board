@@ -23,6 +23,32 @@ use super::{PlanCode, PlanError};
 use crate::program_registry::{self, ProgramDefinition};
 use crate::program_store::ProgramStore;
 
+/// Read the current authenticated M12 binding for one exact assignment member.
+///
+/// The store is supplied by the consumer so integration tests and embedded
+/// callers use Board's production owner against their configured persistence.
+/// Reader authority still comes from this Board process's verified session
+/// identity and must match the lane on the current M12 original.
+///
+/// # Errors
+/// Returns the owner refusal when the session, program, assignment or member
+/// cannot be authenticated and recovered from Board's current records.
+#[implements("FR-1572-AC-2")]
+pub fn case_binding_readback_v2(
+    store: &mut dyn ProgramStore,
+    program: &ProgramDefinition,
+    assignment: QualifiedRef,
+    case: SubjectRevision,
+) -> Result<ix_factory_contracts::event::AssignmentCaseBindingReadbackV2, PlanError> {
+    super::authority::coordination::assignment::case_binding_readback_v2_from_store(
+        store,
+        program,
+        &assignment,
+        &case,
+    )
+    .map_err(|hold| PlanError::refused(format!("M12 owner read refused: {hold:?}")))
+}
+
 /// One exact M05 spend retained by an M12 assignment original.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct ProtectedGrantSpendReadback {

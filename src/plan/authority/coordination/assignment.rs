@@ -331,6 +331,28 @@ fn case_binding_readback_v2_for_caller(
     case_binding_readback_v2(journal, assignment, case)
 }
 
+/// Read an authenticated M12 case binding using a caller-provided Board store.
+///
+/// This keeps the Board owner and its persistence real for dependent crates while
+/// preserving the session-derived caller check used by the production adapter.
+pub(crate) fn case_binding_readback_v2_from_store(
+    store: &mut dyn crate::program_store::ProgramStore,
+    program: &ProgramDefinition,
+    assignment: &QualifiedRef,
+    case: &SubjectRevision,
+) -> Result<AssignmentCaseBindingReadbackV2, Hold> {
+    let caller = crate::program_registry::caller_address()
+        .map_err(|_| Hold::Unverified("M12 authenticated reader"))?;
+    let current = crate::program_registry::fetch(store, program.name()).map_err(|_| Hold::Stale)?;
+    let same_scope =
+        serde_json::to_value(current.scope()).ok() == serde_json::to_value(program.scope()).ok();
+    if current.revision() != program.revision() || !same_scope {
+        return Err(Hold::Stale);
+    }
+    let journal = Journal::recover(store, &current)?;
+    case_binding_readback_v2_for_caller(&journal, assignment, case, &caller)
+}
+
 #[implements("FR-1572-AC-1", "FR-1572-AC-3")]
 pub(super) fn verify_claims(index: &Index, rows: &[journal::Record]) -> Result<(), Hold> {
     let mut seen = BTreeSet::new();
